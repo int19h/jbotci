@@ -175,8 +175,11 @@ pub fn transcribe_lookup_run_cancellable(
 ) -> Result<(), jbotci_interrupt::Interrupted> {
     thread_local! {
         // A key is made for every completion label, so the default options,
-        // which build a compiled dialect, are made once for each thread.
-        static LOOKUP_OPTIONS: MorphologyOptions = MorphologyOptions::default();
+        // which build a compiled dialect, are made once for each thread. They
+        // outlive every request on this thread and take no request input, so
+        // they are built outside every request account (#1335).
+        static LOOKUP_OPTIONS: MorphologyOptions =
+            jbotci_process_table::build_outside_request(MorphologyOptions::default);
     }
     LOOKUP_OPTIONS.with(|options| {
         transcribe_lookup_run_with_cancellable(run, options, cancellation, &mut on_step)
@@ -9591,7 +9594,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{input}: {error}"));
             let bodies = counter.count();
-            assert!(!words.is_empty(), "{input}");
+            assert!(!words.words.is_empty(), "{input}");
             assert!(
                 bodies <= cap,
                 "groups={groups} chars={char_count} bodies={bodies} cap={cap}"
@@ -9764,6 +9767,7 @@ mod tests {
             None,
         )
         .unwrap_or_else(|error| panic!("{input}: {error}"))
+        .words
         .iter()
         .map(|word| word.to_string())
         .collect()
@@ -9931,7 +9935,10 @@ mod tests {
             // Camxes accepts this run as one fu'ivla.
             // The split is `bar`, then `lr` once for each remaining pair, then `la`.
             // The counts above bound that scan.
-            let words = words.unwrap_or_else(|error| panic!("{input}: {error:?}"));
+            let words = words
+                .unwrap_or_else(|error| panic!("{input}: {error:?}"))
+                .into_data()
+                .words;
             assert_eq!(words.len(), 1, "{input}");
             let word = words[0]
                 .bare_word()

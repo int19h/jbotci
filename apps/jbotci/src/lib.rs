@@ -34,31 +34,32 @@ mod output;
 mod tool;
 
 /// Help for `--dialect`, shared by every command that takes it.
-static DIALECT_HELP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let mut help = String::from(
-        "Dialect to use. Give a builtin dialect name, such as cbm or ce-ki-tau. You can also give a formula in parentheses, such as (cbm ce-ki-tau). A formula combines dialect names. In a formula, +NAME turns on one grammar feature, such as (+na-joik). ",
-    );
-    help.push_str("The grammar features are ");
-    for (index, feature) in jbotci_dialect::DialectFeature::all().iter().enumerate() {
-        if index > 0 {
-            help.push_str(
-                if index + 1 == jbotci_dialect::DialectFeature::all().len() {
-                    " and "
-                } else {
-                    ", "
-                },
-            );
+static DIALECT_HELP: jbotci_process_table::ProcessTable<String> =
+    jbotci_process_table::ProcessTable::new(|| {
+        let mut help = String::from(
+            "Dialect to use. Give a builtin dialect name, such as cbm or ce-ki-tau. You can also give a formula in parentheses, such as (cbm ce-ki-tau). A formula combines dialect names. In a formula, +NAME turns on one grammar feature, such as (+na-joik). ",
+        );
+        help.push_str("The grammar features are ");
+        for (index, feature) in jbotci_dialect::DialectFeature::all().iter().enumerate() {
+            if index > 0 {
+                help.push_str(
+                    if index + 1 == jbotci_dialect::DialectFeature::all().len() {
+                        " and "
+                    } else {
+                        ", "
+                    },
+                );
+            }
+            help.push_str(feature.name());
         }
-        help.push_str(feature.name());
-    }
-    help.push_str(". ");
-    for feature in jbotci_dialect::DialectFeature::all() {
-        help.push_str(feature.description());
-        help.push(' ');
-    }
-    help.push_str("Omit the option for standard Lojban.");
-    help
-});
+        help.push_str(". ");
+        for feature in jbotci_dialect::DialectFeature::all() {
+            help.push_str(feature.description());
+            help.push(' ');
+        }
+        help.push_str("Omit the option for standard Lojban.");
+        help
+    });
 
 #[cfg(test)]
 mod windows_stack;
@@ -212,7 +213,7 @@ use jbotci_embeddings::{
     semantic_cukta_output, semantic_vlacku_hits_filtered,
 };
 use jbotci_gentufa::{
-    EmbeddedGentufaFonts, GentufaBlockOptions, GentufaPngOptions, GentufaScript, GentufaSvgOptions,
+    EmbeddedGentufaFonts, GentufaBlockOptions, GentufaPngOptions, GentufaSvgOptions,
     render_gentufa_blocks_png, render_gentufa_blocks_svg,
 };
 use jbotci_gimfihi::{
@@ -235,8 +236,8 @@ use jbotci_morphology::{
 use jbotci_output::{
     BracketRenderOptions, DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DefinitionPlaceMap,
     DiagnosticDetailMode, DiagnosticRenderOptions, GlideMark, GlyphStyle, JsonRenderOptions,
-    LojbanScript, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
-    render_json_value_with_options, render_trace_report,
+    LojbanOrthography, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
+    phoneme_render_options_for_orthography, render_json_value_with_options, render_trace_report,
 };
 use jbotci_phonetic::{AlineFeature, AlineNormalizer, AlineParameters, AlineSaliences};
 use jbotci_search::vlacku::{
@@ -580,6 +581,62 @@ pub enum CliGlideMark {
     Breve,
 }
 
+/// The orthography of the Lojban text that a command renders. The CLI option
+/// `--orthography` and the MCP parameter `orthography` share this type.
+///
+/// The value names an orthography, not a script, because more than one
+/// orthography can use the same script.
+#[invariant(true)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Orthography {
+    /// The standard Latin orthography (the default).
+    #[default]
+    Latin,
+    /// The Cyrillic orthography.
+    Cyrillic,
+    /// Zbalermorna, the native Lojban orthography. Its letters are Private Use Area
+    /// characters from U+ED80.
+    Zbalermorna,
+}
+
+impl From<Orthography> for LojbanOrthography {
+    #[requires(true)]
+    #[ensures((orthography == Orthography::Latin) == (ret == LojbanOrthography::Latin))]
+    fn from(orthography: Orthography) -> Self {
+        match orthography {
+            Orthography::Latin => Self::Latin,
+            Orthography::Cyrillic => Self::Cyrillic,
+            Orthography::Zbalermorna => Self::Zbalermorna,
+        }
+    }
+}
+
+impl Orthography {
+    /// The value as the CLI and MCP spell it, for messages.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Latin => "latin",
+            Self::Cyrillic => "cyrillic",
+            Self::Zbalermorna => "zbalermorna",
+        }
+    }
+}
+
+/// Help for `cukta --orthography`. The book has no stress or glide options,
+/// so the help of the word commands does not apply.
+const CUKTA_ORTHOGRAPHY_HELP: &str = "Orthography of the Lojban text of the book. The table of \
+     contents and search results stay in Latin letters.";
+
+/// Help for `--orthography`, shared by the word commands that take it.
+const ORTHOGRAPHY_HELP: &str = "Orthography of the rendered Lojban words. Cyrillic and \
+     Zbalermorna always mark glides. With them, `--mark-stress caps` writes the normal stress mark \
+     of the orthography.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliTracePhase {
     Morphology,
@@ -758,6 +815,13 @@ pub struct VlaseiInput {
     pub mark_stress: Option<CliStressMark>,
     #[arg(long = "mark-glides", value_enum)]
     pub mark_glides: Option<CliGlideMark>,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg(long = "show-spans")]
     pub show_spans: bool,
     #[arg(long = "decompose-lujvo")]
@@ -818,6 +882,13 @@ pub struct VlataiInput {
     pub mark_stress: Option<CliStressMark>,
     #[arg(long = "mark-glides", value_enum)]
     pub mark_glides: Option<CliGlideMark>,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg(required = true)]
     pub words: Vec<String>,
 }
@@ -886,6 +957,13 @@ pub struct GentufaInput {
     pub mark_stress: Option<CliStressMark>,
     #[arg(long = "mark-glides", value_enum)]
     pub mark_glides: Option<CliGlideMark>,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg(long = "show-spans")]
     pub show_spans: bool,
     #[arg(long = "show-refs")]
@@ -972,6 +1050,13 @@ pub struct CuktaInput {
         value_enum
     )]
     pub format: CuktaCliFormat,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = CUKTA_ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg()]
     pub query: Vec<String>,
 }
@@ -1815,6 +1900,7 @@ fn phoneme_render_options(
     mark_stress: Option<CliStressMark>,
     mark_glides: Option<CliGlideMark>,
     glyphs: GlyphStyle,
+    orthography: Orthography,
 ) -> PhonemeRenderOptions {
     let default = match glyphs {
         GlyphStyle::Unicode => PhonemeRenderOptions::default(),
@@ -1823,19 +1909,63 @@ fn phoneme_render_options(
             mark_glides: GlideMark::None,
         },
     };
-    PhonemeRenderOptions {
-        mark_stress: mark_stress
-            .map(StressMark::from)
-            .unwrap_or(default.mark_stress),
-        mark_glides: mark_glides
-            .map(GlideMark::from)
-            .unwrap_or(default.mark_glides),
+    // Cyrillic and Zbalermorna spell a glide with its own letter, so the
+    // transliteration needs the glides marked, as in the web app.
+    phoneme_render_options_for_orthography(
+        orthography.into(),
+        PhonemeRenderOptions {
+            mark_stress: mark_stress
+                .map(StressMark::from)
+                .unwrap_or(default.mark_stress),
+            mark_glides: mark_glides
+                .map(GlideMark::from)
+                .unwrap_or(default.mark_glides),
+        },
+    )
+}
+
+/// Reject `--orthography` values that the output cannot honor.
+///
+/// Latin is always accepted. A non-Latin orthography needs a format whose
+/// renderer writes Lojban words in that orthography, Unicode output, and
+/// marked glides, because Cyrillic and Zbalermorna spell a glide with its own
+/// letter.
+#[requires(!supported_formats.is_empty())]
+#[ensures(orthography == Orthography::Latin -> ret.is_ok())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn validate_orthography(
+    orthography: Orthography,
+    format_supported: bool,
+    supported_formats: &str,
+    glyphs: GlyphStyle,
+    mark_glides: Option<CliGlideMark>,
+) -> Result<()> {
+    if orthography == Orthography::Latin {
+        return Ok(());
     }
+    let name = orthography.name();
+    if !format_supported {
+        bail!("`--orthography {name}` is only supported with {supported_formats}");
+    }
+    if glyphs == GlyphStyle::Ascii {
+        bail!("`--ascii` is not compatible with `--orthography {name}`");
+    }
+    if matches!(mark_glides, Some(CliGlideMark::None)) {
+        bail!("`--mark-glides none` is not compatible with `--orthography {name}`");
+    }
+    Ok(())
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()> {
+    validate_orthography(
+        input.orthography,
+        matches!(input.format, VlaseiFormat::Tree | VlaseiFormat::Brackets),
+        "`--format tree` or `--format brackets`",
+        glyphs,
+        input.mark_glides,
+    )?;
     if input.format == VlaseiFormat::Ipa && glyphs == GlyphStyle::Ascii {
         return Err(anyhow!("`--ascii` is not compatible with `--format ipa`"));
     }
@@ -1900,6 +2030,22 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<()> {
+    // JSON and raw output are Latin data, so only the display formats take
+    // another orthography.
+    validate_orthography(
+        input.orthography,
+        matches!(
+            input.format,
+            GentufaFormat::Tree
+                | GentufaFormat::Brackets
+                | GentufaFormat::Plain
+                | GentufaFormat::Mekso
+                | GentufaFormat::Blocks
+        ),
+        "`--format tree`, `--format brackets`, `--format plain`, `--format mekso`, or `--format blocks`",
+        glyphs,
+        input.mark_glides,
+    )?;
     validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
     if input.format != GentufaFormat::Blocks {
         validate_not_present(

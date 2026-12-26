@@ -8,7 +8,7 @@ use jbotci_morphology::{
     ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
 };
 use jbotci_output::{
-    BracketRenderOptions, GlyphStyle, LojbanScript, pretty_valsi_brackets_with_limit,
+    BracketRenderOptions, GlyphStyle, LojbanOrthography, pretty_valsi_brackets_with_limit,
 };
 use jbotci_web_core::VlataiReport;
 
@@ -107,7 +107,7 @@ pub(crate) fn render_in_scope(
                     BracketRenderOptions {
                         color: false,
                         phonemes,
-                        script: LojbanScript::Latin,
+                        orthography: LojbanOrthography::Latin,
                         glyphs: GlyphStyle::Unicode,
                         decompose_lujvo: options.show_details,
                         insert_hair_space: false,

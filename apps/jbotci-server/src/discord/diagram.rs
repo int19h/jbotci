@@ -15,7 +15,7 @@ use std::fmt;
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_web_core::{
-    DEFAULT_GENTUFA_PNG_SCALE, GentufaBlocksLayout, GentufaExportFormat, GentufaScript,
+    DEFAULT_GENTUFA_PNG_SCALE, GentufaBlocksLayout, GentufaExportFormat, GentufaOrthography,
 };
 
 pub(crate) use crate::policy::DiagramLimits;
@@ -104,7 +104,7 @@ pub(crate) fn render_diagram(
     let svg = jbotci_web_core::render_gentufa_blocks_web_export_with_limits(
         layout,
         show_glosses,
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
         GentufaExportFormat::Svg,
         Some(limits),
         cancellation,
@@ -130,7 +130,7 @@ pub(crate) fn render_diagram(
     let png = jbotci_web_core::render_gentufa_blocks_web_export_with_limits(
         layout,
         show_glosses,
-        GentufaScript::Latin,
+        GentufaOrthography::Latin,
         GentufaExportFormat::Png,
         Some(limits.with_data(bityzba::data! { max_bytes: byte_limit })),
         cancellation,

@@ -1,9 +1,9 @@
 //! CLL gismu composition.
 
+use jbotci_process_table::ProcessTable;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::LazyLock;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
@@ -55,7 +55,7 @@ const PHONETIC_TARGET_LETTERS: [char; 22] = [
 
 type PresetEntrySpec = (&'static str, u16);
 
-static PRESET_1985: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_1985: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 360),
         ("hin", 160),
@@ -65,7 +65,7 @@ static PRESET_1985: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("ara", 70),
     ])
 });
-static PRESET_1987: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_1987: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 360),
         ("hin", 156),
@@ -75,7 +75,7 @@ static PRESET_1987: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("ara", 73),
     ])
 });
-static PRESET_1994: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_1994: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 348),
         ("hin", 194),
@@ -85,7 +85,7 @@ static PRESET_1994: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("ara", 84),
     ])
 });
-static PRESET_1995: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_1995: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 347),
         ("hin", 196),
@@ -95,7 +95,7 @@ static PRESET_1995: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("ara", 85),
     ])
 });
-static PRESET_1999: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_1999: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 334),
         ("hin", 195),
@@ -105,7 +105,7 @@ static PRESET_1999: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("ara", 88),
     ])
 });
-static PRESET_EVENLY: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_EVENLY: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 1),
         ("hin", 1),
@@ -115,7 +115,7 @@ static PRESET_EVENLY: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("ara", 1),
     ])
 });
-static PRESET_ILMEN6: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_ILMEN6: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("eng", 339),
         ("cmn", 255),
@@ -125,7 +125,7 @@ static PRESET_ILMEN6: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("fra", 70),
     ])
 });
-static PRESET_ILMEN8: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_ILMEN8: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 271),
         ("eng", 170),
@@ -137,7 +137,7 @@ static PRESET_ILMEN8: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
         ("por", 60),
     ])
 });
-static PRESET_ILMEN12: LazyLock<Box<[PresetEntry]>> = LazyLock::new(|| {
+static PRESET_ILMEN12: ProcessTable<Box<[PresetEntry]>> = ProcessTable::new(|| {
     preset_entries(&[
         ("cmn", 238),
         ("eng", 160),

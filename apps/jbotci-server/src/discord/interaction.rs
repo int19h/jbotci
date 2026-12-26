@@ -104,9 +104,11 @@ pub(crate) struct DiscordService {
 #[invariant(true)]
 #[derive(Debug)]
 struct PreparedResult {
-    message: AssembledMessage,
+    /// The status text is charged to the admission that `message` holds, so
+    /// it comes first and drops before the admission ends (#1335).
     #[cfg_attr(not(feature = "memory_probe"), allow(dead_code))]
     tool_status: String,
+    message: AssembledMessage,
 }
 
 impl DiscordService {
@@ -1171,7 +1173,7 @@ impl DiscordService {
             message.payload.check_encoded_size(jbotci_output::budget::ByteLimit::new(admission.execution.policy.response_bytes).expect("validated policy"))
                 .map_err(|_| operation_error(OperationError::Work(crate::work::WorkError::OutputLimit)))?;
             let tool_status = rendered.status.into_data().text;
-            Ok(PreparedResult { message, tool_status })
+            Ok(PreparedResult { tool_status, message })
         }).await.map_err(|error| ResultError::Operation { error: OperationError::Work(error), context })?
     }
 
@@ -1788,9 +1790,15 @@ impl DiscordService {
         let tool_status = match result {
             Ok(prepared) => {
                 let PreparedResult {
-                    message,
                     tool_status,
+                    message,
                 } = prepared;
+                // The status text was charged to the admission that `message`
+                // holds. The report keeps an uncharged copy, made here outside
+                // every scope, and the charged text is freed before the
+                // admission ends (#1335).
+                let reported = tool_status.as_str().to_owned();
+                drop(tool_status);
                 service
                     .publish_first(
                         &target,
@@ -1802,7 +1810,7 @@ impl DiscordService {
                         Some(message.delivery_keepalive(None)),
                     )
                     .await;
-                tool_status
+                reported
             }
             Err(error) => match result_error_code(&error) {
                 Some(code) => {

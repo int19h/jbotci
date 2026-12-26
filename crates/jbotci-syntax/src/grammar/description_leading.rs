@@ -43,7 +43,7 @@
 //! unproven answers `Unproven`, and `Unproven` is refused, so the baseline route keeps the
 //! extent. Occupancy is never evidence here.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use bityzba::{contract_trait, invariant, requires};
 
@@ -506,10 +506,12 @@ fn origin_is_rejected(origin: ExpLeadingSumtiOrigin) -> bool {
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn trace_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("JBOTCI_TRACE_DESCRIPTION_LEADING").is_some_and(|value| !value.is_empty())
-    })
+    static ENABLED: jbotci_process_table::ProcessTable<bool> =
+        jbotci_process_table::ProcessTable::new(|| {
+            std::env::var_os("JBOTCI_TRACE_DESCRIPTION_LEADING")
+                .is_some_and(|value| !value.is_empty())
+        });
+    *ENABLED
 }
 
 /// One trace line for a recovered candidate, with the consumer that asked for it.

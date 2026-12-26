@@ -2802,7 +2802,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn plain_honors_stress_glide_script_quotes_and_paragraphs() {
+    fn plain_honors_stress_glide_orthography_quotes_and_paragraphs() {
         assert_eq!(
             plain_with_options(
                 "mi klama lo zarci",
@@ -2837,7 +2837,7 @@ mod tests {
             plain_with_options(
                 "coi",
                 BracketRenderOptions {
-                    script: crate::LojbanScript::Zbalermorna,
+                    orthography: crate::LojbanOrthography::Zbalermorna,
                     ..BracketRenderOptions::default()
                 }
             ),

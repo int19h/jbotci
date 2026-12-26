@@ -3710,8 +3710,10 @@ dependencies = [
  "jbotci-interrupt",
  "jbotci-jvozba",
  "jbotci-morphology",
+ "jbotci-orthography",
  "jbotci-output",
  "jbotci-phonetic",
+ "jbotci-process-table",
  "jbotci-search",
  "jbotci-source",
  "jbotci-syntax",
@@ -3769,6 +3771,8 @@ dependencies = [
  "jbotci-dictionary-data",
  "jbotci-github-markdown",
  "jbotci-morphology",
+ "jbotci-orthography",
+ "jbotci-process-table",
  "jbotci-syntax",
  "jbotci-unicode-script",
  "roxmltree 0.21.2",
@@ -3795,6 +3799,7 @@ name = "jbotci-dialect"
 version = "0.3.0"
 dependencies = [
  "bityzba",
+ "jbotci-process-table",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -3867,6 +3872,7 @@ dependencies = [
  "jbotci-f2llm-runtime",
  "jbotci-hex",
  "jbotci-interrupt",
+ "jbotci-process-table",
  "jbotci-search",
  "libc",
  "llama-cpp-4",
@@ -3943,6 +3949,7 @@ dependencies = [
  "jbotci-interrupt",
  "jbotci-morphology",
  "jbotci-phonetic",
+ "jbotci-process-table",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3990,6 +3997,7 @@ version = "0.3.0"
 dependencies = [
  "bityzba",
  "jbotci-interrupt",
+ "jbotci-process-table",
  "libc",
 ]
 
@@ -4015,6 +4023,7 @@ dependencies = [
  "jbotci-diagnostics",
  "jbotci-dialect",
  "jbotci-interrupt",
+ "jbotci-process-table",
  "jbotci-source",
  "jbotci-tree",
  "serde",
@@ -4032,6 +4041,11 @@ name = "jbotci-orthography"
 version = "0.3.0"
 dependencies = [
  "bityzba",
+ "jbotci-budget",
+ "jbotci-dictionary",
+ "jbotci-dictionary-data",
+ "jbotci-interrupt",
+ "jbotci-jvozba",
  "jbotci-morphology",
  "serde",
 ]
@@ -4049,10 +4063,10 @@ dependencies = [
  "jbotci-dictionary-data",
  "jbotci-github-markdown",
  "jbotci-interrupt",
- "jbotci-jvozba",
  "jbotci-morphology",
  "jbotci-orthography",
  "jbotci-phonetic",
+ "jbotci-process-table",
  "jbotci-search",
  "jbotci-semantics",
  "jbotci-source",
@@ -4077,9 +4091,17 @@ dependencies = [
  "jbotci-budget",
  "jbotci-interrupt",
  "jbotci-morphology",
+ "jbotci-process-table",
  "serde",
  "thiserror 2.0.21",
  "unicode-normalization",
+]
+
+[[package]]
+name = "jbotci-process-table"
+version = "0.3.0"
+dependencies = [
+ "bityzba",
 ]
 
 [[package]]
@@ -4147,6 +4169,7 @@ dependencies = [
  "jbotci-jvozba",
  "jbotci-morphology",
  "jbotci-output",
+ "jbotci-process-table",
  "jbotci-search",
  "jbotci-source",
  "jbotci-web-core",
@@ -4184,6 +4207,7 @@ dependencies = [
  "jbotci-dialect",
  "jbotci-interrupt",
  "jbotci-morphology",
+ "jbotci-process-table",
  "jbotci-source",
  "jbotci-syntax-macros",
  "jbotci-tree",
@@ -4261,6 +4285,7 @@ dependencies = [
  "jbotci-gentufa",
  "jbotci-interrupt",
  "jbotci-output",
+ "jbotci-process-table",
  "jbotci-search",
  "jbotci-source",
  "jbotci-web-core",
@@ -4300,6 +4325,7 @@ dependencies = [
  "jbotci-morphology",
  "jbotci-output",
  "jbotci-phonetic",
+ "jbotci-process-table",
  "jbotci-search",
  "jbotci-semantics",
  "jbotci-source",

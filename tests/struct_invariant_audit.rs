@@ -350,6 +350,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The closure retains the account Arc while the private guard restores the previous owner on drop.",
     ),
     (
+        "apps/jbotci-server/src/memory.rs:UnchargedRestore",
+        "any previous account pointer, null or not, is a valid value to put back on this thread",
+    ),
+    (
         "apps/jbotci-server/src/memory.rs:CountingAllocator",
         "The stateless allocator delegates storage to System and charges the current account.",
     ),
@@ -488,6 +492,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/work.rs:CompletedWork",
         "The completed value keeps its lease until the value is handed off or discarded.",
+    ),
+    (
+        "apps/jbotci-server/src/work.rs:AdmittedCompletion",
+        "The completed value keeps its lease and its admission until the value is handed off or discarded.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:ChargedValue",
+        "Test memory charge of any size that releases its own bytes when it drops.",
     ),
     (
         "crates/jbotci-budget/src/bytes.rs:BudgetedWriter",
@@ -1082,8 +1094,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A test visitor that collects formulas; any list of formulas can occur.",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:BlockPlainTextVisitor",
-        "plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:BlockTextVisitor",
+        "block text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:ChrestomathyGroupVisitor",
@@ -1098,8 +1110,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test counters for one walk of the vendored cmavo tables",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:InlinePlainTextVisitor",
-        "inline plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:InlineTextVisitor",
+        "inline text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:LinkKindCounter",
@@ -1120,6 +1132,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/lib.rs:XmlCmavoCell",
         "test record of one vendored cmavo cell. The tag is the element name and the text is the visible cell text",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllLanguageScope",
+        "text in any scope is either Lojban or not; both values are valid",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllTextContext",
+        "every orthography can write text in every mode",
     ),
     (
         "crates/jbotci-cll/src/math.rs:MoAttributes",
@@ -1575,7 +1595,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:TextMeasureStyleKey",
-        "text measurement cache keys are direct value tuples over closed role/script selectors",
+        "text measurement cache keys are direct value tuples over closed role/orthography selectors",
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:TextMeasurer",
@@ -2040,10 +2060,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/references.rs:ReferenceSource",
         "source metadata is an intermediate projection from syntax ids and rendered words",
-    ),
-    (
-        "crates/jbotci-output/src/references.rs:TreeWordLabel",
-        "word labels are copied from already rendered tree word values",
     ),
     (
         "crates/jbotci-output/src/sexpr.rs:FlattenFrame",
@@ -2626,8 +2642,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "private interning methods maintain exact-content maps, persistent vectors, and empty singleton IDs; live values own the arena",
     ),
     (
-        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:PayloadOwner",
-        "the stateless shared owner has exactly one value and resets its thread-local arena when the last payload releases it",
+        "crates/jbotci-syntax/src/grammar/diagnostic_payload.rs:PayloadGeneration",
+        "any interner in its cell is a valid generation, and the last payload that holds it drops it with every interned byte",
+    ),
+    (
+        "crates/jbotci-process-table/src/lib.rs:BuildDepth",
+        "the unit guard has exactly one value; it lowers the thread's build depth when it drops",
+    ),
+    (
+        "crates/jbotci-process-table/src/lib.rs:ProcessTable",
+        "an empty or built cell with any build function is a valid table, and the cell is set only by that function",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:ChildRecoveryCheckpointObservations",
@@ -3591,7 +3615,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/cukta.rs:CllViewContext",
-        "every site, signal, base path and script is a valid context for a CLL view",
+        "every site, signal, base path and orthography is a valid context for a CLL view",
     ),
     (
         "crates/jbotci-ui/src/gentufa.rs:GentufaResultSignals",
@@ -3763,7 +3787,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaWebExportRequest",
-        "web export request combines validated route state with a closed script selector",
+        "web export request combines validated route state with a closed orthography selector",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaWebOptions",
@@ -3906,8 +3930,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "semantic refs expectation payload is checked by fixture runner comparisons",
     ),
     (
-        "xtask-common/src/fixtures/mod.rs:ScriptBracketExpectations",
-        "fixture expectation aggregate permits absent script-specific outputs",
+        "xtask-common/src/fixtures/mod.rs:OrthographyBracketExpectations",
+        "fixture expectation aggregate permits absent orthography-specific outputs",
     ),
     (
         "xtask-common/src/fixtures/mod.rs:SemanticsExpectations",

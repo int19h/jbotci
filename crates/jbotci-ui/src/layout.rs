@@ -1678,9 +1678,9 @@ pub(super) fn render_theme_switch(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_script_switch(
+pub(super) fn render_orthography_switch(
     mut settings: Signal<UserSettings>,
-    current: GentufaScript,
+    current: GentufaOrthography,
 ) -> Element {
     rsx! {
         div {
@@ -1689,27 +1689,27 @@ pub(super) fn render_script_switch(
             role: "group",
             title: "Orthography icons: j = latin, ж = cyrillic,  = zbalermorna",
             button {
-                class: orthography_button_class(current == GentufaScript::Latin, false),
+                class: orthography_button_class(current == GentufaOrthography::Latin, false),
                 r#type: "button",
                 aria_label: "Latin orthography",
-                aria_pressed: pressed_attr(current == GentufaScript::Latin),
-                onclick: move |_| set_script(&mut settings, GentufaScript::Latin),
+                aria_pressed: pressed_attr(current == GentufaOrthography::Latin),
+                onclick: move |_| set_orthography(&mut settings, GentufaOrthography::Latin),
                 span { class: "orthography-btn-icon", "j" }
             }
             button {
-                class: orthography_button_class(current == GentufaScript::Cyrillic, false),
+                class: orthography_button_class(current == GentufaOrthography::Cyrillic, false),
                 r#type: "button",
                 aria_label: "Cyrillic orthography",
-                aria_pressed: pressed_attr(current == GentufaScript::Cyrillic),
-                onclick: move |_| set_script(&mut settings, GentufaScript::Cyrillic),
+                aria_pressed: pressed_attr(current == GentufaOrthography::Cyrillic),
+                onclick: move |_| set_orthography(&mut settings, GentufaOrthography::Cyrillic),
                 span { class: "orthography-btn-icon", "ж" }
             }
             button {
-                class: orthography_button_class(current == GentufaScript::Zbalermorna, true),
+                class: orthography_button_class(current == GentufaOrthography::Zbalermorna, true),
                 r#type: "button",
                 aria_label: "Zbalermorna orthography",
-                aria_pressed: pressed_attr(current == GentufaScript::Zbalermorna),
-                onclick: move |_| set_script(&mut settings, GentufaScript::Zbalermorna),
+                aria_pressed: pressed_attr(current == GentufaOrthography::Zbalermorna),
+                onclick: move |_| set_orthography(&mut settings, GentufaOrthography::Zbalermorna),
                 span { class: "orthography-btn-icon", "" }
             }
         }
@@ -2968,19 +2968,20 @@ pub(super) async fn embedding_search_json(
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static NATIVE_EMBEDDING_SEARCH_WORKER: OnceLock<Mutex<Option<NativeEmbeddingSearchWorkerHandle>>> =
-    OnceLock::new();
+static NATIVE_EMBEDDING_SEARCH_WORKER: jbotci_process_table::ProcessTable<
+    Mutex<Option<NativeEmbeddingSearchWorkerHandle>>,
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(None));
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-static NATIVE_EMBEDDING_SETUP_PROGRESS: OnceLock<Mutex<Option<jbotci_embeddings::SetupProgress>>> =
-    OnceLock::new();
+static NATIVE_EMBEDDING_SETUP_PROGRESS: jbotci_process_table::ProcessTable<
+    Mutex<Option<jbotci_embeddings::SetupProgress>>,
+> = jbotci_process_table::ProcessTable::new(|| Mutex::new(None));
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|progress| !progress.kind.is_empty()))]
 pub(super) fn native_embedding_setup_progress() -> Option<jbotci_embeddings::SetupProgress> {
     NATIVE_EMBEDDING_SETUP_PROGRESS
-        .get_or_init(|| Mutex::new(None))
         .lock()
         .ok()
         .and_then(|progress| progress.clone())
@@ -2990,10 +2991,7 @@ pub(super) fn native_embedding_setup_progress() -> Option<jbotci_embeddings::Set
 #[requires(!progress.kind.is_empty())]
 #[ensures(true)]
 pub(super) fn set_native_embedding_setup_progress(progress: jbotci_embeddings::SetupProgress) {
-    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS.lock() {
         *stored = Some(progress);
     }
 }
@@ -3002,10 +3000,7 @@ pub(super) fn set_native_embedding_setup_progress(progress: jbotci_embeddings::S
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn clear_native_embedding_setup_progress() {
-    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    if let Ok(mut stored) = NATIVE_EMBEDDING_SETUP_PROGRESS.lock() {
         *stored = None;
     }
 }
@@ -3342,7 +3337,7 @@ pub(super) fn native_embedding_cukta_search_json(
 #[ensures(true)]
 pub(super) fn native_embedding_search_worker_cell()
 -> &'static Mutex<Option<NativeEmbeddingSearchWorkerHandle>> {
-    NATIVE_EMBEDDING_SEARCH_WORKER.get_or_init(|| Mutex::new(None))
+    &*NATIVE_EMBEDDING_SEARCH_WORKER
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -3940,7 +3935,7 @@ pub(super) fn web_options(
             Some(dialect)
         },
         view_mode,
-        script: settings.script,
+        orthography: settings.orthography,
         show_elided: display.show_elided,
         show_glosses: display.show_glosses,
         show_compounds: display.show_compounds,
@@ -3978,9 +3973,12 @@ pub(super) fn set_theme(settings: &mut Signal<UserSettings>, theme: ThemeMode) {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn set_script(settings: &mut Signal<UserSettings>, script: GentufaScript) {
+pub(super) fn set_orthography(
+    settings: &mut Signal<UserSettings>,
+    orthography: GentufaOrthography,
+) {
     let mut next = *settings.read();
-    next.script = script;
+    next.orthography = orthography;
     settings.set(next);
     save_settings(&next);
 }
@@ -4104,11 +4102,11 @@ pub(super) fn theme_class(theme: ThemeMode) -> &'static str {
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-pub(super) fn script_class(script: GentufaScript) -> &'static str {
-    match script {
-        GentufaScript::Latin => "latin",
-        GentufaScript::Cyrillic => "cyrillic",
-        GentufaScript::Zbalermorna => "zbalermorna",
+pub(super) fn orthography_class(orthography: GentufaOrthography) -> &'static str {
+    match orthography {
+        GentufaOrthography::Latin => "latin",
+        GentufaOrthography::Cyrillic => "cyrillic",
+        GentufaOrthography::Zbalermorna => "zbalermorna",
     }
 }
 
