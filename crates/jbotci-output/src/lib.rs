@@ -31,6 +31,7 @@ mod recovered;
 mod references;
 mod sexpr;
 mod styled;
+mod supplied;
 mod surface;
 mod trace;
 mod tree;
@@ -96,6 +97,7 @@ pub use references::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use sexpr::TextLayout;
+pub use supplied::{SuppliedCmavo, supplied_terminator};
 use thiserror::Error;
 pub use trace::{TraceRenderOptions, render_trace_report};
 #[cfg(any(test, feature = "fixture-test-support"))]
@@ -1584,7 +1586,7 @@ mod tests {
         assert!(
             !pretty_brackets_with_options(&parsed, source, BracketRenderOptions::default())
                 .expect("brackets")
-                .contains("vau")
+                .contains("vaŭ")
         );
         assert!(
             !compact_generated_model_json_string_with_options(
@@ -1638,7 +1640,7 @@ mod tests {
     #[ensures(true)]
     fn text_renderers_show_representative_elided_terminators() {
         let tree = render_tree_with_elided("mi klama");
-        assert!(tree.contains("vau: Cmavo @[8‥8) \"vau\""), "{tree}");
+        assert!(tree.contains("vau: Cmavo @[8‥8) \"vaŭ\""), "{tree}");
 
         let description = render_tree_with_elided("le broda");
         assert!(
@@ -1648,7 +1650,7 @@ mod tests {
 
         let abstraction = render_tree_with_elided("lo nu mi klama");
         assert!(
-            abstraction.contains("kei: Cmavo @[14‥14) \"kei\""),
+            abstraction.contains("kei: Cmavo @[14‥14) \"keĭ\""),
             "{abstraction}"
         );
         assert!(
@@ -1657,21 +1659,21 @@ mod tests {
         );
 
         let free_modifier = render_brackets_with_elided("to coi");
-        assert!(free_modifier.contains("toi"), "{free_modifier}");
+        assert!(free_modifier.contains("toĭ"), "{free_modifier}");
 
         let mekso = render_tree_with_elided("li pa");
-        assert!(mekso.contains("boi: Cmavo @[5‥5) \"boi\""), "{mekso}");
+        assert!(mekso.contains("boi: Cmavo @[5‥5) \"boĭ\""), "{mekso}");
         assert!(mekso.contains("loho: Cmavo @[5‥5) \"lo'o\""), "{mekso}");
 
         let colorized_tree = render_tree_with_elided_and_color("mi klama");
         assert!(
-            colorized_tree.contains("\x1b[9m\"vau\"\x1b[29m"),
+            colorized_tree.contains("\x1b[9m\"vaŭ\"\x1b[29m"),
             "{colorized_tree:?}"
         );
 
         let colorized_brackets = render_brackets_with_elided_and_color("to coi");
         assert!(
-            colorized_brackets.contains("\x1b[3mtoi\x1b[23m"),
+            colorized_brackets.contains("\x1b[3mtoĭ\x1b[23m"),
             "{colorized_brackets:?}"
         );
         assert!(!colorized_brackets.contains("\x1b[9m"));
@@ -1718,7 +1720,8 @@ mod tests {
         .expect("json");
         let value = serde_json::from_str(&json).expect("valid json");
         assert!(has_elided_cmavo(&value, "lo'o", [5, 5]), "{json}");
-        assert!(has_elided_cmavo(&value, "vau", [5, 5]), "{json}");
+        assert!(has_elided_cmavo(&value, "boĭ", [5, 5]), "{json}");
+        assert!(has_elided_cmavo(&value, "vaŭ", [5, 5]), "{json}");
     }
 
     #[test]
