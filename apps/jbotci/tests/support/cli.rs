@@ -2319,9 +2319,9 @@ fn gentufa_plain_matches_bracket_words_without_structural_brackets() {
     );
 
     assert_eq!(brackets.status, CliStatus::Success);
-    assert_eq!(brackets.stdout, "(mi [kláma {lo zárci ku} vau])\n");
+    assert_eq!(brackets.stdout, "(mi [kláma {lo zárci ku} vaŭ])\n");
     assert_eq!(plain.status, CliStatus::Success);
-    assert_eq!(plain.stdout, "mi kláma lo zárci ku vau\n");
+    assert_eq!(plain.stdout, "mi kláma lo zárci ku vaŭ\n");
     assert!(plain.stderr.is_empty(), "{}", plain.stderr);
 
     let parsed = Cli::try_parse_from(["jbotci", "gentufa", "--format", "plain", "coi"])
@@ -2622,7 +2622,7 @@ fn gentufa_mekso_mathml_keeps_recovery_and_elided_terminators() {
         (None, format!("{x2} boĭ kláma .i li {two} su'i ‼‼\n")),
         (
             Some("--show-elided"),
-            format!("{x2} boĭ kláma vau .i li {two} boi lo'o su'i ‼‼ vau\n"),
+            format!("{x2} boĭ kláma vaŭ .i li {two} boĭ lo'o su'i ‼‼ vaŭ\n"),
         ),
     ] {
         let run = |format: &str| {
@@ -4251,7 +4251,7 @@ fn gentufa_show_elided_renders_tree_and_json_terminators() {
         assert_eq!(tree_status, CliStatus::Success);
         assert!(tree_error.is_empty());
         let tree_stdout = String::from_utf8(tree_output).expect("tree stdout utf8");
-        assert!(tree_stdout.contains("vau: Cmavo @[8‥8) \"vau\""));
+        assert!(tree_stdout.contains("vau: Cmavo @[8‥8) \"vaŭ\""));
 
         let json_cli = Cli::try_parse_from([
             "jbotci",
@@ -4271,45 +4271,45 @@ fn gentufa_show_elided_renders_tree_and_json_terminators() {
         assert_eq!(json_status, CliStatus::Success);
         assert!(json_error.is_empty());
         let json_stdout = String::from_utf8(json_output).expect("json stdout utf8");
-        assert!(json_stdout.contains("\"phonemes\": \"vau\""));
+        assert!(json_stdout.contains("\"phonemes\": \"vaŭ\""));
         assert!(json_stdout.contains("\"span\": [8, 8]"));
         assert!(json_stdout.contains("\"elided\": true"));
 
         // Transparent one-field products, direct struct fields, chain links, and damaged inputs (#1289).
         for (source, expected_status, expected_elided) in [
-            ("li pa", CliStatus::Success, &["boi", "lo'o", "vau"][..]),
-            ("li pa toi", CliStatus::Failure, &["boi", "lo'o", "vau"][..]),
+            ("li pa", CliStatus::Success, &["boĭ", "lo'o", "vaŭ"][..]),
+            ("li pa toi", CliStatus::Failure, &["boĭ", "lo'o", "vaŭ"][..]),
             (
                 "li pa du su'i re li",
                 CliStatus::Failure,
-                &["boi", "lo'o", "vau"][..],
+                &["boĭ", "lo'o", "vaŭ"][..],
             ),
             ("be lo mlatu", CliStatus::Success, &["ku", "be'o"][..]),
             (
                 "mi broda be lo mlatu",
                 CliStatus::Success,
-                &["ku", "be'o", "vau"][..],
+                &["ku", "be'o", "vaŭ"][..],
             ),
             (
                 "mi klama gi'e cadzu",
                 CliStatus::Success,
-                &["vau", "vau", "vau"][..],
+                &["vaŭ", "vaŭ", "vaŭ"][..],
             ),
             (
                 "mi xi vei pa",
                 CliStatus::Success,
-                &["boi", "ve'o", "vau"][..],
+                &["boĭ", "ve'o", "vaŭ"][..],
             ),
-            ("mi xi by", CliStatus::Success, &["boi", "vau"][..]),
+            ("mi xi by", CliStatus::Success, &["boĭ", "vaŭ"][..]),
             (
                 "lo mlatu je ke lo gerku",
                 CliStatus::Success,
-                &["ku", "ku", "ke'e", "vau"][..],
+                &["ku", "ku", "ke'e", "vaŭ"][..],
             ),
             (
                 "nu'i ga mi gi do",
                 CliStatus::Success,
-                &["nu'u", "nu'u", "vau"][..],
+                &["nu'u", "nu'u", "vaŭ"][..],
             ),
         ] {
             let cli = Cli::try_parse_from([
@@ -4374,8 +4374,101 @@ fn gentufa_show_elided_renders_bracket_terminators() {
         );
         assert_eq!(
             run_success_bytes(&["jbotci", "gentufa", "--show-elided", "mi", "klama"]),
-            "(mi [kláma vau])\n".as_bytes()
+            "(mi [kláma vaŭ])\n".as_bytes()
         );
+    });
+}
+
+/// An elided cmavo looks the same as the typed cmavo (#1450).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_writes_an_elided_cmavo_like_the_typed_word() {
+    run_on_normal_stack(|| {
+        let gentufa = |options: &[&str], text: &str| {
+            let mut args = vec!["jbotci", "gentufa", "--show-elided"];
+            args.extend_from_slice(options);
+            args.push(text);
+            run_cli_capture(&args, false)
+        };
+        for (options, expected) in [
+            (&[][..], "(mi [kláma vaŭ])\n"),
+            (&["--format", "plain"], "mi kláma vaŭ\n"),
+            (&["--format", "mekso/gfm"], "mi kláma vaŭ\n"),
+            (&["--format", "mekso/mathml"], "mi kláma vaŭ\n"),
+            (&["--mark-glides", "none"], "(mi [kláma vau])\n"),
+            (&["--mark-stress", "none"], "(mi [klama vaŭ])\n"),
+            (&["--mark-stress", "caps"], "(mi [klAma vaŭ])\n"),
+            (&["--ascii"], "(mi [klama vau])\n"),
+            (&["--orthography", "cyrillic"], "(ми [кла\u{301}ма ваў])\n"),
+            (
+                &["--orthography", "zbalermorna"],
+                "(\u{ed87}\u{eda2} [\u{ed82}\u{ed84}\u{eda0}\u{ed98}\u{ed87}\u{eda0} \
+                 \u{ed93}\u{eda9}])\n",
+            ),
+        ] {
+            for text in ["mi klama", "mi klama vau"] {
+                let run = gentufa(options, text);
+                assert_eq!(run.status, CliStatus::Success, "{options:?} {text}");
+                assert_eq!(run.stdout, expected, "{options:?} {text}");
+            }
+        }
+        // These texts reach the other cmavo that end in a diphthong. The
+        // `lo'oi` and `no'oi` constructions are experimental, and the last
+        // text is a recovered parse.
+        for (text, status, expected) in [
+            (
+                "mi djica lo nu do klama",
+                CliStatus::Success,
+                "mi djíca lo nu do kláma vaŭ keĭ ku vaŭ\n",
+            ),
+            ("to mi klama", CliStatus::Success, "to mi kláma vaŭ toĭ\n"),
+            (
+                "lo'oi mi klama",
+                CliStatus::Success,
+                "lo'oĭ mi kláma vaŭ ku'aŭ vaŭ\n",
+            ),
+            (
+                "mi klama no'oi do cadzu",
+                CliStatus::Success,
+                "mi kláma no'oĭ do cádzu vaŭ ku'oĭ vaŭ\n",
+            ),
+            (
+                "li pa toi",
+                CliStatus::Failure,
+                "li pa ‼toi‼ boĭ lo'o vaŭ\n",
+            ),
+        ] {
+            let run = gentufa(&["--format", "plain"], text);
+            assert_eq!(run.status, status, "{text}: {}", run.stderr);
+            assert_eq!(run.stdout, expected, "{text}");
+        }
+    });
+}
+
+/// The gloss of an elided cmavo names that cmavo in every orthography (#1450).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_blocks_gloss_an_elided_cmavo_in_every_orthography() {
+    run_on_normal_stack(|| {
+        for (orthography, vau) in [
+            ("latin", "vaŭ"),
+            ("cyrillic", "ваў"),
+            ("zbalermorna", "\u{ed93}\u{eda9}"),
+        ] {
+            for compounds in [None, Some("--no-compounds")] {
+                let mut args = vec!["jbotci", "gentufa", "--format", "blocks"];
+                args.extend(["--show-elided", "--show-glosses"]);
+                args.extend(["--orthography", orthography]);
+                args.extend(compounds);
+                args.push("mi klama");
+                let svg = orthography_stdout(&args);
+                assert!(svg.contains(&format!(">{vau}</text>")), "{svg}");
+                assert!(svg.contains(">end simple bridi</text>"), "{svg}");
+                assert!(!svg.contains("benefiting from"), "{svg}");
+            }
+        }
     });
 }
 
@@ -4397,7 +4490,7 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
             "pa",
             "moĭ",
             "ordinal selbri",
-            "vau",
+            "vaŭ",
             "first (having no predecessor)",
         ] {
             assert!(
@@ -4444,7 +4537,7 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
             "jbotci", "gentufa", "--format", "blocks", "mi klama",
         ]))
         .expect("SVG is UTF-8");
-        assert!(!plain.contains(">vau</text>"), "{plain}");
+        assert!(!plain.contains(">vaŭ</text>"), "{plain}");
         let elided = String::from_utf8(run_success_bytes(&[
             "jbotci",
             "gentufa",
@@ -4454,7 +4547,7 @@ fn gentufa_blocks_svg_honors_compound_gloss_and_elided_controls() {
             "mi klama",
         ]))
         .expect("SVG is UTF-8");
-        assert!(elided.contains(">vau</text>"), "{elided}");
+        assert!(elided.contains(">vaŭ</text>"), "{elided}");
         assert!(elided.contains(">bridi tail</text>"), "{elided}");
     });
 }
@@ -4476,7 +4569,7 @@ fn gentufa_recovered_blocks_svg_honors_display_controls() {
             coalesced.stdout
         );
         assert!(
-            !coalesced.stdout.contains(">vau</text>"),
+            !coalesced.stdout.contains(">vaŭ</text>"),
             "{}",
             coalesced.stdout
         );
@@ -4522,7 +4615,7 @@ fn gentufa_recovered_blocks_svg_honors_display_controls() {
         assert_eq!(decorated.status, CliStatus::Failure);
         assert_eq!(decorated.stderr, coalesced.stderr);
         assert_eq!(decorated.stdout.matches("data-role=\"error\"").count(), 1);
-        assert_eq!(decorated.stdout.matches(">vau</text>").count(), 2);
+        assert_eq!(decorated.stdout.matches(">vaŭ</text>").count(), 2);
         assert!(
             decorated.stdout.contains(">ba pu</text>"),
             "{}",
@@ -7082,7 +7175,7 @@ fn gentufa_tree_orthography_covers_word_leaves_elided_words_and_rafsi() {
         "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"\u{ED87}\u{EDA2}\",\n  ],\n  \
          bridi_tail: SelbriSimpleBridiTail {\n    \
          selbri: Lujvo \"\u{ED90}\u{ED94}\u{EDA2}\u{ED98}·\u{ED93}\u{ED84}\u{EDA0}\",\n    \
-         vau: Cmavo \"\u{ED93}\u{EDA0}\u{EDA4}\",\n  },\n}\n"
+         vau: Cmavo \"\u{ED93}\u{EDA9}\",\n  },\n}\n"
     );
     assert_eq!(
         orthography_stdout(&[
@@ -7097,7 +7190,7 @@ fn gentufa_tree_orthography_covers_word_leaves_elided_words_and_rafsi() {
         ]),
         "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"ми\",\n  ],\n  \
          bridi_tail: SelbriSimpleBridiTail {\n    selbri: Gismu \"кла́ма\",\n    \
-         vau: Cmavo \"вау\",\n  },\n}\n"
+         vau: Cmavo \"ваў\",\n  },\n}\n"
     );
     // A place label quotes the words that it refers to in the same
     // orthography as the leaves, including the words of a modal tag.

@@ -17,7 +17,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires,
+};
 use jbotci_cll::{
     CllBlock, CllIndexEntryData, CllIndexPath, CllParagraphRole, CllSearchChunkKind,
     CuktaSearchMode, CuktaSearchWindow, CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID,
@@ -34,7 +37,7 @@ use jbotci_diagnostics::{
 };
 use jbotci_dialect::{DialectDefinition, parse_dialect_definition};
 pub use jbotci_dictionary::EntryIndex;
-use jbotci_dictionary::{Dictionary, DictionaryEntry, WordType};
+use jbotci_dictionary::{Dictionary, DictionaryEntry, LookupKey, WordType};
 use jbotci_embedding_inputs::embedding_input_corpus_json;
 use jbotci_gentufa::{
     AppliedGentufaCompound, GentufaCompoundKind, GentufaCompoundLayout, GentufaCompoundMember,
@@ -66,7 +69,7 @@ use jbotci_jvozba::{
     word_can_enter_jvozba_pane,
 };
 use jbotci_morphology::{
-    MorphologyOptions, PhonemeRenderOptions, RecoveredMorphologySegmentation, WordLike,
+    MorphologyOptions, PhonemeRenderOptions, RecoveredMorphologySegmentation, WordKey, WordLike,
     normalize_lojban_input_text,
     segment_words_with_modifiers_recovered_with_options_and_source_id_attempt,
 };
@@ -1437,6 +1440,15 @@ fn gentufa_blocks_projection_with(
     })
 }
 
+/// The word key of a block whose dictionary card is attached. Later readers use
+/// the key of a normal word. The key of an elided word served only to find its
+/// card, so the final layout does not carry it.
+#[requires(true)]
+#[ensures(role.is_elided() -> ret.is_none())]
+fn attached_block_word_key(word_key: Option<WordKey>, role: GentufaBlockRole) -> Option<WordKey> {
+    word_key.filter(|_| !role.is_elided())
+}
+
 #[requires(true)]
 #[ensures(ret.max_col == old(layout.max_col))]
 #[expensive_ensures(ret.blocks.iter().all(|block| block.ref_markers.is_empty()))]
@@ -1478,7 +1490,7 @@ fn attach_empty_reference_tooltips_to_block(
         role: block.role,
         error_index: block.error_index,
         token_kind: block.token_kind,
-        word_key: block.word_key,
+        word_key: attached_block_word_key(block.word_key, block.role),
         ref_markers: Vec::new(),
         span: block.span,
         node_types: block.node_types,
@@ -1657,7 +1669,7 @@ fn attach_generated_reference_tooltips_to_block(
         role: block.role,
         error_index: block.error_index,
         token_kind: block.token_kind,
-        word_key: block.word_key,
+        word_key: attached_block_word_key(block.word_key, block.role),
         ref_markers: attach_generated_reference_tooltips_to_markers(
             block.ref_markers,
             analysis,
@@ -6365,6 +6377,19 @@ pub fn dictionary_tooltip_for_entry(
     Some(dictionary_tooltip_card_from_search_card(base_path, card))
 }
 
+/// Build the tooltip for the best entry of a word that is already read. A word
+/// with no entry has no tooltip.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|card| card.entry_index.is_some()))]
+fn dictionary_tooltip_for_word_key(
+    base_path: &str,
+    key: &WordKey,
+) -> Option<DictionaryTooltipCard> {
+    let entry_index = jbotci_dictionary_data::english()
+        .lookup_word_index(&LookupKey::from_stored(key.phonemes.as_str()))?;
+    dictionary_tooltip_for_entry(base_path, entry_index)
+}
+
 /// Identify the English dictionary snapshot used by an entry index.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
@@ -6744,22 +6769,32 @@ fn compound_projection_annotations(
     annotations
 }
 
+/// The dictionary card and gloss of each elided leaf. The card comes from the
+/// identity of the supplied word. The displayed text depends on the
+/// orthography and the phoneme options, so it does not name an entry.
 #[requires(true)]
-#[ensures(true)]
+#[expensive_requires(
+    blocks
+        .iter()
+        .filter(|block| block.is_leaf && block.role.is_elided())
+        .all(|block| block.word_key.is_some())
+)]
+#[ensures(ret.len() <= blocks.len())]
 fn dictionary_annotations_for_elided_blocks(
     blocks: &[BareGentufaBlock],
     base_path: &str,
 ) -> Vec<GentufaBlockAnnotation<DictionaryTooltipCard>> {
-    let mut tooltip_cache: HashMap<&str, Option<DictionaryTooltipCard>> = HashMap::new();
+    let mut tooltip_cache: HashMap<&WordKey, Option<DictionaryTooltipCard>> = HashMap::new();
     blocks
         .iter()
         .filter(|block| block.is_leaf && block.role.is_elided())
         .filter_map(|block| {
+            let key = block.word_key.as_ref()?;
             let card = tooltip_cache
-                .entry(block.display_text.as_str())
+                .entry(key)
                 .or_insert_with(|| {
                     record_elided_dictionary_lookups(1);
-                    dictionary_tooltip_for_word(base_path, &block.display_text)
+                    dictionary_tooltip_for_word_key(base_path, key)
                 })
                 .clone()?;
             Some(GentufaBlockAnnotation {
@@ -8858,7 +8893,7 @@ mod tests {
                 .map(gentufa_fragment_text)
                 .collect::<Vec<_>>()
                 .join(""),
-            "mi kláma lo zárci ku vau"
+            "mi kláma lo zárci ku vaŭ"
         );
         assert!(success.plain_fragments.iter().any(|fragment| matches!(
             fragment,
@@ -10019,7 +10054,7 @@ mod tests {
         assert!(shown.tree_rows.iter().any(|row| {
             row.cells
                 .iter()
-                .any(|cell| cell.is_word && cell.role.is_elided() && cell.text == "vau")
+                .any(|cell| cell.is_word && cell.role.is_elided() && cell.text == "vaŭ")
                 && !row.glosses.is_empty()
                 && row.definition.is_some()
         }));
@@ -10036,14 +10071,14 @@ mod tests {
             .map(|block| block.label.clone())
             .collect::<Vec<_>>();
         assert!(
-            elided_block_labels.iter().any(|label| label == "vau"),
+            elided_block_labels.iter().any(|label| label == "vaŭ"),
             "{elided_block_labels:?}"
         );
         let vau_block = shown
             .blocks_layout
             .blocks
             .iter()
-            .find(|block| block.is_leaf && block.role.is_elided() && block.label == "vau")
+            .find(|block| block.is_leaf && block.role.is_elided() && block.label == "vaŭ")
             .expect("vau elided block");
         assert!(!vau_block.glosses.is_empty());
         assert!(vau_block.definition.is_some());
@@ -10051,6 +10086,159 @@ mod tests {
             vau_block.tooltip.as_ref().map(|card| card.href.as_str()),
             Some("/vlacku/vau")
         );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn collect_elided_fragment_cards<'a>(
+        fragments: &'a [GentufaBracketFragment],
+        enclosing: Option<&'a DictionaryTooltipCard>,
+        cards: &mut Vec<(&'a str, Option<&'a DictionaryTooltipCard>)>,
+    ) {
+        for fragment in fragments {
+            match fragment {
+                GentufaBracketFragment::Text { text, role } if role.is_elided() => {
+                    cards.push((text.as_str(), enclosing));
+                }
+                GentufaBracketFragment::Text { .. } => {}
+                GentufaBracketFragment::Span {
+                    tooltip, children, ..
+                } => collect_elided_fragment_cards(children, tooltip.as_ref(), cards),
+            }
+        }
+    }
+
+    /// The card of an elided word follows the word, not its letters (#1450).
+    /// In Cyrillic, a search for the shown letters of `vau` found another entry.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_words_keep_their_dictionary_entry_in_every_view() {
+        let plain = PhonemeRenderOptions {
+            mark_stress: jbotci_output::StressMark::None,
+            mark_glides: jbotci_output::GlideMark::None,
+        };
+        let marked = PhonemeRenderOptions::default();
+        for (orthography, phonemes, vau, boi) in [
+            (GentufaOrthography::Latin, marked, "vaŭ", "boĭ"),
+            (GentufaOrthography::Latin, plain, "vau", "boi"),
+            (GentufaOrthography::Cyrillic, marked, "ваў", "бой"),
+            (GentufaOrthography::Cyrillic, plain, "ваў", "бой"),
+            (
+                GentufaOrthography::Zbalermorna,
+                marked,
+                "\u{ed93}\u{eda9}",
+                "\u{ed90}\u{eda8}",
+            ),
+        ] {
+            // The second text has a compound. The third is a recovered
+            // parse. Each of the last two closes two words at one position.
+            for (text, expected) in [
+                ("mi klama", vec![("vau", vau)]),
+                ("mi pa moi klama", vec![("vau", vau)]),
+                ("mi klama toi", vec![("vau", vau)]),
+                ("mi klama gi'e cadzu", vec![("vau", vau); 3]),
+                (
+                    "li ro da broda",
+                    vec![("boi", boi), ("lo'o", ""), ("vau", vau)],
+                ),
+            ] {
+                for show_compounds in [false, true] {
+                    let context = format!("{text:?} {orthography:?} compounds={show_compounds}");
+                    let success = parse_success_with_options(
+                        text,
+                        GentufaWebOptions {
+                            orthography,
+                            phonemes,
+                            show_elided: true,
+                            show_compounds,
+                            ..GentufaWebOptions::default()
+                        },
+                    );
+                    let mut blocks = success
+                        .blocks_layout
+                        .blocks
+                        .iter()
+                        .filter(|block| block.is_leaf && block.role.is_elided())
+                        .collect::<Vec<_>>();
+                    blocks.sort_by_key(|block| block.col);
+                    assert_eq!(blocks.len(), expected.len(), "{context}");
+                    for (block, (word, shown)) in blocks.iter().zip(&expected) {
+                        if !shown.is_empty() {
+                            assert_eq!(block.display_text, *shown, "{context}");
+                            assert_eq!(block.label, *shown, "{context}");
+                        }
+                        assert!(block.raw_text.is_empty(), "{context}");
+                        assert!(block.word_key.is_none(), "{context}");
+                        let card = block.tooltip.as_ref().expect("elided card");
+                        assert_eq!(card.word, *word, "{context}");
+                        assert_eq!(block.glosses, card.glosses, "{context}");
+                        if *word == "vau" {
+                            assert_eq!(card.href, "/vlacku/vau", "{context}");
+                            assert_eq!(block.glosses, ["end simple bridi"], "{context}");
+                        }
+                    }
+                    // Each elided block has exactly one row, in the same order.
+                    let rows = success
+                        .tree_rows
+                        .iter()
+                        .filter(|row| row.cells.iter().any(|cell| cell.role.is_elided()))
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        rows.iter().map(|row| row.node_id).collect::<Vec<_>>(),
+                        blocks
+                            .iter()
+                            .map(|block| block_id_number(&block.block_id))
+                            .collect::<Vec<_>>(),
+                        "{context}"
+                    );
+                    for (row, block) in rows.iter().zip(&blocks) {
+                        assert_eq!(row.glosses, block.glosses, "{context}");
+                        assert_eq!(row.cells[0].text, block.display_text, "{context}");
+                    }
+                    for fragments in [&success.bracket_fragments, &success.plain_fragments] {
+                        let mut cards = Vec::new();
+                        collect_elided_fragment_cards(fragments, None, &mut cards);
+                        assert_eq!(cards.len(), expected.len(), "{context}");
+                        for ((text, card), (word, shown)) in cards.into_iter().zip(&expected) {
+                            assert!(shown.is_empty() || text == *shown, "{context}: {text}");
+                            assert_eq!(
+                                card.map(|card| card.word.as_str()),
+                                Some(*word),
+                                "{context}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An elided terminator has the card that the same typed word has.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn each_elidable_terminator_has_the_card_of_the_typed_word() {
+        for terminator in jbotci_syntax::generated_model::GENERATED_MODEL_ELIDABLE_TERMINATORS {
+            let text = terminator.cmavo.canonical_text();
+            let supplied = jbotci_output::supplied_terminator(jbotci_tree::FieldRef::new(
+                Some(terminator.field),
+                0,
+                false,
+            ))
+            .expect("elidable field");
+            let words = jbotci_morphology::segment_words_with_modifiers(text).expect("typed word");
+            let typed =
+                dictionary_annotations_for_words(jbotci_dictionary_data::english(), &words, "");
+            assert_eq!(
+                dictionary_tooltip_for_word_key("", &supplied.key),
+                typed
+                    .into_iter()
+                    .next()
+                    .and_then(|annotation| annotation.tooltip),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -10090,7 +10278,7 @@ mod tests {
                 ("lo", 3, Some("description"), false),
                 ("zárci", 3, Some("description"), false),
                 ("ku", 3, Some("description"), false),
-                ("vau", 2, Some("bridi tail"), false),
+                ("vaŭ", 2, Some("bridi tail"), false),
             ]
         );
         for (index, row) in rows.iter().enumerate() {
@@ -10121,7 +10309,7 @@ mod tests {
             .filter(|row| row.cells.iter().any(|cell| cell.role.is_elided()))
             .map(|row| (row.label.as_str(), row.has_children))
             .collect::<Vec<_>>();
-        assert_eq!(elided, vec![("ku", false), ("vau", false)]);
+        assert_eq!(elided, vec![("ku", false), ("vaŭ", false)]);
     }
 
     #[test]
@@ -10165,7 +10353,7 @@ mod tests {
             .position(|row| {
                 row.cells
                     .iter()
-                    .any(|cell| cell.role.is_elided() && cell.text == "vau")
+                    .any(|cell| cell.role.is_elided() && cell.text == "vaŭ")
             })
             .expect("elided vau row");
 

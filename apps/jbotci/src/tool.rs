@@ -2058,7 +2058,7 @@ mod tests {
         .expect("plain MCP gentufa output");
 
         assert_eq!(output.status, ToolStatus::Success);
-        assert_eq!(output.stdout, b"mi kl\xc3\xa1ma lo z\xc3\xa1rci ku vau\n");
+        assert_eq!(output.stdout, "mi kláma lo zárci ku vaŭ\n".as_bytes());
         assert_eq!(
             output.content_type.as_deref(),
             Some(TEXT_PLAIN_CONTENT_TYPE)
@@ -2332,8 +2332,8 @@ mod tests {
             assert_eq!(elided.status, ToolStatus::Success, "{format:?}");
             let plain = plain.stdout_text().expect("UTF-8 output");
             let elided = elided.stdout_text().expect("UTF-8 output");
-            assert!(!plain.contains("vau"), "{format:?}: {plain}");
-            assert!(elided.contains("vau"), "{format:?}: {elided}");
+            assert!(!plain.contains("vaŭ"), "{format:?}: {plain}");
+            assert!(elided.contains("vaŭ"), "{format:?}: {elided}");
         }
     }
 
