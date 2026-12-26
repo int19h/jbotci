@@ -1,6 +1,8 @@
 use super::super::*;
+use jbotci_orthography::render_latin_word_surface_for_orthography;
 use jbotci_output::{
-    Indentation, compact_valsi_words_json_value, pretty_valsi_brackets_with_limit,
+    Indentation, LujvoFragmentKind, compact_valsi_words_json_value,
+    pretty_valsi_brackets_with_limit, render_lujvo_fragment_for_orthography,
 };
 
 #[requires(diagnostic_terminal_width > 0)]
@@ -14,11 +16,24 @@ pub(crate) fn run_vlatai<WOut: Write>(
 ) -> Result<CliStatus> {
     let glyphs = cli_glyph_style(input.ascii);
     let diagnostic_detail = cli_diagnostic_detail(input.detailed_errors);
+    // JSON is Latin data, so only the text report takes another orthography.
+    validate_orthography(
+        input.orthography,
+        input.format == VlataiFormat::Text,
+        "`--format text`",
+        glyphs,
+        input.mark_glides,
+    )?;
     let dialect = input.dialect_definition()?;
     let morphology_options = MorphologyOptions::default()
         .try_with_dialect_definition(&dialect)?
         .with_cancellation(cancellation);
-    let phoneme_options = phoneme_render_options(input.mark_stress, input.mark_glides, glyphs);
+    let phoneme_options = phoneme_render_options(
+        input.mark_stress,
+        input.mark_glides,
+        glyphs,
+        input.orthography,
+    );
     let analyses = input
         .words
         .iter()
@@ -42,6 +57,7 @@ pub(crate) fn run_vlatai<WOut: Write>(
             let rendered = render_vlatai_text(
                 &analyses,
                 phoneme_options,
+                input.orthography,
                 color_policy.stdout,
                 diagnostic_detail,
                 glyphs,
@@ -73,6 +89,7 @@ pub(crate) fn vlatai_source_label(index: usize) -> String {
 pub(crate) fn render_vlatai_text(
     analyses: &[ValsiAnalysis],
     phoneme_options: PhonemeRenderOptions,
+    orthography: Orthography,
     color_enabled: bool,
     diagnostic_detail: DiagnosticDetailMode,
     glyphs: GlyphStyle,
@@ -108,7 +125,12 @@ pub(crate) fn render_vlatai_text(
                     .classification
                     .as_ref()
                     .expect("valid vlatai result carries a classification");
-                render_vlatai_classification_text(&mut out, classification, phoneme_options);
+                render_vlatai_classification_text(
+                    &mut out,
+                    classification,
+                    phoneme_options,
+                    orthography,
+                )?;
             }
             ValsiAnalysisStatus::NotSingleWord => {
                 let rendered = pretty_valsi_brackets_with_limit(
@@ -116,7 +138,7 @@ pub(crate) fn render_vlatai_text(
                     BracketRenderOptions {
                         color: color_enabled,
                         phonemes: phoneme_options,
-                        script: LojbanScript::Latin,
+                        orthography: orthography.into(),
                         glyphs,
                         decompose_lujvo: true,
                         insert_hair_space: false,
@@ -221,40 +243,65 @@ fn vlatai_diagnostics(
     jbotci_web_core::vlatai_diagnostics(analysis, source_id).map_err(|error| anyhow!(error))
 }
 
+/// The text report of one valid word. The `valsi:` line, written by the
+/// caller, echoes the input as typed. Every other Lojban value here is written
+/// in `orthography` through the shared transliteration helpers.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_vlatai_classification_text(
     out: &mut String,
     classification: &ValsiClassification,
     phoneme_options: PhonemeRenderOptions,
-) {
+    orthography: Orthography,
+) -> Result<()> {
+    let orthography = LojbanOrthography::from(orthography);
     out.push_str(&format!("category: {}\n", classification.category().name()));
+    // A lerfu word and a hesitation are cmavo-like; only fu'ivla and cmevla
+    // take the full vowel forms in Zbalermorna.
+    let kind = match classification.category() {
+        jbotci_morphology::ValsiCategory::PlainWord(kind) => kind,
+        jbotci_morphology::ValsiCategory::LerfuWord
+        | jbotci_morphology::ValsiCategory::Hesitation => WordKind::Cmavo,
+    };
     out.push_str(&format!(
         "phonemes: {}\n",
-        classification.render_phonemes(phoneme_options)
+        render_latin_word_surface_for_orthography(
+            orthography,
+            kind,
+            &classification.render_phonemes(phoneme_options)
+        )
     ));
     if let Some(selmaho) = classification.selmaho() {
         out.push_str(&format!("selma'o: {selmaho}\n"));
     }
     let Some(word) = classification.plain_word() else {
-        return;
+        return Ok(());
     };
     match word.category {
         WordKind::Gismu => {
-            out.push_str(&format!(
-                "possible rafsi: {}\n",
-                vlatai_possible_rafsi(word).join(" ")
-            ));
+            let rafsi = vlatai_possible_rafsi(word)
+                .iter()
+                .map(|rafsi| {
+                    vlatai_lujvo_fragment(
+                        rafsi,
+                        LujvoFragmentKind::Rafsi,
+                        orthography,
+                        phoneme_options,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            out.push_str(&format!("possible rafsi: {}\n", rafsi.join(" ")));
         }
         WordKind::Lujvo => {
-            let split = word
-                .split
-                .as_ref()
-                .expect("lujvo classification carries split");
-            out.push_str(&format!("split: {split}\n"));
+            let parts = word
+                .parts
+                .iter()
+                .map(|part| vlatai_lujvo_part_surface(part, orthography, phoneme_options))
+                .collect::<Result<Vec<_>>>()?;
+            out.push_str(&format!("split: {}\n", parts.join("-")));
             out.push_str("parts:\n");
-            for part in &word.parts {
-                out.push_str(&format!("  - {}\n", vlatai_lujvo_part_text(part)));
+            for (part, surface) in word.parts.iter().zip(&parts) {
+                out.push_str(&format!("  - {}\n", vlatai_lujvo_part_text(part, surface)));
             }
         }
         WordKind::Fuhivla => {
@@ -263,16 +310,52 @@ fn render_vlatai_classification_text(
         }
         WordKind::Cmavo | WordKind::Cmevla => {}
     }
+    Ok(())
 }
 
-#[requires(!part.text.is_empty())]
+/// One lujvo piece in `orthography`. Latin keeps the classifier's text exactly.
+#[requires(!text.is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|surface| !surface.is_empty()) || ret.is_err())]
+#[ensures(orthography != LojbanOrthography::Latin || ret.is_ok(), "Latin cannot fail")]
+#[ensures(orthography != LojbanOrthography::Latin || ret.as_ref().is_ok_and(|surface| surface == text) || ret.is_err())]
+fn vlatai_lujvo_fragment(
+    text: &str,
+    kind: LujvoFragmentKind,
+    orthography: LojbanOrthography,
+    phoneme_options: PhonemeRenderOptions,
+) -> Result<String> {
+    if orthography == LojbanOrthography::Latin {
+        return Ok(text.to_owned());
+    }
+    render_lujvo_fragment_for_orthography(text, kind, orthography, phoneme_options)
+        .map_err(|error| anyhow!("cannot write lujvo piece `{text}` in {orthography}: {error}"))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|surface| !surface.is_empty()) || ret.is_err())]
+fn vlatai_lujvo_part_surface(
+    part: &ValsiLujvoPart,
+    orthography: LojbanOrthography,
+    phoneme_options: PhonemeRenderOptions,
+) -> Result<String> {
+    vlatai_lujvo_fragment(
+        &part.text,
+        match part.kind {
+            ValsiLujvoPartKind::Rafsi => LujvoFragmentKind::Rafsi,
+            ValsiLujvoPartKind::Hyphen => LujvoFragmentKind::BondingHyphen,
+        },
+        orthography,
+        phoneme_options,
+    )
+}
+
+#[requires(!part.text.is_empty() && !surface.is_empty())]
 #[ensures(!ret.is_empty())]
-fn vlatai_lujvo_part_text(part: &ValsiLujvoPart) -> String {
+fn vlatai_lujvo_part_text(part: &ValsiLujvoPart, surface: &str) -> String {
     match part.kind {
-        ValsiLujvoPartKind::Hyphen => format!("hyphen: {}", part.text),
+        ValsiLujvoPartKind::Hyphen => format!("hyphen: {surface}"),
         ValsiLujvoPartKind::Rafsi => format!(
-            "rafsi: {} ({})",
-            part.text,
+            "rafsi: {surface} ({})",
             part.rafsi_kind
                 .map(vlatai_rafsi_kind)
                 .unwrap_or("unknown-rafsi")

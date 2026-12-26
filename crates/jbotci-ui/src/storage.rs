@@ -23,8 +23,10 @@ pub(super) fn load_settings() -> UserSettings {
     if let Some(theme) = storage_get("jbotci.theme").and_then(|value| parse_theme(&value)) {
         settings.theme = theme;
     }
-    if let Some(script) = storage_get("jbotci.script").and_then(|value| parse_script(&value)) {
-        settings.script = script;
+    if let Some(orthography) =
+        storage_get("jbotci.script").and_then(|value| parse_orthography(&value))
+    {
+        settings.orthography = orthography;
     }
     if let Some(stress) =
         storage_get("jbotci.output.stress").and_then(|value| parse_stress_mark(&value))
@@ -131,7 +133,7 @@ pub(super) fn glide_mark_storage_value(mark: GlideMark) -> &'static str {
 #[ensures(true)]
 pub(super) fn save_settings(settings: &UserSettings) {
     storage_set("jbotci.theme", theme_class(settings.theme));
-    storage_set("jbotci.script", script_class(settings.script));
+    storage_set("jbotci.script", orthography_class(settings.orthography));
     storage_set(
         "jbotci.output.stress",
         stress_mark_storage_value(settings.stress),
@@ -308,11 +310,11 @@ pub(super) fn format_vlacku_jvozba_items(items: &[VlackuJvozbaItem]) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn parse_script(value: &str) -> Option<GentufaScript> {
+pub(super) fn parse_orthography(value: &str) -> Option<GentufaOrthography> {
     match value {
-        "latin" => Some(GentufaScript::Latin),
-        "cyrillic" => Some(GentufaScript::Cyrillic),
-        "zbalermorna" => Some(GentufaScript::Zbalermorna),
+        "latin" => Some(GentufaOrthography::Latin),
+        "cyrillic" => Some(GentufaOrthography::Cyrillic),
+        "zbalermorna" => Some(GentufaOrthography::Zbalermorna),
         _ => None,
     }
 }

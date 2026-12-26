@@ -26,12 +26,12 @@ type Renderer = Pin<Box<dyn Future<Output = ()>>>;
 
 /// A change that the test asks the mounted host to make. The host applies it
 /// in its own scope, so its signal writes reach the renderer.
-#[invariant(::Script(_) => true)]
+#[invariant(::Orthography(_) => true)]
 #[invariant(::GentufaView { .. } => true)]
 #[invariant(::RepaintRow(row) => *row < KEYED_ROWS.len())]
 #[derive(Clone, Copy)]
 enum HostRequest {
-    Script(GentufaScript),
+    Orthography(GentufaOrthography),
     /// Bump the local signal of one row of the `keyed-rows` case.
     RepaintRow(usize),
     GentufaView {
@@ -150,12 +150,14 @@ pub fn repaint_row(row: usize) {
     request(new!(HostRequest::RepaintRow(row)));
 }
 
-/// Show Lojban text in `script`: `latin`, `cyrillic` or `zbalermorna`.
+/// Show Lojban text in `orthography`: `latin`, `cyrillic` or `zbalermorna`.
 #[requires(true)]
 #[ensures(true)]
 #[wasm_bindgen]
-pub fn set_script(script: String) {
-    request(new!(HostRequest::Script(parse_script(&script))));
+pub fn set_orthography(orthography: String) {
+    request(new!(HostRequest::Orthography(parse_orthography(
+        &orthography
+    ))));
 }
 
 /// Show the gentufa result as `blocks` or `tree`, with the text output
@@ -183,12 +185,12 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
     }));
 }
 
-/// `text` as the page shows Lojban text in `script`.
+/// `text` as the page shows Lojban text in `orthography`.
 #[requires(true)]
 #[ensures(true)]
 #[wasm_bindgen]
-pub fn lojban_text(script: String, text: String) -> String {
-    display_lojban_text(parse_script(&script), &text)
+pub fn lojban_text(orthography: String, text: String) -> String {
+    display_lojban_text(parse_orthography(&orthography), &text)
 }
 
 /// The warning text of a card for a word that is not valid Lojban.
@@ -214,11 +216,11 @@ pub fn stale_dialect_message() -> String {
 
 #[requires(true)]
 #[ensures(true)]
-fn parse_script(script: &str) -> GentufaScript {
-    match script {
-        "latin" => GentufaScript::Latin,
-        "cyrillic" => GentufaScript::Cyrillic,
-        "zbalermorna" => GentufaScript::Zbalermorna,
+fn parse_orthography(orthography: &str) -> GentufaOrthography {
+    match orthography {
+        "latin" => GentufaOrthography::Latin,
+        "cyrillic" => GentufaOrthography::Cyrillic,
+        "zbalermorna" => GentufaOrthography::Zbalermorna,
         other => panic!("unknown script {other}"),
     }
 }
@@ -699,8 +701,8 @@ fn Host() -> Element {
         let slot = slot.clone();
         let mut pages = pages;
         move |_: BrowserEvent| match slot.request.take().expect("a host request").into_data() {
-            data!(HostRequest::Script(script)) => pages.settings.with_mut(|settings| {
-                settings.script = script;
+            data!(HostRequest::Orthography(orthography)) => pages.settings.with_mut(|settings| {
+                settings.orthography = orthography;
             }),
             data!(HostRequest::GentufaView {
                 mode,

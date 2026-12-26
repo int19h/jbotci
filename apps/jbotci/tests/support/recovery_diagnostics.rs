@@ -366,6 +366,7 @@ fn run_tool_gentufa_returns_partial_stdout_and_full_stderr_for_structural_format
             decompose_lujvo: false,
             indent: (format == ToolGentufaFormat::Raw)
                 .then_some(jbotci_output::Indentation::compact()),
+            orthography: Default::default(),
         })
         .expect("gentufa tool call should run");
 
@@ -388,6 +389,7 @@ fn run_tool_gentufa_returns_partial_stdout_and_full_stderr_for_structural_format
         show_compounds: true,
         decompose_lujvo: false,
         indent: None,
+        orthography: Default::default(),
     })
     .expect("gentufa SVG tool call should run");
     assert_eq!(svg.status, ToolStatus::Failure);
@@ -406,6 +408,7 @@ fn run_tool_gentufa_returns_partial_stdout_and_full_stderr_for_structural_format
         show_compounds: true,
         decompose_lujvo: false,
         indent: None,
+        orthography: Default::default(),
     })
     .expect("gentufa PNG tool call should run");
     assert_eq!(png.status, ToolStatus::Failure);
@@ -616,6 +619,7 @@ fn gentufa_cli_and_tool_json_match_design_documents_control_pairs_and_examples()
         show_compounds: true,
         decompose_lujvo: false,
         indent: None,
+        orthography: Default::default(),
     })
     .expect("MCP tool JSON");
     assert_eq!(mcp_1.status, ToolStatus::Failure);

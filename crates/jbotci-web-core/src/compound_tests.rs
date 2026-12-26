@@ -289,7 +289,7 @@ fn compounds_state_defaults_and_routes_survive_old_payloads() {
             state
         );
         for format in [GentufaExportFormat::Svg, GentufaExportFormat::Png] {
-            let url = gentufa_export_url("", &state, format, GentufaScript::Latin);
+            let url = gentufa_export_url("", &state, format, GentufaOrthography::Latin);
             assert_eq!(
                 parse_gentufa_web_export_request(url.split_once('?').unwrap().1).state,
                 state
@@ -320,13 +320,13 @@ fn client_and_server_exports_share_the_resolved_compound_layout() {
             let client = render_gentufa_blocks_web_export(
                 &success.blocks_layout,
                 true,
-                GentufaScript::Latin,
+                GentufaOrthography::Latin,
                 format,
             )
             .unwrap();
             let server = render_gentufa_state_web_export_with_limits(
                 &state,
-                GentufaScript::Latin,
+                GentufaOrthography::Latin,
                 format,
                 None,
                 None,
@@ -379,6 +379,7 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                     &jbotci_interrupt::CancellationToken::never(),
                 );
                 let data!(GentufaSourceAnalysis {
+                    morphology_options,
                     morphology,
                     parse: recovery,
                     ..
@@ -388,11 +389,19 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                 else {
                     panic!("{source} parses without recovery");
                 };
+                let projection_options = gentufa_blocks_projection_options(&options);
+                let surface = SourceSurface::new_or_latin(
+                    source,
+                    projection_options.blocks.orthography,
+                    &morphology_options,
+                    projection_options.blocks.phonemes,
+                )
+                .expect("an uncancelled surface");
                 let projection = generated_model_gentufa_blocks_projection(
                     &valid.parse_tree,
-                    source,
+                    &surface,
                     &words,
-                    &gentufa_blocks_projection_options(&options),
+                    &projection_options,
                     &jbotci_interrupt::CancellationToken::never(),
                 )
                 .unwrap();

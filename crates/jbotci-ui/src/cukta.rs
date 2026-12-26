@@ -1183,44 +1183,44 @@ pub(super) fn cukta_search_card_meta(card: &CuktaSearchResultCard) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn display_lojban_text(script: GentufaScript, text: &str) -> String {
-    render_lojban_text_for_script(text, script, display_lojban_phoneme_options())
+pub(super) fn display_lojban_text(orthography: GentufaOrthography, text: &str) -> String {
+    render_lojban_text_for_orthography(text, orthography, display_lojban_phoneme_options())
         .unwrap_or_else(|_| text.to_owned())
 }
 
-/// The script form of one cmavo-table word.
+/// The orthography form of one cmavo-table word.
 ///
 /// A word the morphology accepts uses that rendering. A word it rejects uses
-/// the loose script map, so the selected script still applies.
+/// the loose orthography map, so the selected orthography still applies.
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn display_cmavo_word(script: GentufaScript, text: &str) -> String {
-    match render_lojban_text_for_script(text, script, display_lojban_phoneme_options()) {
+pub(super) fn display_cmavo_word(orthography: GentufaOrthography, text: &str) -> String {
+    match render_lojban_text_for_orthography(text, orthography, display_lojban_phoneme_options()) {
         Ok(rendered) => rendered,
-        Err(_) => render_loose_latin_text_for_script(script, text),
+        Err(_) => render_loose_latin_text_for_orthography(orthography, text),
     }
 }
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 pub(super) fn display_lujvo_fragment(
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     text: &str,
     kind: LujvoFragmentKind,
 ) -> String {
-    render_lujvo_fragment_for_script(text, kind, script, display_lojban_phoneme_options())
+    render_lujvo_fragment_for_orthography(text, kind, orthography, display_lojban_phoneme_options())
         .unwrap_or_else(|error| format!("⟨{error}: {text}⟩"))
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn display_lojban_text_if(
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     text: &str,
     lojban_context: bool,
 ) -> String {
     if lojban_context {
-        display_lojban_text(script, text)
+        display_lojban_text(orthography, text)
     } else {
         text.to_owned()
     }
@@ -1253,8 +1253,12 @@ pub(super) fn cll_kind_is_lojban(kind: &str) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn cll_display_text_for_kind(script: GentufaScript, kind: &str, text: &str) -> String {
-    display_lojban_text_if(script, text, cll_kind_is_lojban(kind))
+pub(super) fn cll_display_text_for_kind(
+    orthography: GentufaOrthography,
+    kind: &str,
+    text: &str,
+) -> String {
+    display_lojban_text_if(orthography, text, cll_kind_is_lojban(kind))
 }
 
 /// One dictionary, rafsi or parse link around `child`.
@@ -1268,7 +1272,7 @@ pub(super) fn render_cll_link_with_child(
     kind: CllLinkKind,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     child: Element,
 ) -> Element {
     let href = cll_spa_inline_href(base_path, kind, target);
@@ -1299,7 +1303,7 @@ pub(super) fn render_cll_link_with_child(
                     },
                     {child}
                 }
-                { render_dictionary_tooltip(&card, trigger, base_path, script) }
+                { render_dictionary_tooltip(&card, trigger, base_path, orthography) }
             }
         },
         (Some(card), None) => rsx! {
@@ -1309,7 +1313,7 @@ pub(super) fn render_cll_link_with_child(
                     href: "{href}",
                     {child}
                 }
-                { render_dictionary_tooltip(&card, trigger, base_path, script) }
+                { render_dictionary_tooltip(&card, trigger, base_path, orthography) }
             }
         },
         (None, Some((route, click_route, pending_scroll))) => rsx! {
@@ -1422,16 +1426,16 @@ pub(super) fn cll_table_class(classes: &[String]) -> String {
     class_name
 }
 
-/// Whether the reader's Lojban script applies to the text of a span.
+/// Whether the reader's Lojban orthography applies to the text of a span.
 ///
 /// The span is Lojban by the shared rule (`cll_lojban_context`), so an
 /// English phrase inside a Lojban line keeps its letters. A Zbalermorna
-/// example keeps its own script when the reader changes the script used for
-/// ordinary Lojban text.
+/// example keeps its own orthography when the reader changes the orthography
+/// used for ordinary Lojban text.
 #[requires(true)]
 #[ensures(kind.role() == Some(CllPhraseRole::Zbalermorna) -> !ret)]
 #[ensures(kind.role() != Some(CllPhraseRole::Zbalermorna) -> ret == cll_lojban_context(lojban_context, kind, language))]
-pub(super) fn cll_span_uses_lojban_script(
+pub(super) fn cll_span_uses_lojban_orthography(
     kind: &CllLanguageSpanKind,
     language: Option<&CllLanguage>,
     lojban_context: bool,
@@ -1972,7 +1976,7 @@ mod tests {
 }
 
 /// What every CLL view builder needs: the site for example lookups, the
-/// scroll intent that links set, the base path, the page script and the
+/// scroll intent that links set, the base path, the page orthography and the
 /// language that the enclosing elements give.
 #[invariant(true)]
 #[derive(Clone, Copy)]
@@ -1980,7 +1984,7 @@ pub(super) struct CllViewContext<'a> {
     pub(super) site: Option<&'a jbotci_cll::CllSite>,
     pub(super) pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     pub(super) base_path: &'a str,
-    pub(super) script: GentufaScript,
+    pub(super) orthography: GentufaOrthography,
     /// The nearest language of an enclosing element, such as a table cell
     /// marked `jbo`. Text that has no language of its own has this one.
     pub(super) language: Option<&'a CllLanguage>,
@@ -2000,7 +2004,7 @@ impl<'a> CllViewContext<'a> {
     }
 
     /// Whether text that has no language of its own is Lojban here, so the
-    /// page draws it in the reader's script.
+    /// page draws it in the reader's orthography.
     #[requires(true)]
     #[ensures(ret == self.language.is_some_and(CllLanguage::is_lojban))]
     pub(super) fn text_is_lojban(self) -> bool {
@@ -2019,14 +2023,14 @@ pub(super) fn cukta_main_view(
     cukta_committed_state: Signal<CuktaWebState>,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindView {
     let site = embedded_cll_site().ok();
     let context = CllViewContext {
         site,
         pending_cukta_scroll,
         base_path,
-        script,
+        orthography,
         language: None,
     };
     let content = match &page.page_kind {
@@ -2152,7 +2156,7 @@ pub(super) fn cukta_section_view(
     blocks: &[CllBlock],
 ) -> PageFindNode {
     // The number and the title are one run, so Find matches across them,
-    // and the title keeps its cited forms in the reader's script.
+    // and the title keeps its cited forms in the reader's orthography.
     let mut heading_inlines = Vec::with_capacity(2);
     if let Some(number) = heading.number {
         heading_inlines.push(page_find_text(format!("{number}. ")));
@@ -2494,7 +2498,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
         } => {
             let lojban = context.within_language(language.as_ref()).text_is_lojban();
             let content = if inlines.is_empty() {
-                page_find_text(display_lojban_text_if(context.script, text, lojban))
+                page_find_text(display_lojban_text_if(context.orthography, text, lojban))
             } else {
                 cll_inlines_view(context, inlines, lojban)
             };
@@ -2568,9 +2572,10 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                     .iter()
                     .map(|line| {
                         let kind = line.kind.as_str();
-                        let mut text = cll_display_text_for_kind(context.script, kind, &line.text);
+                        let mut text =
+                            cll_display_text_for_kind(context.orthography, kind, &line.text);
                         // The comment is not Lojban, so it keeps the Latin
-                        // script.
+                        // orthography.
                         if let Some(comment) = &line.comment {
                             if !text.is_empty() {
                                 text.push(' ');
@@ -2995,10 +3000,10 @@ fn cll_inline_view(
     inline: &CllInline,
     lojban_context: bool,
 ) -> PageFindNode {
-    let script = context.script;
+    let orthography = context.orthography;
     match inline {
         CllInline::Text(text) => {
-            page_find_text(display_lojban_text_if(script, text, lojban_context))
+            page_find_text(display_lojban_text_if(orthography, text, lojban_context))
         }
         CllInline::Emphasis { inlines } | CllInline::Quote { inlines } => {
             let quote = matches!(inline, CllInline::Quote { .. });
@@ -3020,7 +3025,7 @@ fn cll_inline_view(
         } => {
             let class_name = cll_language_span_classes(kind);
             let child_context =
-                cll_span_uses_lojban_script(kind, language.as_ref(), lojban_context);
+                cll_span_uses_lojban_orthography(kind, language.as_ref(), lojban_context);
             let language = language
                 .as_ref()
                 .map(|language| language.as_str().to_owned())
@@ -3065,7 +3070,7 @@ fn cll_inline_view(
         } => {
             let class_name = class_names("cll-elidable", &[("cll-elidable-forced", *forced)]);
             let content = if inlines.is_empty() {
-                page_find_text(display_lojban_text_if(script, shown, lojban_context))
+                page_find_text(display_lojban_text_if(orthography, shown, lojban_context))
             } else {
                 page_find_seq(cll_inline_children(context, inlines, lojban_context))
             };
@@ -3116,14 +3121,14 @@ fn cll_link_view(
     let target = target.to_owned();
     let pending_cukta_scroll = context.pending_cukta_scroll;
     let base_path = context.base_path.to_owned();
-    let script = context.script;
+    let orthography = context.orthography;
     page_find_wrap(child, move |children| {
         render_cll_link_with_child(
             &target,
             kind,
             pending_cukta_scroll,
             &base_path,
-            script,
+            orthography,
             children,
         )
     })
@@ -3319,14 +3324,14 @@ fn cll_cmavo_word_wrap(context: CllViewContext<'_>, target: Option<&str>) -> Pag
             let target = target.to_owned();
             let pending_cukta_scroll = context.pending_cukta_scroll;
             let base_path = context.base_path.to_owned();
-            let script = context.script;
+            let orthography = context.orthography;
             Rc::new(move |children| {
                 render_cll_link_with_child(
                     &target,
                     CllLinkKind::Dictionary,
                     pending_cukta_scroll,
                     &base_path,
-                    script,
+                    orthography,
                     children,
                 )
             })
@@ -3347,13 +3352,13 @@ fn cll_cmavo_word_wrap(context: CllViewContext<'_>, target: Option<&str>) -> Pag
 #[requires(true)]
 #[ensures(true)]
 fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> PageFindNode {
-    let script = context.script;
+    let orthography = context.orthography;
     if let Some(word_cell) = cell.word_cell() {
         if let Some((word, target)) = word_cell.bracket() {
             return page_find_composite(vec![
                 ("[".to_owned(), None),
                 (
-                    display_cmavo_word(script, word),
+                    display_cmavo_word(orthography, word),
                     Some(cll_cmavo_word_wrap(context, target)),
                 ),
                 ("]".to_owned(), None),
@@ -3361,7 +3366,7 @@ fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> 
         }
         if let Some(text) = word_cell.unlinked_token() {
             return page_find_wrap(
-                page_find_text(display_cmavo_word(script, text)),
+                page_find_text(display_cmavo_word(orthography, text)),
                 |children| {
                     rsx! { span { class: "spa-cll-jbophrase", lang: "jbo", {children} } }
                 },
@@ -3374,7 +3379,7 @@ fn cll_cmavo_cell_view(context: CllViewContext<'_>, cell: &CllCmavoListCell) -> 
                 .iter()
                 .map(|part| {
                     (
-                        display_cmavo_word(script, part.text),
+                        display_cmavo_word(orthography, part.text),
                         Some(cll_cmavo_word_wrap(context, part.target)),
                     )
                 })
@@ -3558,13 +3563,13 @@ pub(super) fn cll_ebnf_link_view(
         return link;
     };
     let base_path = base_path.to_owned();
-    let script = context.script;
+    let orthography = context.orthography;
     page_find_wrap(
         page_find_seq(vec![
             link,
             page_find_excluded(PageFindExclusion::Tooltip, move || {
                 let trigger = TooltipHeadwordTrigger::for_link(&base_path, &href, &card);
-                render_dictionary_tooltip(&card, trigger, &base_path, script)
+                render_dictionary_tooltip(&card, trigger, &base_path, orthography)
             }),
         ]),
         |children| rsx! { span { class: "dictionary-tooltip-host", {children} } },

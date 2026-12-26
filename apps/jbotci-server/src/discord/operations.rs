@@ -42,7 +42,7 @@ use jbotci_search::vlacku::{
 };
 use jbotci_source::{IndexedSource, SourceId};
 use jbotci_web_core::{
-    GentufaScript, GentufaWebError, GentufaWebOptions, GentufaWebResult, GentufaWebViewMode,
+    GentufaOrthography, GentufaWebError, GentufaWebOptions, GentufaWebResult, GentufaWebViewMode,
     VlaseiAnalysis, VlataiReport, analyze_vlasei_indexed, analyze_vlatai,
 };
 use tokio::time::Instant;
@@ -816,7 +816,7 @@ fn run_gentufa(
     let web_options = GentufaWebOptions {
         dialect: dialect_formula(request.dialect.as_ref()).map(str::to_owned),
         view_mode: GentufaWebViewMode::Blocks,
-        script: GentufaScript::Latin,
+        orthography: GentufaOrthography::Latin,
         show_elided: options.show_elided,
         show_glosses: options.show_glosses,
         show_compounds: options.show_compounds,
