@@ -13658,9 +13658,9 @@ mod tests {
             .dictionary_info
             .as_ref()
             .expect("blank vlacku result should include dictionary metadata");
-        assert_eq!(info.lensisku_created_date, "2026-12-24");
-        assert_eq!(info.lensisku_created_at, "2026-12-24T13:26:11Z");
-        assert_eq!(info.total_count, 31_916);
+        assert_eq!(info.lensisku_created_date, "2026-12-26");
+        assert_eq!(info.lensisku_created_at, "2026-12-26T16:08:25Z");
+        assert_eq!(info.total_count, 31_943);
         assert!(!info.count_tree.is_empty());
 
         let dictionary = jbotci_dictionary_data::english();
@@ -13779,11 +13779,11 @@ mod tests {
         assert_eq!(dictionary_count_node(&cmavo.children, "obsolete").count, 3);
         assert_eq!(
             dictionary_count_node(&info.count_tree, "cmavo compounds").count,
-            746
+            747
         );
 
         let brivla = dictionary_count_node(&info.count_tree, "brivla");
-        assert_eq!(brivla.count, 28_712);
+        assert_eq!(brivla.count, 28_720);
         assert_eq!(
             dictionary_count_node_labels(&brivla.children),
             vec!["gismu", "lujvo", "fu'ivla"]
@@ -13808,7 +13808,7 @@ mod tests {
         );
 
         let lujvo = dictionary_count_node(&brivla.children, "lujvo");
-        assert_eq!(lujvo.count, 13_390);
+        assert_eq!(lujvo.count, 13_395);
         assert_eq!(
             dictionary_count_node_labels(&lujvo.children),
             vec!["zei-lujvo", "obsolete zei-lujvo"]
@@ -13823,7 +13823,7 @@ mod tests {
         );
 
         let fuivla = dictionary_count_node(&brivla.children, "fu'ivla");
-        assert_eq!(fuivla.count, 13_179);
+        assert_eq!(fuivla.count, 13_182);
         assert_eq!(
             dictionary_count_node(&fuivla.children, "obsolete").count,
             373
@@ -13839,7 +13839,7 @@ mod tests {
             dictionary_count_node(&info.count_tree, "letterals").count,
             61
         );
-        assert_eq!(dictionary_count_node(&info.count_tree, "phrases").count, 41);
+        assert_eq!(dictionary_count_node(&info.count_tree, "phrases").count, 59);
         assert_eq!(dictionary_count_node(&info.count_tree, "untyped").count, 1);
     }
 

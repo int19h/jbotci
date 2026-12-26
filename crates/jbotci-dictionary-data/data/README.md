@@ -159,3 +159,12 @@ None of those forms conflicts with the extracted table.
 The notes of `sfopu` no longer propose `fop` and `fo'u`. No other word claims
 these forms, and the refresh protocol has no rule for a proposal that leaves
 the prose. We retained both forms.
+
+On 2026-12-26, we audited the 34,783-row Lensisku export dated
+2026-12-26T16:08:25Z. We compared every definition row with the export of
+2026-12-24. No word gained or lost a listed rafsi, and no new root appeared.
+The extracted table does not change: 28 words retain 30 forms.
+
+The export has a second definition of `canzi`, 92602, in Chinese. It has the
+same score as definition 90570, so best-definition selection keeps the older
+English definition.

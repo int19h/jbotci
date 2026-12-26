@@ -846,11 +846,11 @@ mod tests {
         assert_eq!(corpus.model_key, DEFAULT_MODEL_KEY);
         assert_eq!(
             corpus.input_hash,
-            "f1070612f37cbecd284e36d8c11b847cdf39ddd7eeb4982160b07a799ed05ce3"
+            "bfe2e9671af2787e5aa7168e9bf8c17657fdc8c228394f175c441e8e37053e67"
         );
         assert_eq!(
             corpus.dictionary_hash,
-            "ae44e4f47f0bba1964e372f5342bc24d9e66b076c29ce9d798b69792aaedee12"
+            "c5484850c9d71a2dad58e8322c5f8b7f304f215ae0fb6e7367683ec71322d5db"
         );
         assert_eq!(
             corpus.cll_hash,

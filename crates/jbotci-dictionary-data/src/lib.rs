@@ -205,9 +205,9 @@ mod tests {
         assert_eq!(english_metadata().entry_count(), english().entries().len());
         assert_eq!(
             english_metadata().lensisku_created_at(),
-            "2026-12-24T13:26:11Z"
+            "2026-12-26T16:08:25Z"
         );
-        assert_eq!(english_metadata().definition_count(), 34753);
+        assert_eq!(english_metadata().definition_count(), 34783);
         assert!(english_metadata().definition_count() > english_metadata().entry_count());
         assert!(!english_metadata().positive_scores_only());
     }
@@ -297,8 +297,8 @@ mod tests {
         // Sound preprocessing rejects unopened LEhU and unfinished replacement markers.
         // Issue #1093 adds 33 sound entries. Camxes accepts 25 of those fu'ivla.
         // The other 8 are experimental consonant-glide fu'ivla. Camxes rejects those 8.
-        assert_eq!(english().sound_index().len(), 31_795);
-        assert_eq!(english().lujvo_index().len(), 13_332);
+        assert_eq!(english().sound_index().len(), 31_822);
+        assert_eq!(english().lujvo_index().len(), 13_337);
 
         // The decomposition index is audited by word type and not only in
         // total, because a shift between the two that left the total alone
@@ -332,7 +332,7 @@ mod tests {
                 .iter()
                 .filter(|word_type| **word_type == WordType::Lujvo)
                 .count(),
-            13_219
+            13_224
         );
         assert_eq!(
             word_types
@@ -905,7 +905,7 @@ mod compound_tests {
     #[ensures(true)]
     fn embedded_cmavo_sequence_index_has_audited_coverage() {
         let dictionary = english();
-        assert_eq!(dictionary.cmavo_sequence_index().len(), 742);
+        assert_eq!(dictionary.cmavo_sequence_index().len(), 743);
         assert_eq!(dictionary.max_cmavo_sequence_len(), 8);
         assert!(!dictionary.lookup_cmavo_sequence(&["na", "a"]).is_empty());
         for headword in ["ma;u", "madagasikara", "fa'onai", "o'ebu", "la dontu'u"] {
