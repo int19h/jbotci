@@ -1056,7 +1056,7 @@ pub(super) fn gimfihi_results_view(
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindView {
     let result_current = result_state.state.as_ref() == Some(committed_state);
     let result = if result_current {
@@ -1083,7 +1083,7 @@ pub(super) fn gimfihi_results_view(
         gimfihi_committed_state,
         gimfihi_result,
         base_path,
-        script,
+        orthography,
     ));
     freeze_page_find_view(page_find_seq(children))
 }
@@ -1104,7 +1104,7 @@ pub(super) fn gimfihi_output_view(
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let Some(output) = &result.output else {
         return page_find_empty();
@@ -1130,7 +1130,7 @@ pub(super) fn gimfihi_output_view(
                     gimfihi_committed_state,
                     gimfihi_result,
                     base_path,
-                    script,
+                    orthography,
                 ),
             )
         })
@@ -1205,7 +1205,7 @@ pub(super) fn gimfihi_candidate_row_view(
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     mut gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let word = candidate.word.clone();
     let highlighted = candidate.highlighted;
@@ -1253,13 +1253,13 @@ pub(super) fn gimfihi_candidate_row_view(
             .map(|collision| collision.existing_word.as_str())
             .filter(|word| !word.is_empty());
         cells.push(td(existing.map_or_else(page_find_empty, |word| {
-            dictionary_word_link_view("dictionary-tooltip-host", word, base_path, script)
+            dictionary_word_link_view("dictionary-tooltip-host", word, base_path, orthography)
         })));
     }
     cells.push(td(gimfihi_rafsis_view(
         candidate.rafsi(),
         base_path,
-        script,
+        orthography,
     )));
     page_find_wrap(page_find_seq(cells), move |children| {
         rsx! { tr { class: "{row_class}", {children} } }
@@ -1273,7 +1273,7 @@ pub(super) fn gimfihi_candidate_row_view(
 pub(super) fn gimfihi_rafsis_view(
     rafsis: &[RafsiCandidate],
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     if rafsis.is_empty() {
         return page_find_wrap(page_find_text("none"), |children| {
@@ -1303,7 +1303,7 @@ pub(super) fn gimfihi_rafsis_view(
                                 "rafsi-split-right dictionary-tooltip-host",
                                 source,
                                 base_path,
-                                script,
+                                orthography,
                             ),
                         ]),
                         move |children| {

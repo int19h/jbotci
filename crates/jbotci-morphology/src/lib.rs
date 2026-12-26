@@ -357,6 +357,29 @@ impl MorphologyOptions {
     }
 }
 
+/// The words of a display segmentation.
+///
+/// Display segmentation keeps every word that it reads, also the words that
+/// erasure removes. It stops at `fa'o` as morphology does, and
+/// `faho_terminator` is then the span of that `fa'o` word. The text after it
+/// is not Lojban.
+#[invariant(faho_terminator.as_ref().is_none_or(|terminator| words.last().and_then(WordLike::byte_range).is_none_or(|range| range.end <= terminator.byte_end)), "no word follows the fa'o terminator")]
+#[expensive_invariant(words_have_ordered_source_attribution(words))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplaySegmentation {
+    pub words: Vec<WordLike>,
+    pub faho_terminator: Option<SourceSpan>,
+}
+
+#[invariant(trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
+#[expensive_invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
+#[derive(Debug, Clone)]
+pub struct DisplaySegmentAttempt {
+    pub result: Result<DisplaySegmentation, MorphologyError>,
+    pub warnings: Vec<MorphologyWarning>,
+    pub trace: Option<TraceReport>,
+}
+
 #[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
 #[invariant(trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
 #[expensive_invariant(result.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
@@ -3141,12 +3164,11 @@ pub fn segment_words_with_modifiers_recovered_with_options_and_source_id_attempt
 
 #[requires(true)]
 #[ensures(true)]
-#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 pub fn segment_words_for_display_with_options_and_source_id(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
-) -> Result<Vec<WordLike>, MorphologyError> {
+) -> Result<DisplaySegmentation, MorphologyError> {
     segment_words_for_display_with_options_and_source_id_attempt(input, options, source_id)
         .into_data()
         .result
@@ -3160,13 +3182,19 @@ pub fn segment_words_for_display_with_options_and_source_id_attempt(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
-) -> MorphologySegmentAttempt {
+) -> DisplaySegmentAttempt {
     let attempt = grammar::segment_words_for_display_attempt(input, options, source_id);
     let data = attempt.into_data();
-    let result = data
-        .result
-        .and_then(|words| apply_compiled_dialect_entries(words, &options.compiled_dialect, input));
-    new!(MorphologySegmentAttempt {
+    let result = data.result.and_then(|segmentation| {
+        let segmentation = segmentation.into_data();
+        let words =
+            apply_compiled_dialect_entries(segmentation.words, &options.compiled_dialect, input)?;
+        Ok(new!(DisplaySegmentation {
+            words,
+            faho_terminator: segmentation.faho_terminator,
+        }))
+    });
+    new!(DisplaySegmentAttempt {
         result,
         warnings: data.warnings,
         trace: data.trace,
@@ -5366,7 +5394,7 @@ mod tests {
             None,
         )
         .expect("valid display morphology");
-        assert_eq!(base_phoneme_texts(&si_words), vec!["mi", "si"]);
+        assert_eq!(base_phoneme_texts(&si_words.words), vec!["mi", "si"]);
 
         let zei_words = segment_words_for_display_with_options_and_source_id(
             "zei",
@@ -5374,7 +5402,7 @@ mod tests {
             None,
         )
         .expect("valid display morphology");
-        assert_eq!(base_phoneme_texts(&zei_words), vec!["zeĭ"]);
+        assert_eq!(base_phoneme_texts(&zei_words.words), vec!["zeĭ"]);
     }
 
     #[test]
@@ -5395,7 +5423,12 @@ mod tests {
             segment_words_for_display_with_options_and_source_id_attempt("xu@no", &options, None)
                 .into_data();
         assert_eq!(
-            base_phoneme_texts(&attempt.result.expect("permissive display segmentation")),
+            base_phoneme_texts(
+                &attempt
+                    .result
+                    .expect("permissive display segmentation")
+                    .words
+            ),
             vec!["xu", "no"]
         );
         assert_eq!(attempt.warnings.len(), 1);

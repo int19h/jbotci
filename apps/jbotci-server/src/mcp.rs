@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 
 use crate::{AppState, ToolServices};
 
+mod private_use;
+use private_use::{McpContentKind, escape_private_use_for_mcp};
+
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const SERVER_NAME: &str = "jbotci";
 const SERVER_TITLE: &str = "jbotci";
@@ -226,7 +229,7 @@ fn initialize_result() -> Value {
             "title": SERVER_TITLE,
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "jbotci is a Lojban toolkit. Choose a tool by task: `cukta` for the reference grammar (CLL), `vlacku` for dictionary word lookups, `gentufa` to parse a sentence's grammar, `vlasei` for word-level morphology, `jvozba` to build a compound word, `gimfihi` to invent a new root word. Tools default to a readable text (or image) format."
+        "instructions": "jbotci is a Lojban toolkit. Choose a tool by task: `cukta` for the reference grammar (CLL), `vlacku` for dictionary word lookups, `gentufa` to parse a sentence's grammar, `vlasei` for word-level morphology, `jvozba` to build a compound word, `gimfihi` to invent a new root word. Tools default to a readable text (or image) format. Private Use Area characters, such as Zbalermorna letters, are escaped in every text and JSON tool result (images, SVG included, stay unchanged): text shows `\\u{ED8A}` (uppercase hex), and JSON uses the JSON escape `\\uED8A`, which decodes to the real character."
     })
 }
 
@@ -251,7 +254,9 @@ fn mcp_tools() -> Vec<Value> {
                  explanations of how constructs work, and worked examples — not for plain word \
                  definitions (use `vlacku` for those). Answers come from *{}*, edition `{}` — {}; \
                  it teaches the amendments made since the first edition and labels each of them \
-                 with its status. Defaults to semantic search; output is readable Markdown.",
+                 with its status. Defaults to semantic search; output is readable Markdown. \
+                 Zbalermorna letters in the book are Private Use Area characters; they appear as \
+                 escapes such as `\\u{{ED8A}}`.",
                 edition.title, edition.version, edition.publisher,
             ),
             tool_request_schema::<ToolCuktaRequest>(),
@@ -278,7 +283,7 @@ fn mcp_tools() -> Vec<Value> {
             "Split Lojban text into words and classify each one (gismu, cmavo, lujvo, cmevla, \
              fu'ivla, …). This is word-level analysis — for the grammar of a whole sentence use \
              `gentufa`. Recoverable errors return marked partial output plus diagnostics. Defaults \
-             to a readable tree.",
+             to a readable tree. Set `orthography` to write the words in Cyrillic or Zbalermorna.",
             tool_request_schema::<ToolVlaseiRequest>(),
         ),
         tool_definition(
@@ -288,7 +293,9 @@ fn mcp_tools() -> Vec<Value> {
              sentence is structured and which word fills each role. For word-level analysis only use \
              `vlasei`. Recoverable errors return a marked partial tree plus diagnostics. Defaults \
              to a readable tree with place references. Use `plain` for normalized words without \
-             structural brackets. Use `mekso` for normalized words with TeX math in Markdown.",
+             structural brackets. Use `mekso/gfm` for normalized words with TeX math in \
+             GitHub-flavored Markdown, or `mekso/mathml` for normalized words with MathML formulas \
+             in an HTML fragment. Set `orthography` to write the words in Cyrillic or Zbalermorna.",
             tool_request_schema::<ToolGentufaRequest>(),
         ),
         tool_definition(
@@ -464,7 +471,7 @@ impl Serialize for ToolPayload {
                         &StructuredToolError {
                             error: ToolErrorDetail {
                                 code: code.as_str(),
-                                message,
+                                message: &escape_private_use_for_mcp(message, McpContentKind::Text),
                             },
                         },
                     )?;
@@ -512,10 +519,18 @@ impl Serialize for EncodedImage<'_> {
     }
 }
 
+/// The text of one MCP content item. Every piece is written through
+/// `escape_private_use_for_mcp` with the content kind of that piece, so no
+/// tool result reaches the client with raw Private Use Area characters.
 #[invariant(::Plain(_) => true)]
+#[invariant(::Output(output) => !matches!(output.status, ToolStatus::Failure | ToolStatus::InvalidInput))]
 #[invariant(::Failure(output) => matches!(output.status, ToolStatus::Failure | ToolStatus::InvalidInput))]
 enum ToolText<'a> {
+    /// Diagnostics and error messages, which are always text.
     Plain(&'a str),
+    /// The standard output of a successful tool, escaped for the content kind
+    /// that its content type names.
+    Output(&'a ToolRenderedOutput),
     Failure(&'a ToolRenderedOutput),
 }
 impl Serialize for ToolText<'_> {
@@ -529,19 +544,32 @@ impl std::fmt::Display for ToolText<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = |text| escape_private_use_for_mcp(text, McpContentKind::Text);
         match self.as_data() {
-            data!(ToolText::Plain(text)) => formatter.write_str(text),
+            data!(ToolText::Plain(message)) => formatter.write_str(&text(message)),
+            data!(ToolText::Output(output)) => {
+                let stdout = output.stdout_text().map_err(|_| std::fmt::Error)?;
+                formatter.write_str(&escape_private_use_for_mcp(
+                    stdout,
+                    McpContentKind::of(output.content_type.as_deref()),
+                ))
+            }
             data!(ToolText::Failure(output)) => {
                 let stdout = output.stdout_text().unwrap_or("");
                 if output.stderr.is_empty() && stdout.trim().is_empty() {
                     return write!(formatter, "tool failed with status {:?}", output.status);
                 }
-                formatter.write_str(&output.stderr)?;
+                formatter.write_str(&text(&output.stderr))?;
                 if !stdout.trim().is_empty() {
                     if !output.stderr.is_empty() && !output.stderr.ends_with('\n') {
                         formatter.write_str("\n")?;
                     }
-                    formatter.write_str(stdout)?;
+                    // The diagnostics are text, but the partial output keeps
+                    // its own kind, so recovered JSON keeps JSON escapes.
+                    formatter.write_str(&escape_private_use_for_mcp(
+                        stdout,
+                        McpContentKind::of(output.content_type.as_deref()),
+                    ))?;
                 }
                 Ok(())
             }
@@ -587,9 +615,9 @@ impl Serialize for ToolContent<'_> {
                         data: EncodedImage(&output.stdout),
                     }))?;
                 } else {
-                    let text = output.stdout_text().map_err(serde::ser::Error::custom)?;
+                    output.stdout_text().map_err(serde::ser::Error::custom)?;
                     sequence.serialize_element(&new!(ContentItem::Text {
-                        text: new!(ToolText::Plain(text)),
+                        text: new!(ToolText::Output(output)),
                     }))?;
                 }
             }
@@ -1718,9 +1746,17 @@ mod budget_integration_tests {
             for text in texts {
                 assert!((3986..=4000).contains(&text.len()));
                 for format in [
-                    "json", "tree", "brackets", "plain", "mekso", "raw", "svg", "png",
+                    "json",
+                    "tree",
+                    "brackets",
+                    "plain",
+                    "mekso/gfm",
+                    "mekso/mathml",
+                    "raw",
+                    "svg",
+                    "png",
                 ] {
-                    let arguments = if matches!(format, "json" | "tree" | "raw") {
+                    let arguments = if matches!(format, "json" | "tree" | "raw" | "mekso/mathml") {
                         json!({ "text": &text, "format": format, "show-defs": false, "indent": 0 })
                     } else {
                         json!({ "text": &text, "format": format, "show-defs": false })
@@ -1741,5 +1777,248 @@ mod budget_integration_tests {
             }
         })
         .await;
+    }
+
+    /// The text of every content item in a tool result, as an MCP client
+    /// decodes it from the response.
+    #[requires(true)]
+    #[ensures(true)]
+    fn content_texts(result: &ToolResult) -> Vec<String> {
+        let value = serde_json::to_value(&result.payload).expect("tool result serializes");
+        value["content"]
+            .as_array()
+            .expect("tool result has content")
+            .iter()
+            .filter_map(|item| item["text"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_private_use(text: &str) -> bool {
+        text.chars().any(private_use::is_private_use)
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cukta_zbalermorna_section_reaches_mcp_escaped() {
+        let tools = services(crate::ServerPolicy::default());
+        for format in ["markdown", "html", "raw"] {
+            let arguments = json!({ "mode": "section", "query": "3.12", "format": format });
+            // The tool layer itself keeps the raw letters, as the CLI does.
+            let raw =
+                jbotci_cli::run_tool_cukta(serde_json::from_value(arguments.clone()).unwrap())
+                    .unwrap();
+            assert!(has_private_use(raw.stdout_text().unwrap()), "{format}");
+            let result = call_tool(params("cukta", arguments), tools.clone()).await;
+            let texts = content_texts(&result);
+            assert!(!texts.is_empty(), "{format}");
+            assert!(
+                texts.iter().all(|text| !has_private_use(text)),
+                "{format} sent raw PUA"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("\\u{ED")),
+                "{format} lost the Zbalermorna letters"
+            );
+        }
+    }
+
+    /// A section with no Zbalermorna of its own, read in the Zbalermorna
+    /// orthography, reaches the client escaped. The raw format stays Latin.
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cukta_zbalermorna_orthography_reaches_mcp_escaped() {
+        let tools = services(crate::ServerPolicy::default());
+        let run = |arguments: &Value| {
+            jbotci_cli::run_tool_cukta(serde_json::from_value(arguments.clone()).unwrap()).unwrap()
+        };
+        for format in ["markdown", "html"] {
+            let latin = json!({ "mode": "section", "query": "2.1", "format": format });
+            assert!(
+                !has_private_use(run(&latin).stdout_text().unwrap()),
+                "{format}"
+            );
+            let arguments = json!({
+                "mode": "section",
+                "query": "2.1",
+                "format": format,
+                "orthography": "zbalermorna",
+            });
+            // The tool layer itself keeps the raw letters, as the CLI does.
+            assert!(
+                has_private_use(run(&arguments).stdout_text().unwrap()),
+                "{format}"
+            );
+            let result = call_tool(params("cukta", arguments), tools.clone()).await;
+            let texts = content_texts(&result);
+            assert!(!texts.is_empty(), "{format}");
+            assert!(
+                texts.iter().all(|text| !has_private_use(text)),
+                "{format} sent raw PUA"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("\\u{ED")),
+                "{format} lost the Zbalermorna letters"
+            );
+        }
+        let raw = json!({ "mode": "section", "query": "2.1", "format": "raw" });
+        let raw_zbalermorna = json!({
+            "mode": "section",
+            "query": "2.1",
+            "format": "raw",
+            "orthography": "zbalermorna",
+        });
+        assert_eq!(run(&raw_zbalermorna), run(&raw));
+    }
+
+    /// A Zbalermorna letter and a plane-15 character inside a `zoi` quote.
+    const PRIVATE_USE_QUOTE: &str = "zoi gy \u{ED8A}\u{F0000} gy";
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn json_tool_output_gets_json_escapes_that_parse_back_to_the_raw_characters() {
+        let tools = services(crate::ServerPolicy::default());
+        for tool in ["gentufa", "vlasei"] {
+            let arguments = json!({ "text": PRIVATE_USE_QUOTE, "format": "json" });
+            let raw = match tool {
+                "gentufa" => {
+                    jbotci_cli::run_tool_gentufa(serde_json::from_value(arguments.clone()).unwrap())
+                }
+                _ => {
+                    jbotci_cli::run_tool_vlasei(serde_json::from_value(arguments.clone()).unwrap())
+                }
+            }
+            .unwrap();
+            let raw = raw.stdout_text().unwrap().to_owned();
+            assert!(has_private_use(&raw), "{tool}");
+            let result = call_tool(params(tool, arguments), tools.clone()).await;
+            let [escaped] = content_texts(&result).try_into().unwrap();
+            assert!(!has_private_use(&escaped), "{tool}");
+            assert!(escaped.contains(r"\uED8A\uDB80\uDC00"), "{tool}: {escaped}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&escaped).unwrap(),
+                serde_json::from_str::<Value>(&raw).unwrap(),
+                "{tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn text_tool_output_and_diagnostics_get_braced_escapes() {
+        let tools = services(crate::ServerPolicy::default());
+        for format in ["tree", "brackets"] {
+            let result = call_tool(
+                params(
+                    "vlasei",
+                    json!({ "text": PRIVATE_USE_QUOTE, "format": format }),
+                ),
+                tools.clone(),
+            )
+            .await;
+            let [text] = content_texts(&result).try_into().unwrap();
+            assert!(!has_private_use(&text), "{format}");
+            assert!(text.contains(r"\u{ED8A}\u{F0000}"), "{format}: {text}");
+        }
+        // A failure joins the diagnostics, which quote the source, with the
+        // partial output. Both parts are escaped.
+        for format in ["tree", "json"] {
+            let result = call_tool(
+                params(
+                    "vlasei",
+                    json!({ "text": "mi \u{ED8A} klama", "format": format }),
+                ),
+                tools.clone(),
+            )
+            .await;
+            assert!(
+                matches!(&result.payload, ToolPayload::Output(output) if output.status == ToolStatus::Failure),
+                "{format}"
+            );
+            let [text] = content_texts(&result).try_into().unwrap();
+            assert!(!has_private_use(&text), "{format}");
+            assert!(text.contains(r"\u{ED8A}"), "{format}: {text}");
+        }
+        // A successful tool writes its warnings to stderr, and stderr goes out
+        // as its own plain text item, before stdout. The warning quotes the source, so the
+        // plain text item is escaped too.
+        let result = call_tool(
+            params(
+                "vlasei",
+                json!({ "text": ".an,iis. zoi gy \u{ED8A} gy", "format": "tree" }),
+            ),
+            tools.clone(),
+        )
+        .await;
+        assert!(
+            matches!(&result.payload, ToolPayload::Output(output)
+                if output.status == ToolStatus::Success && !output.stderr.is_empty()),
+            "the CgV warning goes to stderr of a successful run"
+        );
+        let [stderr, stdout] = content_texts(&result).try_into().unwrap();
+        assert!(!has_private_use(&stdout), "{stdout}");
+        assert!(!has_private_use(&stderr), "{stderr}");
+        assert!(stderr.contains(r"\u{ED8A}"), "{stderr}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn zbalermorna_orthography_reaches_mcp_as_text_escapes() {
+        let tools = services(crate::ServerPolicy::default());
+        for (tool, format) in [
+            ("gentufa", "tree"),
+            ("gentufa", "brackets"),
+            ("vlasei", "tree"),
+        ] {
+            let mut arguments =
+                json!({ "text": "mi klama", "format": format, "orthography": "zbalermorna" });
+            if tool == "gentufa" {
+                arguments["show-defs"] = json!(false);
+            }
+            let result = call_tool(params(tool, arguments), tools.clone()).await;
+            let texts = content_texts(&result);
+            assert!(!texts.is_empty(), "{tool} {format}");
+            assert!(
+                texts.iter().all(|text| !has_private_use(text)),
+                "{tool} {format}"
+            );
+            // `mi` starts with the Zbalermorna letter m.
+            assert!(
+                texts.iter().any(|text| text.contains(r"\u{ED87}")),
+                "{tool} {format}: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn image_output_stays_unchanged() {
+        use base64::Engine as _;
+        let svg = "<svg><text>\u{ED8A}</text></svg>";
+        let result = tool_output_result(ToolRenderedOutput {
+            status: ToolStatus::Success,
+            stdout: svg.as_bytes().to_vec(),
+            stderr: String::new(),
+            content_type: Some("image/svg+xml; charset=utf-8".to_owned()),
+        });
+        assert_eq!(result["content"][0]["text"], svg);
+        let png = "\u{ED8A}".as_bytes().to_vec();
+        let result = tool_output_result(ToolRenderedOutput {
+            status: ToolStatus::Success,
+            stdout: png.clone(),
+            stderr: String::new(),
+            content_type: Some("image/png".to_owned()),
+        });
+        assert_eq!(
+            result["content"][0]["data"],
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
     }
 }

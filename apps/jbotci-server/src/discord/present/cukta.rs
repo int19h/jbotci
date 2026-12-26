@@ -6,7 +6,8 @@
 //! labelled and how example lines are typed are the same here as in the CLI,
 //! the MCP tool and the web reader. The overflow attachment carries the same
 //! content in the renderer's GitHub dialect, the workspace's plain-text form
-//! of the book.
+//! of the book. Discord has no orthography option, so the book keeps its
+//! Latin letters here.
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
@@ -15,6 +16,7 @@ use jbotci_cll::{
     cll_section_chapter_title, render_example_with_limit, render_section_with_limit,
     search_chunk_kind_label,
 };
+use jbotci_output::LojbanOrthography;
 
 use super::markdown::{
     escape_in_scope, inline_code_in_scope, join_lines_in_scope, percent_in_scope,
@@ -125,6 +127,7 @@ pub(crate) fn render_in_scope(
                         site,
                         section,
                         CllRenderTarget::Markdown(CllMarkdownDialect::Discord),
+                        LojbanOrthography::Latin,
                         text_scope.limit(),
                     ),
                     text_scope,
@@ -143,6 +146,7 @@ pub(crate) fn render_in_scope(
                     site,
                     section,
                     CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                    LojbanOrthography::Latin,
                     text_scope.limit(),
                 ),
                 text_scope,
@@ -161,6 +165,7 @@ pub(crate) fn render_in_scope(
                         site,
                         example,
                         CllRenderTarget::Markdown(CllMarkdownDialect::Discord),
+                        LojbanOrthography::Latin,
                         text_scope.limit(),
                     ),
                     text_scope,
@@ -172,6 +177,7 @@ pub(crate) fn render_in_scope(
                     site,
                     example,
                     CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                    LojbanOrthography::Latin,
                     text_scope.limit(),
                 ),
                 text_scope,

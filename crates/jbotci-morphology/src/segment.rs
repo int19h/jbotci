@@ -9594,7 +9594,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{input}: {error}"));
             let bodies = counter.count();
-            assert!(!words.is_empty(), "{input}");
+            assert!(!words.words.is_empty(), "{input}");
             assert!(
                 bodies <= cap,
                 "groups={groups} chars={char_count} bodies={bodies} cap={cap}"
@@ -9767,6 +9767,7 @@ mod tests {
             None,
         )
         .unwrap_or_else(|error| panic!("{input}: {error}"))
+        .words
         .iter()
         .map(|word| word.to_string())
         .collect()
@@ -9934,7 +9935,10 @@ mod tests {
             // Camxes accepts this run as one fu'ivla.
             // The split is `bar`, then `lr` once for each remaining pair, then `la`.
             // The counts above bound that scan.
-            let words = words.unwrap_or_else(|error| panic!("{input}: {error:?}"));
+            let words = words
+                .unwrap_or_else(|error| panic!("{input}: {error:?}"))
+                .into_data()
+                .words;
             assert_eq!(words.len(), 1, "{input}");
             let word = words[0]
                 .bare_word()

@@ -1094,8 +1094,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A test visitor that collects formulas; any list of formulas can occur.",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:BlockPlainTextVisitor",
-        "plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:BlockTextVisitor",
+        "block text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:ChrestomathyGroupVisitor",
@@ -1110,8 +1110,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test counters for one walk of the vendored cmavo tables",
     ),
     (
-        "crates/jbotci-cll/src/lib.rs:InlinePlainTextVisitor",
-        "inline plain text visitor is private traversal accumulator state",
+        "crates/jbotci-cll/src/lib.rs:InlineTextVisitor",
+        "inline text visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-cll/src/lib.rs:LinkKindCounter",
@@ -1132,6 +1132,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/lib.rs:XmlCmavoCell",
         "test record of one vendored cmavo cell. The tag is the element name and the text is the visible cell text",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllLanguageScope",
+        "text in any scope is either Lojban or not; both values are valid",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:CllTextContext",
+        "every orthography can write text in every mode",
     ),
     (
         "crates/jbotci-cll/src/math.rs:MoAttributes",
@@ -1550,6 +1558,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference markers are renderer annotations derived from semantic reference analysis",
     ),
     (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",
+        "two independent facts about the text written before; a text can start a line under a line with text, or continue a line with no text yet, so every combination is valid",
+    ),
+    (
         "crates/jbotci-gentufa/src/render.rs:EmbeddedGentufaFonts",
         "embedded font provider is a zero-sized access point for compile-time font bytes",
     ),
@@ -1579,7 +1591,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:TextMeasureStyleKey",
-        "text measurement cache keys are direct value tuples over closed role/script selectors",
+        "text measurement cache keys are direct value tuples over closed role/orthography selectors",
     ),
     (
         "crates/jbotci-gentufa/src/render.rs:TextMeasurer",
@@ -1907,7 +1919,19 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-output/src/mekso/render.rs:MathmlWriter",
-        "a sink for presentation events that holds only its output",
+        "a sink for presentation events that holds only its MathML element sink",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:CompactMathml",
+        "an element sink that holds only its output",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:OpenMathml",
+        "the builder invariant checks that the index names a step, and the Start step that the entry fills checks its width",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/render.rs:MathmlOutlineBuilder",
+        "the builder must stay mutable, so its impl invariant checks that each open element names a step; MathmlOutline checks the finished outline",
     ),
     (
         "crates/jbotci-output/src/mekso/render.rs:LinearWriter",
@@ -2044,10 +2068,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/references.rs:ReferenceSource",
         "source metadata is an intermediate projection from syntax ids and rendered words",
-    ),
-    (
-        "crates/jbotci-output/src/references.rs:TreeWordLabel",
-        "word labels are copied from already rendered tree word values",
     ),
     (
         "crates/jbotci-output/src/sexpr.rs:FlattenFrame",
@@ -3603,7 +3623,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/cukta.rs:CllViewContext",
-        "every site, signal, base path and script is a valid context for a CLL view",
+        "every site, signal, base path and orthography is a valid context for a CLL view",
     ),
     (
         "crates/jbotci-ui/src/gentufa.rs:GentufaResultSignals",
@@ -3612,6 +3632,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/gentufa.rs:GentufaResultValues",
         "every combination of the current gentufa values is a valid page state",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:GentufaResultSerial",
+        "a result serial is an opaque counter value, and every u64 names a result",
     ),
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuCardSignals",
@@ -3775,7 +3799,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaWebExportRequest",
-        "web export request combines validated route state with a closed script selector",
+        "web export request combines validated route state with a closed orthography selector",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaWebOptions",
@@ -3918,8 +3942,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "semantic refs expectation payload is checked by fixture runner comparisons",
     ),
     (
-        "xtask-common/src/fixtures/mod.rs:ScriptBracketExpectations",
-        "fixture expectation aggregate permits absent script-specific outputs",
+        "xtask-common/src/fixtures/mod.rs:OrthographyBracketExpectations",
+        "fixture expectation aggregate permits absent orthography-specific outputs",
     ),
     (
         "xtask-common/src/fixtures/mod.rs:SemanticsExpectations",

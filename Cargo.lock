@@ -3710,6 +3710,7 @@ dependencies = [
  "jbotci-interrupt",
  "jbotci-jvozba",
  "jbotci-morphology",
+ "jbotci-orthography",
  "jbotci-output",
  "jbotci-phonetic",
  "jbotci-process-table",
@@ -3768,7 +3769,9 @@ dependencies = [
  "jbotci-budget",
  "jbotci-dictionary",
  "jbotci-dictionary-data",
+ "jbotci-github-markdown",
  "jbotci-morphology",
+ "jbotci-orthography",
  "jbotci-process-table",
  "jbotci-syntax",
  "jbotci-unicode-script",
@@ -3954,6 +3957,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jbotci-github-markdown"
+version = "0.3.0"
+dependencies = [
+ "bityzba",
+]
+
+[[package]]
 name = "jbotci-hex"
 version = "0.3.0"
 dependencies = [
@@ -4031,6 +4041,11 @@ name = "jbotci-orthography"
 version = "0.3.0"
 dependencies = [
  "bityzba",
+ "jbotci-budget",
+ "jbotci-dictionary",
+ "jbotci-dictionary-data",
+ "jbotci-interrupt",
+ "jbotci-jvozba",
  "jbotci-morphology",
  "serde",
 ]
@@ -4046,8 +4061,8 @@ dependencies = [
  "jbotci-dialect",
  "jbotci-dictionary",
  "jbotci-dictionary-data",
+ "jbotci-github-markdown",
  "jbotci-interrupt",
- "jbotci-jvozba",
  "jbotci-morphology",
  "jbotci-orthography",
  "jbotci-phonetic",

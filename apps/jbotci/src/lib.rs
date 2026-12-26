@@ -213,7 +213,7 @@ use jbotci_embeddings::{
     semantic_cukta_output, semantic_vlacku_hits_filtered,
 };
 use jbotci_gentufa::{
-    EmbeddedGentufaFonts, GentufaBlockOptions, GentufaPngOptions, GentufaScript, GentufaSvgOptions,
+    EmbeddedGentufaFonts, GentufaBlockOptions, GentufaPngOptions, GentufaSvgOptions,
     render_gentufa_blocks_png, render_gentufa_blocks_svg,
 };
 use jbotci_gimfihi::{
@@ -236,8 +236,8 @@ use jbotci_morphology::{
 use jbotci_output::{
     BracketRenderOptions, DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DefinitionPlaceMap,
     DiagnosticDetailMode, DiagnosticRenderOptions, GlideMark, GlyphStyle, JsonRenderOptions,
-    LojbanScript, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
-    render_json_value_with_options, render_trace_report,
+    LojbanOrthography, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
+    phoneme_render_options_for_orthography, render_json_value_with_options, render_trace_report,
 };
 use jbotci_phonetic::{AlineFeature, AlineNormalizer, AlineParameters, AlineSaliences};
 use jbotci_search::vlacku::{
@@ -396,8 +396,12 @@ pub enum GentufaFormat {
     Brackets,
     /// The same normalized words as brackets, without structural brackets.
     Plain,
-    /// Normalized words with TeX math in Markdown.
-    Mekso,
+    /// Normalized words with TeX math in GitHub-flavored Markdown.
+    #[value(name = "mekso/gfm")]
+    MeksoGfm,
+    /// Normalized words with MathML formulas, as an HTML fragment.
+    #[value(name = "mekso/mathml")]
+    MeksoMathml,
     Blocks,
     #[value(alias = "vipcihe")]
     Tree,
@@ -411,13 +415,23 @@ impl GentufaFormat {
     #[ensures(ret == match self {
         Self::Brackets => Some(TextLayout::Groups),
         Self::Plain => Some(TextLayout::Plain),
-        Self::Mekso | Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+        Self::MeksoGfm
+        | Self::MeksoMathml
+        | Self::Blocks
+        | Self::Tree
+        | Self::Raw
+        | Self::Json => None,
     })]
     pub(crate) fn text_layout(self) -> Option<TextLayout> {
         match self {
             Self::Brackets => Some(TextLayout::Groups),
             Self::Plain => Some(TextLayout::Plain),
-            Self::Mekso | Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+            Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks
+            | Self::Tree
+            | Self::Raw
+            | Self::Json => None,
         }
     }
 }
@@ -580,6 +594,62 @@ pub enum CliGlideMark {
     None,
     Breve,
 }
+
+/// The orthography of the Lojban text that a command renders. The CLI option
+/// `--orthography` and the MCP parameter `orthography` share this type.
+///
+/// The value names an orthography, not a script, because more than one
+/// orthography can use the same script.
+#[invariant(true)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Orthography {
+    /// The standard Latin orthography (the default).
+    #[default]
+    Latin,
+    /// The Cyrillic orthography.
+    Cyrillic,
+    /// Zbalermorna, the native Lojban orthography. Its letters are Private Use Area
+    /// characters from U+ED80.
+    Zbalermorna,
+}
+
+impl From<Orthography> for LojbanOrthography {
+    #[requires(true)]
+    #[ensures((orthography == Orthography::Latin) == (ret == LojbanOrthography::Latin))]
+    fn from(orthography: Orthography) -> Self {
+        match orthography {
+            Orthography::Latin => Self::Latin,
+            Orthography::Cyrillic => Self::Cyrillic,
+            Orthography::Zbalermorna => Self::Zbalermorna,
+        }
+    }
+}
+
+impl Orthography {
+    /// The value as the CLI and MCP spell it, for messages.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Latin => "latin",
+            Self::Cyrillic => "cyrillic",
+            Self::Zbalermorna => "zbalermorna",
+        }
+    }
+}
+
+/// Help for `cukta --orthography`. The book has no stress or glide options,
+/// so the help of the word commands does not apply.
+const CUKTA_ORTHOGRAPHY_HELP: &str = "Orthography of the Lojban text of the book. The table of \
+     contents and search results stay in Latin letters.";
+
+/// Help for `--orthography`, shared by the word commands that take it.
+const ORTHOGRAPHY_HELP: &str = "Orthography of the rendered Lojban words. Cyrillic and \
+     Zbalermorna always mark glides. With them, `--mark-stress caps` writes the normal stress mark \
+     of the orthography.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliTracePhase {
@@ -759,6 +829,13 @@ pub struct VlaseiInput {
     pub mark_stress: Option<CliStressMark>,
     #[arg(long = "mark-glides", value_enum)]
     pub mark_glides: Option<CliGlideMark>,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg(long = "show-spans")]
     pub show_spans: bool,
     #[arg(long = "decompose-lujvo")]
@@ -819,6 +896,13 @@ pub struct VlataiInput {
     pub mark_stress: Option<CliStressMark>,
     #[arg(long = "mark-glides", value_enum)]
     pub mark_glides: Option<CliGlideMark>,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg(required = true)]
     pub words: Vec<String>,
 }
@@ -887,6 +971,13 @@ pub struct GentufaInput {
     pub mark_stress: Option<CliStressMark>,
     #[arg(long = "mark-glides", value_enum)]
     pub mark_glides: Option<CliGlideMark>,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg(long = "show-spans")]
     pub show_spans: bool,
     #[arg(long = "show-refs")]
@@ -973,6 +1064,13 @@ pub struct CuktaInput {
         value_enum
     )]
     pub format: CuktaCliFormat,
+    #[arg(
+        long = "orthography",
+        value_enum,
+        default_value_t = Orthography::Latin,
+        help = CUKTA_ORTHOGRAPHY_HELP
+    )]
+    pub orthography: Orthography,
     #[arg()]
     pub query: Vec<String>,
 }
@@ -1816,6 +1914,7 @@ fn phoneme_render_options(
     mark_stress: Option<CliStressMark>,
     mark_glides: Option<CliGlideMark>,
     glyphs: GlyphStyle,
+    orthography: Orthography,
 ) -> PhonemeRenderOptions {
     let default = match glyphs {
         GlyphStyle::Unicode => PhonemeRenderOptions::default(),
@@ -1824,19 +1923,63 @@ fn phoneme_render_options(
             mark_glides: GlideMark::None,
         },
     };
-    PhonemeRenderOptions {
-        mark_stress: mark_stress
-            .map(StressMark::from)
-            .unwrap_or(default.mark_stress),
-        mark_glides: mark_glides
-            .map(GlideMark::from)
-            .unwrap_or(default.mark_glides),
+    // Cyrillic and Zbalermorna spell a glide with its own letter, so the
+    // transliteration needs the glides marked, as in the web app.
+    phoneme_render_options_for_orthography(
+        orthography.into(),
+        PhonemeRenderOptions {
+            mark_stress: mark_stress
+                .map(StressMark::from)
+                .unwrap_or(default.mark_stress),
+            mark_glides: mark_glides
+                .map(GlideMark::from)
+                .unwrap_or(default.mark_glides),
+        },
+    )
+}
+
+/// Reject `--orthography` values that the output cannot honor.
+///
+/// Latin is always accepted. A non-Latin orthography needs a format whose
+/// renderer writes Lojban words in that orthography, Unicode output, and
+/// marked glides, because Cyrillic and Zbalermorna spell a glide with its own
+/// letter.
+#[requires(!supported_formats.is_empty())]
+#[ensures(orthography == Orthography::Latin -> ret.is_ok())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn validate_orthography(
+    orthography: Orthography,
+    format_supported: bool,
+    supported_formats: &str,
+    glyphs: GlyphStyle,
+    mark_glides: Option<CliGlideMark>,
+) -> Result<()> {
+    if orthography == Orthography::Latin {
+        return Ok(());
     }
+    let name = orthography.name();
+    if !format_supported {
+        bail!("`--orthography {name}` is only supported with {supported_formats}");
+    }
+    if glyphs == GlyphStyle::Ascii {
+        bail!("`--ascii` is not compatible with `--orthography {name}`");
+    }
+    if matches!(mark_glides, Some(CliGlideMark::None)) {
+        bail!("`--mark-glides none` is not compatible with `--orthography {name}`");
+    }
+    Ok(())
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()> {
+    validate_orthography(
+        input.orthography,
+        matches!(input.format, VlaseiFormat::Tree | VlaseiFormat::Brackets),
+        "`--format tree` or `--format brackets`",
+        glyphs,
+        input.mark_glides,
+    )?;
     if input.format == VlaseiFormat::Ipa && glyphs == GlyphStyle::Ascii {
         return Err(anyhow!("`--ascii` is not compatible with `--format ipa`"));
     }
@@ -1901,6 +2044,29 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<()> {
+    // JSON and raw output are Latin data, so only the display formats take
+    // another orthography.
+    validate_orthography(
+        input.orthography,
+        matches!(
+            input.format,
+            GentufaFormat::Tree
+                | GentufaFormat::Brackets
+                | GentufaFormat::Plain
+                | GentufaFormat::MeksoGfm
+                | GentufaFormat::MeksoMathml
+                | GentufaFormat::Blocks
+        ),
+        "`--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, `--format mekso/mathml`, or `--format blocks`",
+        glyphs,
+        input.mark_glides,
+    )?;
+    // `--ascii` selects ASCII TeX notation. MathML has no such notation.
+    if input.format == GentufaFormat::MeksoMathml && glyphs == GlyphStyle::Ascii {
+        return Err(anyhow!(
+            "`--ascii` is not compatible with `--format mekso/mathml`"
+        ));
+    }
     validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
     if input.format != GentufaFormat::Blocks {
         validate_not_present(
@@ -1940,7 +2106,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
             )?;
         }
         GentufaFormat::Json => {
@@ -1954,13 +2120,13 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
             )?;
         }
         GentufaFormat::Blocks => {
             validate_no_indent(
                 input.indent,
-                "`--indent` is only supported with raw, JSON, and tree output",
+                "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
             )?;
             validate_not_present(
                 input.show_defs,
@@ -1976,16 +2142,26 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, or `--format mekso`",
+                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
             )?;
             let _ = resolve_gentufa_blocks_output_type(input)?;
         }
         GentufaFormat::Tree => {}
-        GentufaFormat::Brackets | GentufaFormat::Plain | GentufaFormat::Mekso => {
+        GentufaFormat::Brackets | GentufaFormat::Plain | GentufaFormat::MeksoGfm => {
             validate_no_indent(
                 input.indent,
-                "`--indent` is only supported with raw, JSON, and tree output",
+                "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
             )?;
+            validate_not_present(
+                input.show_spans,
+                "`--show-spans` is only supported with `--format tree`",
+            )?;
+            validate_not_present(
+                input.show_refs,
+                "`--show-refs` is only supported with `--format tree`",
+            )?;
+        }
+        GentufaFormat::MeksoMathml => {
             validate_not_present(
                 input.show_spans,
                 "`--show-spans` is only supported with `--format tree`",

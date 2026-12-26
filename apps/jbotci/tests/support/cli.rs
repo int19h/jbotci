@@ -270,6 +270,84 @@ fn vlatai_reports_hesitation_in_text_and_json() {
         );
     }
 
+    // In another orthography, each hesitation in the word list has the
+    // letters that the phonemes line gives for the same hesitation alone.
+    let phonemes_line = |orthography: &str, input: &str| -> String {
+        let alone = run_cli_capture(
+            &["jbotci", "vlatai", "--orthography", orthography, input],
+            false,
+        );
+        assert_eq!(alone.status, CliStatus::Success, "{orthography} {input}");
+        alone
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("phonemes: "))
+            .expect("phonemes line")
+            .to_owned()
+    };
+    let words_line = |orthography: &str, input: &str| -> String {
+        let list = run_cli_capture(
+            &["jbotci", "vlatai", "--orthography", orthography, input],
+            false,
+        );
+        assert_eq!(list.status, CliStatus::Failure, "{orthography} {input}");
+        list.stdout
+            .lines()
+            .find(|line| line.starts_with("words: "))
+            .expect("words line")
+            .to_owned()
+    };
+    assert_eq!(
+        words_line("cyrillic", "mi y klama"),
+        "words: (ми [hesitation ъ] кла\u{301}ма)"
+    );
+    assert_eq!(phonemes_line("zbalermorna", "y"), "\u{eda5}");
+    for orthography in ["cyrillic", "zbalermorna"] {
+        let y = phonemes_line(orthography, "y");
+        let yyy = phonemes_line(orthography, "yyy");
+        let klama = phonemes_line(orthography, "klama");
+        let mi = phonemes_line(orthography, "mi");
+        assert_eq!(
+            words_line(orthography, "mi y klama"),
+            format!("words: ({mi} [hesitation {y}] {klama})"),
+            "{orthography}"
+        );
+        assert_eq!(
+            words_line(orthography, "y klama"),
+            format!("words: ([hesitation {y}] {klama})"),
+            "{orthography}"
+        );
+        assert_eq!(
+            words_line(orthography, "yyy klama"),
+            format!("words: ([hesitation {yyy}] {klama})"),
+            "{orthography}"
+        );
+        for input in ["y y", "y.y"] {
+            assert_eq!(
+                words_line(orthography, input),
+                format!("words: ([hesitation {y}] [hesitation {y}])"),
+                "{orthography} {input}"
+            );
+        }
+        // `y bu` stays one lerfu word.
+        let y_bu = run_cli_capture(
+            &["jbotci", "vlatai", "--orthography", orthography, "y bu"],
+            false,
+        );
+        assert_eq!(y_bu.status, CliStatus::Success, "{orthography}");
+        assert!(
+            y_bu.stdout.contains("category: lerfu-word\n"),
+            "{orthography}: {}",
+            y_bu.stdout
+        );
+        assert!(
+            !y_bu.stdout.contains("hesitation"),
+            "{orthography}: {}",
+            y_bu.stdout
+        );
+    }
+    assert_eq!(phonemes_line("cyrillic", "y bu"), "ъ бу");
+
     let by = "y'y";
     let text = run_cli_capture(&["jbotci", "vlatai", by], false);
     assert_eq!(text.status, CliStatus::Success);
@@ -560,6 +638,7 @@ fn tool_cukta_semantic_uses_supplied_embedding_context_error() {
             count: Some(1),
             search_result_kinds: Vec::new(),
             format: ToolCuktaFormat::Markdown,
+            orthography: jbotci_cli::Orthography::Latin,
         },
         &mut context,
     )
@@ -580,6 +659,7 @@ fn tool_cukta_section_output_uses_plain_links() {
         count: None,
         search_result_kinds: Vec::new(),
         format: ToolCuktaFormat::Markdown,
+        orthography: jbotci_cli::Orthography::Latin,
     })
     .expect("tool output");
 
@@ -589,6 +669,75 @@ fn tool_cukta_section_output_uses_plain_links() {
     assert!(!stdout.contains("]("), "{stdout}");
     assert!(!stdout.contains("Parse"), "{stdout}");
     assert!(stdout.contains("| mi | viska | do | sepi'o |"), "{stdout}");
+}
+
+/// `cukta --orthography` writes the Lojban text of a section in the chosen
+/// orthography. The table of contents and search results stay Latin, and the
+/// raw source format rejects the option.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cukta_orthography_converts_book_lojban_only() {
+    let latin = run_cli_capture(&["jbotci", "cukta", "--section", "9.6"], false);
+    assert_eq!(latin.status, CliStatus::Success);
+    assert!(
+        latin.stdout.contains("| mi | viska | do |"),
+        "{}",
+        latin.stdout
+    );
+    let cyrillic = run_cli_capture(
+        &[
+            "jbotci",
+            "cukta",
+            "--orthography",
+            "cyrillic",
+            "--section",
+            "9.6",
+        ],
+        false,
+    );
+    assert_eq!(cyrillic.status, CliStatus::Success);
+    assert!(
+        cyrillic.stdout.contains("| ми | виска | до |"),
+        "{}",
+        cyrillic.stdout
+    );
+    assert!(!cyrillic.stdout.contains("viska"), "{}", cyrillic.stdout);
+    for args in [
+        &["--toc"][..],
+        &["--valsi", "klama"][..],
+        &["--format", "html", "--toc"][..],
+    ] {
+        let latin = run_cli_capture(&[&["jbotci", "cukta"][..], args].concat(), false);
+        let zbalermorna = run_cli_capture(
+            &[
+                &["jbotci", "cukta", "--orthography", "zbalermorna"][..],
+                args,
+            ]
+            .concat(),
+            false,
+        );
+        // Two failures would also print the same text, so each run must
+        // succeed and print something before the outputs are compared.
+        for run in [&latin, &zbalermorna] {
+            assert_eq!(run.status, CliStatus::Success, "{args:?}: {}", run.stderr);
+            assert!(!run.stdout.is_empty(), "{args:?}");
+        }
+        assert_eq!(zbalermorna.stdout, latin.stdout, "{args:?}");
+    }
+    assert_gentufa_error_contains(
+        &[
+            "jbotci",
+            "cukta",
+            "--format",
+            "raw",
+            "--orthography",
+            "cyrillic",
+            "--section",
+            "9.6",
+        ],
+        "`--orthography cyrillic` is only supported with `--format markdown` or `--format html`",
+    );
 }
 
 #[test]
@@ -2040,9 +2189,17 @@ fn gentufa_help_lists_formats_and_brackets_flags() {
     assert!(help.contains("--format"));
     assert!(!help.contains("--turtai"));
     assert!(help.contains("brackets"));
-    assert!(help.contains("mekso"));
-    assert!(help.contains("Normalized words with TeX math in Markdown"));
-    assert!(help.find("plain").expect("plain help") < help.find("mekso").expect("mekso help"));
+    assert!(help.contains("mekso/gfm"));
+    assert!(help.contains("mekso/mathml"));
+    assert!(help.contains("Normalized words with TeX math in GitHub-flavored Markdown"));
+    assert!(help.contains("Normalized words with MathML formulas, as an HTML fragment"));
+    assert!(
+        help.find("plain").expect("plain help") < help.find("mekso/gfm").expect("mekso/gfm help")
+    );
+    assert!(
+        help.find("mekso/gfm").expect("mekso/gfm help")
+            < help.find("mekso/mathml").expect("mekso/mathml help")
+    );
     assert!(help.contains("blocks"));
     assert!(help.contains("tree"));
     assert!(!help.contains("vipcihe"));
@@ -2192,6 +2349,7 @@ fn mcp_gentufa_bytes(text: &str, format: jbotci_cli::ToolGentufaFormat) -> Vec<u
         show_compounds: true,
         decompose_lujvo: false,
         indent: None,
+        orthography: Default::default(),
     })
     .expect("MCP gentufa output");
     assert_eq!(output.status, jbotci_cli::ToolStatus::Success, "{text}");
@@ -2211,8 +2369,8 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
         ("zoi gy. price $5 .gy cu jdima li re", None),
         ("zoi gy. a\\b .gy cu namcu li re", None),
     ] {
-        let cli = run_success_bytes(&["jbotci", "gentufa", "--format", "mekso", text]);
-        let mcp = mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::Mekso);
+        let cli = run_success_bytes(&["jbotci", "gentufa", "--format", "mekso/gfm", text]);
+        let mcp = mcp_gentufa_bytes(text, jbotci_cli::ToolGentufaFormat::MeksoGfm);
         assert_eq!(
             String::from_utf8_lossy(&cli),
             String::from_utf8_lossy(&mcp),
@@ -2231,24 +2389,24 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
         "jbotci",
         "gentufa",
         "--format",
-        "mekso",
+        "mekso/gfm",
         "zoi gy. price $5 .gy cu jdima li re",
     ]))
     .expect("UTF-8");
     assert!(
-        price.contains("price \\$5") && price.ends_with("$2$\n"),
+        price.contains("price \\$5") && price.ends_with("$`2`$\n"),
         "{price}"
     );
     let backslash = String::from_utf8(run_success_bytes(&[
         "jbotci",
         "gentufa",
         "--format",
-        "mekso",
+        "mekso/gfm",
         "zoi gy. a\\b .gy cu namcu li re",
     ]))
     .expect("UTF-8");
     assert!(
-        backslash.contains("a\\\\b") && backslash.ends_with("$2$\n"),
+        backslash.contains("a\\\\b") && backslash.ends_with("$`2`$\n"),
         "{backslash}"
     );
 }
@@ -2257,7 +2415,7 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
-    let expected = b"li $(3+4) \\times 5$ du li $35$\n";
+    let expected = b"li $`(3+4) \\times 5`$ du li $`35`$\n";
     for color in ["never", "always"] {
         let color = format!("--color={color}");
         assert_eq!(
@@ -2265,7 +2423,7 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
                 "jbotci",
                 "gentufa",
                 "--format",
-                "mekso",
+                "mekso/gfm",
                 "--mark-stress",
                 "none",
                 "--mark-glides",
@@ -2278,9 +2436,14 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
     }
     assert_eq!(
         run_success_bytes(&[
-            "jbotci", "gentufa", "--format", "mekso", "--ascii", "su'e re"
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso/gfm",
+            "--ascii",
+            "su'e re"
         ]),
-        b"$\\le 2$\n"
+        b"$`\\le 2`$\n"
     );
 
     let path = unique_cli_output_path("gentufa-mekso-output", "txt");
@@ -2291,15 +2454,301 @@ fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
             "jbotci",
             "gentufa",
             "--format",
-            "mekso",
+            "mekso/gfm",
             "--output-file",
             path_arg.as_str(),
             "pa re",
         ]),
         b""
     );
-    assert_eq!(fs::read(&path).expect("mekso output file"), b"$12$\n");
+    assert_eq!(fs::read(&path).expect("mekso output file"), b"$`12`$\n");
     let _ = fs::remove_file(path);
+}
+
+const MATH_START: &str = r#"<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">"#;
+
+/// `mekso/mathml` writes the words of `mekso/gfm` with each formula as
+/// MathML. `--indent` sets the spaces per level (default 2, 0 writes each
+/// formula on one line), on stdout, in an output file and in the MCP tool.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_mathml_follows_indent_on_cli_and_mcp() {
+    let text = "li ci su'i vo pi'i mu du li cimu";
+    let product = |indent: &str| {
+        let line = |depth: usize, markup: &str| format!("{}{markup}\n", indent.repeat(depth));
+        [
+            format!("li {MATH_START}\n"),
+            line(1, "<mrow>"),
+            line(2, "<mrow>"),
+            line(3, "<mo>(</mo>"),
+            line(3, "<mrow><mn>3</mn><mo>+</mo><mn>4</mn></mrow>"),
+            line(3, "<mo>)</mo>"),
+            line(2, "</mrow>"),
+            line(2, "<mo>×</mo>"),
+            line(2, "<mn>5</mn>"),
+            line(1, "</mrow>"),
+            format!("</math> du li {MATH_START}\n"),
+            line(1, "<mn>35</mn>"),
+            "</math>\n".to_owned(),
+        ]
+        .concat()
+    };
+    let compact = format!(
+        "li {MATH_START}<mrow><mrow><mo>(</mo><mrow><mn>3</mn><mo>+</mo><mn>4</mn></mrow><mo>)</mo></mrow><mo>×</mo><mn>5</mn></mrow></math> du li {MATH_START}<mn>35</mn></math>\n"
+    );
+    for (indent, expected) in [
+        (None, product("  ")),
+        (Some(0), compact),
+        (Some(4), product("    ")),
+    ] {
+        let indent_arg = indent.map(|spaces: usize| spaces.to_string());
+        let mut args = vec!["jbotci", "gentufa", "--format", "mekso/mathml"];
+        if let Some(indent) = indent_arg.as_deref() {
+            args.extend(["--indent", indent]);
+        }
+        let mut stdout_args = args.clone();
+        stdout_args.push(text);
+        assert_eq!(
+            String::from_utf8(run_success_bytes(&stdout_args)).expect("UTF-8"),
+            expected,
+            "{indent:?}"
+        );
+
+        let path = unique_cli_output_path(
+            &format!(
+                "gentufa-mekso-mathml-{}",
+                indent_arg.as_deref().unwrap_or("default")
+            ),
+            "html",
+        );
+        let _ = fs::remove_file(&path);
+        let path_arg = path.to_string_lossy().into_owned();
+        let mut file_args = args.clone();
+        file_args.extend(["--output-file", path_arg.as_str(), text]);
+        assert_eq!(run_success_bytes(&file_args), b"", "{indent:?}");
+        assert_eq!(
+            fs::read_to_string(&path).expect("mekso/mathml output file"),
+            expected,
+            "{indent:?}"
+        );
+        let _ = fs::remove_file(path);
+
+        let output = jbotci_cli::run_tool_gentufa(jbotci_cli::ToolGentufaRequest {
+            text: text.to_owned(),
+            format: jbotci_cli::ToolGentufaFormat::MeksoMathml,
+            dialect: None,
+            show_defs: false,
+            show_spans: false,
+            show_refs: None,
+            show_elided: false,
+            show_glosses: false,
+            show_compounds: true,
+            decompose_lujvo: false,
+            indent: indent.map(|spaces| jbotci_output::Indentation::try_from(spaces).unwrap()),
+            orthography: Default::default(),
+        })
+        .expect("MCP gentufa output");
+        assert_eq!(output.status, jbotci_cli::ToolStatus::Success, "{indent:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).expect("UTF-8"),
+            expected,
+            "{indent:?}"
+        );
+    }
+}
+
+/// The words of `mekso/mathml` are HTML text, and so are the definitions
+/// before them: the definitions are those of `plain` with `&`, `<` and `>`
+/// escaped.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_mathml_escapes_words_and_definitions() {
+    assert_eq!(
+        String::from_utf8(run_success_bytes(&[
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso/mathml",
+            "--indent",
+            "0",
+            "zoi gy. a<b&c> .gy cu namcu li re",
+        ]))
+        .expect("UTF-8"),
+        format!("zoĭ gy a&lt;b&amp;c&gt; gy cu námcu li {MATH_START}<mn>2</mn></math>\n")
+    );
+
+    let text = "mi'o klama";
+    let run = |format: &str, show_defs: bool| {
+        let mut args = vec!["jbotci", "gentufa", "--format", format];
+        if show_defs {
+            args.push("--show-defs");
+        }
+        args.push(text);
+        String::from_utf8(run_success_bytes(&args)).expect("UTF-8")
+    };
+    let plain = run("plain", true);
+    let plain_definitions = plain
+        .strip_suffix(&run("plain", false))
+        .expect("plain definitions come first");
+    let mathml = run("mekso/mathml", true);
+    let mathml_definitions = mathml
+        .strip_suffix(&run("mekso/mathml", false))
+        .expect("mekso/mathml definitions come first");
+    assert!(
+        plain_definitions.contains("author(s) & you"),
+        "{plain_definitions}"
+    );
+    // As in `mekso/gfm`, one more line ending closes the definitions.
+    let escaped = plain_definitions
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    assert_eq!(mathml_definitions, format!("{escaped}\n"));
+}
+
+/// Recovered input and elided terminators read as in `mekso/gfm`; only the
+/// notation of the formulas differs. Both formats exit with status 1 and the
+/// same diagnostics.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_mathml_keeps_recovery_and_elided_terminators() {
+    let text = "xy re boi klama .i li re su'i";
+    let x2 = format!("{MATH_START}<mi>x2</mi></math>");
+    let two = format!("{MATH_START}<mn>2</mn></math>");
+    for (show_elided, expected) in [
+        (None, format!("{x2} boĭ kláma .i li {two} su'i ‼‼\n")),
+        (
+            Some("--show-elided"),
+            format!("{x2} boĭ kláma vau .i li {two} boi lo'o su'i ‼‼ vau\n"),
+        ),
+    ] {
+        let run = |format: &str| {
+            let mut args = vec!["jbotci", "gentufa", "--format", format];
+            if format == "mekso/mathml" {
+                args.extend(["--indent", "0"]);
+            }
+            args.extend(show_elided);
+            args.push(text);
+            run_cli_capture(&args, false)
+        };
+        let mathml = run("mekso/mathml");
+        let gfm = run("mekso/gfm");
+        assert_eq!(mathml.status, CliStatus::Failure, "{show_elided:?}");
+        assert_eq!(mathml.stdout, expected, "{show_elided:?}");
+        assert_eq!(mathml.stderr, gfm.stderr, "{show_elided:?}");
+        assert!(mathml.stderr.contains("syntax.incomplete-mekso"));
+    }
+}
+
+/// Bare `mekso` is not a format, `--ascii` (ASCII TeX notation) has no
+/// meaning for MathML, and `--indent` lays out only `mekso/mathml`.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_format_names_and_options_are_checked() {
+    let error = Cli::try_parse_from(["jbotci", "gentufa", "--format", "mekso", "li re"])
+        .expect_err("bare mekso is not a format");
+    assert_eq!(error.kind(), ErrorKind::InvalidValue, "{error}");
+    let error = error.to_string();
+    assert!(
+        error.contains("mekso/gfm") && error.contains("mekso/mathml"),
+        "{error}"
+    );
+    assert_gentufa_error_contains(
+        &[
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso/mathml",
+            "--ascii",
+            "su'e re",
+        ],
+        "`--ascii` is not compatible with `--format mekso/mathml`",
+    );
+    assert_gentufa_error_contains(
+        &[
+            "jbotci",
+            "gentufa",
+            "--format",
+            "mekso/gfm",
+            "--indent",
+            "2",
+            "li re",
+        ],
+        "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
+    );
+    // MCP has no `ascii` request field, so the option cannot reach MathML there.
+    let error = serde_json::from_value::<jbotci_cli::ToolGentufaRequest>(serde_json::json!({
+        "text": "su'e re",
+        "format": "mekso/mathml",
+        "ascii": true,
+    }))
+    .expect_err("MCP has no ascii field");
+    assert!(
+        error.to_string().contains("unknown field `ascii`"),
+        "{error}"
+    );
+}
+
+/// The Markdown tab of a formula popup in the web view shows exactly what
+/// the CLI mekso output prints for that formula. The CLI output holds the
+/// Markdown of every formula of the web view, in the same order, for valid
+/// and recovered texts and with or without elided terminators.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_mekso_web_markdown_matches_the_cli_formulas() {
+    let long = format!("li {}", vec!["pa"; 64].join(" su'i "));
+    for text in [
+        "li ci su'i vo pi'i mu du li cimu",
+        "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu",
+        "zoi gy. price $5 .gy cu jdima li re",
+        "li pa fe'i re",
+        long.as_str(),
+        "xy re boi klama .i li re su'i",
+        "re boi xi ci boi xi vo prenu .i li re su'i",
+    ] {
+        for show_elided in [false, true] {
+            let mut args = vec!["jbotci", "gentufa", "--format", "mekso/gfm"];
+            if show_elided {
+                args.push("--show-elided");
+            }
+            args.push(text);
+            let cli = run_cli_capture(&args, false).stdout;
+            let options = jbotci_web_core::GentufaWebOptions {
+                show_elided,
+                ..jbotci_web_core::GentufaWebOptions::default()
+            };
+            let jbotci_web_core::GentufaWebResult::Success(web) =
+                jbotci_web_core::parse_gentufa_indexed_for_web(
+                    &jbotci_source::IndexedSource::borrowed(text),
+                    &options,
+                )
+            else {
+                panic!("the web view parses {text}");
+            };
+            let presentation = web.mekso_presentation.expect("mekso view");
+            let mut rest = cli.as_str();
+            let mut formulas = 0;
+            for run in &presentation.runs {
+                if let bityzba::data!(jbotci_web_core::GentufaMeksoRun::Formula { markdown, .. }) =
+                    run.as_data()
+                {
+                    let at = rest.find(markdown.as_str()).unwrap_or_else(|| {
+                        panic!("{markdown:?} after {formulas} formulas in {cli:?} ({text})")
+                    });
+                    rest = &rest[at + markdown.len()..];
+                    formulas += 1;
+                }
+            }
+            assert!(formulas > 0, "{text}");
+            // No formula of the CLI output is left over.
+            assert!(!rest.contains('$'), "{rest:?} in {cli:?} ({text})");
+        }
+    }
 }
 
 /// A sumti before a broken clause renders as in the strict tree when the
@@ -2313,18 +2762,18 @@ fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
     for (text, normal, elided) in [
         (
             "xy re boi klama .i li re su'i",
-            "$\\mathrm{x2}$ boi klama .i li $2$ su'i ‼‼\n",
-            "$\\mathrm{x2}$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+            "$`\\mathrm{x2}`$ boi klama .i li $`2`$ su'i ‼‼\n",
+            "$`\\mathrm{x2}`$ boi klama vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
         ),
         (
             "xy boi xi re boi klama .i li re su'i",
-            "$x_{2}$ klama .i li $2$ su'i ‼‼\n",
-            "$x$ boi xi $2$ boi klama vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+            "$`x_{2}`$ klama .i li $`2`$ su'i ‼‼\n",
+            "$`x`$ boi xi $`2`$ boi klama vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
         ),
         (
             "re boi xi ci boi xi vo prenu .i li re su'i",
-            "$2_{3_{4}}$ prenu .i li $2$ su'i ‼‼\n",
-            "$2$ boi xi $3$ boi xi $4$ boi prenu ku vau .i li $2$ boi lo'o su'i ‼‼ vau\n",
+            "$`2_{3_{4}}`$ prenu .i li $`2`$ su'i ‼‼\n",
+            "$`2`$ boi xi $`3`$ boi xi $`4`$ boi prenu ku vau .i li $`2`$ boi lo'o su'i ‼‼ vau\n",
         ),
     ] {
         for (show_elided, expected) in [(None, normal), (Some("--show-elided"), elided)] {
@@ -2343,7 +2792,7 @@ fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
                 args.push(text);
                 run_cli_capture(&args, false)
             };
-            let mekso = run("mekso");
+            let mekso = run("mekso/gfm");
             let plain = run("plain");
             assert_eq!(mekso.status, CliStatus::Failure, "{text}");
             assert_eq!(plain.status, CliStatus::Failure, "{text}");
@@ -2813,7 +3262,15 @@ fn gentufa_display_flags_parse_with_expected_defaults() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_image_only_flags_are_rejected_outside_blocks() {
-    for format in ["brackets", "plain", "mekso", "tree", "json", "raw"] {
+    for format in [
+        "brackets",
+        "plain",
+        "mekso/gfm",
+        "mekso/mathml",
+        "tree",
+        "json",
+        "raw",
+    ] {
         assert_gentufa_error_contains(
             &[
                 "jbotci",
@@ -2862,7 +3319,15 @@ fn gentufa_image_only_flags_are_rejected_outside_blocks() {
         ],
         "`--show-elided` is not supported with `--format raw`",
     );
-    for format in ["brackets", "plain", "mekso", "tree", "json", "blocks"] {
+    for format in [
+        "brackets",
+        "plain",
+        "mekso/gfm",
+        "mekso/mathml",
+        "tree",
+        "json",
+        "blocks",
+    ] {
         let output = run_success_bytes(&[
             "jbotci",
             "gentufa",
@@ -6161,9 +6626,17 @@ fn gentufa_cap_inputs_render_every_text_format_and_svg() {
         ];
         for text in texts {
             assert!((3986..=4000).contains(&text.len()));
-            for format in ["json", "tree", "brackets", "plain", "mekso", "raw"] {
+            for format in [
+                "json",
+                "tree",
+                "brackets",
+                "plain",
+                "mekso/gfm",
+                "mekso/mathml",
+                "raw",
+            ] {
                 let mut args = vec!["jbotci", "gentufa", "--format", format];
-                if matches!(format, "json" | "tree" | "raw") {
+                if matches!(format, "json" | "tree" | "raw" | "mekso/mathml") {
                     args.extend(["--indent", "0"]);
                 }
                 args.push(&text);
@@ -6499,4 +6972,770 @@ fn cli_checks_dialect_limits_at_configuration_and_expansion() {
         assert!(run.stdout.contains("source word `mi`"), "{}", run.stdout);
         assert!(run.stdout.contains(&chain), "{}", run.stdout);
     }
+}
+
+/// Run one CLI command that must succeed and return its standard output.
+#[requires(!args.is_empty())]
+#[ensures(true)]
+fn orthography_stdout(args: &[&str]) -> String {
+    let run = run_cli_capture(args, false);
+    assert_eq!(run.status, CliStatus::Success, "{args:?}: {}", run.stderr);
+    run.stdout
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_orthography_writes_the_words_of_every_display_format() {
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "brackets",
+            "mi klama lo zarci",
+        ]),
+        "(ми [кла́ма {ло за́рши}])\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "brackets",
+            "mi klama lo zarci",
+        ]),
+        "(\u{ED87}\u{EDA2} [\u{ED82}\u{ED84}\u{EDA0}\u{ED98}\u{ED87}\u{EDA0} \
+         {\u{ED84}\u{EDA3} \u{ED95}\u{EDA0}\u{ED98}\u{ED94}\u{ED86}\u{EDA2}}])\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "plain",
+            "mi klama",
+        ]),
+        "ми кла́ма\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "mekso/gfm",
+            "li pa su'i re",
+        ]),
+        "ли $`1+2`$\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "mekso/mathml",
+            "--indent",
+            "0",
+            "li pa su'i re",
+        ]),
+        format!("ли {MATH_START}<mrow><mn>1</mn><mo>+</mo><mn>2</mn></mrow></math>\n")
+    );
+    let blocks = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--orthography",
+        "cyrillic",
+        "--format",
+        "blocks",
+        "mi klama",
+    ]);
+    assert!(blocks.contains(">кла́ма<"), "{blocks}");
+    assert!(!blocks.contains(">kláma<"), "{blocks}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_tree_orthography_covers_word_leaves_elided_words_and_rafsi() {
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "tree",
+            "--show-elided",
+            "--decompose-lujvo",
+            "mi brivla",
+        ]),
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"\u{ED87}\u{EDA2}\",\n  ],\n  \
+         bridi_tail: SelbriSimpleBridiTail {\n    \
+         selbri: Lujvo \"\u{ED90}\u{ED94}\u{EDA2}\u{ED98}·\u{ED93}\u{ED84}\u{EDA0}\",\n    \
+         vau: Cmavo \"\u{ED93}\u{EDA0}\u{EDA4}\",\n  },\n}\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "tree",
+            "--show-elided",
+            "mi klama",
+        ]),
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"ми\",\n  ],\n  \
+         bridi_tail: SelbriSimpleBridiTail {\n    selbri: Gismu \"кла́ма\",\n    \
+         vau: Cmavo \"вау\",\n  },\n}\n"
+    );
+    // A place label quotes the words that it refers to in the same
+    // orthography as the leaves, including the words of a modal tag.
+    let refs = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--orthography",
+        "cyrillic",
+        "--format",
+        "tree",
+        "--show-refs",
+        "mi klama bau la lojban fi'o tavla do",
+    ]);
+    for expected in [
+        "к⟨1⟩→ Cmavo \"ми\"",
+        "selbri: Gismu \"кла́ма\" →к",
+        "sumti: к⟨баў⟩→ NameSumti",
+        "sumti: к⟨фио та́вла⟩→ Cmavo \"до\"",
+    ] {
+        assert!(refs.contains(expected), "{expected}: {refs}");
+    }
+}
+
+/// A blocks image writes the Lojban words of its reference labels in the
+/// orthography of its leaves, as the text tree does: the abbreviation of
+/// the selbri and the words of a modal tag. Place numbers keep the math
+/// digits. The labels have no stress marks, as in Latin.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_blocks_reference_labels_use_the_orthography() {
+    for (orthography, expected) in [
+        ("cyrillic", ["→ к", "к⟨𝟣⟩", "к⟨фио тавла⟩", "к⟨баў⟩"]),
+        (
+            "zbalermorna",
+            [
+                "→ \u{ED82}",
+                "\u{ED82}⟨𝟣⟩",
+                "\u{ED82}⟨\u{ED83}\u{EDA2}\u{ED8A}\u{EDA3} \u{ED81}\u{EDA0}\u{ED93}\u{ED84}\u{EDA0}⟩",
+                "\u{ED82}⟨\u{ED90}\u{EDA9}⟩",
+            ],
+        ),
+    ] {
+        let svg = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            "mi klama fi'o tavla do bau la lojban",
+        ]);
+        let texts = svg_text_contents(&svg);
+        for expected in expected {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{orthography}: {expected:?} not in {texts:?}"
+            );
+        }
+        // No label keeps a Latin math letter.
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains('𝑘') || text.contains('𝖿')),
+            "{orthography}: {texts:?}"
+        );
+    }
+}
+
+/// The slot of a `fai` place names the cmavo `fai`, so both the text tree
+/// and the blocks image write it in the orthography, like the stem.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_fai_reference_labels_use_the_orthography() {
+    let text = "mi fai do klama";
+    for (orthography, label, leaf) in [
+        ("latin", "k⟨fai⟩", "\"do\""),
+        ("cyrillic", "к⟨фай⟩", "\"до\""),
+        (
+            "zbalermorna",
+            "\u{ED82}⟨\u{ED83}\u{EDA6}⟩",
+            "\"\u{ED91}\u{EDA3}\"",
+        ),
+    ] {
+        let tree = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "tree",
+            "--show-refs",
+            text,
+        ]);
+        let expected = format!("sumti: {label}→ Cmavo {leaf},");
+        assert!(
+            tree.lines().any(|line| line.trim() == expected),
+            "{orthography}: {expected:?} not in\n{tree}"
+        );
+    }
+    for (orthography, label) in [
+        ("cyrillic", "к⟨фай⟩"),
+        ("zbalermorna", "\u{ED82}⟨\u{ED83}\u{EDA6}⟩"),
+    ] {
+        let svg = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            text,
+        ]);
+        let texts = svg_text_contents(&svg);
+        assert!(
+            texts.iter().any(|text| text == label),
+            "{orthography}: {label:?} not in {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains('𝖿')),
+            "{orthography}: {texts:?}"
+        );
+    }
+}
+
+/// Run a command with `--mark-stress caps` and with `--mark-stress acute`.
+#[requires(!args.is_empty())]
+#[ensures(true)]
+fn caps_and_acute_stdout(args: &[&str]) -> (String, String) {
+    let with_stress = |stress: &str| {
+        let mut full = vec![args[0], args[1], "--mark-stress", stress];
+        full.extend_from_slice(&args[2..]);
+        orthography_stdout(&full)
+    };
+    (with_stress("caps"), with_stress("acute"))
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn caps_writes_the_same_words_as_acute_in_other_orthographies() {
+    for orthography in ["cyrillic", "zbalermorna"] {
+        for decompose_args in [&[][..], &["--decompose-lujvo"][..]] {
+            let mut vlasei = vec![
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                orthography,
+                "--format",
+                "tree",
+            ];
+            vlasei.extend_from_slice(decompose_args);
+            vlasei.extend_from_slice(&["mi", "brivla", "klama"]);
+            let (caps, acute) = caps_and_acute_stdout(&vlasei);
+            assert_eq!(caps, acute, "{vlasei:?}");
+            let mut gentufa = vec![
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                orthography,
+                "--format",
+                "tree",
+            ];
+            gentufa.extend_from_slice(decompose_args);
+            gentufa.push("mi brivla");
+            let (caps, acute) = caps_and_acute_stdout(&gentufa);
+            assert_eq!(caps, acute, "{gentufa:?}");
+            if orthography == "cyrillic" {
+                let lujvo = if decompose_args.is_empty() {
+                    "Lujvo \"бри\u{301}вла\""
+                } else {
+                    "Lujvo \"бри\u{301}·вла\""
+                };
+                assert!(
+                    caps.contains(lujvo),
+                    "{gentufa:?}: {lujvo:?} not in\n{caps}"
+                );
+            }
+        }
+        let (caps, acute) = caps_and_acute_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "tree",
+            "--show-refs",
+            "mi klama",
+        ]);
+        assert_eq!(caps, acute, "{orthography} tree");
+        assert!(
+            !caps.contains("phonemes"),
+            "{orthography}: raw phonemes in\n{caps}"
+        );
+        assert!(
+            caps.contains('→'),
+            "{orthography}: no outgoing reference in\n{caps}"
+        );
+        assert!(
+            caps.contains('⟨'),
+            "{orthography}: no incoming place in\n{caps}"
+        );
+        if orthography == "cyrillic" {
+            assert!(caps.contains("кла\u{301}ма"), "{caps}");
+        }
+        let (caps, acute) = caps_and_acute_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            "mi klama",
+        ]);
+        assert_eq!(caps, acute, "{orthography} blocks");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn caps_writes_the_good_words_of_a_recovered_tree_in_the_orthography() {
+    let run = |stress: &str| {
+        run_cli_capture(
+            &[
+                "jbotci",
+                "gentufa",
+                "--mark-stress",
+                stress,
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "tree",
+                "mi klama ku'o",
+            ],
+            false,
+        )
+    };
+    let caps = run("caps");
+    let acute = run("acute");
+    assert_eq!(caps.stdout, acute.stdout);
+    assert!(caps.stdout.contains("кла\u{301}ма"), "{}", caps.stdout);
+    assert!(caps.stdout.contains("ku'o"), "{}", caps.stdout);
+    assert!(!caps.stdout.contains("klAma"), "{}", caps.stdout);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn stress_none_and_latin_caps_keep_their_forms() {
+    let cyrillic = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--mark-stress",
+        "none",
+        "--orthography",
+        "cyrillic",
+        "--format",
+        "brackets",
+        "mi klama",
+    ]);
+    assert_eq!(cyrillic, "(ми клама)\n");
+    let latin = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--mark-stress",
+        "caps",
+        "--format",
+        "brackets",
+        "mi klama",
+    ]);
+    assert_eq!(latin, "(mi klAma)\n");
+}
+
+/// A Latin caps tree writes the typed word. The old tree read the formatted
+/// text back as canonical phonemes and failed on the capital vowel: it wrote
+/// a raw `Gismu { phonemes, span }` object without references, and a
+/// decomposed lujvo lost its stressed rafsi (`Lujvo "vla"`).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn latin_caps_trees_write_the_typed_words() {
+    let refs = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "tree",
+        "--mark-stress",
+        "caps",
+        "--show-refs",
+        "mi klama",
+    ]);
+    assert_eq!(
+        refs,
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    k\u{27e8}1\u{27e9}\u{2192} Cmavo \"mi\",\n  ],\n  bridi_tail: Gismu \"klAma\" \u{2192}k,\n}\n"
+    );
+    let decomposed = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--format",
+        "tree",
+        "--mark-stress",
+        "caps",
+        "--decompose-lujvo",
+        "mi brivla",
+    ]);
+    assert_eq!(
+        decomposed,
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"mi\",\n  ],\n  bridi_tail: Lujvo \"brI\u{b7}vla\",\n}\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn blocks_render_a_text_with_a_non_lojban_tail_after_faho() {
+    for orthography in ["latin", "cyrillic", "zbalermorna"] {
+        let svg = orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            orthography,
+            "--format",
+            "blocks",
+            "mi klama fa'o hello world!",
+        ]);
+        assert!(svg.starts_with("<svg"), "{orthography}: {svg}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn blocks_render_a_quote_opener_after_zei() {
+    for orthography in ["cyrillic", "zbalermorna"] {
+        for text in ["lo broda zei zoi cu klama", "lo broda zei y zoi cu klama"] {
+            let svg = orthography_stdout(&[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                orthography,
+                "--format",
+                "blocks",
+                text,
+            ]);
+            assert!(svg.starts_with("<svg"), "{orthography} {text:?}: {svg}");
+        }
+    }
+}
+
+/// The font family and the text content of each `<text>` element.
+#[requires(true)]
+#[ensures(true)]
+fn svg_text_fonts(svg: &str) -> Vec<(String, String)> {
+    let mut texts = Vec::new();
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text") {
+        rest = &rest[start..];
+        let open_end = rest.find('>').expect("text element closes its start tag");
+        let close = rest.find("</text>").expect("text element has an end tag");
+        let open = &rest[..open_end];
+        let family = open
+            .split("font-family=\"")
+            .nth(1)
+            .and_then(|tail| tail.split('"').next())
+            .unwrap_or_default();
+        texts.push((family.to_owned(), rest[open_end + 1..close].to_owned()));
+        rest = &rest[close..];
+    }
+    texts
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn zbalermorna_reference_labels_name_crisa_in_their_font_list() {
+    for text in ["mi fai do klama", "mi klama bau do"] {
+        for (orthography, family) in [
+            ("latin", "STIX Two Text, STIX Two Math, serif"),
+            ("zbalermorna", "STIX Two Text, STIX Two Math, Crisa, serif"),
+        ] {
+            let svg = orthography_stdout(&[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                orthography,
+                "--format",
+                "blocks",
+                text,
+            ]);
+            let references: Vec<_> = svg_text_fonts(&svg)
+                .into_iter()
+                .filter(|(_, content)| content.contains('⟨') || content.contains('→'))
+                .collect();
+            // Outgoing arrows and the incoming place and modal slots.
+            assert!(
+                references.iter().any(|(_, content)| content.contains('→')),
+                "{orthography} {text:?}: {references:?}"
+            );
+            assert!(
+                references.iter().any(|(_, content)| content.contains('⟨')),
+                "{orthography} {text:?}: {references:?}"
+            );
+            for (font, content) in &references {
+                assert_eq!(font, family, "{orthography} {text:?}: {content:?}");
+            }
+        }
+        // The PNG renderer has its own font fallback. It must still render.
+        let png = run_success_bytes(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "blocks",
+            "--output-type",
+            "png",
+            text,
+        ]);
+        assert!(png.starts_with(b"\x89PNG"), "{text:?}");
+    }
+}
+
+/// The text content of each `<text>` element of an SVG image.
+#[requires(true)]
+#[ensures(true)]
+fn svg_text_contents(svg: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text") {
+        rest = &rest[start..];
+        let open_end = rest.find('>').expect("text element closes its start tag");
+        let close = rest.find("</text>").expect("text element has an end tag");
+        texts.push(rest[open_end + 1..close].to_owned());
+        rest = &rest[close..];
+    }
+    texts
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_recovered_tree_writes_its_words_in_the_orthography() {
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "tree",
+            "mi klama ku'o",
+        ],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::Failure);
+    assert!(
+        run.stderr.contains("syntax.unexpected-cmavo"),
+        "{}",
+        run.stderr
+    );
+    // Word leaves follow the orthography. The error leaf quotes the source
+    // text as typed, because it is not a parsed word.
+    assert_eq!(
+        run.stdout,
+        "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"ми\",\n  ],\n  \
+         bridi_tail: SelbriSimpleBridiTail {\n    selbri: Gismu \"кла́ма\",\n    \
+         terms: Error \"ku'o\",\n  },\n}\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlasei_orthography_writes_brackets_and_tree() {
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "vlasei",
+            "--orthography",
+            "cyrillic",
+            "mi brivla .alis.",
+        ]),
+        "(ми бри́вла .алис.)\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "vlasei",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            "tree",
+            "mi brivla",
+        ]),
+        "[\n  Cmavo \"ми\",\n  Lujvo \"бри́вла\",\n]\n"
+    );
+    assert_eq!(
+        orthography_stdout(&[
+            "jbotci",
+            "vlasei",
+            "--orthography",
+            "zbalermorna",
+            "--format",
+            "brackets",
+            "--decompose-lujvo",
+            "brivla",
+        ]),
+        "\u{ED90}\u{ED94}\u{EDA2}\u{ED98}·\u{ED93}\u{ED84}\u{EDA0}\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_orthography_writes_phonemes_rafsi_and_parts_but_echoes_the_input() {
+    assert_eq!(
+        orthography_stdout(&["jbotci", "vlatai", "--orthography", "cyrillic", "klama"]),
+        "valsi: klama\nstatus: valid\ncategory: gismu\nphonemes: кла́ма\n\
+         possible rafsi: каа кам кла лаа лам\n"
+    );
+    assert_eq!(
+        orthography_stdout(&["jbotci", "vlatai", "--orthography", "zbalermorna", "brivla",]),
+        "valsi: brivla\nstatus: valid\ncategory: lujvo\n\
+         phonemes: \u{ED90}\u{ED94}\u{EDA2}\u{ED98}\u{ED93}\u{ED84}\u{EDA0}\n\
+         split: \u{ED90}\u{ED94}\u{EDA2}-\u{ED93}\u{ED84}\u{EDA0}\nparts:\n  \
+         - rafsi: \u{ED90}\u{ED94}\u{EDA2} (ccv-rafsi)\n  \
+         - rafsi: \u{ED93}\u{ED84}\u{EDA0} (ccv-rafsi)\n"
+    );
+    assert_eq!(
+        orthography_stdout(&["jbotci", "vlatai", "--orthography", "cyrillic", "ybu"]),
+        "valsi: ybu\nstatus: valid\ncategory: lerfu-word\nphonemes: ъ бу\nselma'o: BY\n"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn orthography_is_rejected_where_the_output_stays_latin() {
+    for (args, message) in [
+        (
+            &[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                "zbalermorna",
+                "--format",
+                "json",
+                "mi",
+            ][..],
+            "`--orthography zbalermorna` is only supported with `--format tree`",
+        ),
+        (
+            &[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "raw",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format tree`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "ipa",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format tree` or `--format brackets`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "json",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format tree` or `--format brackets`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlatai",
+                "--orthography",
+                "cyrillic",
+                "--format",
+                "json",
+                "mi",
+            ][..],
+            "`--orthography cyrillic` is only supported with `--format text`",
+        ),
+        (
+            &[
+                "jbotci",
+                "gentufa",
+                "--orthography",
+                "cyrillic",
+                "--ascii",
+                "mi",
+            ][..],
+            "`--ascii` is not compatible with `--orthography cyrillic`",
+        ),
+        (
+            &[
+                "jbotci",
+                "vlasei",
+                "--orthography",
+                "zbalermorna",
+                "--mark-glides",
+                "none",
+                "coi",
+            ][..],
+            "`--mark-glides none` is not compatible with `--orthography zbalermorna`",
+        ),
+    ] {
+        let cli = Cli::try_parse_from(args).expect("orthography arguments parse");
+        let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false)
+            .expect_err("orthography conflict rejected");
+        assert!(error.to_string().contains(message), "{args:?}: {error}");
+    }
+    let latin_json = orthography_stdout(&[
+        "jbotci",
+        "gentufa",
+        "--orthography",
+        "latin",
+        "--format",
+        "json",
+        "mi",
+    ]);
+    assert!(latin_json.starts_with('{'), "{latin_json}");
 }

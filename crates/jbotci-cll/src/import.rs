@@ -513,6 +513,16 @@ fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'inp
                     ));
                 }
             }
+            "mmlmath"
+                if !node.parent_element().is_some_and(|parent| {
+                    matches!(
+                        parent.tag_name().name(),
+                        "para" | "example" | "interlinear-gloss"
+                    )
+                }) =>
+            {
+                return Err((node, "block math in an inline context".to_owned()));
+            }
             "interlinear-gloss" | "interlinear-gloss-itemized" => {
                 let allowed: &[&str] = if name == "interlinear-gloss" {
                     &["jbo", "jbophrase", "gloss", "mmlmath", "natlang", "para"]
@@ -544,17 +554,26 @@ fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'inp
                     }
                 }
             }
-            "mmlmath"
-                if !node.parent_element().is_some_and(|parent| {
-                    matches!(
-                        parent.tag_name().name(),
-                        "para" | "example" | "interlinear-gloss"
-                    )
-                }) =>
-            {
-                return Err((node, "block math in an inline context".to_owned()));
-            }
             _ => {}
+        }
+    }
+    // GitHub Markdown writes inline math as $`…`$, and a backtick in the TeX
+    // would end that form early. No other inline form is safe on GitHub, so
+    // the import refuses such a formula. TeX text mode also reads a backtick
+    // as an opening quote mark. This runs after the loop above, because the
+    // TeX writer requires the markup that the loop checks.
+    for node in root.descendants().filter(Node::is_element) {
+        let display = match node.tag_name().name() {
+            "mmlmath" => CllMathDisplay::Block,
+            "mmlinlinemath" => CllMathDisplay::Inline,
+            _ => continue,
+        };
+        if render_math_node(node, display).latex.contains('`') {
+            return Err((
+                node,
+                "the TeX form of the formula holds a backtick, which GitHub inline math cannot carry"
+                    .to_owned(),
+            ));
         }
     }
     Ok(())
@@ -6974,8 +6993,8 @@ mod tests {
                 "<quote>",
                 "</quote>",
                 "A <q>broda</q> B",
-                "A \"broda\" B",
-                "A \"broda\" B",
+                "A “broda” B",
+                "A “broda” B",
                 "A \u{201c}broda\u{201d} B",
             ),
             (
@@ -6998,7 +7017,7 @@ mod tests {
                 "<subscript>",
                 "</subscript>",
                 "A <sub>broda</sub> B",
-                "A ~broda~ B",
+                "A <sub>broda</sub> B",
                 "A broda B",
                 "A broda B",
             ),
@@ -7006,7 +7025,7 @@ mod tests {
                 "<superscript>",
                 "</superscript>",
                 "A <sup>broda</sup> B",
-                "A ^broda^ B",
+                "A <sup>broda</sup> B",
                 "A broda B",
                 "A broda B",
             ),
@@ -7074,8 +7093,8 @@ mod tests {
             "Say <quote>broda{S}{I}</quote>now.",
             [
                 "Say <q>broda</q> now.",
-                "Say \"broda\" now.",
-                "Say \"broda\" now.",
+                "Say “broda” now.",
+                "Say “broda” now.",
                 "Say \u{201c}broda\u{201d} now.",
             ],
         ),
@@ -7110,8 +7129,8 @@ mod tests {
             "A <quote>{V}{S}{I}</quote>B",
             [
                 "A <q>{D}</q> B",
-                "A \"broda\" B",
-                "A \"broda\" B",
+                "A “broda” B",
+                "A “broda” B",
                 "A \u{201c}broda\u{201d} B",
             ],
         ),
@@ -7128,8 +7147,8 @@ mod tests {
             "A <quote><emphasis>broda </emphasis>now</quote>.",
             [
                 "A <q><em>broda</em> now</q>.",
-                "A \"*broda* now\".",
-                "A \"*broda* now\".",
+                "A “*broda* now”.",
+                "A “*broda* now”.",
                 "A \u{201c}broda now\u{201d}.",
             ],
         ),
@@ -7137,8 +7156,8 @@ mod tests {
             "A <quote><emphasis>broda </emphasis></quote>now.",
             [
                 "A <q><em>broda</em></q> now.",
-                "A \"*broda*\" now.",
-                "A \"*broda*\" now.",
+                "A “*broda*” now.",
+                "A “*broda*” now.",
                 "A \u{201c}broda\u{201d} now.",
             ],
         ),
@@ -7180,8 +7199,8 @@ mod tests {
             "A <quote><phrase role=\"IPA\">broda </phrase></quote>B",
             [
                 "A <q><span class=\"cll-phrase IPA\">broda</span></q> B",
-                "A \"broda\" B",
-                "A \"broda\" B",
+                "A “broda” B",
+                "A “broda” B",
                 "A \u{201c}broda\u{201d} B",
             ],
         ),
@@ -7210,8 +7229,8 @@ mod tests {
             "of{I}<quote>{I}{V}{I}</quote>.",
             [
                 "of <q>{D}</q>.",
-                "of \"broda\".",
-                "of \"broda\".",
+                "of “broda”.",
+                "of “broda”.",
                 "of \u{201c}broda\u{201d}.",
             ],
         ),
@@ -7308,8 +7327,8 @@ mod tests {
                 "of <q><a href=\"../vlacku/cusku\" class=\"spa-cll-link spa-cll-link-dictionary\">cusku</a></q>."
                     .to_owned(),
                 "of <q>cusku</q>.".to_owned(),
-                "of \"cusku\".".to_owned(),
-                "of \"cusku\".".to_owned(),
+                "of “cusku”.".to_owned(),
+                "of “cusku”.".to_owned(),
                 "of \u{201c}cusku\u{201d}.".to_owned(),
             ],
             "{xml}"
@@ -7410,14 +7429,14 @@ mod tests {
             (
                 "A<subscript>{S}broda</subscript>",
                 "A <sub>broda</sub>",
-                "A ~broda~",
+                "A <sub>broda</sub>",
                 "A broda",
                 "A broda",
             ),
             (
                 "A<subscript>broda</subscript>",
                 "A<sub>broda</sub>",
-                "A~broda~",
+                "A<sub>broda</sub>",
                 "Abroda",
                 "Abroda",
             ),
@@ -7997,6 +8016,40 @@ mod tests {
         let sanitized = sanitize_xml_entities(known);
         parse_chapter_document(known, &sanitized, "probe.xml", CllDivision::Appendix)
             .expect("known math attributes and text pass the chapter check");
+    }
+
+    /// A formula whose TeX holds a backtick cannot use GitHub's inline math
+    /// form, so the import refuses it, in a display formula too.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_rejects_a_backtick_in_the_tex_of_a_formula() {
+        for (root, body) in [
+            ("mmlinlinemath", "<mtext>a`b</mtext>"),
+            ("mmlinlinemath", "<mi>`</mi>"),
+            ("mmlmath", "<mo>`</mo>"),
+        ] {
+            let xml = format!(
+                "<appendix><para>x <{root}><mrow><mn>1</mn>{body}</mrow></{root}></para></appendix>"
+            );
+            let sanitized = sanitize_xml_entities(&xml);
+            let error =
+                parse_chapter_document(&xml, &sanitized, "probe.xml", CllDivision::Appendix)
+                    .expect_err("a backtick in the TeX of a formula must fail the import");
+            let CllError::Parse(message) = error else {
+                panic!("expected an import error, got {error:?}");
+            };
+            let column = xml[..xml.find(&format!("<{root}>")).unwrap()]
+                .chars()
+                .count()
+                + 1;
+            assert_eq!(
+                message,
+                format!(
+                    "probe.xml:1:{column}: the TeX form of the formula holds a backtick, which GitHub inline math cannot carry"
+                )
+            );
+        }
     }
 
     #[test]
@@ -11143,6 +11196,7 @@ mod tests {
             site,
             example,
             CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+            crate::LojbanOrthography::Latin,
         );
         assert!(
             github.contains("| jbo | spageti | (Lojbanize) |"),
@@ -11152,6 +11206,7 @@ mod tests {
             site,
             example,
             CllRenderTarget::Markdown(CllMarkdownDialect::Discord),
+            crate::LojbanOrthography::Latin,
         );
         // Discord escapes the parentheses.
         assert!(discord.contains("spageti — \\(Lojbanize\\)\n"), "{discord}");
@@ -11159,7 +11214,8 @@ mod tests {
             CllRenderTarget::Html(CllLinkRenderMode::Web),
             CllRenderTarget::Html(CllLinkRenderMode::Plain),
         ] {
-            let html = crate::render_example(site, example, target);
+            let html =
+                crate::render_example(site, example, target, crate::LojbanOrthography::Latin);
             assert_eq!(html.matches("Lojbanize").count(), 1, "{html}");
         }
         assert_eq!(github.matches("Lojbanize").count(), 1, "{github}");

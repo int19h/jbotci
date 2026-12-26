@@ -101,6 +101,9 @@ enum GentufaSyntaxStage {
     MorphologyFailed,
     Parsed {
         words: Vec<WordLike>,
+        /// The options of the segmentation, without tracing. A blocks
+        /// projection segments the text again for display with them.
+        morphology_options: MorphologyOptions,
         parse: SyntaxRecoveryParse,
     },
 }
@@ -192,7 +195,11 @@ fn analyze_gentufa_input(
         source_label,
         trace_stderr,
         diagnostics,
-        syntax: GentufaSyntaxStage::Parsed { words, parse },
+        syntax: GentufaSyntaxStage::Parsed {
+            words,
+            morphology_options: morphology_options.with_trace_options(TraceOptions::disabled()),
+            parse,
+        },
     }))
 }
 
@@ -222,7 +229,7 @@ fn render_gentufa(
     }) = analysis.into_data();
     let text = source.text();
     let mut diagnostics = diagnostics;
-    let (words, parse) = match syntax {
+    let (words, morphology_options, parse) = match syntax {
         GentufaSyntaxStage::MorphologyFailed => {
             let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
             let mut stderr = stderr_scope.buffer_with(&trace_stderr);
@@ -243,9 +250,18 @@ fn render_gentufa(
                 stderr,
             }));
         }
-        GentufaSyntaxStage::Parsed { words, parse } => (words, parse),
+        GentufaSyntaxStage::Parsed {
+            words,
+            morphology_options,
+            parse,
+        } => (words, morphology_options, parse),
     };
-    let phoneme_options = phoneme_render_options(input.mark_stress, input.mark_glides, glyphs);
+    let phoneme_options = phoneme_render_options(
+        input.mark_stress,
+        input.mark_glides,
+        glyphs,
+        input.orthography,
+    );
     // A valid (non-recovered) parse can still carry warnings (e.g. experimental
     // syntax). They are advisory, not errors, so the command stays successful,
     // but the warnings must still reach stderr just like on the recovered path.
@@ -320,7 +336,10 @@ fn render_gentufa(
     if input.show_defs {
         let definitions = render_dictionary_definitions_with_limits(
             words.as_slice(),
-            if input.format == GentufaFormat::Mekso {
+            if matches!(
+                input.format,
+                GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml
+            ) {
                 false
             } else {
                 color_policy.stdout
@@ -328,23 +347,37 @@ fn render_gentufa(
             glyphs,
             limits,
         )?;
-        if input.format == GentufaFormat::Mekso {
-            if !definitions.is_empty() {
+        match input.format {
+            // The definitions are text of the same document as the sentence,
+            // so they take the same escaping as its words.
+            GentufaFormat::MeksoGfm if !definitions.is_empty() => {
                 jbotci_output::mekso::append_mekso_markdown_prose(&definitions, &mut stdout)?;
                 writeln!(stdout)?;
             }
-        } else {
-            stdout.write_all(definitions.as_bytes())?;
+            GentufaFormat::MeksoMathml if !definitions.is_empty() => {
+                jbotci_output::mekso::append_mekso_html_prose(&definitions, &mut stdout)?;
+                writeln!(stdout)?;
+            }
+            GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {}
+            _ => stdout.write_all(definitions.as_bytes())?,
         }
     }
     match input.format {
         GentufaFormat::Blocks => {
             let output_type = resolve_gentufa_blocks_output_type(&input)?;
+            let options = gentufa_blocks_projection_options(&input, phoneme_options);
+            let surface = jbotci_output::SourceSurface::new_or_latin(
+                text,
+                options.blocks.orthography,
+                &morphology_options,
+                options.blocks.phonemes,
+            )
+            .map_err(|_| interruptible_output_error(jbotci_output::OutputError::Interrupted))?;
             let layout = generated_model_gentufa_blocks_projection(
                 &generated_model,
-                text,
+                &surface,
                 words.as_slice(),
-                &gentufa_blocks_projection_options(&input, phoneme_options),
+                &options,
                 cancellation,
             )
             .map_err(interruptible_output_error)?
@@ -352,6 +385,7 @@ fn render_gentufa(
             let stdout = render_gentufa_blocks_output(
                 &layout,
                 input.show_glosses,
+                input.orthography,
                 output_type,
                 GENERATED_BLOCKS_TITLE,
                 limits,
@@ -364,7 +398,7 @@ fn render_gentufa(
                 stderr,
             }));
         }
-        GentufaFormat::Mekso => {
+        GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {
             let options = gentufa_bracket_render_options(&input, false, glyphs, phoneme_options);
             let document = jbotci_output::mekso::project_mekso(
                 &generated_model,
@@ -375,11 +409,7 @@ fn render_gentufa(
             )
             .map_err(interruptible_output_error)?;
             let empty = document.runs.is_empty();
-            jbotci_output::mekso::append_mekso_markdown_with_ascii(
-                &document,
-                input.ascii,
-                &mut stdout,
-            )?;
+            append_mekso_document(&document, &input, &mut stdout)?;
             if empty {
                 write!(stdout, "{EMPTY_TEXT_RENDERING}")?;
             }
@@ -420,6 +450,7 @@ fn render_gentufa(
                 show_refs: input.show_refs,
                 decompose_lujvo: input.decompose_lujvo,
                 show_elided: input.show_elided,
+                orthography: input.orthography.into(),
             };
             let rendered = pretty_generated_model_tree_with_limit(
                 &generated_model,
@@ -455,6 +486,25 @@ fn render_gentufa(
     }))
 }
 
+/// Writes the mekso document in the notation that the format names.
+#[requires(matches!(input.format, GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml))]
+#[ensures(true)]
+fn append_mekso_document(
+    document: &jbotci_output::mekso::MeksoDocument,
+    input: &GentufaInput,
+    output: &mut impl Write,
+) -> std::io::Result<()> {
+    if input.format == GentufaFormat::MeksoMathml {
+        jbotci_output::mekso::append_mekso_mathml(
+            document,
+            input.indent.unwrap_or_default(),
+            output,
+        )
+    } else {
+        jbotci_output::mekso::append_mekso_markdown_with_ascii(document, input.ascii, output)
+    }
+}
+
 #[requires(!recovered.errors.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_recovered_gentufa_output(
@@ -482,13 +532,14 @@ fn render_recovered_gentufa_output(
             return render_gentufa_blocks_output(
                 &layout,
                 input.show_glosses,
+                input.orthography,
                 output_type,
                 RECOVERED_BLOCKS_TITLE,
                 limits,
                 cancellation,
             );
         }
-        GentufaFormat::Mekso => {
+        GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {
             let options = gentufa_bracket_render_options(input, false, glyphs, phonemes);
             let document = jbotci_output::mekso::project_recovered_mekso(
                 recovered,
@@ -500,11 +551,7 @@ fn render_recovered_gentufa_output(
             .map_err(interruptible_output_error)?;
             let empty = document.runs.is_empty();
             let mut output = OutputBudget::new(render_limits.text).writer();
-            jbotci_output::mekso::append_mekso_markdown_with_ascii(
-                &document,
-                input.ascii,
-                &mut output,
-            )?;
+            append_mekso_document(&document, input, &mut output)?;
             if empty {
                 write!(output, "{EMPTY_TEXT_RENDERING}")?;
             }
@@ -547,6 +594,7 @@ fn render_recovered_gentufa_output(
                     show_refs: input.show_refs,
                     decompose_lujvo: input.decompose_lujvo,
                     show_elided: input.show_elided,
+                    orthography: input.orthography.into(),
                 },
                 render_limits.text,
             )?;
@@ -581,7 +629,7 @@ fn gentufa_bracket_render_options(
     BracketRenderOptions {
         color,
         phonemes,
-        script: LojbanScript::Latin,
+        orthography: input.orthography.into(),
         glyphs,
         decompose_lujvo: input.decompose_lujvo,
         insert_hair_space: false,
@@ -589,9 +637,8 @@ fn gentufa_bracket_render_options(
     }
 }
 
-/// The CLI's blocks share the web's dictionary-backed projection; only the
-/// script is fixed (the CLI has no orthography selector) and the phonemes follow
-/// the CLI's stress and glide flags.
+/// The CLI's blocks share the web's dictionary-backed projection. The
+/// orthography and the phonemes follow the CLI's flags.
 #[requires(true)]
 #[ensures(ret.blocks.show_elided == input.show_elided)]
 #[ensures(ret.show_compounds == input.show_compounds)]
@@ -601,7 +648,7 @@ fn gentufa_blocks_projection_options(
 ) -> GentufaBlocksProjectionOptions {
     GentufaBlocksProjectionOptions {
         blocks: GentufaBlockOptions {
-            script: GentufaScript::Latin,
+            orthography: input.orthography.into(),
             show_elided: input.show_elided,
             phonemes,
         },
@@ -614,6 +661,7 @@ fn gentufa_blocks_projection_options(
 fn render_gentufa_blocks_output<Tooltip, ReferenceTooltip>(
     layout: &jbotci_gentufa::GentufaBlocksLayout<Tooltip, ReferenceTooltip>,
     show_glosses: bool,
+    orthography: Orthography,
     output_type: GentufaImageOutputType,
     title: &str,
     limits: Option<&ToolExecutionLimits>,
@@ -621,7 +669,7 @@ fn render_gentufa_blocks_output<Tooltip, ReferenceTooltip>(
 ) -> Result<Vec<u8>> {
     let svg_options = GentufaSvgOptions {
         show_glosses,
-        script: GentufaScript::Latin,
+        orthography: orthography.into(),
         title: title.to_owned(),
     };
     let fonts = EmbeddedGentufaFonts::get();
@@ -691,17 +739,33 @@ mod tests {
         .expect("analysis");
         let data!(GentufaAnalysis { source, syntax, .. }) = analysis.into_data();
         let text = source.text();
-        let GentufaSyntaxStage::Parsed { words, parse } = syntax else {
+        let GentufaSyntaxStage::Parsed {
+            words,
+            morphology_options,
+            parse,
+        } = syntax
+        else {
             panic!("morphology succeeds for {args:?}");
         };
-        let phonemes =
-            phoneme_render_options(input.mark_stress, input.mark_glides, GlyphStyle::Unicode);
+        let phonemes = phoneme_render_options(
+            input.mark_stress,
+            input.mark_glides,
+            GlyphStyle::Unicode,
+            input.orthography,
+        );
         let options = gentufa_blocks_projection_options(&input, phonemes);
         match parse.into_data() {
             data!(SyntaxRecoveryParse::Valid { parse }) => {
+                let surface = jbotci_output::SourceSurface::new_or_latin(
+                    text,
+                    options.blocks.orthography,
+                    &morphology_options,
+                    options.blocks.phonemes,
+                )
+                .expect("an uncancelled surface");
                 generated_model_gentufa_blocks_projection(
                     &parse.parse_tree,
-                    text,
+                    &surface,
                     &words,
                     &options,
                     &jbotci_interrupt::CancellationToken::never(),

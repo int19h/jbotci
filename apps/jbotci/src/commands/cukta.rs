@@ -11,6 +11,7 @@ pub(crate) fn run_cukta<WOut: Write, WErr: Write>(
 ) -> Result<CliStatus> {
     let render_limits = tool_render_limits(limits);
     validate_cukta_input(&input)?;
+    let orthography = LojbanOrthography::from(input.orthography);
     let request = cukta_request_from_input(&input)?;
     let site = embedded_cll_site().map_err(|error| anyhow!(error.to_string()))?;
     let mut tool_context = tool_context;
@@ -44,6 +45,7 @@ pub(crate) fn run_cukta<WOut: Write, WErr: Write>(
             site,
             &request,
             input.format.into(),
+            orthography,
             render_limits.text,
         ) {
             Ok(rendered) => rendered,
@@ -97,6 +99,15 @@ fn run_semantic_cukta(
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_cukta_input(input: &CuktaInput) -> Result<()> {
+    // The raw format is the book's source, so it stays in Latin letters, as
+    // the raw output of `gentufa` does.
+    validate_orthography(
+        input.orthography,
+        input.format != CuktaCliFormat::Raw,
+        "`--format markdown` or `--format html`",
+        GlyphStyle::Unicode,
+        None,
+    )?;
     if input.count == Some(0) {
         bail!("`--count` must be greater than 0");
     }

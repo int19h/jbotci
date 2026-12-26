@@ -664,6 +664,7 @@ pub(super) fn AppShell() -> Element {
                             state: Some(state),
                             source: Some(IndexedSource::owned(request.text.into())),
                             result,
+                            result_serial: GentufaResultSerial::fresh(),
                             meta: Some(meta),
                             loading: false,
                             error: None,
@@ -1059,7 +1060,7 @@ pub(super) fn AppShell() -> Element {
         let _ = (
             *route.read(),
             settings.read().theme,
-            settings.read().script,
+            settings.read().orthography,
             activity.read().is_active(),
         );
         schedule_topbar_settings_layout_measure(
@@ -1090,7 +1091,7 @@ pub(super) fn AppShell() -> Element {
     let app_class = format!(
         "spa-shell app-page theme-{} orthography-{}",
         theme_class(settings_value.theme),
-        script_class(settings_value.script)
+        orthography_class(settings_value.orthography)
     );
     let manifest_href = static_asset_href_with_base_path(&base_path, MANIFEST_ASSET_PATH);
     let favicon_href = static_asset_href_with_base_path(&base_path, FAVICON_ASSET_PATH);
@@ -1145,7 +1146,7 @@ pub(super) fn AppShell() -> Element {
                     { render_route_page(route_value, route_pages, &base_path, route_find.into_presentation()) }
                 }
             }
-            ReferenceTooltipLayer { state: reference_hover, route: route_value, script: settings_value.script }
+            ReferenceTooltipLayer { state: reference_hover, route: route_value, orthography: settings_value.orthography }
         }
     }
 }
@@ -1178,7 +1179,7 @@ pub(super) fn render_topbar(
     let activity_class = topbar_activity_class(activity_visible);
     let header_class = topbar_header_class(settings_layout, *settings_open.read(), nav_layout);
     let show_theme_inline = settings_layout.shows_theme_inline();
-    let show_script_inline = settings_layout.shows_script_inline();
+    let show_orthography_inline = settings_layout.shows_orthography_inline();
     let topbar_home_href = deployment_root_href(base_path);
     let logo_title = logo_title_text();
     rsx! {
@@ -1198,9 +1199,9 @@ pub(super) fn render_topbar(
                             { render_theme_switch(settings, current.theme) }
                         }
                     }
-                    if show_script_inline {
+                    if show_orthography_inline {
                         span { class: "app-topbar-theme app-topbar-orthography",
-                            { render_script_switch(settings, current.script) }
+                            { render_orthography_switch(settings, current.orthography) }
                         }
                     }
                     match nav_layout {
@@ -1864,9 +1865,9 @@ pub(super) fn render_topbar_settings_menu(
                     { render_theme_switch(settings, current.theme) }
                 }
             }
-            if !settings_layout.shows_script_inline() {
+            if !settings_layout.shows_orthography_inline() {
                 div { class: "app-topbar-settings-menu-row",
-                    { render_script_switch(settings, current.script) }
+                    { render_orthography_switch(settings, current.orthography) }
                 }
             }
             div { class: "app-topbar-settings-menu-row",
@@ -1909,7 +1910,7 @@ pub(super) fn render_topbar_fit_probes(
                     { render_theme_switch(settings, current.theme) }
                 }
                 span { class: "app-topbar-theme app-topbar-orthography",
-                    { render_script_switch(settings, current.script) }
+                    { render_orthography_switch(settings, current.orthography) }
                 }
                 { render_topbar_nav(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
             }
@@ -1933,7 +1934,7 @@ pub(super) fn render_topbar_fit_probes(
                     { render_theme_switch(settings, current.theme) }
                 }
                 span { class: "app-topbar-theme app-topbar-orthography",
-                    { render_script_switch(settings, current.script) }
+                    { render_orthography_switch(settings, current.orthography) }
                 }
                 { render_topbar_nav_carousel_probe(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading) }
             }
@@ -2040,14 +2041,14 @@ impl TopbarSettingsLayout {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn shows_script_inline(self) -> bool {
+    pub(super) fn shows_orthography_inline(self) -> bool {
         matches!(self, Self::BothInline)
     }
 
     #[requires(true)]
-    #[ensures(ret == !self.shows_script_inline())]
+    #[ensures(ret == !self.shows_orthography_inline())]
     pub(super) fn uses_popout(self) -> bool {
-        !self.shows_script_inline()
+        !self.shows_orthography_inline()
     }
 }
 
@@ -2154,7 +2155,7 @@ pub(super) fn route_find_view(
     pages: RoutePageSignals,
     base_path: &str,
 ) -> PageFindView {
-    let script = pages.settings.read().script;
+    let orthography = pages.settings.read().orthography;
     match route {
         AppRoute::Settings => settings_page_view(
             pages.settings,
@@ -2170,7 +2171,7 @@ pub(super) fn route_find_view(
             pages.gimfihi_committed_state,
             pages.gimfihi_result,
             base_path,
-            script,
+            orthography,
         ),
         AppRoute::Vlacku => vlacku_page_view(
             &pages.vlacku_committed_state.read(),
@@ -2185,7 +2186,7 @@ pub(super) fn route_find_view(
             pages.jvozba_drag,
             pages.pending_vlacku_scroll_restore,
             base_path,
-            script,
+            orthography,
         ),
         AppRoute::Gentufa => {
             let page = pages.gentufa_page.read();
@@ -2210,7 +2211,8 @@ pub(super) fn route_find_view(
                     view_mode: *pages.view_mode.read(),
                     output: *pages.gentufa_output.read(),
                     display: *pages.gentufa_display.read(),
-                    script,
+                    orthography,
+                    result_serial: page.result_serial,
                 },
                 base_path,
             )
@@ -2221,7 +2223,7 @@ pub(super) fn route_find_view(
             pages.cukta_committed_state,
             pages.pending_cukta_scroll,
             base_path,
-            script,
+            orthography,
         ),
     }
 }

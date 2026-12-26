@@ -778,7 +778,7 @@ pub(super) fn page_find_route_link(
     }
 }
 
-/// A dictionary word in its script, linked to its dictionary entry, with
+/// A dictionary word in its orthography, linked to its dictionary entry, with
 /// its tooltip card. The card copies text that find does not search.
 #[requires(!host_class.is_empty())]
 #[ensures(true)]
@@ -786,7 +786,7 @@ pub(super) fn dictionary_word_link_view(
     host_class: &'static str,
     word: &str,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     if word.is_empty() {
         return page_find_empty();
@@ -798,7 +798,7 @@ pub(super) fn dictionary_word_link_view(
     page_find_wrap(
         page_find_seq(vec![
             page_find_route_link(
-                page_find_text(display_lojban_text(script, word)),
+                page_find_text(display_lojban_text(orthography, word)),
                 "dictionary-word-link",
                 href,
                 base_path,
@@ -808,7 +808,7 @@ pub(super) fn dictionary_word_link_view(
                     card,
                     TooltipHeadwordTrigger::for_link(&tooltip_base_path, &tooltip_href, card),
                     &tooltip_base_path,
-                    script,
+                    orthography,
                 ),
                 None => rsx! {},
             }),
@@ -907,22 +907,22 @@ pub(super) fn render_dictionary_tooltip(
     card: &DictionaryTooltipCard,
     trigger: TooltipHeadwordTrigger,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     if card.components.is_empty() {
         return render_dictionary_tooltip_card(
             card,
             trigger,
             base_path,
-            script,
+            orthography,
             "rich-dictionary-tooltip",
         );
     }
     rsx! {
         span { class: "rich-dictionary-tooltip dictionary-tooltip-stack", role: "tooltip",
-            { render_dictionary_tooltip_card(card, trigger, base_path, script, "tooltip-stack-card") }
+            { render_dictionary_tooltip_card(card, trigger, base_path, orthography, "tooltip-stack-card") }
             for component in &card.components {
-                { render_dictionary_tooltip_card(&component.card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script, "tooltip-stack-card") }
+                { render_dictionary_tooltip_card(&component.card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, orthography, "tooltip-stack-card") }
             }
         }
     }
@@ -938,12 +938,12 @@ pub(super) fn render_dictionary_tooltip_card(
     card: &DictionaryTooltipCard,
     trigger: TooltipHeadwordTrigger,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     class_name: &str,
 ) -> Element {
     let plain_headword = trigger.is_link_to_headword();
     let display_word =
-        display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word);
+        display_lojban_text_if(orthography, &card.display_word, !card.invalid_lojban_word);
     rsx! {
         span { class: "{class_name}", role: "tooltip",
             span { class: "tooltip-word-line",
@@ -976,14 +976,14 @@ pub(super) fn render_dictionary_tooltip_card(
                     span { class: "tooltip-label", "decomposition" }
                     span { class: "tooltip-decomposition-pieces",
                         for piece in card.decomposition.iter().filter(|piece| piece.kind != VlackuCompositionPieceKind::Hyphen) {
-                            { render_tooltip_composition_piece(piece, base_path, script) }
+                            { render_tooltip_composition_piece(piece, base_path, orthography) }
                         }
                     }
                 }
             }
             if !card.definition.is_empty() {
                 span { class: "tooltip-copy",
-                    { render_tooltip_inline_spans(&card.definition, base_path, script) }
+                    { render_tooltip_inline_spans(&card.definition, base_path, orthography) }
                 }
             }
             if !card.glosses.is_empty() {
@@ -995,7 +995,7 @@ pub(super) fn render_dictionary_tooltip_card(
             }
             if !card.notes.is_empty() {
                 span { class: "tooltip-notes",
-                    { render_tooltip_inline_spans(&card.notes, base_path, script) }
+                    { render_tooltip_inline_spans(&card.notes, base_path, orthography) }
                 }
             }
         }
@@ -1007,7 +1007,7 @@ pub(super) fn render_dictionary_tooltip_card(
 pub(super) fn render_reference_tooltip(
     tooltip: &ReferenceTooltip,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     rsx! {
         span { id: "reference-tooltip-overlay", class: "rich-reference-tooltip-stack reference-tooltip-overlay", role: "dialog",
@@ -1015,13 +1015,13 @@ pub(super) fn render_reference_tooltip(
             tabindex: "0",
             onclick: move |event| event.stop_propagation(),
             if let Some(card) = &tooltip.card {
-                { render_reference_dictionary_card(card, tooltip, base_path, script) }
+                { render_reference_dictionary_card(card, tooltip, base_path, orthography) }
                 for component in &card.components {
-                    { render_dictionary_tooltip_card(&component.card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script, "rich-dictionary-tooltip reference-component-card") }
+                    { render_dictionary_tooltip_card(&component.card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, orthography, "rich-dictionary-tooltip reference-component-card") }
                 }
             } else if let Some(word) = &tooltip.missing_word {
                 {
-                    let display_word = display_lojban_text(script, word);
+                    let display_word = display_lojban_text(orthography, word);
                     let href = vlacku_word_href(base_path, word);
                     rsx! {
                         span { class: "rich-dictionary-tooltip reference-missing-card",
@@ -1038,7 +1038,7 @@ pub(super) fn render_reference_tooltip(
                 }
             }
             for row in tooltip.rows.iter() {
-                { render_reference_tooltip_row(row) }
+                { render_reference_tooltip_row(row, orthography) }
             }
         }
     }
@@ -1050,10 +1050,10 @@ pub(super) fn render_reference_dictionary_card(
     card: &DictionaryTooltipCard,
     tooltip: &ReferenceTooltip,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let display_word =
-        display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word);
+        display_lojban_text_if(orthography, &card.display_word, !card.invalid_lojban_word);
     rsx! {
         span { class: "rich-dictionary-tooltip reference-definition-card",
             span { class: "tooltip-word-line",
@@ -1082,14 +1082,14 @@ pub(super) fn render_reference_dictionary_card(
                     span { class: "tooltip-label", "decomposition" }
                     span { class: "tooltip-decomposition-pieces",
                         for piece in card.decomposition.iter().filter(|piece| piece.kind != VlackuCompositionPieceKind::Hyphen) {
-                            { render_tooltip_composition_piece(piece, base_path, script) }
+                            { render_tooltip_composition_piece(piece, base_path, orthography) }
                         }
                     }
                 }
             }
             if !tooltip.definition.is_empty() {
                 span { class: "tooltip-copy",
-                    { render_reference_tooltip_inline_spans(&tooltip.definition, base_path, script) }
+                    { render_reference_tooltip_inline_spans(&tooltip.definition, base_path, orthography) }
                 }
             }
             if !card.glosses.is_empty() {
@@ -1101,7 +1101,7 @@ pub(super) fn render_reference_dictionary_card(
             }
             if !tooltip.notes.is_empty() {
                 span { class: "tooltip-notes",
-                    { render_reference_tooltip_inline_spans(&tooltip.notes, base_path, script) }
+                    { render_reference_tooltip_inline_spans(&tooltip.notes, base_path, orthography) }
                 }
             }
         }
@@ -1115,7 +1115,7 @@ pub(super) fn render_reference_dictionary_card(
 pub(super) fn render_reference_tooltip_inline_spans(
     spans: &[ReferenceTooltipInline],
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     rsx! {
         for span in spans.iter() {
@@ -1125,7 +1125,7 @@ pub(super) fn render_reference_tooltip_inline_spans(
                     data!(ReferenceTooltipInline::Math(math)) => render_vlacku_math(math),
                     data!(ReferenceTooltipInline::WordRef { label, href, .. }) => {
                         let resolved_href = resolved_href_with_base_path(base_path, href);
-                        let display_label = display_lojban_text(script, label);
+                        let display_label = display_lojban_text(orthography, label);
                         rsx! {
                             { render_text_route_link("tooltip-inline-link", &resolved_href, base_path, &display_label) }
                         }
@@ -1148,12 +1148,15 @@ pub(super) fn render_reference_tooltip_inline_spans(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_tooltip_row(row: &ReferenceTooltipRow) -> Element {
-    let view = reference_tooltip_row_view_model(row);
+pub(super) fn render_reference_tooltip_row(
+    row: &ReferenceTooltipRow,
+    orthography: GentufaOrthography,
+) -> Element {
+    let view = reference_tooltip_row_view_model(row, orthography);
     rsx! {
         span { class: "reference-resolution-tooltip",
             span { class: "reference-row-symbol reference-row-base",
-                { render_reference_base_label(&row.label) }
+                { render_reference_base_label(&row.label, orthography) }
             }
             if let Some(slot) = view.slot_text.as_deref() {
                 span { class: "reference-row-symbol", "⟨" }
@@ -1177,17 +1180,25 @@ pub(super) struct ReferenceTooltipRowViewModel {
 #[ensures(ret.target_text == row.target_text)]
 pub(super) fn reference_tooltip_row_view_model(
     row: &ReferenceTooltipRow,
+    orthography: GentufaOrthography,
 ) -> ReferenceTooltipRowViewModel {
     new!(ReferenceTooltipRowViewModel {
-        slot_text: row.label.slot.as_ref().map(reference_slot_display_text),
+        slot_text: row
+            .label
+            .slot
+            .as_ref()
+            .map(|slot| reference_slot_display_text(slot, orthography)),
         target_text: row.target_text.clone(),
     })
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_base_label(label: &ReferenceLabel) -> Element {
-    let stem = math_alphanumeric_stem(&label.stem);
+pub(super) fn render_reference_base_label(
+    label: &ReferenceLabel,
+    orthography: GentufaOrthography,
+) -> Element {
+    let stem = reference_stem_display_text(label, orthography);
     rsx! {
         span { class: "spa-cll-math reference-row-base-math",
             math { class: "math-var", display: "inline",
@@ -1211,7 +1222,7 @@ pub(super) fn render_reference_base_label(label: &ReferenceLabel) -> Element {
 pub(super) fn render_tooltip_inline_spans(
     spans: &[VlackuInline],
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     rsx! {
         for span in spans.iter() {
@@ -1221,7 +1232,7 @@ pub(super) fn render_tooltip_inline_spans(
                     data!(VlackuInline::Math(math)) => render_vlacku_math(math),
                     data!(VlackuInline::WordRef { label, href, .. }) => {
                         let resolved_href = resolved_href_with_base_path(base_path, href);
-                        let display_label = display_lojban_text(script, label);
+                        let display_label = display_lojban_text(orthography, label);
                         rsx! {
                             { render_text_route_link("tooltip-inline-link", &resolved_href, base_path, &display_label) }
                         }
@@ -1257,6 +1268,9 @@ pub(super) fn render_copy_icon() -> Element {
 export function jbotciCopyTextToClipboard(text) {
   const value = String(text ?? "");
   const fallback = () => {
+    // Selecting the text area takes the focus. It goes back afterwards, so
+    // a copy leaves the keyboard where it was, for example inside a popup.
+    const focused = document.activeElement;
     const textarea = document.createElement("textarea");
     textarea.value = value;
     textarea.setAttribute("readonly", "");
@@ -1269,6 +1283,9 @@ export function jbotciCopyTextToClipboard(text) {
       document.execCommand("copy");
     } finally {
       textarea.remove();
+      if (focused instanceof HTMLElement || focused instanceof SVGElement) {
+        focused.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -1358,13 +1375,16 @@ pub(super) fn vlacku_word_type_tag_class(word_type_key: &str) -> &'static str {
 fn render_tooltip_composition_piece(
     piece: &VlackuCompositionPiece,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
-    let display_surface =
-        display_lujvo_fragment(script, &piece.display_surface, LujvoFragmentKind::Rafsi);
+    let display_surface = display_lujvo_fragment(
+        orthography,
+        &piece.display_surface,
+        LujvoFragmentKind::Rafsi,
+    );
     let is_fuivla = piece.kind == VlackuCompositionPieceKind::FuivlaRafsi;
     if !is_fuivla && let [source] = piece.sources.as_slice() {
-        let display_source = display_lojban_text(script, &source.word);
+        let display_source = display_lojban_text(orthography, &source.word);
         return if let Some(route) = jbotci_route_from_href(base_path, &source.href) {
             rsx! {
                 Link { class: "tooltip-rafsi-piece", to: route,
@@ -1389,7 +1409,7 @@ fn render_tooltip_composition_piece(
             }
             for source in &piece.sources {
                 {
-                    let display_source = display_lojban_text(script, &source.word);
+                    let display_source = display_lojban_text(orthography, &source.word);
                     rsx! { { render_text_route_link("tooltip-rafsi-source", &source.href, base_path, &display_source) } }
                 }
             }
@@ -1420,7 +1440,7 @@ pub(super) fn render_vlacku_math(math: &VlackuMath) -> Element {
 pub(super) fn render_vlacku_jvozba_pane(
     mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
     jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let pane = jvozba_pane.read().clone();
     let output = build_vlacku_jvozba_output(pane.mode, &pane.items);
@@ -1474,7 +1494,7 @@ pub(super) fn render_vlacku_jvozba_pane(
                                 "Clear"
                             }
                         }
-                        { render_jvozba_output(&output, script) }
+                        { render_jvozba_output(&output, orthography) }
                     }
                 }
                 if pane.items.is_empty() {
@@ -1490,7 +1510,7 @@ pub(super) fn render_vlacku_jvozba_pane(
                 } else {
                     ol { class: "dictionary-jvozba-list", "data-jvozba-list": "1",
                         for (index, item) in pane.items.iter().enumerate() {
-                            { render_jvozba_item(jvozba_pane, jvozba_drag, index, item, script) }
+                            { render_jvozba_item(jvozba_pane, jvozba_drag, index, item, orthography) }
                         }
                     }
                 }
@@ -1506,7 +1526,7 @@ pub(super) fn render_jvozba_item(
     mut jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
     index: usize,
     item: &VlackuJvozbaItem,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Element {
     let drag = *jvozba_drag.read();
     let is_dragging = drag.is_some_and(|state| state.preview_visible && state.start_index == index);
@@ -1589,7 +1609,7 @@ pub(super) fn render_jvozba_item(
                         }
                     }
                 }
-                { render_jvozba_item_chip(item, script) }
+                { render_jvozba_item_chip(item, orthography) }
             }
             button {
                 class: "dictionary-jvozba-item-remove",
@@ -1604,12 +1624,15 @@ pub(super) fn render_jvozba_item(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_jvozba_item_chip(item: &VlackuJvozbaItem, script: GentufaScript) -> Element {
+pub(super) fn render_jvozba_item_chip(
+    item: &VlackuJvozbaItem,
+    orthography: GentufaOrthography,
+) -> Element {
     match item.kind {
         VlackuJvozbaItemKind::FixedRafsi => {
             let source_label = item.source.as_deref().unwrap_or("rafsi");
-            let display_value = display_lojban_text(script, &item.value);
-            let display_source_label = display_lojban_text(script, source_label);
+            let display_value = display_lojban_text(orthography, &item.value);
+            let display_source_label = display_lojban_text(orthography, source_label);
             rsx! {
                 span { class: "rafsi-split-pill dictionary-jvozba-pane-rafsi-pill",
                     span { class: "rafsi-split-left", "{display_value}" }
@@ -1618,7 +1641,7 @@ pub(super) fn render_jvozba_item_chip(item: &VlackuJvozbaItem, script: GentufaSc
             }
         }
         VlackuJvozbaItemKind::Word => {
-            let display_value = display_lojban_text(script, &item.value);
+            let display_value = display_lojban_text(orthography, &item.value);
             rsx! {
                 span { class: "chip dictionary-jvozba-pane-word-chip", "{display_value}" }
             }
@@ -1628,7 +1651,10 @@ pub(super) fn render_jvozba_item_chip(item: &VlackuJvozbaItem, script: GentufaSc
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_jvozba_output(output: &VlackuJvozbaOutput, script: GentufaScript) -> Element {
+pub(super) fn render_jvozba_output(
+    output: &VlackuJvozbaOutput,
+    orthography: GentufaOrthography,
+) -> Element {
     match output {
         VlackuJvozbaOutput::Empty => rsx! {},
         VlackuJvozbaOutput::NeedsMore => rsx! {
@@ -1640,7 +1666,7 @@ pub(super) fn render_jvozba_output(output: &VlackuJvozbaOutput, script: GentufaS
         VlackuJvozbaOutput::Success { word: _, segments } => rsx! {
             p { class: "dictionary-jvozba-output-line",
                 for segment in segments.iter() {
-                    span { class: jvozba_segment_class(segment.tone), "{display_lojban_text(script, &segment.text)}" }
+                    span { class: jvozba_segment_class(segment.tone), "{display_lojban_text(orthography, &segment.text)}" }
                 }
             }
         },
@@ -2087,7 +2113,7 @@ pub(super) fn vlacku_page_view(
     jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
     mut pending_vlacku_scroll_restore: Signal<Option<i32>>,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindView {
     let result = if result_state.state.as_ref() == Some(committed_state) {
         result_state.result.clone()
@@ -2131,7 +2157,7 @@ pub(super) fn vlacku_page_view(
                 result
                     .cards
                     .iter()
-                    .map(|card| vlacku_card_view(card, cards, base_path, script))
+                    .map(|card| vlacku_card_view(card, cards, base_path, orthography))
                     .collect(),
             ),
             |children| {
@@ -2174,7 +2200,7 @@ pub(super) fn vlacku_page_view(
             }),
             page_find_excluded(PageFindExclusion::Control, move || {
                 if *cards.jvozba_available.read() {
-                    render_vlacku_jvozba_pane(cards.jvozba_pane, jvozba_drag, script)
+                    render_vlacku_jvozba_pane(cards.jvozba_pane, jvozba_drag, orthography)
                 } else {
                     rsx! {}
                 }
@@ -2234,7 +2260,7 @@ pub(super) fn vlacku_card_view(
     card: &VlackuWebCard,
     signals: VlackuCardSignals,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let mut tags = Vec::new();
     if let Some(author) = &card.author {
@@ -2246,7 +2272,7 @@ pub(super) fn vlacku_card_view(
     tags.push(vlacku_metadata_pill_view(card, signals, base_path));
     let mut children = vec![page_find_wrap(
         page_find_seq(vec![
-            vlacku_headword_line_view(card, signals, base_path, script),
+            vlacku_headword_line_view(card, signals, base_path, orthography),
             page_find_wrap(page_find_seq(tags), |children| {
                 rsx! { div { class: "tag-row", {children} } }
             }),
@@ -2261,7 +2287,7 @@ pub(super) fn vlacku_card_view(
     }
     if !card.definition.is_empty() {
         let definition_source = card.definition_source.clone();
-        let mut definition = vlacku_inline_views(&card.definition, signals, base_path, script);
+        let mut definition = vlacku_inline_views(&card.definition, signals, base_path, orthography);
         definition.push(page_find_excluded(PageFindExclusion::Icon, move || {
             let definition_source = definition_source.clone();
             rsx! {
@@ -2296,7 +2322,12 @@ pub(super) fn vlacku_card_view(
     }
     if !card.notes.is_empty() {
         children.push(page_find_wrap(
-            page_find_seq(vlacku_inline_views(&card.notes, signals, base_path, script)),
+            page_find_seq(vlacku_inline_views(
+                &card.notes,
+                signals,
+                base_path,
+                orthography,
+            )),
             |children| rsx! { p { class: "dictionary-note-copy", {children} } },
         ));
     }
@@ -2308,7 +2339,7 @@ pub(super) fn vlacku_card_view(
             &card.etymology,
             signals,
             base_path,
-            script,
+            orthography,
         ));
         children.push(page_find_wrap(page_find_seq(etymology), |children| {
             rsx! { p { class: "dictionary-etymology-copy", {children} } }
@@ -2325,10 +2356,11 @@ pub(super) fn vlacku_headword_line_view(
     card: &VlackuWebCard,
     signals: VlackuCardSignals,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let display_word =
-        display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word);
+        display_lojban_text_if(orthography, &card.display_word, !card.invalid_lojban_word)
+            .into_owned();
     let mut children = vec![page_find_wrap(
         vlacku_headword_action_view(card, display_word, signals, base_path),
         |children| rsx! { h2 { class: "word dictionary-headword-title", {children} } },
@@ -2355,7 +2387,10 @@ pub(super) fn vlacku_headword_line_view(
                 group.push(vlacku_inline_separator_view("+"));
             }
             group.push(vlacku_composition_piece_view(
-                piece, signals, base_path, script,
+                piece,
+                signals,
+                base_path,
+                orthography,
             ));
         }
         children.push(page_find_wrap(page_find_seq(group), |children| {
@@ -2368,7 +2403,13 @@ pub(super) fn vlacku_headword_line_view(
             .rafsi
             .iter()
             .map(|rafsi| {
-                vlacku_rafsi_pill_view(signals, card.can_add_to_jvozba, &card.word, rafsi, script)
+                vlacku_rafsi_pill_view(
+                    signals,
+                    card.can_add_to_jvozba,
+                    &card.word,
+                    rafsi,
+                    orthography,
+                )
             })
             .collect();
         children.push(page_find_wrap(
@@ -2576,7 +2617,7 @@ pub(super) fn vlacku_word_action_view(
     href: String,
     class_name: &str,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let mut jvozba_pane = signals.jvozba_pane;
     let word_value = word.to_owned();
@@ -2608,7 +2649,7 @@ pub(super) fn vlacku_word_action_view(
                         onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), entry_index),
                         {children}
                     }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), &base_path, script) }
+                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), &base_path, orthography) }
                 }
             }
         } else if pane_open {
@@ -2618,7 +2659,7 @@ pub(super) fn vlacku_word_action_view(
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     { render_route_link_with_child(&static_class_name, &href, route.clone(), children) }
-                    { render_dictionary_tooltip(card, trigger, &base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, &base_path, orthography) }
                 }
             }
         } else {
@@ -2637,10 +2678,13 @@ pub(super) fn vlacku_composition_piece_view(
     piece: &VlackuCompositionPiece,
     signals: VlackuCardSignals,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
-    let display_surface =
-        display_lujvo_fragment(script, &piece.display_surface, LujvoFragmentKind::Rafsi);
+    let display_surface = display_lujvo_fragment(
+        orthography,
+        &piece.display_surface,
+        LujvoFragmentKind::Rafsi,
+    );
     let source_views = piece
         .separately_shown_sources()
         .iter()
@@ -2650,11 +2694,11 @@ pub(super) fn vlacku_composition_piece_view(
                     signals,
                     source.entry_index,
                     &source.word,
-                    display_lojban_text(script, &source.word),
+                    display_lojban_text(orthography, &source.word).into_owned(),
                     vlacku_word_href(base_path, &source.word),
                     "dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
                     base_path,
-                    script,
+                    orthography,
                 ),
                 |children| rsx! { span { class: "rafsi-split-right", {children} } },
             )
@@ -2691,7 +2735,7 @@ pub(super) fn vlacku_composition_piece_view(
             vlacku_word_href(base_path, &origin.word),
             "chip rafsi-chip dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
             base_path,
-            script,
+            orthography,
         );
     }
     let mut children = vec![vlacku_rafsi_add_piece_view(
@@ -2748,12 +2792,12 @@ pub(super) fn vlacku_rafsi_pill_view(
     can_add_to_jvozba: bool,
     source_word: &str,
     rafsi: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let mut jvozba_pane = signals.jvozba_pane;
     let rafsi_value = rafsi.to_owned();
     let source_value = source_word.to_owned();
-    let display_rafsi = display_lujvo_fragment(script, rafsi, LujvoFragmentKind::Rafsi);
+    let display_rafsi = display_lujvo_fragment(orthography, rafsi, LujvoFragmentKind::Rafsi);
     // A card can list a rafsi with no reading. The add action would only
     // give the pane an input that fails, so such a rafsi stays a plain chip.
     let can_add_rafsi = can_add_to_jvozba && vlacku_rafsi_allows_jvozba(rafsi);
@@ -2789,7 +2833,7 @@ pub(super) fn vlacku_inline_views(
     spans: &[VlackuInline],
     signals: VlackuCardSignals,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Vec<PageFindNode> {
     spans
         .iter()
@@ -2809,7 +2853,7 @@ pub(super) fn vlacku_inline_views(
                 label,
                 href,
                 base_path,
-                script,
+                orthography,
             ),
         })
         .collect()
@@ -2823,7 +2867,7 @@ pub(super) fn vlacku_inline_word_ref_view(
     label: &str,
     href: &str,
     base_path: &str,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> PageFindNode {
     let mut jvozba_pane = signals.jvozba_pane;
     let word_value = label.to_owned();
@@ -2832,7 +2876,7 @@ pub(super) fn vlacku_inline_word_ref_view(
     let base_path = base_path.to_owned();
     let route = jbotci_route_from_href(&base_path, &resolved_href);
     page_find_wrap(
-        page_find_text(display_lojban_text(script, label)),
+        page_find_text(display_lojban_text(orthography, label)),
         move |children| {
             let pane_open = signals.jvozba_open();
             let word_value = word_value.clone();
@@ -2850,7 +2894,7 @@ pub(super) fn vlacku_inline_word_ref_view(
                     Some(card) => rsx! {
                         span { class: "dictionary-tooltip-host",
                             {button}
-                            { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), &base_path, script) }
+                            { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), &base_path, orthography) }
                         }
                     },
                     None => button,
@@ -2862,7 +2906,7 @@ pub(super) fn vlacku_inline_word_ref_view(
                 rsx! {
                     span { class: "dictionary-tooltip-host",
                         { render_route_link_with_child("dictionary-word-link", &resolved_href, route.clone(), children) }
-                        { render_dictionary_tooltip(card, trigger, &base_path, script) }
+                        { render_dictionary_tooltip(card, trigger, &base_path, orthography) }
                     }
                 }
             } else {

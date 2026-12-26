@@ -13,11 +13,11 @@ use std::io::Write;
 use thiserror::Error;
 
 use crate::{
-    GentufaBlock, GentufaBlocksLayout, GentufaScript, ReferenceLabel, ReferenceMarker,
-    ReferenceMarkerRole, math_alphanumeric_stem, reference_slot_display_text,
+    GentufaBlock, GentufaBlocksLayout, GentufaOrthography, ReferenceLabel, ReferenceMarker,
+    ReferenceMarkerRole, reference_slot_display_text, reference_stem_display_text,
 };
 #[cfg(test)]
-use crate::{GentufaBlockRole, ReferenceMarkerKind, ReferenceSlotLabel};
+use crate::{GentufaBlockRole, ReferenceMarkerKind, ReferenceSlotLabel, modal_word};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const OUTER_PADDING: f32 = 12.0;
@@ -324,7 +324,7 @@ impl EmbeddedGentufaFonts {
 #[invariant(true)]
 pub struct GentufaSvgOptions {
     pub show_glosses: bool,
-    pub script: GentufaScript,
+    pub orthography: GentufaOrthography,
     pub title: String,
 }
 
@@ -334,7 +334,7 @@ impl Default for GentufaSvgOptions {
     fn default() -> Self {
         Self {
             show_glosses: true,
-            script: GentufaScript::Latin,
+            orthography: GentufaOrthography::Latin,
             title: "jbotci gentufa blocks".to_owned(),
         }
     }
@@ -597,9 +597,15 @@ impl TextRole {
 
     #[requires(true)]
     #[ensures(!ret.is_empty())]
-    fn font_family(self, script: GentufaScript) -> &'static str {
-        match (self, script) {
-            (Self::LeafLabel | Self::NonleafLabel, GentufaScript::Zbalermorna) => "Crisa",
+    fn font_family(self, orthography: GentufaOrthography) -> &'static str {
+        match (self, orthography) {
+            (Self::LeafLabel | Self::NonleafLabel, GentufaOrthography::Zbalermorna) => "Crisa",
+            // A Zbalermorna reference label quotes words, so Crisa must come
+            // before the generic family. STIX stays first for the arrows,
+            // the digits and the brackets.
+            (Self::Reference, GentufaOrthography::Zbalermorna) => {
+                "STIX Two Text, STIX Two Math, Crisa, serif"
+            }
             (Self::Reference, _) => "STIX Two Text, STIX Two Math, serif",
             _ => "Noto Sans, STIX Two Math, sans-serif",
         }
@@ -610,7 +616,7 @@ impl TextRole {
 #[invariant(true)]
 struct TextMeasureStyleKey {
     role: TextRole,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 }
 
 #[derive(Debug)]
@@ -648,9 +654,9 @@ impl<'options> TextMeasurer<'options> {
         &mut self,
         text: &str,
         role: TextRole,
-        script: GentufaScript,
+        orthography: GentufaOrthography,
     ) -> Result<TextSize, GentufaExportError> {
-        let style_key = TextMeasureStyleKey { role, script };
+        let style_key = TextMeasureStyleKey { role, orthography };
         if let Some(size) = self
             .cache
             .get(&style_key)
@@ -658,7 +664,7 @@ impl<'options> TextMeasurer<'options> {
         {
             return Ok(*size);
         }
-        let size = measure_text_with_usvg(text, role, script, self.options, self.byte_limit)?;
+        let size = measure_text_with_usvg(text, role, orthography, self.options, self.byte_limit)?;
         self.cache
             .entry(style_key)
             .or_default()
@@ -672,7 +678,7 @@ impl<'options> TextMeasurer<'options> {
 fn measure_text_with_usvg(
     text: &str,
     role: TextRole,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     options: &usvg::Options<'_>,
     byte_limit: Option<ByteLimit>,
 ) -> Result<TextSize, GentufaExportError> {
@@ -686,7 +692,7 @@ fn measure_text_with_usvg(
     text_node.attr("id", "measure-text");
     text_node.attr("x", "0");
     text_node.attr("y", "200");
-    text_node.attr("font-family", role.font_family(script));
+    text_node.attr("font-family", role.font_family(orthography));
     text_node.attr("font-size", &format_float(role.font_size()));
     text_node.attr("font-weight", role.font_weight());
     text_node.attr("font-style", role.font_style());
@@ -932,7 +938,7 @@ fn block_leaf_label_height_growth<Tooltip, ReferenceTooltip>(
     if span_height <= 0.0 {
         return Ok(0.0);
     }
-    let label_size = measurer.measure(&block.label, TextRole::LeafLabel, options.script)?;
+    let label_size = measurer.measure(&block.label, TextRole::LeafLabel, options.orthography)?;
     let label_top = leaf_label_baseline_y(span_height) + label_size.baseline_top;
     Ok((BLOCK_PADDING - label_top).max(0.0))
 }
@@ -962,7 +968,7 @@ fn block_reference_height_growth<Tooltip, ReferenceTooltip>(
     } else {
         TextRole::NonleafLabel
     };
-    let label_size = measurer.measure(&block.label, label_role, options.script)?;
+    let label_size = measurer.measure(&block.label, label_role, options.orthography)?;
     let label_top = block_label_baseline_y(block.is_leaf, span_height) + label_size.baseline_top;
     let label_left = (span_width - label_size.width) / 2.0;
     let label_right = label_left + label_size.width;
@@ -1042,9 +1048,9 @@ fn reference_stack_bottoms<Tooltip, ReferenceTooltip>(
         .filter(|marker| marker.role == ReferenceMarkerRole::Referent)
     {
         let measured = measurer.measure(
-            &reference_label_text(&marker.label),
+            &reference_label_text(&marker.label, options.orthography),
             TextRole::Reference,
-            options.script,
+            options.orthography,
         )?;
         line_sizes.push(measured);
     }
@@ -1097,7 +1103,7 @@ fn gloss_row_height<Tooltip, ReferenceTooltip>(
     for block in blocks.iter().filter(|block| block.is_leaf) {
         ensure_diagram_running(cancellation)?;
         if let Some(gloss) = block_gloss_text(block) {
-            let measured = measurer.measure(gloss, TextRole::Gloss, options.script)?;
+            let measured = measurer.measure(gloss, TextRole::Gloss, options.orthography)?;
             height = height.max(measured.height + BLOCK_PADDING * 2.0);
         }
     }
@@ -1148,7 +1154,7 @@ fn required_block_width<Tooltip, ReferenceTooltip>(
     } else {
         TextRole::NonleafLabel
     };
-    let mut width = measure_if_not_empty(measurer, &block.label, label_role, options.script)?
+    let mut width = measure_if_not_empty(measurer, &block.label, label_role, options.orthography)?
         + BLOCK_PADDING * 2.0;
     let referent_width = markers_width(
         measurer,
@@ -1156,16 +1162,16 @@ fn required_block_width<Tooltip, ReferenceTooltip>(
             .ref_markers
             .iter()
             .filter(|marker| marker.role == ReferenceMarkerRole::Referent),
-        options.script,
+        options.orthography,
     )?;
     width = width.max(referent_width + REF_PAD_X * 2.0);
-    let reference_text = reference_source_text(block.ref_markers.iter());
+    let reference_text = reference_source_text(block.ref_markers.iter(), options.orthography);
     width = width.max(
         measure_if_not_empty(
             measurer,
             &reference_text,
             TextRole::Reference,
-            options.script,
+            options.orthography,
         )? + REF_PAD_X * 2.0,
     );
     if options.show_glosses
@@ -1173,7 +1179,7 @@ fn required_block_width<Tooltip, ReferenceTooltip>(
         && let Some(gloss) = block_gloss_text(block)
     {
         width = width.max(
-            measure_if_not_empty(measurer, gloss, TextRole::Gloss, options.script)?
+            measure_if_not_empty(measurer, gloss, TextRole::Gloss, options.orthography)?
                 + BLOCK_PADDING * 2.0,
         );
     }
@@ -1186,12 +1192,12 @@ fn measure_if_not_empty(
     measurer: &mut TextMeasurer,
     text: &str,
     role: TextRole,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Result<f32, GentufaExportError> {
     if text.is_empty() {
         Ok(0.0)
     } else {
-        Ok(measurer.measure(text, role, script)?.width)
+        Ok(measurer.measure(text, role, orthography)?.width)
     }
 }
 
@@ -1200,16 +1206,16 @@ fn measure_if_not_empty(
 fn markers_width<'a, ReferenceTooltip: 'a>(
     measurer: &mut TextMeasurer,
     markers: impl Iterator<Item = &'a ReferenceMarker<ReferenceTooltip>>,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
 ) -> Result<f32, GentufaExportError> {
     let mut width: f32 = 0.0;
     for marker in markers {
         width = width.max(
             measurer
                 .measure(
-                    &reference_label_text(&marker.label),
+                    &reference_label_text(&marker.label, orthography),
                     TextRole::Reference,
-                    script,
+                    orthography,
                 )?
                 .width,
         );
@@ -1233,25 +1239,27 @@ fn block_gloss_text<Tooltip, ReferenceTooltip>(
 #[ensures(true)]
 fn reference_source_text<'a, Tooltip: 'a>(
     markers: impl Iterator<Item = &'a ReferenceMarker<Tooltip>>,
+    orthography: GentufaOrthography,
 ) -> String {
     let mut parts = Vec::new();
     for marker in markers.filter(|marker| marker.role == ReferenceMarkerRole::Reference) {
         parts.push("→".to_owned());
-        parts.push(reference_label_text(&marker.label));
+        parts.push(reference_label_text(&marker.label, orthography));
     }
     parts.join(" ")
 }
 
+/// A label quotes Lojban words, so it uses the orthography of the diagram.
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn reference_label_text(label: &ReferenceLabel) -> String {
-    let mut output = math_alphanumeric_stem(&label.stem);
+fn reference_label_text(label: &ReferenceLabel, orthography: GentufaOrthography) -> String {
+    let mut output = reference_stem_display_text(label, orthography);
     if let Some(occurrence) = label.occurrence {
         output.push_str(&subscript_number(occurrence));
     }
     if let Some(slot) = &label.slot {
         output.push('⟨');
-        output.push_str(&reference_slot_display_text(slot));
+        output.push_str(&reference_slot_display_text(slot, orthography));
         output.push('⟩');
     }
     output
@@ -1316,7 +1324,7 @@ fn svg_document<Tooltip, ReferenceTooltip>(
     root.child(title);
     let mut style = SvgElement::new_with_budget(SvgTag::Style, budget.clone());
     style.text(&svg_css(
-        options.script,
+        options.orthography,
         fonts,
         byte_limit.unwrap_or(ByteLimit::new(usize::MAX).expect("positive limit")),
     )?);
@@ -1429,7 +1437,12 @@ fn add_block_label<Tooltip, ReferenceTooltip>(
     } else {
         y + height - NONLEAF_LABEL_BOTTOM_PADDING
     };
-    let mut text = text_element(role, options.script, &block.label, group.budget.clone());
+    let mut text = text_element(
+        role,
+        options.orthography,
+        &block.label,
+        group.budget.clone(),
+    );
     text.attr("x", &format_float(x + width / 2.0));
     text.attr("y", &format_float(baseline_y));
     text.attr("text-anchor", "middle");
@@ -1465,8 +1478,8 @@ fn add_referent_text<Tooltip, ReferenceTooltip>(
     {
         let mut text = text_element(
             TextRole::Reference,
-            options.script,
-            &reference_label_text(&marker.label),
+            options.orthography,
+            &reference_label_text(&marker.label, options.orthography),
             group.budget.clone(),
         );
         text.attr("x", &format_float(x + REF_PAD_X));
@@ -1496,14 +1509,14 @@ fn add_reference_text<Tooltip, ReferenceTooltip>(
     height: f32,
     measurer: &mut TextMeasurer,
 ) -> Result<(), GentufaExportError> {
-    let text_value = reference_source_text(block.ref_markers.iter());
+    let text_value = reference_source_text(block.ref_markers.iter(), options.orthography);
     if text_value.is_empty() {
         return Ok(());
     }
-    let text_size = measurer.measure(&text_value, TextRole::Reference, options.script)?;
+    let text_size = measurer.measure(&text_value, TextRole::Reference, options.orthography)?;
     let mut text = text_element(
         TextRole::Reference,
-        options.script,
+        options.orthography,
         &text_value,
         group.budget.clone(),
     );
@@ -1554,7 +1567,12 @@ fn gloss_element<Tooltip, ReferenceTooltip>(
     rect.attr("fill", GLOSS_BG);
     group.child(rect);
     if let Some(gloss) = block_gloss_text(block) {
-        let mut text = text_element(TextRole::Gloss, options.script, gloss, group.budget.clone());
+        let mut text = text_element(
+            TextRole::Gloss,
+            options.orthography,
+            gloss,
+            group.budget.clone(),
+        );
         text.attr("x", &format_float(x + BLOCK_PADDING));
         text.attr(
             "y",
@@ -1570,12 +1588,12 @@ fn gloss_element<Tooltip, ReferenceTooltip>(
 #[ensures(true)]
 fn text_element(
     role: TextRole,
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     value: &str,
     budget: Option<Arc<SvgBudget>>,
 ) -> SvgElement {
     let mut text = SvgElement::new_with_budget(SvgTag::Text, budget);
-    text.attr("font-family", role.font_family(script));
+    text.attr("font-family", role.font_family(orthography));
     text.attr("font-size", &format_float(role.font_size()));
     text.attr("font-weight", role.font_weight());
     text.attr("font-style", role.font_style());
@@ -1587,11 +1605,11 @@ fn text_element(
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.contains("@font-face") && text.len() <= limit.get()) || ret.is_err())]
 fn svg_css(
-    script: GentufaScript,
+    orthography: GentufaOrthography,
     fonts: GentufaFontData<'_>,
     limit: ByteLimit,
 ) -> Result<String, GentufaExportError> {
-    let crisa = if script == GentufaScript::Zbalermorna {
+    let crisa = if orthography == GentufaOrthography::Zbalermorna {
         crisa_font_face(fonts.crisa, limit)?
     } else {
         String::new()
@@ -2009,12 +2027,12 @@ mod tests {
         let usvg_options = usvg_options(EmbeddedGentufaFonts::get());
         let mut measurer = TextMeasurer::new(&usvg_options);
         let size = measurer
-            .measure("mi klama", TextRole::LeafLabel, GentufaScript::Latin)
+            .measure("mi klama", TextRole::LeafLabel, GentufaOrthography::Latin)
             .expect("measurement");
         assert!(size.width > 0.0);
         assert!(size.height > 0.0);
         let math_size = measurer
-            .measure("𝑘₁⟨𝟣⟩", TextRole::Reference, GentufaScript::Latin)
+            .measure("𝑘₁⟨𝟣⟩", TextRole::Reference, GentufaOrthography::Latin)
             .expect("math reference measurement");
         assert!(math_size.width > 0.0);
         assert!(math_size.height > 0.0);
@@ -2029,11 +2047,11 @@ mod tests {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Sumti,
             label: ReferenceLabel::new(
-                "b",
+                "b", WordKind::Gismu,
                 occurrence(2),
                 Some(ReferenceSlotLabel::Modal(vec![
-                    "mléca".to_owned(),
-                    "be\u{301}rvi".to_owned(),
+                    modal_word("mléca"),
+                    modal_word("be\u{301}rvi"),
                 ])),
             ),
             source: None,
@@ -2073,7 +2091,7 @@ mod tests {
             ref_markers: vec![ReferenceMarker {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Sumti,
-            label: ReferenceLabel::new("b", occurrence(2), Some(ReferenceSlotLabel::Numbered(1))),
+            label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(2), Some(ReferenceSlotLabel::Numbered(1))),
             source: None,
             tooltip: None,
             }],
@@ -2116,7 +2134,7 @@ mod tests {
 
         assert!(row_heights[0] > ROW_COMPACT_HEIGHT);
         let label_size = measurer
-            .measure(&blocks[0].label, TextRole::LeafLabel, options.script)
+            .measure(&blocks[0].label, TextRole::LeafLabel, options.orthography)
             .expect("label measurement");
         let label_top = leaf_label_baseline_y(row_heights[0]) + label_size.baseline_top;
         assert!(label_top >= BLOCK_PADDING - 0.01);
@@ -2129,7 +2147,7 @@ mod tests {
         let usvg_options = usvg_options(EmbeddedGentufaFonts::get());
         let mut measurer = TextMeasurer::new(&usvg_options);
         let text_size = measurer
-            .measure("→ 𝑏₃", TextRole::Reference, GentufaScript::Latin)
+            .measure("→ 𝑏₃", TextRole::Reference, GentufaOrthography::Latin)
             .expect("reference measurement");
 
         let baseline = bottom_aligned_text_baseline_y(ROW_COMPACT_HEIGHT, REF_PAD_Y, &text_size);
@@ -2152,11 +2170,11 @@ mod tests {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Reference,
             label: ReferenceLabel::new(
-                "b",
+                "b", WordKind::Gismu,
                 occurrence(1),
                 Some(ReferenceSlotLabel::Modal(vec![
-                    "mleca".to_owned(),
-                    "bervi".to_owned(),
+                    modal_word("mleca"),
+                    modal_word("bervi"),
                 ])),
             ),
             source: None,
@@ -2411,7 +2429,7 @@ mod tests {
         ReferenceMarker {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Reference,
-            label: ReferenceLabel::new("b", occurrence(index + 1), None),
+            label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(index + 1), None),
             source: None,
             tooltip: None,
         }
