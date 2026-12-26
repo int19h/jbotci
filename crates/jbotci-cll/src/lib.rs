@@ -884,7 +884,7 @@ pub(crate) fn render_example_in_scope(
 /// example inside a Lojban table cell is in that cell's language, as on the
 /// web.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(scope.is_exceeded() || !ret.is_empty())]
 pub(crate) fn render_example_in_context(
     site: &CllSite,
     example: &CllExample,
@@ -1182,9 +1182,9 @@ impl CllBlockVisitor for InlineTextVisitor {
             inlines,
             outer,
             &|kind, _| kind.is_ordinary_role_span(),
-            |item| match item {
-                visitor::ShownRunItem::Text(text) => self.output.push_str(&text),
-                visitor::ShownRunItem::Inline { inline, context } => {
+            |item| match item.into_data() {
+                data!(visitor::ShownRunItem::Text(text)) => self.output.push_str(&text),
+                data!(visitor::ShownRunItem::Inline { inline, context }) => {
                     self.context = context;
                     self.visit_inline(inline);
                     self.context = outer;
@@ -1356,6 +1356,13 @@ impl CllBlockVisitor for BlockTextVisitor<'_> {
                 }
             }
             CllBlock::Example { example_id } => {
+                // Outside Latin, only a GitHub table cell that holds an
+                // example reaches this arm. Then it writes the example's
+                // lines, the same source as the Latin plain text. The web
+                // reader and the HTML and Markdown renderers draw an example
+                // from its blocks. The two can differ, but the book has no
+                // example in a table cell, so no output shows it. If the book
+                // gains one, this arm must follow the blocks, as the web does.
                 if let Some(example) = cll_lookup_example(self.site, example_id) {
                     if context.orthography() == LojbanOrthography::Latin {
                         self.output.push_str(&example.plain_text);

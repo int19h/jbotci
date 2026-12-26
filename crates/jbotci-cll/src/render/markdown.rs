@@ -22,7 +22,7 @@ use jbotci_unicode_script::{ScriptPosition, script_character};
 
 use super::*;
 use crate::quote::QuoteDepth;
-use crate::visitor::{ShownRunItem, visit_shown_inline_run_through_spans};
+use crate::visitor::{self, visit_shown_inline_run_through_spans};
 use crate::xml_space::{
     NO_BREAK_SPACE, is_all_xml_space, plain_preformatted_text, plain_prose_text, split_plain_space,
     trim_xml_space, trim_xml_space_end,
@@ -701,16 +701,16 @@ fn render_inlines_markdown_in(
                 && cll_lojban_context(false, kind, language))
     };
     visit_shown_inline_run_through_spans(inlines, context, &see_through, |item| {
-        let (inline, context) = match item {
-            ShownRunItem::Text(text) => {
+        let (inline, context) = match item.into_data() {
+            data!(visitor::ShownRunItem::Text(text)) => {
                 block_start
                     .push_literal(&mut output, &dialect_text_in_scope(&text, dialect, scope));
                 return;
             }
-            ShownRunItem::Inline { inline, context } => (inline, context),
+            data!(visitor::ShownRunItem::Inline { inline, context }) => (inline, context),
         };
         match inline {
-            CllInline::Text(_) => unreachable!("the run visitor gives text as a text item"),
+            CllInline::Text(_) => unreachable!("the run item invariant keeps text out of `Inline`"),
             CllInline::Emphasis { inlines, .. } => {
                 block_start.end_literal();
                 output.push('*');

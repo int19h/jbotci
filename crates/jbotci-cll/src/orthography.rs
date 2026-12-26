@@ -92,7 +92,7 @@ impl CllLanguageScope {
     /// `text` in `orthography` when it is Lojban here, and as written when
     /// it is not.
     #[requires(true)]
-    #[ensures(!self.text_is_lojban() || orthography == LojbanOrthography::Latin -> matches!(ret, Cow::Borrowed(written) if written == text))]
+    #[ensures(!self.text_is_lojban() || orthography == LojbanOrthography::Latin -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
     pub fn display_text<'text>(
         self,
         orthography: LojbanOrthography,
@@ -107,7 +107,8 @@ impl CllExampleLine {
     /// of a Lojban line is in the orthography. Its comment is not Lojban, so
     /// it keeps its letters.
     #[requires(true)]
-    #[ensures(orthography == LojbanOrthography::Latin || !self.kind.is_lojban() -> ret == self.display_text())]
+    #[ensures((orthography == LojbanOrthography::Latin || !self.kind.is_lojban()) && self.comment.is_none() -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, self.text.as_str())))]
+    #[expensive_ensures(orthography == LojbanOrthography::Latin || !self.kind.is_lojban() -> ret == self.display_text())]
     pub fn display_text_in(&self, orthography: LojbanOrthography) -> Cow<'_, str> {
         if orthography == LojbanOrthography::Latin || !self.kind.is_lojban() {
             return self.display_text();
@@ -139,7 +140,7 @@ pub fn cll_link_text_is_lojban(kind: CllLinkKind) -> bool {
 /// web reader has always shown those in the selected orthography too. Every
 /// output keeps that one rule, so the lists read the same everywhere.
 #[requires(true)]
-#[ensures(orthography == LojbanOrthography::Latin -> matches!(ret, Cow::Borrowed(written) if written == text))]
+#[ensures(orthography == LojbanOrthography::Latin -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
 pub fn display_cmavo_word(orthography: LojbanOrthography, text: &str) -> Cow<'_, str> {
     if orthography == LojbanOrthography::Latin {
         return Cow::Borrowed(text);
@@ -196,7 +197,7 @@ impl CllTextContext {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == self.orthography)]
     pub(crate) fn orthography(self) -> LojbanOrthography {
         self.orthography
     }
@@ -275,7 +276,7 @@ impl CllTextContext {
 
     /// `text`, one text node of the book, in this context.
     #[requires(true)]
-    #[ensures(self.orthography() == LojbanOrthography::Latin -> matches!(ret, Cow::Borrowed(written) if written == text))]
+    #[ensures(self.orthography() == LojbanOrthography::Latin -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
     pub(crate) fn display<'text>(self, text: &'text str) -> Cow<'text, str> {
         match self.mode {
             CllTextMode::Prose(scope) => scope.display_text(self.orthography, text),
@@ -292,7 +293,7 @@ impl CllTextContext {
     /// One cmavo word, such as a bracketed word or a valsi part, in this
     /// orthography.
     #[requires(true)]
-    #[ensures(self.orthography() == LojbanOrthography::Latin -> matches!(ret, Cow::Borrowed(written) if written == text))]
+    #[ensures(self.orthography() == LojbanOrthography::Latin -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
     pub(crate) fn cmavo_word<'text>(self, text: &'text str) -> Cow<'text, str> {
         display_cmavo_word(self.orthography, text)
     }

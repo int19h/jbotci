@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, requires};
+use bityzba::{contract_trait, data, ensures, invariant, new, requires};
 
 use super::*;
 
@@ -168,12 +168,13 @@ pub(crate) fn walk_inline_run<V: CllBlockVisitor + ?Sized>(visitor: &mut V, inli
 
 /// One item of an inline run that a renderer writes in one orthography.
 #[invariant(::Text(_) => true)]
-#[invariant(::Inline { .. } => true)]
+#[invariant(::Inline { inline, .. } => !matches!(inline, CllInline::Text(_)), "text goes in a text item")]
 pub(crate) enum ShownRunItem<'a> {
     /// Text in the reader's orthography. The text on both sides of a span
     /// that the run looks through is one item.
     Text(Cow<'a, str>),
-    /// Any other inline, with the text context of its place in the run.
+    /// Any inline that is not text, with the text context of its place in
+    /// the run.
     Inline {
         inline: &'a CllInline,
         context: CllTextContext,
@@ -201,8 +202,8 @@ pub(crate) fn visit_shown_inline_run_through_spans<'a>(
     if !inlines.iter().any(is_seen_through) {
         for inline in inlines {
             match inline {
-                CllInline::Text(text) => visit(ShownRunItem::Text(context.display(text))),
-                _ => visit(ShownRunItem::Inline { inline, context }),
+                CllInline::Text(text) => visit(new!(ShownRunItem::Text(context.display(text)))),
+                _ => visit(new!(ShownRunItem::Inline { inline, context })),
             }
         }
         return;
@@ -214,13 +215,15 @@ pub(crate) fn visit_shown_inline_run_through_spans<'a>(
             text.push_str(&context.display(piece));
         } else {
             if !text.is_empty() {
-                visit(ShownRunItem::Text(Cow::Owned(std::mem::take(&mut text))));
+                visit(new!(ShownRunItem::Text(Cow::Owned(std::mem::take(
+                    &mut text
+                )))));
             }
-            visit(ShownRunItem::Inline { inline, context });
+            visit(new!(ShownRunItem::Inline { inline, context }));
         }
     });
     if !text.is_empty() {
-        visit(ShownRunItem::Text(Cow::Owned(text)));
+        visit(new!(ShownRunItem::Text(Cow::Owned(text))));
     }
 }
 

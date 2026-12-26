@@ -33,7 +33,7 @@ pub fn display_lojban_phoneme_options() -> PhonemeRenderOptions {
 /// as it is written, so the reader still sees it. A Latin text is the text
 /// itself, and it needs no morphology.
 #[requires(true)]
-#[ensures(orthography == LojbanOrthography::Latin -> matches!(ret, Cow::Borrowed(written) if written == text))]
+#[ensures(orthography == LojbanOrthography::Latin -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
 pub fn display_lojban_text(orthography: LojbanOrthography, text: &str) -> Cow<'_, str> {
     if orthography == LojbanOrthography::Latin {
         return Cow::Borrowed(text);
@@ -45,7 +45,8 @@ pub fn display_lojban_text(orthography: LojbanOrthography, text: &str) -> Cow<'_
 /// `text` in `orthography` when it is Lojban, and as it is written when it
 /// is not.
 #[requires(true)]
-#[ensures(!lojban -> matches!(ret, Cow::Borrowed(written) if written == text))]
+#[ensures(!lojban -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
+#[ensures(orthography == LojbanOrthography::Latin -> matches!(&ret, Cow::Borrowed(written) if std::ptr::eq(*written, text)))]
 pub fn display_lojban_text_if(
     orthography: LojbanOrthography,
     text: &str,
@@ -84,8 +85,9 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn latin_text_is_borrowed_without_morphology() {
-        // The text is not Lojban, so a morphology pass would reject it.
+    fn latin_text_comes_back_borrowed() {
+        // The text is not Lojban. A Latin result is still the text itself,
+        // borrowed, and the morphology never sees it.
         let text = "[ not Lojban ]";
         assert!(matches!(
             display_lojban_text(LojbanOrthography::Latin, text),

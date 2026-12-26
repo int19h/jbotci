@@ -1862,10 +1862,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "cukta request variants are validated from CLI/web mode parsing before execution",
     ),
     (
-        "crates/jbotci-cll/src/visitor.rs:ShownRunItem::Inline",
-        "a run item borrows any inline of a validated site, with the text context of its place",
-    ),
-    (
         "crates/jbotci-cll/src/visitor.rs:ShownRunItem::Text",
         "a run item holds shown text, and any text, empty text included, can be shown",
     ),
