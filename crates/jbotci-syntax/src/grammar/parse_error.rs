@@ -16,7 +16,7 @@ use super::diagnostic_payload::{
     ContextPaths, ExpectationGroups, ExpectedTokenGroup, normalize_report_contexts,
 };
 use super::location::{FailureSite, TokenLocation};
-use super::parser_core::{Error, LabelError, MaybeRef, RichPattern, RichReason};
+use super::parser_core::{LabelError, MaybeRef, RichPattern, RichReason};
 use super::{Span, SyntaxContextFrame, SyntaxRuleFrame, Token};
 use crate::{
     SyntaxConstructContext, SyntaxExpectation, SyntaxExpectationReason,
@@ -562,6 +562,8 @@ impl<'tokens> SyntaxParseError<'tokens> {
     #[requires(true)]
     #[ensures(Rc::strong_count(&ret.data) == 1)]
     fn from_data(data: SyntaxParseErrorData<'tokens>) -> Self {
+        #[cfg(test)]
+        super::failure_tests::count(|work| work.reports += 1);
         Self {
             data: Rc::new(data),
             candidate_hash: Rc::new(OnceCell::new()),
@@ -1027,15 +1029,6 @@ fn same_active_context_projection(
 }
 
 #[bityzba::contract_trait]
-impl<'tokens> Error<'tokens> for SyntaxParseError<'tokens> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn merge(self, other: Self) -> Self {
-        select_parser_error(self, other)
-    }
-}
-
-#[bityzba::contract_trait]
 impl<'tokens, L> LabelError<'tokens, L> for SyntaxParseError<'tokens>
 where
     L: TryInto<RichPattern<'tokens>> + Clone,
@@ -1076,6 +1069,8 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn label_with(&mut self, label: L) {
+        #[cfg(test)]
+        super::failure_tests::count(|work| work.labels += 1);
         let Some(pattern) = label.clone().try_into().ok() else {
             return;
         };
@@ -1113,6 +1108,8 @@ where
     #[requires(true)]
     #[ensures(true)]
     fn in_context(&mut self, label: L, span: Span) {
+        #[cfg(test)]
+        super::failure_tests::count(|work| work.labels += 1);
         let context = label
             .clone()
             .try_into()
@@ -1287,6 +1284,8 @@ fn select_parser_error<'tokens>(
     left: SyntaxParseError<'tokens>,
     right: SyntaxParseError<'tokens>,
 ) -> SyntaxParseError<'tokens> {
+    #[cfg(test)]
+    super::failure_tests::count(|work| work.merges += 1);
     let selected = match compare_failure_positions(&left, &right) {
         std::cmp::Ordering::Greater => right,
         std::cmp::Ordering::Less => left,
