@@ -857,8 +857,8 @@ impl DocumentSnapshot {
     #[ensures(ret.as_ref().is_none_or(|cut| cut.prefix_byte_end == cursor.byte))]
     fn shorthand_extend_cut(&self, cursor: TextOffsets) -> Option<CompletionCut> {
         // The mark starts this spelling.
-        // The recovered region ends on that spelling.
-        // A later word in the region stays outside the edit.
+        // A trailing comma stays outside the edit.
+        // A later word stays outside the edit.
         let (mark_at, mark) = self.text[..cursor.byte].char_indices().next_back()?;
         if !awaits_next_unit(mark) {
             return None;
@@ -873,28 +873,25 @@ impl DocumentSnapshot {
             else {
                 continue;
             };
-            if *char_start != mark_char || *char_end != region.char_end {
+            let (end_char, end_byte) = self.spelling_end(region.char_start, region.byte_start);
+            if *char_start != mark_char || *char_end != end_char {
                 continue;
             }
-            if region.byte_start != mark_at || cursor.byte > region.byte_end {
+            if region.byte_start != mark_at || cursor.byte > end_byte {
                 continue;
             }
             if cursor.char > *char_end {
                 continue;
             }
-            let spelling = &self.text[region.byte_start..region.byte_end];
+            let spelling = &self.text[region.byte_start..end_byte];
             let prefix = &self.text[region.byte_start..cursor.byte];
             if spelling.chars().any(is_separator_character)
                 || LookupPrefix::from_typed(prefix).is_err()
             {
                 continue;
             }
-            let span = self.completion_span(
-                region.byte_start,
-                region.byte_end,
-                region.char_start,
-                region.char_end,
-            );
+            let span =
+                self.completion_span(region.byte_start, end_byte, region.char_start, end_char);
             return Some(self.extend_cut(span, cursor));
         }
         None
@@ -1036,8 +1033,11 @@ impl DocumentSnapshot {
                 .chars()
                 .count();
         let slice = &self.text[byte_start..byte_end];
-        let (lexical, units) = match lexical_completion_units(slice) {
-            Some(units) => (
+        // The whole run is one read.
+        // If that read fails, each side of the edit is a separate read.
+        // A failed spelling in the middle does not reject a valid neighbor.
+        let (lexical, units) = if let Some(units) = lexical_completion_units(slice) {
+            (
                 true,
                 units
                     .into_iter()
@@ -1046,8 +1046,36 @@ impl DocumentSnapshot {
                             .expect("a lexical unit stays inside the run")
                     })
                     .collect(),
-            ),
-            None => (false, Vec::new()),
+            )
+        } else {
+            let left = &self.text[byte_start..replacement_span.byte_start];
+            let right = &self.text[replacement_span.byte_end..byte_end];
+            match (
+                lexical_completion_units(left),
+                lexical_completion_units(right),
+            ) {
+                (Some(left_units), Some(right_units)) => {
+                    let mut units = Vec::new();
+                    for unit in left_units {
+                        units.push(
+                            offset_run_unit(&unit, byte_start as isize, char_start as isize)
+                                .expect("a lexical unit stays inside the run"),
+                        );
+                    }
+                    for unit in right_units {
+                        units.push(
+                            offset_run_unit(
+                                &unit,
+                                replacement_span.byte_end as isize,
+                                replacement_span.char_end as isize,
+                            )
+                            .expect("a lexical unit stays inside the run"),
+                        );
+                    }
+                    (true, units)
+                }
+                _ => (false, Vec::new()),
+            }
         };
         new!(CompletionRun {
             byte_start,
@@ -3221,31 +3249,165 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn completion_round2_shorthand_keeps_klama() {
-        for source in [
-            "\u{ed8b}|klama",
-            "mi\u{ed8b}|klama",
-            "\u{ed8b}|\u{eda2}klama",
-        ] {
-            let items = completions_at_marker(source);
-            let marker = source.find('|').expect("the source has one cursor");
-            let text = source.replacen('|', "", 1);
-            let klama = text.find("klama").expect("klama follows the cursor");
-            assert!(marker <= klama, "{source}");
-            for item in &items {
-                assert!(
-                    item.replacement_span.byte_end <= klama,
-                    "{source} erases klama with {}",
-                    item.label
-                );
-            }
+    fn a_leading_comma_still_offers_klama() {
+        // A comma is not a word break.
+        // The edit replaces `kla` and leaves the comma in place.
+        let result = result_at(",kla^", None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("a leading comma is incomplete");
+        };
+        let item = items
+            .iter()
+            .find(|item| item.label == "klama")
+            .expect("klama is offered");
+        assert_eq!(
+            (
+                item.replacement_span.byte_start,
+                item.replacement_span.byte_end
+            ),
+            (1, 4)
+        );
+        let words = words_after_label(",kla^", items, "klama");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "klama" && word.byte_start == 1)
+        );
+        let (text, _) = source_at_caret(",kla^");
+        assert_eq!(text.as_bytes()[0], b',');
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_trailing_comma_after_kla_still_offers_klama() {
+        let result = result_at("mi kla^,", None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("a trailing comma is incomplete");
+        };
+        let item = items
+            .iter()
+            .find(|item| item.label == "klama")
+            .expect("klama is offered");
+        assert_eq!(
+            (
+                item.replacement_span.byte_start,
+                item.replacement_span.byte_end
+            ),
+            (3, 6)
+        );
+        let words = words_after_label("mi kla^,", items, "klama");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "mi" && word.byte_start == 0 && word.byte_end == 2)
+        );
+        let (text, _) = source_at_caret("mi kla^,");
+        assert_eq!(text.as_bytes()[6], b',');
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_trailing_comma_after_gaurki_still_offers_the_word() {
+        let source = "mi gaurki'^,";
+        let result = result_at(source, None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("a trailing comma is incomplete");
+        };
+        let item = items
+            .iter()
+            .find(|item| item.label == "gaurki'u")
+            .expect("gaurki'u is offered");
+        assert_eq!(
+            (
+                item.replacement_span.byte_start,
+                item.replacement_span.byte_end
+            ),
+            (3, 10)
+        );
+        let words = words_after_label(source, items, "gaurki'u");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "mi" && word.byte_start == 0 && word.byte_end == 2)
+        );
+        let (text, _) = source_at_caret(source);
+        assert_eq!(text.as_bytes()[10], b',');
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_shorthand_mark_before_a_comma_replaces_only_the_mark() {
+        let source = "\u{ed8b}^,";
+        let result = result_at(source, None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("a shorthand mark is incomplete");
+        };
+        assert!(!items.is_empty(), "{source} offers nothing");
+        let (text, _) = source_at_caret(source);
+        assert_eq!(text.as_bytes()[3], b',');
+        for item in items {
+            assert_eq!(
+                (
+                    item.replacement_span.byte_start,
+                    item.replacement_span.byte_end
+                ),
+                (0, 3),
+                "{source} {}",
+                item.label
+            );
         }
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn completion_round2_join_keeps_zei_bu_and_quotes() {
+    fn a_shorthand_pair_before_a_comma_replaces_only_the_pair() {
+        let source = "\u{ed8b}^\u{eda2},";
+        let result = result_at(source, None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("a shorthand pair is incomplete");
+        };
+        assert!(!items.is_empty(), "{source} offers nothing");
+        let (text, _) = source_at_caret(source);
+        assert_eq!(text.as_bytes()[6], b',');
+        for item in items {
+            assert_eq!(
+                (
+                    item.replacement_span.byte_start,
+                    item.replacement_span.byte_end
+                ),
+                (0, 6),
+                "{source} {}",
+                item.label
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shorthand_with_an_unparsed_suffix_offers_nothing() {
+        // A later word is not part of the shorthand spelling.
+        for source in [
+            "\u{ed8b}^klama",
+            "mi\u{ed8b}^klama",
+            "\u{ed8b}^\u{eda2}klama",
+        ] {
+            let result = result_at(source, None);
+            let data!(CompletionResult::Complete { items }) = result.as_data() else {
+                panic!("{source} is incomplete");
+            };
+            assert!(items.is_empty(), "{source} offers an item");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn quote_completion_keeps_the_following_word() {
         // After `mi`, the grammar does not expect `zei` or `bu`.
         // Inside `lo'u`, the query offers every cmavo.
         // The join keeps that cmavo and the following `do`.
