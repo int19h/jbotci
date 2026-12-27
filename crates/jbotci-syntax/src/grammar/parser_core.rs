@@ -19,7 +19,7 @@ use std::{
 use bityzba::{contract_trait, data, invariant, new, requires};
 
 use super::{
-    ParserCheckpoint, ParserState, Token,
+    Failure, FailureData, ParserCheckpoint, ParserState, Token,
     location::{FailureSite, ProbeSuccess, TokenLocation},
     parse_error::SyntaxParseError,
 };
@@ -249,14 +249,6 @@ pub(crate) enum RichReason<'tokens, T, C = String> {
     Custom(C),
 }
 
-/// Error behavior required by parser alternative routing.
-#[contract_trait]
-pub(crate) trait Error<'tokens>: Sized + LabelError<'tokens, RichPattern<'tokens>> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn merge(self, other: Self) -> Self;
-}
-
 /// Error construction and labelling required by parser primitives.
 #[contract_trait]
 pub(crate) trait LabelError<'tokens, L>: Sized {
@@ -390,7 +382,7 @@ pub(crate) trait Inspector<'tokens> {
 #[invariant(true)]
 struct LocatedError<'tokens> {
     position: CursorInner,
-    error: SyntaxParseError<'tokens>,
+    error: Failure<'tokens>,
 }
 
 #[invariant(true)]
@@ -543,7 +535,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     #[requires(true)]
     #[ensures(true)]
     #[inline(always)]
-    pub(crate) fn parse<O, P>(&mut self, parser: P) -> Result<O, SyntaxParseError<'tokens>>
+    pub(crate) fn parse<O, P>(&mut self, parser: P) -> Result<O, Failure<'tokens>>
     where
         P: Parser<'tokens, O>,
     {
@@ -634,13 +626,8 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         self.errors.alternative = pending_alternative;
         let probe_position = self.position();
         result.map_err(|error| {
-            // The comparison is by logical token position, not by byte offset: tokens that
-            // dialect expansion created share a source span, so a parser that consumed one of
-            // them and failed at the next can report the same byte offset. A parser that starts
-            // at the probe position reports no error before it, so any other position is
-            // further in. An error without a position did not come from the parser's own
-            // failure reporting, and it is not reported as an expectation at the probe either.
-            if error.position() == Some(probe_position) {
+            // Tokens from a dialect expansion can share a byte span.
+            if error.failure_location() == probe_position {
                 ProbeFailure::AtProbePosition(new!(ProbePositionFailure {
                     probe_position,
                     error,
@@ -664,16 +651,21 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         SyntaxParseError<'tokens>: LabelError<'tokens, L>,
     {
         let position = self.cursor;
-        let error = <SyntaxParseError<'tokens> as LabelError<'tokens, L>>::expected_found(
-            expected, found, span,
-        )
-        .at_site(FailureSite::new(position.index, extent_end));
+        let error = Failure::at(
+            self.state,
+            FailureSite::new(position.index, extent_end),
+            || {
+                <SyntaxParseError<'tokens> as LabelError<'tokens, L>>::expected_found(
+                    expected, found, span,
+                )
+            },
+        );
         self.add_alternative_error(position, error);
     }
 
-    #[requires(true)]
+    #[requires(error.is_site_only() == self.state.disposable())]
     #[ensures(true)]
-    fn add_alternative_error(&mut self, position: CursorInner, error: SyntaxParseError<'tokens>) {
+    fn add_alternative_error(&mut self, position: CursorInner, error: Failure<'tokens>) {
         self.state.note_observed_failure_location(position.index);
         self.errors.alternative = Some(match self.errors.alternative.take() {
             Some(alternative) => match alternative.position.index.cmp(&position.index) {
@@ -707,34 +699,31 @@ pub(crate) enum ProbeFailure<'tokens> {
     AtProbePosition(ProbePositionFailure<'tokens>),
     /// The probed parser consumed the token at the probe position and failed further in. The
     /// expectations at the probe position were dropped when the further failure won the merge.
-    /// This is also the answer for a failure without a logical position, which the parser's
-    /// own failure reporting never produces: its expectations cannot be placed at the probe.
     FurtherIn,
 }
 
-/// The failure of a probed parser at the probe position. Its only use is `into_report`.
-#[invariant(error.position() == Some(*probe_position), "the failure is at the probe position")]
+/// The failure of a probed parser at the probe position. Its only use is `into_failure`.
+#[invariant(error.failure_location() == *probe_position, "the failure is at the probe position")]
 pub(crate) struct ProbePositionFailure<'tokens> {
     probe_position: TokenLocation,
-    error: SyntaxParseError<'tokens>,
+    error: Failure<'tokens>,
 }
 
 impl<'tokens> ProbePositionFailure<'tokens> {
     /// The probe's own error: the expectations at the probe position, labelled with
     /// `construct` as a labelled rule labels a failure at its own start.
     #[requires(construct.is_none_or(|label| !label.is_empty()))]
-    #[ensures(ret.position() == Some(old(self.probe_position)))]
-    pub(crate) fn into_report(self, construct: Option<&'static str>) -> SyntaxParseError<'tokens> {
-        let mut error = self.into_data().error;
-        // An error that expects nothing, such as a matched `not` inside the probe, stays so:
-        // labelling it would add the label as its only expectation, which a reader cannot
-        // write.
-        if let Some(construct) = construct
-            && error.has_expectations()
-        {
-            LabelError::label_with(&mut error, construct);
-        }
-        error
+    #[ensures(ret.failure_location() == old(self.probe_position))]
+    pub(crate) fn into_failure(self, construct: Option<&'static str>) -> Failure<'tokens> {
+        self.into_data().error.map_report(|mut error| {
+            // A matched negative probe offers no expectation that a reader can write.
+            if let Some(construct) = construct
+                && error.has_expectations()
+            {
+                LabelError::label_with(&mut error, construct);
+            }
+            error
+        })
     }
 }
 
@@ -784,13 +773,40 @@ pub(super) trait Parser<'tokens, O> {
     #[ensures(true)]
     fn drive_check(&self, input: &mut InputRef<'tokens, '_>) -> Result<(), ()>;
 
-    #[requires(true)]
+    #[requires(!state.disposable())]
     #[ensures(true)]
     fn parse_with_state(
         &self,
         input: MappedInput<'tokens>,
         state: &mut ParserState<'tokens>,
     ) -> ParseResult<'tokens, O>
+    where
+        Self: Sized,
+    {
+        match self.run_with_state(input, state) {
+            Ok(output) => new!(ParseResult {
+                output: Some(output),
+                errors: Vec::new()
+            }),
+            Err(failure) => {
+                let data!(Failure::Report(error)) = failure.into_data() else {
+                    unreachable!("a reporting attempt always supplies an error")
+                };
+                new!(ParseResult {
+                    output: None,
+                    errors: vec![error]
+                })
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().err().is_none_or(|failure| failure.is_site_only() == state.disposable()))]
+    fn run_with_state(
+        &self,
+        input: MappedInput<'tokens>,
+        state: &mut ParserState<'tokens>,
+    ) -> Result<O, Failure<'tokens>>
     where
         Self: Sized,
     {
@@ -822,14 +838,11 @@ pub(super) trait Parser<'tokens, O> {
             }
             output
         };
-        let parser_errors = match (result.is_none(), errors.alternative) {
-            (true, Some(alternative)) => vec![alternative.error],
-            (true, None) => unreachable!("failed parsers register a primary error"),
-            (false, _) => Vec::new(),
-        };
-        new!(ParseResult {
-            output: result,
-            errors: parser_errors,
+        result.ok_or_else(|| {
+            errors
+                .alternative
+                .expect("failed parsers register a primary error")
+                .error
         })
     }
 
@@ -1004,7 +1017,7 @@ pub(crate) struct Custom<F> {
 #[ensures(true)]
 pub(crate) fn custom<'tokens, F, O>(parser: F) -> Custom<F>
 where
-    F: Fn(&mut InputRef<'tokens, '_>) -> Result<O, SyntaxParseError<'tokens>>,
+    F: Fn(&mut InputRef<'tokens, '_>) -> Result<O, Failure<'tokens>>,
 {
     Custom { parser }
 }
@@ -1012,7 +1025,7 @@ where
 #[contract_trait]
 impl<'tokens, O, F> Parser<'tokens, O> for Custom<F>
 where
-    F: Fn(&mut InputRef<'tokens, '_>) -> Result<O, SyntaxParseError<'tokens>>,
+    F: Fn(&mut InputRef<'tokens, '_>) -> Result<O, Failure<'tokens>>,
 {
     #[inline(always)]
     fn drive_emit(&self, input: &mut InputRef<'tokens, '_>) -> Result<O, ()> {
@@ -1323,18 +1336,19 @@ impl<P, L> Labelled<P, L> {
         let result = parser(&self.parser, input);
         let new_alternative = input.take_alternative();
         input.errors.alternative = old_alternative;
-        if let Some(mut alternative) = new_alternative {
-            match alternative.position.index.cmp(&before.cursor.inner.index) {
-                Ordering::Equal => alternative.error.label_with(self.label.clone()),
-                Ordering::Greater if self.is_context => {
-                    let span = input
-                        .input
-                        .span_between(before.cursor.inner, alternative.position);
-                    alternative.error.in_context(self.label.clone(), span);
+        if let Some(LocatedError { position, error }) = new_alternative {
+            let error = error.map_report(|mut error| {
+                match position.index.cmp(&before.cursor.inner.index) {
+                    Ordering::Equal => error.label_with(self.label.clone()),
+                    Ordering::Greater if self.is_context => {
+                        let span = input.input.span_between(before.cursor.inner, position);
+                        error.in_context(self.label.clone(), span);
+                    }
+                    Ordering::Greater | Ordering::Less => {}
                 }
-                Ordering::Greater | Ordering::Less => {}
-            }
-            input.add_alternative_error(alternative.position, alternative.error);
+                error
+            });
+            input.add_alternative_error(position, error);
         }
         result
     }

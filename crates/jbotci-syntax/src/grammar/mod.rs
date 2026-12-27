@@ -46,6 +46,9 @@ mod baseline_tag;
 mod baseline_termset;
 mod description_leading;
 mod diagnostic_payload;
+mod failure;
+#[cfg(test)]
+mod failure_tests;
 mod generated;
 mod generated_runtime;
 mod link_payload;
@@ -57,13 +60,12 @@ mod rank;
 pub(crate) mod replacement;
 mod sumti_operand_tier;
 pub(crate) mod tokens;
+use failure::{Failure, FailureData, MemoSite, StrictFailureMemo};
 use generated::generated_model::{
     GeneratedParsedTextDetailedAttemptData, GeneratedRecoveredParsedTextAttemptData,
     GeneratedRecoveredTextRecognitionAttemptData,
 };
-#[cfg(test)]
-use location::FailureSite;
-use location::{CompletionCut, RuleInstance, TokenLocation};
+use location::{CompletionCut, FailureSite, RuleInstance, TokenLocation};
 use parse_error::{
     MovedRulePath, RulePath, RulePathData, SharedStack, SharedStackNode, SyntaxFound,
     SyntaxFoundData, SyntaxParseCustomKind, SyntaxParseError,
@@ -3502,7 +3504,7 @@ pub(super) struct ParserState<'tokens> {
     // exact identity needed by the parser-local classification cache.
     cmavo_cache: HashMap<TokenIdentity, Option<Cmavo>>,
     syntax_memo: HashMap<StrictSyntaxMemoKey, SyntaxMemoSuccess<'tokens>>,
-    syntax_failure_memo: HashMap<StrictSyntaxMemoKey, SyntaxMemoFailure<'tokens>>,
+    syntax_failure_memo: StrictFailureMemo<'tokens>,
     syntax_memo_in_progress: HashSet<StrictSyntaxMemoKey>,
     syntax_recovery_memo_in_progress: HashSet<RecoverySyntaxMemoInProgressKey>,
     recovery_trial: Option<RecoveryTrialState<'tokens>>,
@@ -3545,6 +3547,13 @@ pub(super) struct ParserState<'tokens> {
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.effective_fail_token_indices.len() == trial.consumed_directives))]
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.consumed_directives <= trial.directives.len()))]
 #[invariant(self.recovery_trial.is_none() || self.failure_reporting != FailureReporting::Full || self.recovery_checkpoint_collection.is_some())]
+#[invariant(!matches!(self.syntax_failure_memo, StrictFailureMemo::Sites(_)) || (
+    self.failure_reporting == FailureReporting::Recognition
+        && self.recovery_trial.is_none()
+        && self.recovery_checkpoint_collection.is_none()
+        && self.continuation_cut.is_none()
+        && matches!(self.trace, TraceRecorder::Disabled)
+))]
 #[invariant(self.continuation_cut.is_some() || self.continuation_diagnostic_candidates.is_empty())]
 // syntax memo keys are protected by ParserState's private mutation APIs
 #[expensive_invariant(
@@ -3583,17 +3592,22 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(ret.failure_reporting == reporting)]
-    pub(super) fn new_with_failure_reporting(
-        words: &[Token],
-        options: &ParseOptions,
-        reporting: FailureReporting,
-    ) -> Self {
+    #[ensures(ret == matches!(self.syntax_failure_memo, StrictFailureMemo::Sites(_)))]
+    pub(super) fn disposable(&self) -> bool {
+        matches!(self.syntax_failure_memo, StrictFailureMemo::Sites(_))
+    }
+
+    #[requires(!options.trace.includes(TracePhase::Syntax))]
+    #[ensures(ret.failure_reporting == FailureReporting::Recognition)]
+    #[ensures(ret.recovery_trial.is_none() && ret.recovery_checkpoint_collection.is_none())]
+    pub(super) fn new_disposable(words: &[Token], options: &ParseOptions) -> Self {
         let mut state = Self::new(words, options);
-        state.failure_reporting = reporting;
-        if reporting != FailureReporting::Full {
-            state.recovery_checkpoint_collection = None;
+        state.failure_reporting = FailureReporting::Recognition;
+        #[cfg(test)]
+        if failure_tests::force_reports() {
+            return state;
         }
+        state.syntax_failure_memo = StrictFailureMemo::Sites(HashMap::new());
         state
     }
 
@@ -3605,6 +3619,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.syntax_grammar_env == self.syntax_grammar_env)]
     #[ensures(ret.recovery_checkpoint_collection.is_none())]
     #[ensures(ret.recovery_trial.is_none())]
+    #[ensures(ret.disposable() == self.disposable())]
     pub(super) fn isolated_probe_state(&self) -> Self {
         let mut state = Self::from_shared_input(
             self.anchor_token_identities.clone(),
@@ -3613,6 +3628,10 @@ impl<'tokens> ParserState<'tokens> {
             self.syntax_grammar_env,
             TraceRecorder::Disabled,
         );
+        if self.disposable() {
+            state.failure_reporting = FailureReporting::Recognition;
+            state.syntax_failure_memo = StrictFailureMemo::Sites(HashMap::new());
+        }
         state.continuation_cut = self.continuation_cut;
         state.continuation_time_limit = self.continuation_time_limit;
         state.cancellation = self.cancellation.clone();
@@ -3622,7 +3641,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(syntax_location_byte_offsets.len() == anchor_token_identities.len() + 1)]
     #[ensures(ret.syntax_grammar_env == syntax_grammar_env)]
-    #[ensures(ret.warnings.is_empty() && ret.syntax_memo.is_empty() && ret.syntax_failure_memo.is_empty())]
+    #[ensures(ret.warnings.is_empty() && ret.syntax_memo.is_empty() && ret.syntax_failure_memo.len() == 0)]
     fn from_shared_input(
         anchor_token_identities: Arc<[TokenIdentity]>,
         anchor_token_first_indices: Arc<FxHashMap<TokenIdentity, usize>>,
@@ -3636,7 +3655,7 @@ impl<'tokens> ParserState<'tokens> {
             syntax_location_byte_offsets,
             cmavo_cache: HashMap::new(),
             syntax_memo: HashMap::new(),
-            syntax_failure_memo: HashMap::new(),
+            syntax_failure_memo: StrictFailureMemo::Reports(HashMap::new()),
             syntax_memo_in_progress: HashSet::new(),
             syntax_recovery_memo_in_progress: HashSet::new(),
             recovery_trial: None,
@@ -4688,8 +4707,24 @@ impl<'tokens> ParserState<'tokens> {
         }
     }
 
+    #[requires(self.disposable())]
+    #[requires(!self.syntax_memo_rule_frames.is_empty())]
+    #[ensures(ret.is_none_or(|hit| hit.start_location == key.start))]
+    fn memo_site(&mut self, key: RuleInstance) -> Option<MemoSite> {
+        if syntax_memo_lookups_disabled() {
+            return None;
+        }
+        let StrictFailureMemo::Sites(table) = &self.syntax_failure_memo else {
+            unreachable!("only disposable attempts store sites")
+        };
+        let hit = *table.get(&key)?;
+        self.note_observed_failure_location(hit.observed_failure_upper_bound);
+        Some(hit)
+    }
+
     #[requires(!rule_name.is_empty())]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
+    #[requires(!self.disposable())]
     #[ensures(true)]
     pub(in crate::grammar) fn syntax_memo_failure(
         &mut self,
@@ -4764,6 +4799,7 @@ impl<'tokens> ParserState<'tokens> {
         }
         let failure = self
             .syntax_failure_memo
+            .reports()
             .get(&RuleInstance::new(rule_name, start_location))
             .cloned();
         if let Some(failure) = &failure {
@@ -4843,6 +4879,13 @@ impl<'tokens> ParserState<'tokens> {
         // either sensitivity reason, exactly as the single pre-split flag
         // chose them. That a directive-sensitive frame implies a trial is
         // stated as a ParserState expensive invariant, not asserted here.
+        #[cfg(test)]
+        failure_tests::record(
+            rule_name,
+            start_location,
+            end_location,
+            failure_tests::Decision::StoreSuccess,
+        );
         let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let effective_fail_token_indices = if sensitive {
             self.recovery_trial.as_ref().map_or_else(Vec::new, |trial| {
@@ -4934,7 +4977,7 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!rule_name.is_empty())]
-    #[requires(error.site().is_some())]
+    #[requires(error.is_site_only() == self.disposable())]
     #[requires(start_location <= exit_location)]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[requires(self.syntax_location_byte_offsets.is_empty() || start_location.as_index() < self.syntax_location_byte_offsets.len())]
@@ -4949,7 +4992,7 @@ impl<'tokens> ParserState<'tokens> {
         rule_name: &'static str,
         start_location: TokenLocation,
         context: SyntaxMemoContext,
-        error: SyntaxParseError<'tokens>,
+        error: Failure<'tokens>,
         exit_location: TokenLocation,
     ) -> bool {
         #[cfg(any(test, feature = "parser_work_counters"))]
@@ -4960,8 +5003,44 @@ impl<'tokens> ParserState<'tokens> {
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
             return false;
         }
-        let end_location =
-            start_location.max(error.site().expect("memo failures have a site").extent_end);
+        let end_location = start_location.max(error.site().extent_end);
+        let observed_failure_upper_bound = self
+            .syntax_memo_rule_frames
+            .last()
+            .map_or(end_location, |frame| {
+                frame.observed_failure_upper_bound.max(end_location)
+            });
+        #[cfg(test)]
+        failure_tests::record(
+            rule_name,
+            start_location,
+            exit_location,
+            failure_tests::Decision::StoreFailure(new!(MemoSite {
+                start_location,
+                exit_location,
+                site: error.site(),
+                observed_failure_upper_bound,
+            })),
+        );
+        let error = match error.into_data() {
+            data!(Failure::Site(site)) => {
+                let StrictFailureMemo::Sites(table) = &mut self.syntax_failure_memo else {
+                    unreachable!("a site belongs to a disposable attempt")
+                };
+                note_syntax_memo_store();
+                table.insert(
+                    RuleInstance::new(rule_name, start_location),
+                    new!(MemoSite {
+                        start_location,
+                        exit_location,
+                        site,
+                        observed_failure_upper_bound
+                    }),
+                );
+                return true;
+            }
+            data!(Failure::Report(error)) => error,
+        };
         let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let observations = self
             .recovery_trial
@@ -4972,12 +5051,6 @@ impl<'tokens> ParserState<'tokens> {
         } else {
             None
         };
-        let observed_failure_upper_bound = self
-            .syntax_memo_rule_frames
-            .last()
-            .map_or(end_location, |frame| {
-                frame.observed_failure_upper_bound.max(end_location)
-            });
         if let Some(trial) = &self.recovery_trial {
             let (rule_observation_node, diagnostic_observations) =
                 observations.expect("recovery memo observations were finalized");
@@ -5026,7 +5099,11 @@ impl<'tokens> ParserState<'tokens> {
         }
         let diagnostic_observations = self.current_strict_diagnostic_observations();
         note_syntax_memo_store();
-        self.syntax_failure_memo.insert(
+        let caller_rules = self.current_memo_rule_caller_rules();
+        let StrictFailureMemo::Reports(table) = &mut self.syntax_failure_memo else {
+            unreachable!("a report belongs to a reporting attempt")
+        };
+        table.insert(
             RuleInstance::new(rule_name, start_location),
             new!(SyntaxMemoFailure {
                 history_serial: new_history_serial(),
@@ -5034,7 +5111,7 @@ impl<'tokens> ParserState<'tokens> {
                 end_location,
                 observed_failure_upper_bound,
                 exit_location,
-                caller_rules: self.current_memo_rule_caller_rules(),
+                caller_rules,
                 error,
                 recovery_checkpoint_observations: None,
                 diagnostic_observations,
@@ -5958,7 +6035,7 @@ impl<'tokens> ParserState<'tokens> {
             ),
             None => (0, Vec::new(), Vec::new(), None),
         };
-        let trace = self.trace.finish();
+        let trace = std::mem::take(&mut self.trace).finish();
         let mut deduped = Vec::new();
         let mut seen_warnings = FxHashSet::default();
         for warning in self.warnings {
@@ -10831,7 +10908,7 @@ mod tests {
                 "shared",
                 TokenLocation::eof(0),
                 context,
-                shallow,
+                new!(Failure::Report(shallow)),
                 TokenLocation::eof(0),
             );
         }
@@ -11627,7 +11704,7 @@ mod tests {
                         "child",
                         TokenLocation::eof(0),
                         context,
-                        error,
+                        new!(Failure::Report(error)),
                         TokenLocation::eof(0),
                     );
                 } else {
@@ -11790,11 +11867,11 @@ mod tests {
                 "probe candidate",
                 TokenLocation::at_index(2, tokens.len()),
             ));
-            Err::<(), _>(synthetic_failure(
+            Err::<(), _>(new!(Failure::Report(synthetic_failure(
                 far,
                 "probe alternative",
                 TokenLocation::at_index(2, tokens.len()),
-            ))
+            ))))
         })
         .boxed();
         let matching = far_failure
@@ -11805,20 +11882,20 @@ mod tests {
             }))
             .boxed();
         let pending = custom(move |_| {
-            Err::<(), _>(synthetic_failure(
+            Err::<(), _>(new!(Failure::Report(synthetic_failure(
                 first,
                 "pending alternative",
                 TokenLocation::eof(0),
-            ))
+            ))))
         })
         .or(empty())
         .boxed();
         let failure = custom(move |_| {
-            Err::<(), _>(synthetic_failure(
+            Err::<(), _>(new!(Failure::Report(synthetic_failure(
                 first,
                 "real failure",
                 TokenLocation::eof(0),
-            ))
+            ))))
         });
         let parser = pending
             .ignore_then(probed(matching, far_failure))
@@ -11942,11 +12019,11 @@ mod tests {
                 "probe candidate",
                 TokenLocation::at_index(2, tokens.len()),
             ));
-            Err::<(), _>(synthetic_failure(
+            Err::<(), _>(new!(Failure::Report(synthetic_failure(
                 far,
                 "probe alternative",
                 TokenLocation::at_index(2, tokens.len()),
-            ))
+            ))))
         })
         .boxed();
         // Two token alternatives fail at the probe position. Both are expectations there, so
@@ -12119,8 +12196,14 @@ mod tests {
         let first = tokens[0].span;
         let eoi = SimpleSpan::from(first.end..first.end);
         let failing = |message: &'static str| {
-            custom(move |_| Err::<(), _>(synthetic_failure(first, message, TokenLocation::eof(0))))
-                .boxed()
+            custom(move |_| {
+                Err::<(), _>(new!(Failure::Report(synthetic_failure(
+                    first,
+                    message,
+                    TokenLocation::eof(0)
+                ))))
+            })
+            .boxed()
         };
         let report = |parser: Boxed<'static, ()>, options: &ParseOptions| {
             let mut state = ParserState::new(words, options);
@@ -12550,7 +12633,11 @@ mod tests {
                 "existing",
                 TokenLocation::eof(0),
                 context,
-                synthetic_failure((0..0).into(), "existing memo", TokenLocation::eof(0)),
+                new!(Failure::Report(synthetic_failure(
+                    (0..0).into(),
+                    "existing memo",
+                    TokenLocation::eof(0)
+                ))),
                 TokenLocation::eof(0),
             );
             state.finish_syntax_memo_rule_frame();
@@ -15318,6 +15405,71 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn sehau_parses_as_an_experimental_ui_attitudinal() {
+        run_on_normal_stack(|| {
+            // `se'au` is UI only. The dictionary also records a VUhU sense, and the
+            // parser leaves that sense unused.
+            let cases = [
+                ("mi klama se'au", [9, 14], "kláma"),
+                ("se'au mi klama", [0, 5], "LeadingIndicator"),
+                ("mi se'au klama", [3, 8], "kláma"),
+                ("se'aunai", [0, 5], "naĭ"),
+                ("mi klama zo'o se'au", [14, 19], "zo'o"),
+            ];
+            for (source, span, shape) in cases {
+                let parsed = parse_source(source, &ParseOptions::default());
+                let warning = sehau_experimental_warning(&parsed);
+                assert_eq!(warning_span(warning), span, "{source}");
+                assert!(warning.anchor.is_cmavo(Cmavo::Sehau), "{source}");
+                assert_eq!(
+                    parsed
+                        .warnings
+                        .iter()
+                        .filter(|warning| warning.kind == ExperimentalConstruct::ExperimentalCmavo)
+                        .count(),
+                    1,
+                    "{source}"
+                );
+                let raw = format!("{:?}", parsed.parse_tree);
+                assert!(raw.contains("se'aŭ"), "{source}: {raw}");
+                assert!(raw.contains(shape), "{source}: {raw}");
+                assert!(
+                    !raw.contains("PrimitiveMeksoOperator"),
+                    "{source} is not a mex operator: {raw}"
+                );
+            }
+
+            let number = parse_source("li pa se'au re", &ParseOptions::default());
+            let warning = sehau_experimental_warning(&number);
+            assert_eq!(warning_span(warning), [6, 11]);
+            assert!(warning.anchor.is_cmavo(Cmavo::Sehau));
+            let raw = format!("{:?}", number.parse_tree);
+            assert!(raw.contains("NumberWords"), "{raw}");
+            assert!(raw.contains("se'aŭ"), "{raw}");
+            assert!(
+                !raw.contains("PrimitiveMeksoOperator"),
+                "se'au does not join pa and re as an operator: {raw}"
+            );
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn sehau_experimental_warning(parsed: &SyntaxParse) -> &SyntaxWarning {
+        assert!(!has_warning_kind(
+            parsed,
+            ExperimentalConstruct::ExperimentalDictionaryUiIndicator
+        ));
+        parsed
+            .warnings
+            .iter()
+            .find(|warning| warning.kind == ExperimentalConstruct::ExperimentalCmavo)
+            .expect("experimental cmavo warning")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn nohoi_is_a_relative_marker_rather_than_an_indicator() {
         run_on_normal_stack(|| {
             // `no'oi` is a NOhOI relative marker. Its warning belongs to the construct,
@@ -16197,12 +16349,14 @@ mod tests {
                         .record_completed_recovery_boundary(TokenLocation::eof(0));
                     Ok(jbotci_tree::Recovered::valid(42))
                 } else {
-                    Err(super::parse_error::SyntaxParseError::expected_found(
-                        (0..0).into(),
-                        vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
-                        new!(super::parse_error::SyntaxFound::EndOfInput),
-                    )
-                    .at_site(FailureSite::new(input.position(), input.position())))
+                    Err(new!(Failure::Report(
+                        super::parse_error::SyntaxParseError::expected_found(
+                            (0..0).into(),
+                            vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
+                            new!(super::parse_error::SyntaxFound::EndOfInput),
+                        )
+                        .at_site(FailureSite::new(input.position(), input.position()))
+                    )))
                 }
             });
         let repetition = recovered_greedy_many_field_parser(
@@ -16317,12 +16471,14 @@ mod tests {
                     .record_completed_recovery_boundary(TokenLocation::eof(0));
                 Ok(1)
             } else {
-                Err(super::parse_error::SyntaxParseError::expected_found(
-                    (0..0).into(),
-                    vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
-                    new!(super::parse_error::SyntaxFound::EndOfInput),
-                )
-                .at_site(FailureSite::new(input.position(), input.position())))
+                Err(new!(Failure::Report(
+                    super::parse_error::SyntaxParseError::expected_found(
+                        (0..0).into(),
+                        vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
+                        new!(super::parse_error::SyntaxFound::EndOfInput),
+                    )
+                    .at_site(FailureSite::new(input.position(), input.position()))
+                )))
             }
         });
         let mut strict_session = SyntaxRecoveryMemoSession::new();

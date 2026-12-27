@@ -8,8 +8,8 @@ use jbotci_diagnostics::{TraceEventKind, TraceLevel};
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordKind, WordLike, WordLikeData};
 
 use super::{
-    BoxedParser, ParserState, SpannedToken, SyntaxFound, SyntaxFoundData, SyntaxParseCustomKind,
-    SyntaxParseError,
+    BoxedParser, Failure, ParserState, SpannedToken, SyntaxFound, SyntaxFoundData,
+    SyntaxParseCustomKind, SyntaxParseError,
     location::FailureSite,
     parser_core::{InputRef, Parser, RichReason, SimpleSpan, Spanned, custom},
 };
@@ -118,47 +118,25 @@ pub(super) fn token_matching<'tokens>(
                 );
                 Ok(word)
             }
-            Some(word) => {
+            found => {
                 let span = input.token_span_since(&cursor);
                 let site = FailureSite::new(position, input.position());
                 input.rewind(checkpoint);
-                let byte_start = span.start;
-                let byte_end = span.end;
                 input.state().trace_event(
                     TraceLevel::Primitives,
                     TraceEventKind::TerminalFailure,
                     debug_label,
-                    byte_start,
-                    byte_end,
+                    span.start,
+                    span.end,
                     || Some(expected_token_detail(&expected)),
                 );
-                Err(SyntaxParseError::expected_found_shared(
-                    span,
-                    Arc::clone(&expected),
-                    new!(SyntaxFound::Token(word)),
-                )
-                .at_site(site))
-            }
-            None => {
-                let span = input.token_span_since(&cursor);
-                let site = FailureSite::new(position, input.position());
-                input.rewind(checkpoint);
-                let byte_start = span.start;
-                let byte_end = span.end;
-                input.state().trace_event(
-                    TraceLevel::Primitives,
-                    TraceEventKind::TerminalFailure,
-                    debug_label,
-                    byte_start,
-                    byte_end,
-                    || Some(expected_token_detail(&expected)),
-                );
-                Err(SyntaxParseError::expected_found_shared(
-                    span,
-                    Arc::clone(&expected),
-                    new!(SyntaxFound::EndOfInput),
-                )
-                .at_site(site))
+                Err(Failure::at(input.state(), site, || {
+                    let found = match found {
+                        Some(word) => new!(SyntaxFound::Token(word)),
+                        None => new!(SyntaxFound::EndOfInput),
+                    };
+                    SyntaxParseError::expected_found_shared(span, Arc::clone(&expected), found)
+                }))
             }
         }
     })
@@ -460,6 +438,7 @@ fn is_general_experimental_cmavo_for_context(
                 | Cmavo::Juhoi
                 | Cmavo::Kohoi
                 | Cmavo::Oiha
+                | Cmavo::Sehau
                 | Cmavo::Seihi
                 | Cmavo::Sihau
                 | Cmavo::Sohei
