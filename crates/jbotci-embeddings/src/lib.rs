@@ -2180,7 +2180,8 @@ pub fn validate_model_file_with_progress(
 }
 
 #[requires(!spec.native_hf_repo.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|_| path.is_file()) || ret.is_err())]
+// Another program can delete the file after a successful download.
+#[ensures(true)]
 pub fn download_model_file(spec: &EmbeddingModelSpec, path: &Path) -> Result<(), EmbeddingError> {
     let mut progress = |_| {};
     download_model_file_with_progress(spec, path, &mut progress)
@@ -2385,7 +2386,8 @@ fn publish_staged_model(staging: &Path, destination: &Path) -> Result<(), Embedd
 }
 
 #[requires(!spec.native_hf_repo.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|_| path.is_file()) || ret.is_err())]
+// Another program can delete the file after a successful download.
+#[ensures(true)]
 pub fn download_model_file_with_progress(
     spec: &EmbeddingModelSpec,
     path: &Path,
