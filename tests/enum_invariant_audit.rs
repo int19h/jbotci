@@ -3374,6 +3374,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "macro parser AST variants delegate validity to their typed syn or grammar payloads",
     ),
     (
+        "crates/jbotci-syntax-macros/src/start_set.rs:Atom::Cmavo",
+        "The string is the cmavo name copied from the grammar. The type has no smaller set of names.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/src/start_set.rs:Atom::Selmaho",
+        "The string is the selma'o name copied from the grammar. The type has no smaller set of names.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/src/start_set.rs:Head::Proven",
+        "Any set of atoms is a proved start set, including the empty set. Unknown is a separate variant.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/baseline_tag.rs:AtomKind::Faha",
         "the motion-prefix flag is intentionally unconstrained; both Boolean states identify valid FAhA atoms",
     ),
@@ -3440,6 +3452,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/generated_runtime.rs:RuleEntry::Run",
         "a rule run delegates validity to its bookkeeping snapshot",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:StartAtom::Cmavo",
+        "Every cmavo value is a valid exact first token. The check uses equality.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:StartAtom::Selmaho",
+        "Every selma'o value is a valid class test. The check uses Selmaho::contains.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/parser_core.rs:ProbeFailure::AtProbePosition",
