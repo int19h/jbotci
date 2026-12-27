@@ -1395,7 +1395,7 @@ pub(super) fn gimfihi_rafsis_view(
                     pills.push(page_find_wrap(
                         page_find_seq(vec![
                             page_find_wrap(page_find_text(rafsi.form.as_str()), |children| {
-                                rsx! { span { class: "rafsi-split-left", {children} } }
+                                rsx! { span { class: "rafsi-split-left", span { {children} } } }
                             }),
                             dictionary_word_link_view(
                                 "rafsi-split-right dictionary-tooltip-host",

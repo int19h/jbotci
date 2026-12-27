@@ -506,6 +506,36 @@ test(`${engine}: page find on the real routes`, { skip: !appUrl }, async (t) => 
           assert.ok(openHit.gap < 0.5, `open rafsi splits by ${openHit.gap}px`);
         });
 
+        // The 1995 cat preset shows the taken rafsi kat. A short query splits it.
+        await t.test(`${width}: find keeps a taken gimfihi rafsi together`, async () => {
+          const gimfihi =
+            "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
+          await page.goto(new URL(gimfihi, appUrl).href);
+          const pill = page.locator("span.rafsi-split-left").filter({ hasText: /^kat$/ }).first();
+          await pill.waitFor({ timeout: 120000 });
+          const findPage = new FindPage(page, null);
+          await findPage.find("ka");
+          const hit = await markSiblingGap(pill);
+          assert.ok(hit.marks > 0, "ka marks kat");
+          assert.ok(hit.gap < 0.5, `kat splits by ${hit.gap}px`);
+        });
+
+        // "see " in an index cross-reference sits in a flex row with the target.
+        await t.test(`${width}: find keeps an index see together`, async () => {
+          await page.goto(new URL("/cukta/index", appUrl).href);
+          await page.locator(".cll-index-entry").first().waitFor({ timeout: 120000 });
+          const refs = page
+            .locator("div.cll-index-entry")
+            .filter({ has: page.locator("span.cll-index-key", { hasText: /^masses$/ }) })
+            .locator("span.cll-index-refs");
+          assert.equal(await refs.count(), 1);
+          const findPage = new FindPage(page, null);
+          await findPage.find("se");
+          const hit = await markSiblingGap(refs);
+          assert.ok(hit.marks > 0, "se marks the see cross-reference");
+          assert.ok(hit.gap < 0.5, `see splits by ${hit.gap}px`);
+        });
+
         await t.test(`${width}: vlacku composition`, async () => {
           const findPage = await openRoute(page, ROUTES.vlacku);
           const spageti = await findPage.find("spageti");
