@@ -3551,7 +3551,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingRunInner",
-        "The latest setup is already checked. The waiter and the revision have no further constraint.",
+        "The latest setup is already checked. The waiter has no further constraint.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingRunLedger",

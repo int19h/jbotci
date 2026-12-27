@@ -40,6 +40,37 @@ export function takeLocalBuildCount() {
   };
   return () => count;
 }
+export function useActiveAndSelected(activeKey, selectedKey) {
+  const base = modelCatalog.models.test;
+  modelCatalog = {
+    defaultDesktopModelKey: selectedKey,
+    defaultMobileModelKey: activeKey,
+    wasmFallbackModelKey: activeKey,
+    models: {
+      [activeKey]: { ...base, modelKey: activeKey, label: "F2LLM v2 80M" },
+      [selectedKey]: { ...base, modelKey: selectedKey, label: "F2LLM v2 330M" },
+    },
+  };
+  activeModelKey = activeKey;
+  selectedModelKey = selectedKey;
+}
+export async function postRemove(corpusIdentityJson) {
+  const replies = [];
+  const post = self.postMessage;
+  const configure = configureWorkerContext;
+  const resolve = resolveActiveModel;
+  self.postMessage = (message) => replies.push(message);
+  configureWorkerContext = async () => {};
+  resolveActiveModel = async () => activeModelSpec();
+  try {
+    await self.onmessage({ data: { id: 7, type: "remove", payload: { corpusIdentityJson } } });
+  } finally {
+    self.postMessage = post;
+    configureWorkerContext = configure;
+    resolveActiveModel = resolve;
+  }
+  return replies.at(-1);
+}
 export { setup, search, status, normalizeCorpus, corpusIdentityFromCorpus, getBinary, loadRemotePackIfAvailable };
 `;
   return import(`data:text/javascript;base64,${Buffer.from(source + harness + `\n// worker ${Math.random()}`).toString("base64")}`);
@@ -394,4 +425,41 @@ test("an interrupted CLL download keeps the committed dictionary and does not bu
     globalThis.fetch = oldFetch;
   }
   assert.equal(localBuilds(), 0);
+});
+
+test("a removal keeps an installed small model when a larger model is selected", async () => {
+  const w = await worker();
+  const db = new Database();
+  w.configureTestStore(db);
+  const small = "f2llm-v2-80m-q4-320";
+  const large = "f2llm-v2-330m-q4-896";
+  for (const id of ["vlacku-en", "cukta-cll"]) {
+    await install(w, db, corpus(id), null, packInfo("old", small));
+  }
+  w.useActiveAndSelected(small, large);
+  const identity = {
+    inputHash: "old",
+    inputFormatVersion: "format",
+    corpora: {
+      "vlacku-en": { inputHash: "vlacku-en-0", rowCount: 1 },
+      "cukta-cll": { inputHash: "cukta-cll-0", rowCount: 1 },
+    },
+  };
+  const beforeMeta = [...db.maps.get("meta").keys()];
+  const beforeBlobs = [...db.maps.get("blobs").keys()];
+  const kept = await w.postRemove(identity);
+  assert.equal(kept.ok, true, JSON.stringify(kept));
+  assert.equal(kept.value.effectiveModelKey, small);
+  assert.equal(kept.value.corpora["vlacku-en"], "verified-current");
+  assert.equal(JSON.stringify(kept).includes("missing inputHash"), false);
+  const missing = await w.postRemove(undefined);
+  assert.equal(missing.ok, true, JSON.stringify(missing));
+  assert.equal(missing.value.effectiveModelKey, small);
+  assert.equal(JSON.stringify(missing).includes("missing inputHash"), false);
+  for (const key of beforeMeta) {
+    assert.equal(db.maps.get("meta").has(key), true, key);
+  }
+  for (const key of beforeBlobs) {
+    assert.equal(db.maps.get("blobs").has(key), true, key);
+  }
 });

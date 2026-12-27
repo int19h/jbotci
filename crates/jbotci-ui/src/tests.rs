@@ -2594,6 +2594,62 @@ fn embedding_status_json_does_not_save_the_webgpu_fallback() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(true)]
+fn removal_shows_the_model_the_worker_kept() {
+    let selected = F2LLM_NATIVE_330M_MODEL_KEY;
+    let active = F2LLM_NATIVE_80M_MODEL_KEY;
+    native_storage_set(EMBEDDING_MODEL_STORAGE_KEY, selected).expect("store the selected model");
+    let mut state = EmbeddingSettingsState {
+        generation: 2,
+        phase: EmbeddingSettingsPhase::Remove,
+        selected_model_key: selected.to_owned(),
+        selected_model_label: embedding_model_label(selected).to_owned(),
+        effective_model_key: selected.to_owned(),
+        status: "ready".to_owned(),
+        detail: "initial status".to_owned(),
+        webgpu_available: Some(true),
+        ..EmbeddingSettingsState::default()
+    };
+    let token = new!(EmbeddingRunToken {
+        generation: 2,
+        phase: EmbeddingSettingsPhase::Remove,
+    });
+    let json = serde_json::json!({
+        "selectedModelKey": selected,
+        "effectiveModelKey": active,
+        "webGpuAvailable": true,
+        "status": "ready",
+        "detail": "small model",
+        "corpora": {
+            "vlacku-en": "verified-current",
+            "cukta-cll": "verified-current",
+        },
+    })
+    .to_string();
+    assert!(accept_embedding_final(
+        &mut state, token, &json, None, false
+    ));
+    assert_eq!(state.selected_model_key, active);
+    assert_eq!(state.selected_model_label, embedding_model_label(active));
+    assert_eq!(state.effective_model_key, active);
+    assert_eq!(state.status, "ready");
+    assert_eq!(state.detail, "small model");
+    assert_eq!(state.webgpu_available, Some(true));
+    assert_eq!(state.phase, EmbeddingSettingsPhase::Idle);
+    assert!(!state.remove_confirmation_open);
+    assert_eq!(
+        state.corpora[EMBEDDING_CORPUS_VLACKU],
+        EmbeddingCorpusState::VerifiedCurrent
+    );
+    assert_eq!(
+        native_storage_get(EMBEDDING_MODEL_STORAGE_KEY).as_deref(),
+        Some(active)
+    );
+}
+
+#[test]
 #[requires(true)]
 #[ensures(true)]
 fn embedding_setup_record_keeps_the_latest_setup() {
@@ -2617,19 +2673,24 @@ fn embedding_setup_record_keeps_the_latest_setup() {
         begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::AutomaticSetup).is_none()
     );
 
-    let seen = runs.revision();
-    let mut wait = std::pin::pin!(runs.wait_after(seen));
-    let waker = std::task::Waker::noop();
-    let mut context = std::task::Context::from_waker(&waker);
-    assert!(matches!(
-        wait.as_mut().poll(&mut context),
-        std::task::Poll::Pending
-    ));
-    runs.note_verified(manual.generation, EMBEDDING_CORPUS_VLACKU);
-    assert!(matches!(
-        wait.as_mut().poll(&mut context),
-        std::task::Poll::Ready(())
-    ));
+    {
+        let mut wait = std::pin::pin!(runs.corpus_becomes_current(
+            manual.generation,
+            &state.effective_model_key,
+            EMBEDDING_CORPUS_VLACKU,
+        ));
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(&waker);
+        assert!(matches!(
+            wait.as_mut().poll(&mut context),
+            std::task::Poll::Pending
+        ));
+        runs.note_verified(manual.generation, EMBEDDING_CORPUS_VLACKU);
+        assert!(matches!(
+            wait.as_mut().poll(&mut context),
+            std::task::Poll::Ready(true)
+        ));
+    }
     runs.finish_setup(manual.generation, false, true, true);
     let finished = runs.latest().expect("the record stays");
     assert!(finished.vlacku_verified);

@@ -792,24 +792,11 @@ pub(super) fn settings_action_button_view(
     })
 }
 
-#[requires(true)]
-#[ensures(ret == (
-    state.webgpu_available.is_some()
-        && !state.is_busy()
-        && state.remove_confirmation_open
-        && state.selected_model_key == key
-))]
-fn embedding_removal_still_confirmed(state: &EmbeddingSettingsState, key: &str) -> bool {
-    state.webgpu_available.is_some()
-        && !state.is_busy()
-        && state.remove_confirmation_open
-        && state.selected_model_key == key
-}
-
 /// Run one settings control in the shell that created this callback.
 ///
-/// Discovery has no model yet, so every control waits. Removal reads status
-/// before it deletes, and it deletes only the model named in the dialog.
+/// Discovery has no model yet, so every control waits.
+/// Removal reserves its run at the click.
+/// The worker then deletes the active model or returns that model's status.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn dispatch_embedding_settings_action(
@@ -854,49 +841,8 @@ pub(super) fn dispatch_embedding_settings_action(
             });
         }
         data!(EmbeddingSettingsAction::ConfirmRemove) => {
-            let snapshot = embedding_settings.peek();
-            let key = snapshot.selected_model_key.clone();
-            if !embedding_removal_still_confirmed(&snapshot, &key) {
-                return;
-            }
-            let model_key = snapshot.effective_model_key.clone();
-            spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                if !embedding_removal_still_confirmed(&embedding_settings.peek(), &key) {
-                    return;
-                }
-                let status = embedding_status_json(&model_key).await;
-                if !embedding_removal_still_confirmed(&embedding_settings.peek(), &key) {
-                    return;
-                }
-                let Ok(json) = status else {
-                    return;
-                };
-                let value = serde_json::from_str::<serde_json::Value>(&json)
-                    .unwrap_or(serde_json::Value::Null);
-                let Some(effective) = json_string(&value, "effectiveModelKey")
-                    .filter(|effective| is_supported_embedding_model_key(effective))
-                else {
-                    return;
-                };
-                if effective != key {
-                    let applied = embedding_settings.with_mut(|state| {
-                        if !embedding_removal_still_confirmed(state, &key) {
-                            return false;
-                        }
-                        state.selected_model_key = effective.clone();
-                        state.selected_model_label = embedding_model_label(&effective).to_owned();
-                        state.effective_model_key = effective.clone();
-                        state.remove_confirmation_open = false;
-                        true
-                    });
-                    if applied {
-                        save_embedding_model_key(&effective);
-                        configure_embedding_model_key(&effective);
-                    }
-                    return;
-                }
-                remove_selected_embedding_model(embedding_settings, embedding_runs, activity, &key);
-            });
+            let key = embedding_settings.peek().selected_model_key.clone();
+            remove_selected_embedding_model(embedding_settings, embedding_runs, activity, &key);
         }
     }
 }
@@ -999,7 +945,6 @@ pub(super) fn remove_selected_embedding_model(
     }) else {
         return;
     };
-    configure_embedding_model_key(&key);
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
         remove_embeddings(embedding_settings, runs, token).await;
     });

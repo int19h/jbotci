@@ -740,13 +740,12 @@ struct EmbeddingSetupRecord {
     outcome: EmbeddingSetupOutcome,
 }
 
-/// The latest setup, one waiter, and a revision. Refresh and removal are absent.
+/// The latest setup and one waiter. Refresh and removal are absent.
 #[invariant(true)]
 #[derive(Clone)]
 struct EmbeddingRunInner {
     latest: Option<EmbeddingSetupRecord>,
     waiter: Option<std::task::Waker>,
-    revision: u64,
 }
 
 /// Shared setup record. Search tasks and the settings page hold clones.
@@ -760,14 +759,12 @@ struct EmbeddingRunLedger {
 impl Default for EmbeddingRunLedger {
     #[requires(true)]
     #[ensures(ret.latest().is_none())]
-    #[ensures(ret.revision() == 0)]
     #[ensures(ret.ignored_generation() == 0)]
     fn default() -> Self {
         Self {
             inner: std::rc::Rc::new(std::cell::RefCell::new(EmbeddingRunInner {
                 latest: None,
                 waiter: None,
-                revision: 0,
             })),
         }
     }
@@ -778,12 +775,6 @@ impl EmbeddingRunLedger {
     #[ensures(true)]
     fn latest(&self) -> Option<EmbeddingSetupRecord> {
         self.inner.borrow().latest.clone()
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn revision(&self) -> u64 {
-        self.inner.borrow().revision
     }
 
     /// A setup that already ended. A search that starts now does not join it.
@@ -826,7 +817,6 @@ impl EmbeddingRunLedger {
                     cukta_verified: false,
                     outcome: EmbeddingSetupOutcome::Running,
                 }));
-                inner.revision = inner.revision.wrapping_add(1);
                 Some(inner.waiter.take())
             }
         };
@@ -861,7 +851,6 @@ impl EmbeddingRunLedger {
                 vlacku_verified: vlacku_verified,
                 cukta_verified: cukta_verified,
             }));
-            inner.revision = inner.revision.wrapping_add(1);
             inner.waiter.take()
         };
         if let Some(waker) = waker {
@@ -893,7 +882,6 @@ impl EmbeddingRunLedger {
                 cukta_verified: cukta_verified,
                 outcome: outcome,
             }));
-            inner.revision = inner.revision.wrapping_add(1);
             inner.waiter.take()
         };
         if let Some(waker) = waker {
@@ -901,21 +889,29 @@ impl EmbeddingRunLedger {
         }
     }
 
-    /// Wake when the record changes. One search waits, so one waker is enough.
-    #[requires(true)]
+    #[requires(generation > 0 && !model_key.is_empty())]
+    #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
     #[ensures(true)]
-    fn wait_after(&self, seen_revision: u64) -> impl Future<Output = ()> + '_ {
+    fn corpus_becomes_current<'a>(
+        &'a self,
+        generation: u64,
+        model_key: &'a str,
+        corpus_id: &'a str,
+    ) -> impl Future<Output = bool> + 'a {
         let ledger = self.clone();
         std::future::poll_fn(move |context| {
             let mut inner = ledger.inner.borrow_mut();
-            if inner.revision != seen_revision {
-                return std::task::Poll::Ready(());
+            let Some(record) = inner.latest.as_ref() else {
+                return std::task::Poll::Ready(false);
+            };
+            let same = record.generation == generation && record.model_key == model_key;
+            let verified = (corpus_id == EMBEDDING_CORPUS_VLACKU && record.vlacku_verified)
+                || (corpus_id == EMBEDDING_CORPUS_CUKTA && record.cukta_verified);
+            let running = record.outcome == EmbeddingSetupOutcome::Running;
+            if !same || verified || !running {
+                return std::task::Poll::Ready(same && verified);
             }
             inner.waiter = Some(context.waker().clone());
-            if inner.revision != seen_revision {
-                inner.waiter = None;
-                return std::task::Poll::Ready(());
-            }
             std::task::Poll::Pending
         })
     }

@@ -95,7 +95,7 @@ self.onmessage = async (event) => {
       );
     } else if (type === "remove") {
       if (selectedModelKey && activeModelKey && selectedModelKey !== activeModelKey) {
-        value = await status(undefined, false);
+        value = await status(payload?.corpusIdentityJson, false);
       } else {
         value = await removeSelectedModel();
       }
@@ -495,7 +495,8 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   const spec = activeModelSpec();
   const meta = activeStatusMeta(await getModelMeta("status"));
   const pack = activeModelPack(await getModelMeta("pack"));
-  const corpusIdentity = pack === null
+  // A missing identity must not throw. Removal uses that call when it keeps the pack.
+  const corpusIdentity = pack === null || corpusIdentityJson == null
     ? null
     : normalizeCorpusIdentity(corpusIdentityJson);
   const compatibilityIssue = pack === null

@@ -291,8 +291,8 @@ export function jbotciEmbeddingAutomaticSetup(
   });
 }
 
-export function jbotciEmbeddingRemove() {
-  return request(CHANNEL_REMOVE, "remove");
+export function jbotciEmbeddingRemove(corpusIdentityJson) {
+  return request(CHANNEL_REMOVE, "remove", { corpusIdentityJson });
 }
 
 export function jbotciEmbeddingSearch(

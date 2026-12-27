@@ -598,15 +598,11 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         .getByRole("button", { name: "Remove", exact: true }).click();
       await page.getByRole("dialog", { name: "Remove embedding model" })
         .getByRole("button", { name: "Remove", exact: true }).click();
-      const check = await waitCall(page, { type: "status", setupActive: false, after: poll.index + 1 });
-      await release(page, check.index, {
-        value: statusValue("ready", "same model", "verified-current", "verified-current", {
-          webGpuAvailable: true,
-          selectedModelKey: model.selectValue,
-          effectiveModelKey: model.selectValue,
-        }),
-      });
-      const remove = await waitCall(page, { type: "remove" });
+      const remove = await waitCall(page, { type: "remove", after: poll.index + 1 });
+      const between = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: poll.index + 1, end: remove.index });
+      assert.deepEqual(between, []);
       const before = await counts(page);
       await release(page, poll.index, {
         value: statusValue("ready", "late poll", "absent", "absent", {
@@ -1293,7 +1289,11 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const retry = await waitCall(page, { type: "search", after: backSearch.index + 1, timeout: SHORT });
       assert.equal(retry.modelKey, MODEL_160);
       const identity = await searchIdentity(page, backSearch.index, retry.index);
+      assert.equal(identity.corpusId, true);
       assert.equal(identity.query, true);
+      assert.equal(identity.limit, true);
+      assert.equal(identity.kinds, true);
+      assert.equal(identity.eligibility, true);
       await release(page, retry.index, { value: hitsValue() });
       await page.locator(".dictionary-results .result-card").first().waitFor();
       await releaseUnansweredStatuses(page, readyValue("verified-current", "verified-current", { selectedModelKey: MODEL_160 }));
@@ -1325,6 +1325,12 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, setup.index, { value: readyValue("verified-current", "verified-current") });
       const retry = await waitCall(page, { type: "search", after: backSearch.index + 1, timeout: SHORT });
       assert.equal(retry.modelKey, MODEL_330);
+      const identity = await searchIdentity(page, backSearch.index, retry.index);
+      assert.equal(identity.corpusId, true);
+      assert.equal(identity.query, true);
+      assert.equal(identity.limit, true);
+      assert.equal(identity.kinds, true);
+      assert.equal(identity.eligibility, true);
       await release(page, retry.index, { value: hitsValue() });
       await page.locator(".dictionary-results .result-card").first().waitFor();
       await releaseUnansweredStatuses(page, readyValue("verified-current", "verified-current"));
@@ -1354,15 +1360,11 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         .getByRole("button", { name: "Remove", exact: true }).click();
       await page.getByRole("dialog", { name: "Remove embedding model" })
         .getByRole("button", { name: "Remove", exact: true }).click();
-      const check = await waitCall(page, { type: "status", after: entry.index + 1, timeout: SHORT });
-      await release(page, check.index, {
-        value: statusValue("ready", "same model", "verified-current", "verified-current", {
-          webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
-          effectiveModelKey: MODEL_330,
-        }),
-      });
       const remove = await waitCall(page, { type: "remove", timeout: SHORT });
+      const beforeRemove = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: entry.index + 1, end: remove.index });
+      assert.deepEqual(beforeRemove, []);
       await goBackToSearch(page, "Dictionary query");
       await release(page, remove.index, {
         value: statusValue("not-installed", "removed", "absent", "absent", {
@@ -1473,29 +1475,42 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     }
   });
 
-  await t.test("removal does nothing when the worker would delete another model", async () => {
-    const { context, page, errors } = await openSettings(browser, { modelKey: MODEL_330 });
+  await t.test("a mismatched removal shows the active model status", async () => {
+    const { context, page, errors, entry } = await openSettings(browser, { modelKey: MODEL_330 });
     try {
       await page.locator(".embeddings-settings .settings-actions").first()
         .getByRole("button", { name: "Remove", exact: true }).click();
       await page.getByRole("heading", { name: "Remove F2LLM v2 330M" }).waitFor();
       await page.getByRole("dialog", { name: "Remove embedding model" })
         .getByRole("button", { name: "Remove", exact: true }).click();
-      const check = await waitCall(page, { type: "status", after: 1, timeout: SHORT });
-      await release(page, check.index, {
+      const remove = await waitCall(page, { type: "remove", timeout: SHORT });
+      const beforeRemove = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: entry.index + 1, end: remove.index });
+      assert.deepEqual(beforeRemove, []);
+      await release(page, remove.index, {
         value: statusValue("ready", "small model", "verified-current", "verified-current", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.waitForTimeout(500);
-      assert.equal((await counts(page)).remove, 0);
+      await page.getByText("small model", { exact: true }).waitFor();
       assert.equal(await page.getByRole("dialog").count(), 0);
       const shown = await readSettings(page);
+      assert.equal(shown.status, "ready");
+      assert.equal(shown.detail, "small model");
       assert.equal(shown.selectValue, MODEL_80);
       assert.equal(shown.stored, MODEL_80);
       assertControls(shown, true);
+      const options = await page.locator("select.settings-select option").evaluateAll((nodes) => {
+        return nodes.map((node) => ({ value: node.value, disabled: node.disabled }));
+      });
+      assert.equal(options.find((option) => option.value === MODEL_330).disabled, true);
+      assert.equal(options.find((option) => option.value === MODEL_160).disabled, true);
+      assert.equal(options.find((option) => option.value === MODEL_80).disabled, false);
+      assert.equal((await counts(page)).status, 1);
+      assert.equal((await counts(page)).remove, 1);
       assert.deepEqual(errors, []);
     } finally {
       await context.close();
