@@ -254,7 +254,7 @@ impl DialectDefinition {
     }
 
     #[requires(true)]
-    #[ensures(ret == self.cmavo_entries.is_empty() && self.features.is_empty())]
+    #[ensures(ret == (self.cmavo_entries.is_empty() && self.features.is_empty()))]
     pub fn is_baseline(&self) -> bool {
         self.cmavo_entries.is_empty() && self.features.is_empty()
     }
@@ -718,7 +718,20 @@ fn parse_dialect_definition_with_reference_resolver(
     reference_resolver: &dyn Fn(&str) -> Result<DialectDefinition, DialectError>,
 ) -> Result<DialectDefinition, DialectError> {
     let tokens = tokenize(source);
-    let (entries, rest) = parse_dialect_token_entries(reference_resolver, &tokens, 0)?;
+    // An empty list, or a reference that expands to nothing, can leave later
+    // tokens. The check below reports those tokens.
+    let (entries, rest) = match tokens.first() {
+        Some(DialectToken::OpenParen) => {
+            parse_entries(reference_resolver, Vec::new(), &tokens[1..])?
+        }
+        None => return Err(DialectError::new("Expected a dialect list.".to_owned())),
+        Some(token) => {
+            return Err(DialectError::new(format!(
+                "Expected `(` to start dialect definition, found: {}",
+                token.text()
+            )));
+        }
+    };
     if let Some(token) = rest.first() {
         return Err(DialectError::new(format!(
             "Unexpected token after dialect definition: {}",
@@ -726,25 +739,6 @@ fn parse_dialect_definition_with_reference_resolver(
         )));
     }
     Ok(definition_from_entries(entries))
-}
-
-#[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|(entries, rest)| !entries.is_empty() || rest.is_empty()))]
-fn parse_dialect_token_entries<'a>(
-    reference_resolver: &dyn Fn(&str) -> Result<DialectDefinition, DialectError>,
-    tokens: &'a [DialectToken],
-    start: usize,
-) -> Result<(Vec<DialectDefinitionEntry>, &'a [DialectToken]), DialectError> {
-    match tokens.get(start) {
-        Some(DialectToken::OpenParen) => {
-            parse_entries(reference_resolver, Vec::new(), &tokens[start + 1..])
-        }
-        None => Err(DialectError::new("Expected a dialect list.".to_owned())),
-        Some(token) => Err(DialectError::new(format!(
-            "Expected `(` to start dialect definition, found: {}",
-            token.text()
-        ))),
-    }
 }
 
 #[requires(true)]
@@ -891,9 +885,14 @@ fn parse_feature_toggle_atom(
     }
 }
 
-#[requires(!raw_feature.is_empty(), "feature toggles must name a feature")]
+#[requires(true)]
 #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|feature| DialectFeature::all().contains(feature)))]
 fn parse_dialect_feature(raw_feature: &str) -> Result<DialectFeature, DialectError> {
+    if raw_feature.is_empty() {
+        return Err(DialectError::new(
+            "Expected a feature name after + or -.".to_owned(),
+        ));
+    }
     let requested_name = ascii_dialect_atom_key(raw_feature, "Dialect feature")?;
     DialectFeature::all()
         .iter()
@@ -1256,6 +1255,79 @@ mod tests {
                 .features,
             BTreeSet::from([DialectFeature::CaseInsensitive])
         );
+    }
+
+    /// Issue #1468: `+` or `-` with no feature name is a dialect error.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn unfinished_feature_toggles_name_the_missing_feature() {
+        for source in ["(+", "(-", "(+)", "(-)"] {
+            let error = parse_dialect_definition(source).expect_err(source);
+            assert_eq!(
+                error.message(),
+                "Expected a feature name after + or -.",
+                "{source}"
+            );
+        }
+    }
+
+    /// Issue #1468: an empty list can leave later tokens. The outer check
+    /// reports them.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_dialect_lists_report_a_following_token() {
+        let direct = parse_dialect_definition("() (cbm)").expect_err("direct");
+        assert_eq!(
+            direct.message(),
+            "Unexpected token after dialect definition: ("
+        );
+
+        let empty = CustomDialect {
+            name: "empty".to_owned(),
+            definition: "()".to_owned(),
+            show_in_gentufa: true,
+        };
+        let referenced = parse_dialect_definition_with_custom_dialects(
+            std::slice::from_ref(&empty),
+            "(empty) (cbm)",
+        )
+        .expect_err("custom empty");
+        assert_eq!(
+            referenced.message(),
+            "Unexpected token after dialect definition: ("
+        );
+    }
+
+    /// Issue #1468: known errors and the baseline stay put. A feature-only
+    /// definition is not the baseline.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn feature_toggle_controls_keep_known_results() {
+        assert_eq!(
+            parse_dialect_definition("(+bad)")
+                .expect_err("unknown feature")
+                .message(),
+            "Unknown dialect feature: BAD"
+        );
+        assert_eq!(
+            parse_dialect_definition("(")
+                .expect_err("unclosed")
+                .message(),
+            "Unclosed dialect list."
+        );
+
+        let baseline = parse_dialect_definition("()").expect("baseline");
+        assert!(baseline.cmavo_entries.is_empty());
+        assert!(baseline.features.is_empty());
+        assert!(baseline.is_baseline());
+
+        let cbm = parse_dialect_definition("(+cbm)").expect("cbm");
+        assert!(cbm.cmavo_entries.is_empty());
+        assert_eq!(cbm.features, BTreeSet::from([DialectFeature::Cbm]));
+        assert!(!cbm.is_baseline());
     }
 
     #[test]
