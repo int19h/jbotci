@@ -1110,6 +1110,90 @@ fn gimfihi_rejects_invalid_scorer_salience_and_nonfinite_coefficient_by_name() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn unfinished_gimfihi_source_exits_with_status_two() {
+    let language_message = |language: &str| {
+        format!(
+            "Invalid source language {language:?}. Use a nonempty code without spaces, such as old-english."
+        )
+    };
+    let empty_language = language_message("");
+    let spaced_language = language_message("old english");
+    let cases = [
+        ("", "expected LANG:WORD or LANG:WEIGHT:WORD"),
+        (":", empty_language.as_str()),
+        ("::", empty_language.as_str()),
+        (":5:", empty_language.as_str()),
+        (":5:kat", empty_language.as_str()),
+        ("Old English:5:kat", spaced_language.as_str()),
+    ];
+    for (source, expected) in cases {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_jbotci"))
+            .args(["gimfihi", "--count", "1", "--source", source])
+            .output()
+            .expect("run gimfihi");
+        let stderr = String::from_utf8(output.stderr.clone()).expect("stderr is UTF-8");
+        let stdout = String::from_utf8(output.stdout.clone()).expect("stdout is UTF-8");
+        assert_eq!(output.status.code(), Some(2), "{source:?}: {stderr}");
+        assert!(stderr.contains(expected), "{source:?}: {stderr}");
+        assert!(stdout.is_empty(), "{source:?}: {stdout}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn unfinished_gimfihi_tool_source_names_the_language() {
+    let language_message = |language: &str| {
+        format!(
+            "Invalid source language {language:?}. Use a nonempty code without spaces, such as old-english."
+        )
+    };
+    let bad = run_tool_gimfihi(
+        ToolGimfihiRequest {
+            sources: vec![ToolGimfihiSource {
+                language: "Old\tEnglish".to_owned(),
+                word: "kæt".to_owned(),
+                weight: Some(5),
+            }],
+            count: Some(1),
+            check_collisions: ToolCollisionScope::None,
+            ..ToolGimfihiRequest::default()
+        },
+        GimfihiSourceWordKind::Ipa,
+    )
+    .expect_err("a spaced code is refused before scoring");
+    assert!(
+        bad.to_string().contains(&language_message("old\tenglish")),
+        "{bad}"
+    );
+
+    let good = run_tool_gimfihi(
+        ToolGimfihiRequest {
+            sources: vec![ToolGimfihiSource {
+                language: " ENG ".to_owned(),
+                word: "kæt".to_owned(),
+                weight: Some(5),
+            }],
+            count: Some(1),
+            check_collisions: ToolCollisionScope::None,
+            format: ToolGimfihiFormat::Json,
+            ..ToolGimfihiRequest::default()
+        },
+        GimfihiSourceWordKind::Ipa,
+    )
+    .expect("spaced english resolves");
+    assert_eq!(good.status, ToolStatus::Success);
+    let output: GimfihiOutput =
+        serde_json::from_str(good.stdout_text().expect("utf-8")).expect("json");
+    assert_eq!(output.resolved_sources.len(), 1);
+    assert_eq!(output.resolved_sources[0].language, "eng");
+    assert_eq!(output.resolved_sources[0].weight, 5);
+    assert_eq!(output.resolved_sources[0].word, "kat");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn gimfihi_cli_and_mcp_bridge_produce_identical_phonetic_ranking() {
     let cli = run_cli_capture(
         &[
@@ -1354,6 +1438,24 @@ fn stable_cli_omits_gerna() {
     let help = Cli::command().render_long_help().to_string();
     assert!(!help.contains("gerna"));
     assert!(!help.contains("grammar"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn unfinished_dialect_feature_exits_with_status_one() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_jbotci"))
+        .args(["gentufa", "--dialect", "(+)", "mi klama"])
+        .output()
+        .expect("run gentufa");
+    let stderr = String::from_utf8(output.stderr.clone()).expect("stderr is UTF-8");
+    let stdout = String::from_utf8(output.stdout.clone()).expect("stdout is UTF-8");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Expected a feature name after + or -."),
+        "{stderr}"
+    );
+    assert!(stdout.is_empty(), "{stdout}");
 }
 
 #[test]

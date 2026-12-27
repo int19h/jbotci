@@ -60,7 +60,8 @@ pub use jbotci_gimfihi::{
 };
 use jbotci_gimfihi::{
     GimfihiError, GimfihiRequest, GimfihiSourceInput, compose_gismu, default_shapes,
-    parse_collision_scope, parse_preset, parse_shape, parse_weight, preset_language_suggestions,
+    normalized_source_language, parse_collision_scope, parse_preset, parse_shape, parse_weight,
+    prepare_source_word, preset_language_suggestions, validate_source_word,
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{
@@ -301,11 +302,26 @@ pub enum GentufaWebResult {
     Error(GentufaError),
 }
 
+/// Pronunciation for one successful gentufa parse.
+///
+/// Absence is JSON null. Erasure can leave a successful parse with no
+/// surviving word, and that parse has no pronunciation to show.
+#[invariant(::Pronunciation(text) => !text.is_empty())]
+#[invariant(::Absence => true)]
+#[invariant(::Error { message } => !message.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GentufaIpaText {
+    Pronunciation(String),
+    Absence,
+    Error { message: String },
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct GentufaSuccess {
-    pub ipa_text: String,
+    pub ipa_text: GentufaIpaText,
     pub surface_text: String,
     pub brackets_text: String,
     pub bracket_fragments: Vec<GentufaBracketFragment>,
@@ -2528,6 +2544,24 @@ pub struct GimfihiWebSource {
     pub word: String,
 }
 
+/// Which field of one gimfi'i source row failed the Generate check.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GimfihiSourceField {
+    Language,
+    Weight,
+    Word,
+}
+
+/// The first problem in one source row. Duplicate languages and preset
+/// membership stay on the whole request.
+#[invariant(!message.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GimfihiSourceRowError {
+    pub field: GimfihiSourceField,
+    pub message: String,
+}
+
 /// Presentation-only IPA rendering state for one live gimfi'i source-word input.
 #[invariant(rendered_ipa.as_ref().is_none_or(|ipa| !ipa.trim().is_empty() && !ipa.starts_with('[') && !ipa.ends_with(']')))]
 #[invariant(error.as_ref().is_none_or(|error| !error.trim().is_empty()))]
@@ -3423,10 +3457,7 @@ fn gimfihi_request_from_web_state(state: &GimfihiWebState) -> Result<GimfihiRequ
 fn gimfihi_source_input_from_web_source(
     source: &GimfihiWebSource,
 ) -> Result<GimfihiSourceInput, String> {
-    let explicit_weight = source
-        .weight
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
+    let explicit_weight = gimfihi_web_source_weight_text(source)
         .map(parse_weight)
         .transpose()
         .map_err(|error| error.to_string())?;
@@ -3437,6 +3468,74 @@ fn gimfihi_source_input_from_web_source(
         &source.word,
         explicit_weight,
     ))
+}
+
+/// The weight text when it is not blank. Blank weights are omitted. A weight
+/// that still has surrounding spaces is left as written, so `parse_weight`
+/// sees the same text as before.
+#[requires(true)]
+#[ensures(ret.is_none_or(|value| !value.trim().is_empty()))]
+fn gimfihi_web_source_weight_text(source: &GimfihiWebSource) -> Option<&str> {
+    source
+        .weight
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Check one Generate row. Language is judged before weight, and weight before
+/// the word. Only a preset may omit the weight. IPA and word errors both use
+/// the word field; the caller shows an IPA preview once.
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.message.is_empty()))]
+pub fn check_gimfihi_source_row(
+    source: &GimfihiWebSource,
+    preset: Option<GimfihiPreset>,
+) -> Result<(), GimfihiSourceRowError> {
+    let language = match normalized_source_language(&source.language) {
+        Ok(language) => language,
+        Err(error) => {
+            return Err(gimfihi_source_row_error(
+                GimfihiSourceField::Language,
+                &error,
+            ));
+        }
+    };
+    let explicit_weight = match gimfihi_web_source_weight_text(source) {
+        Some(value) => match parse_weight(value) {
+            Ok(weight) => Some(weight),
+            Err(error) => {
+                return Err(gimfihi_source_row_error(GimfihiSourceField::Weight, &error));
+            }
+        },
+        None if preset.is_some() => None,
+        None => {
+            return Err(gimfihi_source_row_error(
+                GimfihiSourceField::Weight,
+                &GimfihiError::MissingExplicitWeight { language },
+            ));
+        }
+    };
+    let input = GimfihiSourceInput::from_fields(&language, &source.word, explicit_weight);
+    let prepared = match prepare_source_word(&input) {
+        Ok(prepared) => prepared,
+        Err(error) => return Err(gimfihi_source_row_error(GimfihiSourceField::Word, &error)),
+    };
+    if let Err(error) = validate_source_word(&prepared) {
+        return Err(gimfihi_source_row_error(GimfihiSourceField::Word, &error));
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(!ret.message.is_empty())]
+fn gimfihi_source_row_error(
+    field: GimfihiSourceField,
+    error: &GimfihiError,
+) -> GimfihiSourceRowError {
+    new!(GimfihiSourceRowError {
+        field,
+        message: error.to_string(),
+    })
 }
 
 #[requires(true)]
@@ -4595,6 +4694,10 @@ const GENTUFA_DEFAULT_METADATA_DESCRIPTION: &str =
 /// describe text no reader submitted, and its social image would be a
 /// `gentufa.png` naming no text, which the export endpoint rejects. An empty
 /// route text therefore yields exactly what a blank parse does.
+///
+/// A successful parse whose bracket preview is empty is the same kind of page.
+/// Erasure can leave nothing to quote and nothing to draw, so the description
+/// and the image stay provisional.
 #[requires(true)]
 #[ensures(ret.title == gentufa_page_meta_title(state))]
 #[ensures(
@@ -4604,6 +4707,13 @@ const GENTUFA_DEFAULT_METADATA_DESCRIPTION: &str =
 #[ensures(
     state.text.trim().is_empty() -> ret.description == GENTUFA_DEFAULT_METADATA_DESCRIPTION,
     "a route with no text is described by the blank page, not by a parse of other text"
+)]
+#[expensive_ensures(
+    !matches!(
+        result,
+        GentufaWebResult::Success(success)
+            if truncate_preview(&success.brackets_text, 160).is_empty()
+    ) || (ret.description == GENTUFA_DEFAULT_METADATA_DESCRIPTION && ret.image.is_none())
 )]
 pub fn build_gentufa_page_meta_from_result(
     base_path: &str,
@@ -4636,20 +4746,25 @@ fn build_gentufa_page_meta_for_source(
         return Ok(build_gentufa_provisional_page_meta(base_path, state));
     }
     let title = gentufa_page_meta_title(state);
-    let description = match result {
-        GentufaWebResult::Blank => GENTUFA_DEFAULT_METADATA_DESCRIPTION.to_owned(),
-        GentufaWebResult::Success(success) => truncate_preview(&success.brackets_text, 160),
-        GentufaWebResult::Error(error) => gentufa_error_metadata_description(error, source),
-    };
-    let image = match result {
-        GentufaWebResult::Success(success) => gentufa_social_image_from_success_with_limits(
-            base_path,
-            state,
-            success,
-            limits,
-            cancellation,
-        )?,
-        GentufaWebResult::Blank | GentufaWebResult::Error(_) => None,
+    let (description, image) = match result {
+        GentufaWebResult::Blank => (GENTUFA_DEFAULT_METADATA_DESCRIPTION.to_owned(), None),
+        GentufaWebResult::Success(success) => {
+            let preview = truncate_preview(&success.brackets_text, 160);
+            // An empty preview has nothing to quote and nothing to draw.
+            // Return the provisional page before any image export.
+            if preview.is_empty() {
+                return Ok(build_gentufa_provisional_page_meta(base_path, state));
+            }
+            let image = gentufa_social_image_from_success_with_limits(
+                base_path,
+                state,
+                success,
+                limits,
+                cancellation,
+            )?;
+            (preview, image)
+        }
+        GentufaWebResult::Error(error) => (gentufa_error_metadata_description(error, source), None),
     };
     Ok(page_meta(
         title,
@@ -6049,12 +6164,31 @@ pub fn vlacku_web_url(base_path: &str, state: &VlackuWebState) -> String {
 
 #[requires(true)]
 #[ensures(ret.starts_with(base_path) || base_path.is_empty())]
+#[ensures({
+    let query = ret.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let mut preset_pairs = query.split('&').filter(|pair| pair.starts_with("preset="));
+    let first = preset_pairs.next();
+    let spelling_matches = match state.preset {
+        Some(preset) => first.is_some_and(|pair| {
+            pair.strip_prefix("preset=")
+                .is_some_and(|value| value == preset.as_str())
+        }),
+        None => first == Some("preset="),
+    };
+    spelling_matches && preset_pairs.next().is_none() && query.starts_with("preset=")
+})]
 pub fn gimfihi_web_url(base_path: &str, state: &GimfihiWebState) -> String {
     let prefix = base_path.trim_end_matches('/');
     let mut pairs = Vec::new();
-    if let Some(preset) = &state.preset {
-        pairs.push(("preset".to_owned(), preset.as_str().to_owned()));
-    }
+    // An omitted preset is the 1995 default. An empty preset pair is the
+    // custom choice, so every link carries exactly one leading preset pair.
+    pairs.push((
+        "preset".to_owned(),
+        state
+            .preset
+            .map(|preset| preset.as_str().to_owned())
+            .unwrap_or_default(),
+    ));
     if state.scorer != GimfihiScorer::Classic {
         pairs.push(("scorer".to_owned(), state.scorer.as_str().to_owned()));
     }
@@ -8814,6 +8948,18 @@ mod tests {
     }
 
     #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn pronunciation_text(ipa: &GentufaIpaText) -> &str {
+        match ipa.as_data() {
+            GentufaIpaTextData::Pronunciation(text) => text.as_str(),
+            GentufaIpaTextData::Absence => panic!("expected a pronunciation, found absence"),
+            GentufaIpaTextData::Error { message } => {
+                panic!("expected a pronunciation, found {message}")
+            }
+        }
+    }
+
+    #[requires(true)]
     #[expensive_ensures(ret.iter().all(|block| block.role == GentufaBlockRole::Error))]
     fn recovered_error_blocks(success: &GentufaSuccess) -> Vec<&GentufaBlock> {
         let mut blocks = success
@@ -9207,7 +9353,7 @@ mod tests {
         };
         assert!(!success.blocks_layout.blocks.is_empty());
         assert!(!success.tree_rows.is_empty());
-        assert!(success.ipa_text.contains("ˈkla.ma"));
+        assert!(pronunciation_text(&success.ipa_text).contains("ˈkla.ma"));
         assert!(success.surface_text.contains("mi"));
     }
 
@@ -10436,7 +10582,10 @@ mod tests {
             .iter()
             .filter(|block| !block.is_leaf)
             .collect::<Vec<_>>();
-        assert_eq!(success.ipa_text, "mi ˈkla.ma le ˈzar.ʃi");
+        assert_eq!(
+            pronunciation_text(&success.ipa_text),
+            "mi ˈkla.ma le ˈzar.ʃi"
+        );
         assert_eq!(success.blocks_layout.max_col, 4);
         assert_eq!(leaf_blocks.len(), 4);
         assert!(
@@ -11836,6 +11985,49 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn gimfihi_route_keeps_custom_preset_distinct_from_the_default() {
+        match parse_web_route("/gimfihi", "") {
+            WebRoute::Gimfihi(state) => {
+                assert_eq!(state.preset, Some(GimfihiPreset::Data1995));
+            }
+            other => panic!("expected the gimfi'i route, got {other:?}"),
+        }
+        match parse_web_route("/gimfihi", "preset=") {
+            WebRoute::Gimfihi(state) => assert_eq!(state.preset, None),
+            other => panic!("expected the gimfi'i route, got {other:?}"),
+        }
+
+        let presets = all_presets()
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::once(None));
+        for preset in presets {
+            let state = normalize_gimfihi_state(&GimfihiWebState {
+                preset,
+                ..GimfihiWebState::default()
+            });
+            let url = gimfihi_web_url("/jbotci", &state);
+            assert!(url.starts_with("/jbotci/gimfihi?preset="), "{url}");
+            let query = url.split_once('?').map(|(_, query)| query).expect("query");
+            let preset_pairs = query
+                .split('&')
+                .filter(|pair| pair.starts_with("preset="))
+                .collect::<Vec<_>>();
+            assert_eq!(preset_pairs.len(), 1, "{url}");
+            let expected = match preset {
+                Some(preset) => format!("preset={}", preset.as_str()),
+                None => "preset=".to_owned(),
+            };
+            assert_eq!(preset_pairs[0], expected, "{url}");
+            let reparsed = parse_gimfihi_web_route("/gimfihi", query);
+            assert_eq!(reparsed, state, "{url}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn gimfihi_route_defaults_to_classic_scorer_and_omits_it_from_url() {
         let state = GimfihiWebState::default();
         let url = gimfihi_web_url("", &state);
@@ -11936,6 +12128,68 @@ mod tests {
             result.errors,
             ["source weight must be an integer from 1 to 999, got `not-a-weight`"]
         );
+    }
+
+    /// Issue #1468: Generate checks one row before a request is sent. The
+    /// language is first, then the weight, then the word.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_row_check_names_the_first_failing_field() {
+        let row = |language: &str, weight: Option<&str>, word: &str| GimfihiWebSource {
+            language: language.to_owned(),
+            weight: weight.map(str::to_owned),
+            word: word.to_owned(),
+        };
+        let language_message = |language: &str| {
+            format!(
+                "Invalid source language {language:?}. Use a nonempty code without spaces, such as old-english."
+            )
+        };
+        let language_error =
+            check_gimfihi_source_row(&row("", Some("1"), "kat"), None).expect_err("empty language");
+        assert_eq!(language_error.field, GimfihiSourceField::Language);
+        assert_eq!(language_error.message, language_message(""));
+
+        let spaced = check_gimfihi_source_row(&row("Old English", Some("5"), "kat"), None)
+            .expect_err("spaced language");
+        assert_eq!(spaced.field, GimfihiSourceField::Language);
+        assert_eq!(spaced.message, language_message("old english"));
+
+        let before_ipa = check_gimfihi_source_row(&row("a b", Some("1"), "["), None)
+            .expect_err("language before ipa");
+        assert_eq!(before_ipa.field, GimfihiSourceField::Language);
+        assert_eq!(before_ipa.message, language_message("a b"));
+
+        let missing_weight =
+            check_gimfihi_source_row(&row("eng", None, "kat"), None).expect_err("custom weight");
+        assert_eq!(missing_weight.field, GimfihiSourceField::Weight);
+        assert!(missing_weight.message.contains("eng"), "{missing_weight:?}");
+
+        check_gimfihi_source_row(&row("eng", None, "kat"), Some(GimfihiPreset::Data1995))
+            .expect("a preset may omit the weight");
+
+        let empty_word =
+            check_gimfihi_source_row(&row("ang", Some("1"), ""), None).expect_err("empty word");
+        assert_eq!(empty_word.field, GimfihiSourceField::Word);
+        assert_eq!(
+            empty_word.message,
+            GimfihiError::InvalidSourceWord {
+                language: "ang".to_owned(),
+                word: String::new(),
+            }
+            .to_string()
+        );
+
+        let schwa =
+            check_gimfihi_source_row(&row("eng", Some("5"), "[əbaut]"), None).expect_err("schwa");
+        assert_eq!(schwa.field, GimfihiSourceField::Word);
+        assert_eq!(
+            Some(schwa.message.as_str()),
+            gimfihi_source_word_preview("[əbaut]").error.as_deref()
+        );
+
+        check_gimfihi_source_row(&row("eng", Some("5"), "kat"), None).expect("usable row");
     }
 
     #[test]
@@ -12538,6 +12792,172 @@ mod tests {
             block.contains("content=\"https://example.test/jbotci/assets/social/image&quot;.png\"")
         );
         assert!(block.contains(META_BLOCK_END));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn erased_gentufa_input_keeps_a_success_without_a_pronunciation() {
+        for text in ["mi si", "do su", ".", "y", "mi klama sa y"] {
+            let state = GentufaWebState {
+                text: text.to_owned(),
+                ..GentufaWebState::default()
+            };
+            let request = GentufaWebRequest {
+                text: text.to_owned(),
+                options: GentufaWebOptions::default(),
+            };
+            let response = run_web_compute_request(WebComputeRequest::GentufaPage {
+                base_path: String::new(),
+                state: state.clone(),
+                request: request.clone(),
+            })
+            .unwrap_or_else(|error| panic!("compute {text:?}: {error}"));
+            let WebComputeResponse::GentufaPage { result, meta } = response else {
+                panic!("expected gentufa page for {text:?}");
+            };
+            let GentufaWebResult::Success(success) = &result else {
+                panic!("expected success for {text:?}, got {result:?}");
+            };
+            assert_eq!(success.surface_text, text, "{text:?}");
+            assert_eq!(success.brackets_text, "", "{text:?}");
+            assert!(success.blocks_layout.blocks.is_empty(), "{text:?}");
+            assert!(success.tree_rows.is_empty(), "{text:?}");
+            assert!(
+                success.diagnostics.is_empty(),
+                "{text:?} {:?}",
+                success.diagnostics
+            );
+            assert!(
+                matches!(success.ipa_text.as_data(), GentufaIpaTextData::Absence),
+                "{text:?} {:?}",
+                success.ipa_text
+            );
+            let route = WebRoute::Gentufa(state.clone());
+            let route_meta = build_route_page_meta("", &route);
+            assert_eq!(meta, route_meta, "{text:?}");
+            let direct =
+                parse_gentufa_indexed_for_web(&IndexedSource::borrowed(text), &request.options);
+            assert_eq!(result, direct, "{text:?}");
+            assert_eq!(
+                meta,
+                build_gentufa_page_meta_from_result(
+                    "",
+                    &state,
+                    &direct,
+                    &IndexedSource::borrowed(text)
+                ),
+                "{text:?}"
+            );
+            assert_eq!(
+                meta,
+                blocking::build_computed_page_meta("", &route),
+                "{text:?}"
+            );
+            if text == "mi si" {
+                assert_eq!(meta.title, "mi si - jbotci gentufa");
+                assert_eq!(meta.canonical_url, "/gentufa?text=mi+si");
+                assert_eq!(meta.description, GENTUFA_DEFAULT_METADATA_DESCRIPTION);
+                assert!(meta.image.is_none());
+            }
+        }
+
+        let state = GentufaWebState {
+            text: "mi si".to_owned(),
+            ..GentufaWebState::default()
+        };
+        let request_json = serde_json::to_string(&WebComputeRequest::GentufaPage {
+            base_path: String::new(),
+            state: state.clone(),
+            request: GentufaWebRequest {
+                text: state.text.clone(),
+                options: GentufaWebOptions::default(),
+            },
+        })
+        .expect("request json");
+        let response_json = run_web_compute_request_json(&request_json).expect("json compute");
+        let response_value: serde_json::Value =
+            serde_json::from_str(&response_json).expect("response json");
+        assert_eq!(response_value["type"], "gentufa-page");
+        assert_eq!(response_value["result"]["status"], "success");
+        assert!(response_value["result"]["ipa-text"].is_null());
+        let response: WebComputeResponse =
+            serde_json::from_str(&response_json).expect("response round trip");
+        let WebComputeResponse::GentufaPage { result, .. } = response else {
+            panic!("expected gentufa page");
+        };
+        let GentufaWebResult::Success(success) = result else {
+            panic!("expected success");
+        };
+        assert!(matches!(
+            success.ipa_text.as_data(),
+            GentufaIpaTextData::Absence
+        ));
+
+        let pronunciation = new!(GentufaIpaText::Pronunciation("mi ˈkla.ma".to_owned()));
+        let pronunciation_json = serde_json::to_string(&pronunciation).expect("pronunciation json");
+        assert_eq!(pronunciation_json, "\"mi ˈkla.ma\"");
+        assert_eq!(
+            serde_json::from_str::<GentufaIpaText>(&pronunciation_json).expect("pronunciation"),
+            pronunciation
+        );
+        let absence = new!(GentufaIpaText::Absence);
+        assert_eq!(
+            serde_json::to_string(&absence).expect("absence json"),
+            "null"
+        );
+        assert_eq!(
+            serde_json::from_str::<GentufaIpaText>("null").expect("absence"),
+            absence
+        );
+        let ipa_error = new!(GentufaIpaText::Error {
+            message: "failed to render IPA: no pronounceable words".to_owned(),
+        });
+        let error_json = serde_json::to_string(&ipa_error).expect("error json");
+        assert_eq!(
+            error_json,
+            "{\"message\":\"failed to render IPA: no pronounceable words\"}"
+        );
+        assert_eq!(
+            serde_json::from_str::<GentufaIpaText>(&error_json).expect("ipa error"),
+            ipa_error
+        );
+
+        assert_eq!(
+            parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(" \n "),
+                &GentufaWebOptions::default()
+            ),
+            GentufaWebResult::Blank
+        );
+
+        let empty_state = GentufaWebState::default();
+        let sample = GentufaWebResult::Success(parse_success(DEFAULT_GENTUFA_TEXT));
+        let sample_meta = build_gentufa_page_meta_from_result(
+            "",
+            &empty_state,
+            &sample,
+            &IndexedSource::borrowed(DEFAULT_GENTUFA_TEXT),
+        );
+        assert_eq!(
+            sample_meta,
+            build_route_page_meta("", &WebRoute::Gentufa(empty_state))
+        );
+        assert_eq!(
+            sample_meta.description,
+            GENTUFA_DEFAULT_METADATA_DESCRIPTION
+        );
+        assert!(sample_meta.image.is_none());
+
+        let ordinary = blocking::build_computed_page_meta(
+            "",
+            &WebRoute::Gentufa(GentufaWebState {
+                text: "mi klama".to_owned(),
+                ..GentufaWebState::default()
+            }),
+        );
+        let image = ordinary.image.as_ref().expect("ordinary gentufa image");
+        assert_eq!(image.href, "/gentufa.png?text=mi+klama");
     }
 
     #[test]
@@ -14921,21 +15341,31 @@ fn escape_html_attr_in_scope(input: &str, scope: &jbotci_output::budget::TextSco
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(
+    !words.is_empty()
+        || matches!(ret, Ok(ref ipa) if matches!(ipa.as_data(), GentufaIpaTextData::Absence))
+)]
 fn render_ipa_for_web_with_limits(
     words: &[WordLike],
     source: &str,
     limits: Option<jbotci_output::budget::RenderLimits>,
-) -> Result<String, WebComputeError> {
+) -> Result<GentufaIpaText, WebComputeError> {
+    if words.is_empty() {
+        return Ok(new!(GentufaIpaText::Absence));
+    }
     let limit = limits.map(|limits| limits.text).unwrap_or_else(|| {
         jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
     });
     match jbotci_output::ipa_morphology_text_with_limit(words, source, limit) {
-        Ok(text) => Ok(text),
+        Ok(text) if text.is_empty() => Ok(new!(GentufaIpaText::Absence)),
+        Ok(text) => Ok(new!(GentufaIpaText::Pronunciation(text))),
         Err(error) => match web_compute_error_for_output(&error) {
-            Some(web_error) if web_error.is_output_limit() => Err(web_error),
-            _ => jbotci_output::budget::bounded_format(format_args!("{error}"), limit)
-                .map_err(|_| WebComputeError::output_limit()),
+            Some(web_error) => Err(web_error),
+            None => {
+                let message = jbotci_output::budget::bounded_format(format_args!("{error}"), limit)
+                    .map_err(|_| WebComputeError::output_limit())?;
+                Ok(new!(GentufaIpaText::Error { message }))
+            }
         },
     }
 }

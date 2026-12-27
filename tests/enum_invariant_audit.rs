@@ -2482,6 +2482,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gimfihi error variant carries raw invalid source text plus a diagnostic message",
     ),
     (
+        "crates/jbotci-gimfihi/src/lib.rs:GimfihiError::InvalidSourceLanguage",
+        "the rejected code is the normalized text, including the empty code and codes that still contain spaces",
+    ),
+    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiError::InvalidSourceWord",
         "invalid source word preserves normalized invalid input, including the empty word case",
     ),
@@ -3902,6 +3906,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the reference-card DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
+        "crates/jbotci-ui/src/settings.rs:DialectEditorSelection::Custom",
+        "a custom row is an index plus an optional name draft, and every combination of those values is valid",
+    ),
+    (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:CardLinkRoute::CardLinkPage",
         "the card-link DOM test router has one payload-free page and no route parameters to constrain",
     ),
@@ -4044,6 +4052,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragment::Text",
         "web bracket fragments mirror renderer output, including empty fallback text",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaIpaText::Absence",
+        "unit marker: absence is the null pronunciation and the variant has no fields",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSyntaxStop::Failed",

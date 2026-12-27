@@ -284,6 +284,7 @@ pub(super) fn AppShell() -> Element {
         use_signal(move || gimfihi_source_word_memory_from_state(&initial_gimfihi_source_words));
     let gimfihi_draft_state = use_signal(|| initial_gimfihi.clone());
     let gimfihi_committed_state = use_signal(|| initial_gimfihi);
+    let gimfihi_show_row_errors = use_signal(|| false);
     let gimfihi_result = use_signal(GimfihiAsyncResultState::default);
     #[cfg(test)]
     if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<GimfihiTestSlot>>>() {
@@ -419,6 +420,7 @@ pub(super) fn AppShell() -> Element {
         gimfihi_committed_state,
         gimfihi_result,
         gimfihi_source_word_memory,
+        gimfihi_show_row_errors,
     };
     let route_view_base_path = base_path.clone();
     let route_find = use_page_find_presentation(route, page_find_state, move || {
@@ -547,6 +549,7 @@ pub(super) fn AppShell() -> Element {
             gimfihi_draft_state,
             gimfihi_committed_state,
             gimfihi_source_word_memory,
+            gimfihi_show_row_errors,
             input_text,
             parsed_text,
             parsed_text_explicit,
@@ -854,11 +857,12 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let mut page_signal = gimfihi_result;
-        page_signal.with_mut(|page| {
-            page.state = Some(state.clone());
-            page.loading = true;
-            page.error = None;
-        });
+        // A cache miss starts from an empty result for this request. The
+        // previous candidates stay out of the pending view, so their buttons
+        // cannot start another request.
+        let mut pending = gimfihi_idle_result_state(&state);
+        pending.loading = true;
+        page_signal.set(pending);
         let mut result_signal = gimfihi_result;
         let mut cache_signal = gimfihi_result_cache;
         let request = WebComputeRequest::GimfihiPage {
@@ -2159,7 +2163,7 @@ pub(super) fn topbar_settings_button_class(open: bool) -> &'static str {
 pub(super) struct RoutePageSignals {
     pub(super) settings: Signal<UserSettings>,
     pub(super) dialect_settings: Signal<DialectSettings>,
-    pub(super) settings_dialect_selection: Signal<String>,
+    pub(super) settings_dialect_selection: Signal<DialectEditorSelection>,
     pub(super) embedding_settings: Signal<EmbeddingSettingsState>,
     pub(super) activity: Signal<AsyncActivityState>,
     pub(super) embedding_action: Callback<EmbeddingSettingsAction>,
@@ -2204,6 +2208,7 @@ pub(super) struct RoutePageSignals {
     pub(super) gimfihi_committed_state: Signal<GimfihiWebState>,
     pub(super) gimfihi_result: Signal<GimfihiAsyncResultState>,
     pub(super) gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    pub(super) gimfihi_show_row_errors: Signal<bool>,
 }
 
 /// The page view of `route`: the one description of the searchable
@@ -2228,7 +2233,6 @@ pub(super) fn route_find_view(
         AppRoute::Gimfihi => gimfihi_results_view(
             &pages.gimfihi_committed_state.read(),
             &pages.gimfihi_result.read(),
-            pages.gimfihi_draft_state,
             pages.gimfihi_committed_state,
             pages.gimfihi_result,
             base_path,
@@ -2360,6 +2364,7 @@ pub(super) fn render_route_page(
                 gimfihi_draft_state: pages.gimfihi_draft_state,
                 gimfihi_committed_state: pages.gimfihi_committed_state,
                 gimfihi_source_word_memory: pages.gimfihi_source_word_memory,
+                gimfihi_show_row_errors: pages.gimfihi_show_row_errors,
                 find,
             }
         },

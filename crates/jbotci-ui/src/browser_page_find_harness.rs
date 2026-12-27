@@ -208,7 +208,7 @@ pub fn invalid_card_message() -> String {
 #[wasm_bindgen]
 pub fn stale_dialect_message() -> String {
     let dialects = broken_dialect_settings();
-    custom_dialect_is_valid(&dialects.custom_dialects, &dialects.custom_dialects[0])
+    custom_dialect_is_valid(&dialects.custom_dialects, 0)
         .expect_err("an unclosed formula is invalid")
         .message()
         .to_owned()
@@ -245,7 +245,9 @@ fn use_host_route_page_signals() -> RoutePageSignals {
     RoutePageSignals {
         settings: use_signal(UserSettings::default),
         dialect_settings: use_signal(DialectSettings::default),
-        settings_dialect_selection: use_signal(String::new),
+        settings_dialect_selection: use_signal(|| {
+            initial_dialect_settings_selection(&DialectSettings::default())
+        }),
         embedding_settings: use_signal(EmbeddingSettingsState::default),
         activity: use_signal(AsyncActivityState::default),
         embedding_action: use_callback(|_action: EmbeddingSettingsAction| {}),
@@ -297,6 +299,7 @@ fn use_host_route_page_signals() -> RoutePageSignals {
         gimfihi_committed_state: use_signal(GimfihiWebState::default),
         gimfihi_result: use_signal(GimfihiAsyncResultState::default),
         gimfihi_source_word_memory: use_signal(BTreeMap::new),
+        gimfihi_show_row_errors: use_signal(|| false),
     }
 }
 
@@ -332,7 +335,12 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
         }
         "settings-stale" => {
             pages.dialect_settings.set(broken_dialect_settings());
-            pages.settings_dialect_selection.set("gone".to_owned());
+            pages
+                .settings_dialect_selection
+                .set(new!(DialectEditorSelection::Custom {
+                    index: usize::MAX,
+                    draft: None,
+                }));
             AppRoute::Settings
         }
         "settings-mirror" => {
@@ -344,7 +352,12 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 }],
                 hidden_builtin_gentufa_dialects: Default::default(),
             });
-            pages.settings_dialect_selection.set("mirror".to_owned());
+            pages
+                .settings_dialect_selection
+                .set(new!(DialectEditorSelection::Custom {
+                    index: 0,
+                    draft: None,
+                }));
             AppRoute::Settings
         }
         "cukta-them" => {
