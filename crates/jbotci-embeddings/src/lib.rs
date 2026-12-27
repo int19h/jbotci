@@ -78,14 +78,7 @@ const DOWNLOAD_BUSY_MESSAGE: &str = "another download of this model is running";
 thread_local! {
     static TEST_MODEL_ENDPOINT: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
-    static MODEL_IO_FAULT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
-#[cfg(test)]
-const MODEL_IO_WRITE: u8 = 1;
-#[cfg(test)]
-const MODEL_IO_FLUSH: u8 = 2;
-#[cfg(test)]
-const MODEL_IO_SYNC: u8 = 3;
 const DEFAULT_WEB_DTYPE: &str = "q4";
 const LLAMA_CPP_4_RUNTIME_VERSION: &str = "0.3.0";
 // Upstream version of the vendored source, recorded in llama-cpp-sys-4/README.md.
@@ -891,27 +884,6 @@ fn huggingface_endpoint() -> String {
 }
 
 #[cfg(test)]
-#[requires(true)]
-#[ensures(MODEL_IO_FAULT.with(|slot| slot.get() == kind))]
-fn set_model_io_fault(kind: u8) {
-    MODEL_IO_FAULT.with(|slot| slot.set(kind));
-}
-
-#[cfg(test)]
-#[requires(true)]
-#[ensures(true)]
-fn take_model_io_fault(kind: u8) -> bool {
-    MODEL_IO_FAULT.with(|slot| {
-        if slot.get() == kind {
-            slot.set(0);
-            true
-        } else {
-            false
-        }
-    })
-}
-
-#[cfg(test)]
 #[requires(endpoint.as_ref().is_none_or(|value| !value.trim().is_empty()))]
 #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().as_deref() == endpoint.as_deref()))]
 fn set_test_model_endpoint(endpoint: Option<String>) {
@@ -1192,6 +1164,24 @@ fn sync_file(file: &File, path: &Path) -> Result<(), EmbeddingError> {
         context: format!("failed to sync `{}`", path.display()),
         source,
     })
+}
+
+// The model download syncs this handle before the caller closes it.
+// Windows rejects `sync_all` on a handle opened only for reading.
+#[contract_trait]
+trait StagedWriter: Write {
+    #[requires(!path.as_os_str().is_empty())]
+    #[ensures(true)]
+    fn sync_staged(&self, path: &Path) -> Result<(), EmbeddingError>;
+}
+
+#[contract_trait]
+impl StagedWriter for BufWriter<File> {
+    #[requires(!path.as_os_str().is_empty())]
+    #[ensures(true)]
+    fn sync_staged(&self, path: &Path) -> Result<(), EmbeddingError> {
+        sync_file(self.get_ref(), path)
+    }
 }
 
 #[requires(!destination.as_os_str().is_empty())]
@@ -2226,6 +2216,7 @@ fn stream_reader_to_file_with_progress<R: Read>(
         detail,
         buffer,
         progress,
+        false,
     )?;
     rename_replacing(partial_path, destination)?;
     Ok(loaded)
@@ -2248,6 +2239,7 @@ fn copy_reader_to_file_with_progress<R: Read>(
     detail: &str,
     buffer: &mut [u8],
     progress: &mut SetupProgressCallback<'_>,
+    sync_output: bool,
 ) -> Result<u64, EmbeddingError> {
     let mut writer =
         BufWriter::new(
@@ -2256,6 +2248,43 @@ fn copy_reader_to_file_with_progress<R: Read>(
                 source,
             })?,
         );
+    write_reader_to_staged(
+        reader,
+        &mut writer,
+        source,
+        partial_path,
+        total,
+        phase,
+        label,
+        detail,
+        buffer,
+        progress,
+        sync_output,
+    )
+}
+
+// Index copies leave `sync_output` false. The model copy sets it.
+// The sync uses the open writable handle, before this function returns it.
+#[allow(clippy::too_many_arguments)]
+#[requires(!source.is_empty())]
+#[requires(!partial_path.as_os_str().is_empty())]
+#[requires(!label.is_empty())]
+#[requires(!detail.is_empty())]
+#[requires(buffer.len() == DOWNLOAD_CHUNK_BYTES)]
+#[ensures(true)]
+fn write_reader_to_staged<R: Read, W: StagedWriter>(
+    reader: &mut R,
+    writer: &mut W,
+    source: &str,
+    partial_path: &Path,
+    total: Option<u64>,
+    phase: SetupProgressPhase,
+    label: &str,
+    detail: &str,
+    buffer: &mut [u8],
+    progress: &mut SetupProgressCallback<'_>,
+    sync_output: bool,
+) -> Result<u64, EmbeddingError> {
     let mut loaded = 0u64;
     if let Some(total) = total {
         progress(SetupProgress::determinate(
@@ -2275,16 +2304,6 @@ fn copy_reader_to_file_with_progress<R: Read>(
         if read == 0 {
             break;
         }
-        #[cfg(test)]
-        if take_model_io_fault(MODEL_IO_WRITE) {
-            return Err(EmbeddingError::Io {
-                context: format!("failed to write `{}`", partial_path.display()),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::StorageFull,
-                    "no space left on device",
-                ),
-            });
-        }
         writer
             .write_all(&buffer[..read])
             .map_err(|source| EmbeddingError::Io {
@@ -2303,38 +2322,14 @@ fn copy_reader_to_file_with_progress<R: Read>(
             ));
         }
     }
-    #[cfg(test)]
-    if take_model_io_fault(MODEL_IO_FLUSH) {
-        return Err(EmbeddingError::Io {
-            context: format!("failed to flush `{}`", partial_path.display()),
-            source: std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device"),
-        });
-    }
     writer.flush().map_err(|source| EmbeddingError::Io {
         context: format!("failed to flush `{}`", partial_path.display()),
         source,
     })?;
-    drop(writer);
-    Ok(loaded)
-}
-
-// The copy helper closes the model writer. Index downloads do not come here.
-// This opens the staged model again and syncs it before publication.
-#[requires(!path.as_os_str().is_empty())]
-#[ensures(ret.is_ok() || matches!(ret.as_ref(), Err(EmbeddingError::Io { .. })))]
-fn sync_staged_model(path: &Path) -> Result<(), EmbeddingError> {
-    #[cfg(test)]
-    if take_model_io_fault(MODEL_IO_SYNC) {
-        return Err(EmbeddingError::Io {
-            context: format!("failed to sync `{}`", path.display()),
-            source: std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left on device"),
-        });
+    if sync_output {
+        writer.sync_staged(partial_path)?;
     }
-    let file = File::open(path).map_err(|source| EmbeddingError::Io {
-        context: format!("failed to open `{}`", path.display()),
-        source,
-    })?;
-    sync_file(&file, path)
+    Ok(loaded)
 }
 
 // The lock file stays in place. Closing this handle releases the lock.
@@ -2440,8 +2435,8 @@ fn download_validated_model(
         "Downloading embedding model.",
         &mut download_buffer,
         progress,
+        true,
     )?;
-    sync_staged_model(&partial_path)?;
     validate_model_file_with_progress(spec, &partial_path, skip_hash_validation, progress)?;
     publish_staged_model(&partial_path, path)
 }
@@ -7283,18 +7278,17 @@ mod tests {
         }
     }
 
-    // Drop joins the accept thread. A real invariant wraps the type, and that wrapper cannot implement Drop.
-    #[invariant(true)]
+    // The guard joins the accept thread. This server only releases the held body.
+    #[invariant(address.port() != 0)]
     #[derive(Debug)]
-    struct HoldingDownloadGuard {
+    struct HoldingDownloadServer {
         address: std::net::SocketAddr,
         gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         release_body: std::sync::Arc<std::sync::atomic::AtomicBool>,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        thread: Option<std::thread::JoinHandle<()>>,
     }
 
-    impl HoldingDownloadGuard {
+    impl HoldingDownloadServer {
         #[requires(true)]
         #[ensures(ret.starts_with("http://127.0.0.1:"))]
         fn endpoint(&self) -> String {
@@ -7315,28 +7309,12 @@ mod tests {
         }
     }
 
-    impl Drop for HoldingDownloadGuard {
-        #[requires(true)]
-        #[ensures(self.thread.is_none())]
-        #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().is_none()))]
-        fn drop(&mut self) {
-            self.release_body
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            let _ = std::net::TcpStream::connect(self.address);
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-            set_test_model_endpoint(None);
-        }
-    }
-
     #[requires(true)]
-    #[ensures(ret.address.port() != 0)]
+    #[ensures(ret.0.address.port() != 0)]
     #[ensures(TEST_MODEL_ENDPOINT.with(|slot| {
-        slot.borrow().as_deref() == Some(ret.endpoint().as_str())
+        slot.borrow().as_deref() == Some(ret.0.endpoint().as_str())
     }))]
-    fn start_holding_download_server() -> HoldingDownloadGuard {
+    fn start_holding_download_server() -> (HoldingDownloadServer, TestModelEndpointGuard) {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind holding model server");
         let address = listener.local_addr().expect("holding model server address");
@@ -7354,15 +7332,19 @@ mod tests {
                 stop_for_thread,
             );
         });
-        let guard = HoldingDownloadGuard {
+        let guard = TestModelEndpointGuard {
             address,
-            gets,
-            release_body,
-            stop,
+            stop: std::sync::Arc::clone(&stop),
             thread: Some(thread),
         };
-        set_test_model_endpoint(Some(guard.endpoint()));
-        guard
+        let server = new!(HoldingDownloadServer {
+            address: address,
+            gets: gets,
+            release_body: release_body,
+            stop: stop,
+        });
+        set_test_model_endpoint(Some(server.endpoint()));
+        (server, guard)
     }
 
     #[requires(true)]
@@ -7605,7 +7587,7 @@ mod tests {
         let path = dir.path().join("model.gguf");
         let sibling = sibling_path_with_suffix(&path, FileSuffix::Download).expect("sibling");
         let lock_path = download_lock_path(&path);
-        let server = start_holding_download_server();
+        let (server, guard) = start_holding_download_server();
         let endpoint = server.endpoint();
         let (a_done, a_result) = std::sync::mpsc::channel();
         let a_spec = spec.clone();
@@ -7688,6 +7670,7 @@ mod tests {
         assert!(!sibling.exists(), "the sibling remains after publication");
         assert!(lock_path.is_file(), "the lock file stays in place");
         drop(server);
+        drop(guard);
         let _ = a_thread.join();
         let (later, _guard) = ScriptedModelServer::start(vec![b"abd".to_vec()]);
         let error = ensure_model_file(&spec, &path, true).expect_err("abd is not the model");
@@ -7704,6 +7687,125 @@ mod tests {
         assert_eq!(later.get_count(), 1);
     }
 
+    #[invariant(address.port() != 0)]
+    #[derive(Debug)]
+    struct MidBodyServer {
+        address: std::net::SocketAddr,
+        gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl MidBodyServer {
+        #[requires(true)]
+        #[ensures(ret.starts_with("http://127.0.0.1:"))]
+        fn endpoint(&self) -> String {
+            format!("http://{}", self.address)
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn get_count(&self) -> usize {
+            self.gets.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[requires(truncated_responses > 0)]
+    #[ensures(ret.0.address.port() != 0)]
+    #[ensures(TEST_MODEL_ENDPOINT.with(|slot| {
+        slot.borrow().as_deref() == Some(ret.0.endpoint().as_str())
+    }))]
+    fn start_mid_body_server(
+        truncated_responses: usize,
+    ) -> (MidBodyServer, TestModelEndpointGuard) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mid-body server");
+        let address = listener.local_addr().expect("mid-body server address");
+        let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gets_for_thread = std::sync::Arc::clone(&gets);
+        let stop_for_thread = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            serve_mid_body(
+                listener,
+                truncated_responses,
+                gets_for_thread,
+                stop_for_thread,
+            );
+        });
+        let guard = TestModelEndpointGuard {
+            address,
+            stop,
+            thread: Some(thread),
+        };
+        let server = new!(MidBodyServer {
+            address: address,
+            gets: gets,
+        });
+        set_test_model_endpoint(Some(server.endpoint()));
+        (server, guard)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn serve_mid_body(
+        listener: std::net::TcpListener,
+        truncated_responses: usize,
+        gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::io::{Read, Write};
+        loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut header = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                match stream.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        header.push(byte[0]);
+                        if header.ends_with(b"\r\n\r\n") || header.len() > 65_536 {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&header);
+            if !text
+                .lines()
+                .next()
+                .is_some_and(|line| line.starts_with("GET "))
+            {
+                continue;
+            }
+            let index = gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if index < truncated_responses {
+                // Declare three bytes and send one. The client read then fails.
+                let header = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(header);
+                let _ = stream.write_all(b"a");
+                let _ = stream.flush();
+                continue;
+            }
+            let body = b"abc";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -7712,16 +7814,20 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("model.gguf");
         std::fs::write(&path, b"abc").expect("previous model");
-        let (server, _guard) =
-            ScriptedModelServer::start(vec![b"a".to_vec(), b"a".to_vec(), b"abc".to_vec()]);
+        let (server, _guard) = start_mid_body_server(2);
         let mut phases = Vec::new();
         let error = ensure_model_file_with_progress(&spec, &path, true, false, &mut |event| {
             phases.push(event.phase)
         })
-        .expect_err("the short body is not the model");
+        .expect_err("the body stops in the middle");
+        assert!(
+            matches!(error, EmbeddingError::Io { .. }),
+            "a stopped body was treated as a finished file: {error}"
+        );
+        assert!(error.to_string().contains("failed to read"), "{error}");
         assert!(
             !phases.contains(&SetupProgressPhase::Complete),
-            "a short download reached Complete: {error}"
+            "a stopped download reached Complete: {error}"
         );
         assert_eq!(std::fs::read(&path).expect("previous model"), b"abc");
         phases.clear();
@@ -7729,12 +7835,16 @@ mod tests {
         let error = ensure_model_file_with_progress(&spec, &path, false, false, &mut |event| {
             phases.push(event.phase)
         })
-        .expect_err("the short body is not the model");
+        .expect_err("the body stops in the middle");
+        assert!(
+            matches!(error, EmbeddingError::Io { .. }),
+            "a stopped body was treated as a finished file: {error}"
+        );
         assert!(
             !phases.contains(&SetupProgressPhase::Complete),
-            "a short download reached Complete: {error}"
+            "a stopped download reached Complete: {error}"
         );
-        assert!(!path.exists(), "the short download was published");
+        assert!(!path.exists(), "the stopped download was published");
         phases.clear();
         ensure_model_file_with_progress(&spec, &path, false, false, &mut |event| {
             phases.push(event.phase)
@@ -7746,31 +7856,72 @@ mod tests {
         assert_eq!(server.get_count(), 3);
     }
 
-    // Drop clears the disk fault. A real invariant cannot wrap a type that implements Drop.
-    #[invariant(true)]
+    // Exactly one stage fails. The helper reports that stage from this writer.
+    #[invariant(self.fail_write as u8 + self.fail_flush as u8 + self.fail_sync as u8 == 1)]
     #[derive(Debug)]
-    struct ModelIoFaultGuard;
+    struct FailingWriter {
+        fail_write: bool,
+        fail_flush: bool,
+        fail_sync: bool,
+        // The validated wrapper has no mutable field access. The byte log changes after construction.
+        bytes: std::cell::RefCell<Vec<u8>>,
+    }
 
-    impl Drop for ModelIoFaultGuard {
+    impl std::io::Write for FailingWriter {
         #[requires(true)]
-        #[ensures(MODEL_IO_FAULT.with(|slot| slot.get() == 0))]
-        fn drop(&mut self) {
-            set_model_io_fault(0);
+        #[ensures(true)]
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "no space left on device",
+                ));
+            }
+            self.bytes.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "no space left on device",
+                ));
+            }
+            Ok(())
         }
     }
 
-    #[requires(kind == MODEL_IO_WRITE || kind == MODEL_IO_FLUSH || kind == MODEL_IO_SYNC)]
-    #[ensures(MODEL_IO_FAULT.with(|slot| slot.get() == kind))]
-    fn arm_model_io_fault(kind: u8) -> ModelIoFaultGuard {
-        set_model_io_fault(kind);
-        ModelIoFaultGuard
+    #[contract_trait]
+    impl StagedWriter for FailingWriter {
+        #[requires(!path.as_os_str().is_empty())]
+        #[ensures(true)]
+        fn sync_staged(&self, path: &Path) -> Result<(), EmbeddingError> {
+            if self.fail_sync {
+                return Err(EmbeddingError::Io {
+                    context: format!("failed to sync `{}`", path.display()),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "no space left on device",
+                    ),
+                });
+            }
+            Ok(())
+        }
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn full_disk_during_model_install_keeps_the_destination() {
-        for kind in [MODEL_IO_WRITE, MODEL_IO_FLUSH, MODEL_IO_SYNC] {
+        let stages = [
+            (true, false, false, "failed to write"),
+            (false, true, false, "failed to flush"),
+            (false, false, true, "failed to sync"),
+        ];
+        for (fail_write, fail_flush, fail_sync, context) in stages {
             for previous in [Some(b"abc".as_slice()), None] {
                 let dir = tempfile::tempdir().expect("tempdir");
                 let spec = tiny_download_spec();
@@ -7778,30 +7929,46 @@ mod tests {
                 if let Some(bytes) = previous {
                     std::fs::write(&path, bytes).expect("previous model");
                 }
-                let (server, _guard) =
-                    ScriptedModelServer::start(vec![b"abc".to_vec(), b"abc".to_vec()]);
+                let partial = dir.path().join("model.gguf.downloadInProgress");
+                let mut reader = std::io::Cursor::new(b"abc".as_slice());
+                let mut writer = new!(FailingWriter {
+                    fail_write: fail_write,
+                    fail_flush: fail_flush,
+                    fail_sync: fail_sync,
+                    bytes: std::cell::RefCell::new(Vec::new()),
+                });
+                let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
                 let mut phases = Vec::new();
-                let error = {
-                    let _fault = arm_model_io_fault(kind);
-                    ensure_model_file_with_progress(&spec, &path, true, false, &mut |event| {
-                        phases.push(event.phase)
-                    })
-                    .expect_err("the disk is full")
-                };
+                let error = write_reader_to_staged(
+                    &mut reader,
+                    &mut writer,
+                    "memory",
+                    &partial,
+                    Some(3),
+                    SetupProgressPhase::DownloadingModel,
+                    "Downloading model",
+                    "Downloading embedding model.",
+                    &mut buffer,
+                    &mut |event| phases.push(event.phase),
+                    true,
+                )
+                .expect_err("the disk is full");
                 let text = error.to_string();
                 assert!(matches!(error, EmbeddingError::Io { .. }), "{text}");
                 assert!(text.contains("no space left on device"), "{text}");
-                let context = match kind {
-                    MODEL_IO_WRITE => "failed to write",
-                    MODEL_IO_FLUSH => "failed to flush",
-                    MODEL_IO_SYNC => "failed to sync",
-                    _ => unreachable!("the fault kind is one of the three disk faults"),
-                };
                 assert!(text.contains(context), "{text}");
                 assert!(
                     !phases.contains(&SetupProgressPhase::Complete),
                     "a full disk reached Complete: {text}"
                 );
+                if fail_write {
+                    assert!(
+                        writer.bytes.borrow().is_empty(),
+                        "a failed write stored bytes"
+                    );
+                } else {
+                    assert_eq!(writer.bytes.borrow().as_slice(), b"abc");
+                }
                 match previous {
                     Some(bytes) => assert_eq!(std::fs::read(&path).expect("previous model"), bytes),
                     None => assert!(!path.exists(), "a failed install created the model"),
@@ -7810,13 +7977,14 @@ mod tests {
                     std::fs::remove_file(&path).expect("clear the destination");
                 }
                 phases.clear();
+                let (server, _guard) = ScriptedModelServer::start(vec![b"abc".to_vec()]);
                 ensure_model_file_with_progress(&spec, &path, false, false, &mut |event| {
                     phases.push(event.phase)
                 })
                 .expect("the retry installs the model");
                 assert_eq!(std::fs::read(&path).expect("model"), b"abc");
                 assert!(!phases.contains(&SetupProgressPhase::Complete));
-                assert_eq!(server.get_count(), 2, "kind {kind}");
+                assert_eq!(server.get_count(), 1, "{context}");
             }
         }
     }

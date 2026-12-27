@@ -1410,14 +1410,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test fake backend is constrained by test construction and used only for fixture packs",
     ),
     (
-        "crates/jbotci-embeddings/src/lib.rs:HoldingDownloadGuard",
-        "Drop joins the holding download thread and clears the test endpoint. A real invariant cannot wrap a type that implements Drop.",
-    ),
-    (
-        "crates/jbotci-embeddings/src/lib.rs:ModelIoFaultGuard",
-        "Drop clears the test disk fault. A real invariant cannot wrap a type that implements Drop.",
-    ),
-    (
         "crates/jbotci-embeddings/src/lib.rs:LoadedCorpusCacheKey",
         "loaded corpus cache keys are assembled from validated manifest and shard metadata before lookup",
     ),
