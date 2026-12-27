@@ -1462,6 +1462,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding setup reports are returned only after pack construction or validated reuse",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:TestModelEndpointGuard",
+        "Drop joins the scripted download thread and clears the test endpoint. A real invariant cannot wrap a type that implements Drop.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:VectorShardManifest",
         "vector shard manifests are generated from written shard files and SHA-256 checks",
     ),

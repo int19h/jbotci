@@ -16,7 +16,7 @@ export function configureTestStore(db) {
   const identity = ${JSON.stringify(identity)};
   const runtime = ${JSON.stringify(runtime)};
   modelCatalog = { defaultDesktopModelKey: 'test', models: { test: {
-    modelKey: 'test', remoteVectorPacks: true, dimensions: 2, vectorElementType: 'f32le', localVectorSpaceKey: 'space',
+    modelKey: 'test', label: 'Test', embedBatchSize: 8, remoteVectorPacks: true, dimensions: 2, vectorElementType: 'f32le', localVectorSpaceKey: 'space',
     outputPooling: 'mean', maxSequenceLength: 512, customRuntime: runtime, preferredRuntime: runtime, minFreeBytesByDtype: {}, modelSizeEstimates: {},
   } } };
   activeModelKey = 'test'; selectedModelKey = 'test'; modelRuntime = { ...runtime, modelKey: 'test', modelIdentity: identity };
@@ -30,6 +30,9 @@ export function countVectorHashes() {
   const original = sha256Hex; let count = 0;
   sha256Hex = async bytes => { if (bytes.byteLength === 8) count++; return original(bytes); };
   return () => count;
+}
+export function stubEmbeddings(embed) {
+  ensureModel = async () => ({ embedTexts: embed });
 }
 export function takeLocalBuildCount() {
   let count = 0;
@@ -403,6 +406,146 @@ for (const omitted of ["vlacku-en", "cukta-cll"]) {
     assert.equal(localBuilds(), 0);
   });
 }
+
+function localCorpus(generation, dictionaryGeneration = generation) {
+  return {
+    modelKey: "test",
+    modelRevision: "revision",
+    inputFormatVersion: "format",
+    inputHash: `build${generation}`,
+    dictionaryHash: `dictionary${dictionaryGeneration}`,
+    cllHash: `CLL${generation}`,
+    dictionary: [{ id: 0, input: `dictionary${dictionaryGeneration}`, inputHash: `dictionary${dictionaryGeneration}`, kind: "gismu" }],
+    cll: [{ id: 0, input: `CLL${generation}`, inputHash: `CLL${generation}`, kind: "gismu" }],
+  };
+}
+
+async function buildLocal(w, doc) {
+  return w.setup(JSON.stringify(doc), "https://fixture.invalid", false, true);
+}
+
+// Each step opens a new worker. The workers share one database.
+async function openLocalStep(db, embedded, failCll) {
+  const step = await worker();
+  step.configureTestStore(db);
+  step.stubEmbeddings(async (texts) => {
+    if (failCll() && texts.some((text) => text.startsWith("CLL"))) throw new Error("interruption");
+    embedded.push(...texts);
+    return texts.map(() => new Float32Array([1, 0]));
+  });
+  return step;
+}
+
+function assertReadyPair(result) {
+  assert.equal(result.status, "ready");
+  assert.equal(result.corpora["vlacku-en"], "verified-current");
+  assert.equal(result.corpora["cukta-cll"], "verified-current");
+}
+
+test("a local build interrupted on the new CLL retries only that corpus", async () => {
+  const db = new Database();
+  const embedded = [];
+  let failCll = false;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("missing", { status: 404 });
+  try {
+    const first = await buildLocal(await openLocalStep(db, embedded, () => failCll), localCorpus(1));
+    assertReadyPair(first);
+    assert.deepEqual(embedded, ["dictionary1", "CLL1"]);
+    embedded.length = 0;
+    failCll = true;
+    const second = localCorpus(2);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
+    assert.deepEqual(embedded, ["dictionary2"]);
+    const observer = await openLocalStep(db, embedded, () => false);
+    const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
+    const pack = db.maps.get("meta").get("pack:test");
+    assert.equal((await observer.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
+    assert.equal((await observer.corpusState(pack, identity, "cukta-cll")).kind, "stale");
+    assert.equal((await observer.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
+    embedded.length = 0;
+    failCll = false;
+    const retried = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, ["CLL2"]);
+    assertReadyPair(retried);
+    assert.equal(db.maps.get("meta").has("localBuild:test"), false);
+    embedded.length = 0;
+    const repeated = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, []);
+    assertReadyPair(repeated);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("a local build keeps the old dictionary and retries only the new CLL", async () => {
+  const db = new Database();
+  const embedded = [];
+  let failCll = false;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("missing", { status: 404 });
+  try {
+    const first = await buildLocal(await openLocalStep(db, embedded, () => failCll), localCorpus(1));
+    assertReadyPair(first);
+    embedded.length = 0;
+    failCll = true;
+    const second = localCorpus(2, 1);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
+    assert.deepEqual(embedded, []);
+    const observer = await openLocalStep(db, embedded, () => false);
+    const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
+    const pack = db.maps.get("meta").get("pack:test");
+    assert.equal((await observer.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
+    assert.equal((await observer.corpusState(pack, identity, "cukta-cll")).kind, "stale");
+    assert.equal((await observer.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
+    embedded.length = 0;
+    failCll = false;
+    const retried = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, ["CLL2"]);
+    assertReadyPair(retried);
+    assert.equal(db.maps.get("meta").has("localBuild:test"), false);
+    embedded.length = 0;
+    const repeated = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, []);
+    assertReadyPair(repeated);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("an interrupted remote CLL download retries only that corpus", async () => {
+  const db = new Database();
+  const installer = await worker();
+  installer.configureTestStore(db);
+  for (const id of ["vlacku-en", "cukta-cll"]) await install(installer, db, corpus(id), null, packInfo());
+  const data = [corpus("vlacku-en", 1), corpus("cukta-cll", 1)];
+  const failed = remoteFixture(data, "cukta-cll");
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = failed.fetch;
+  try {
+    const interrupted = await worker();
+    interrupted.configureTestStore(db);
+    const result = await interrupted.setup(JSON.stringify(failed.doc), "https://fixture.invalid", false, false);
+    assert.equal(result.corpora["vlacku-en"], "verified-current");
+    assert.equal(result.corpora["cukta-cll"], "stale");
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  const retry = remoteFixture(data);
+  globalThis.fetch = retry.fetch;
+  try {
+    const fresh = await worker();
+    fresh.configureTestStore(db);
+    const result = await fresh.setup(JSON.stringify(retry.doc), "https://fixture.invalid", false, false);
+    assertReadyPair(result);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  assert.deepEqual(retry.fetched.sort(), [
+    "https://fixture.invalid/packs/new/cukta-cll/items.json",
+    "https://fixture.invalid/packs/new/cukta-cll/vectors.f32",
+  ].sort());
+});
 
 test("an interrupted CLL download keeps the committed dictionary and does not build locally", async () => {
   const w = await worker();
