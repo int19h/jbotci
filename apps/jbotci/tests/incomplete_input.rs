@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 // is, and CI runs many tests at once on slower machines.
 const HANG_GUARD: Duration = Duration::from_secs(120);
 
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{invariant, new, requires};
 use clap::Parser;
 use jbotci_cli::{
     Cli, Command, GimfihiSourceWordKind, ToolCollisionScope, ToolGimfihiFormat, ToolGimfihiRequest,
