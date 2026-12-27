@@ -393,102 +393,108 @@ async function buildLocal(w, doc) {
   return w.setup(JSON.stringify(doc), "https://fixture.invalid", false, true);
 }
 
-test("a local build interrupted on the new CLL retries only that corpus", async () => {
-  const w = await worker();
-  const db = new Database();
-  w.configureTestStore(db);
-  const embedded = [];
-  let failCll = false;
-  w.stubEmbeddings(async (texts) => {
-    if (failCll && texts.some((text) => text.startsWith("CLL"))) throw new Error("interruption");
+// Each step opens a new worker. The workers share one database.
+async function openLocalStep(db, embedded, failCll) {
+  const step = await worker();
+  step.configureTestStore(db);
+  step.stubEmbeddings(async (texts) => {
+    if (failCll() && texts.some((text) => text.startsWith("CLL"))) throw new Error("interruption");
     embedded.push(...texts);
     return texts.map(() => new Float32Array([1, 0]));
   });
+  return step;
+}
+
+function assertReadyPair(result) {
+  assert.equal(result.status, "ready");
+  assert.equal(result.corpora["vlacku-en"], "verified-current");
+  assert.equal(result.corpora["cukta-cll"], "verified-current");
+}
+
+test("a local build interrupted on the new CLL retries only that corpus", async () => {
+  const db = new Database();
+  const embedded = [];
+  let failCll = false;
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response("missing", { status: 404 });
   try {
-    const first = await buildLocal(w, localCorpus(1));
-    assert.equal(first.corpora["vlacku-en"], "verified-current");
-    assert.equal(first.corpora["cukta-cll"], "verified-current");
+    const first = await buildLocal(await openLocalStep(db, embedded, () => failCll), localCorpus(1));
+    assertReadyPair(first);
     assert.deepEqual(embedded, ["dictionary1", "CLL1"]);
     embedded.length = 0;
     failCll = true;
     const second = localCorpus(2);
-    await assert.rejects(buildLocal(w, second), /interruption/);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
     assert.deepEqual(embedded, ["dictionary2"]);
-    const identity = w.corpusIdentityFromCorpus(w.normalizeCorpus(second));
+    const observer = await openLocalStep(db, embedded, () => false);
+    const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
     const pack = db.maps.get("meta").get("pack:test");
-    assert.equal((await w.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
-    assert.equal((await w.corpusState(pack, identity, "cukta-cll")).kind, "stale");
-    assert.equal((await w.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
+    assert.equal((await observer.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
+    assert.equal((await observer.corpusState(pack, identity, "cukta-cll")).kind, "stale");
+    assert.equal((await observer.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
     embedded.length = 0;
     failCll = false;
-    const retried = await buildLocal(w, second);
+    const retried = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
     assert.deepEqual(embedded, ["CLL2"]);
-    assert.equal(retried.corpora["vlacku-en"], "verified-current");
-    assert.equal(retried.corpora["cukta-cll"], "verified-current");
+    assertReadyPair(retried);
     assert.equal(db.maps.get("meta").has("localBuild:test"), false);
     embedded.length = 0;
-    const repeated = await buildLocal(w, second);
+    const repeated = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
     assert.deepEqual(embedded, []);
-    assert.equal(repeated.corpora["vlacku-en"], "verified-current");
-    assert.equal(repeated.corpora["cukta-cll"], "verified-current");
+    assertReadyPair(repeated);
   } finally {
     globalThis.fetch = oldFetch;
   }
 });
 
 test("a local build keeps the old dictionary and retries only the new CLL", async () => {
-  const w = await worker();
   const db = new Database();
-  w.configureTestStore(db);
   const embedded = [];
   let failCll = false;
-  w.stubEmbeddings(async (texts) => {
-    if (failCll && texts.some((text) => text.startsWith("CLL"))) throw new Error("interruption");
-    embedded.push(...texts);
-    return texts.map(() => new Float32Array([1, 0]));
-  });
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response("missing", { status: 404 });
   try {
-    await buildLocal(w, localCorpus(1));
+    const first = await buildLocal(await openLocalStep(db, embedded, () => failCll), localCorpus(1));
+    assertReadyPair(first);
     embedded.length = 0;
     failCll = true;
     const second = localCorpus(2, 1);
-    await assert.rejects(buildLocal(w, second), /interruption/);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
     assert.deepEqual(embedded, []);
-    const identity = w.corpusIdentityFromCorpus(w.normalizeCorpus(second));
+    const observer = await openLocalStep(db, embedded, () => false);
+    const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
     const pack = db.maps.get("meta").get("pack:test");
-    assert.equal((await w.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
-    assert.equal((await w.corpusState(pack, identity, "cukta-cll")).kind, "stale");
-    assert.equal((await w.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
+    assert.equal((await observer.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
+    assert.equal((await observer.corpusState(pack, identity, "cukta-cll")).kind, "stale");
+    assert.equal((await observer.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
     embedded.length = 0;
     failCll = false;
-    const retried = await buildLocal(w, second);
+    const retried = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
     assert.deepEqual(embedded, ["CLL2"]);
-    assert.equal(retried.corpora["vlacku-en"], "verified-current");
-    assert.equal(retried.corpora["cukta-cll"], "verified-current");
+    assertReadyPair(retried);
     assert.equal(db.maps.get("meta").has("localBuild:test"), false);
     embedded.length = 0;
-    await buildLocal(w, second);
+    const repeated = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
     assert.deepEqual(embedded, []);
+    assertReadyPair(repeated);
   } finally {
     globalThis.fetch = oldFetch;
   }
 });
 
 test("an interrupted remote CLL download retries only that corpus", async () => {
-  const w = await worker();
   const db = new Database();
-  w.configureTestStore(db);
-  for (const id of ["vlacku-en", "cukta-cll"]) await install(w, db, corpus(id), null, packInfo());
+  const installer = await worker();
+  installer.configureTestStore(db);
+  for (const id of ["vlacku-en", "cukta-cll"]) await install(installer, db, corpus(id), null, packInfo());
   const data = [corpus("vlacku-en", 1), corpus("cukta-cll", 1)];
   const failed = remoteFixture(data, "cukta-cll");
   const oldFetch = globalThis.fetch;
   globalThis.fetch = failed.fetch;
   try {
-    const result = await w.setup(JSON.stringify(failed.doc), "https://fixture.invalid", false, false);
+    const interrupted = await worker();
+    interrupted.configureTestStore(db);
+    const result = await interrupted.setup(JSON.stringify(failed.doc), "https://fixture.invalid", false, false);
     assert.equal(result.corpora["vlacku-en"], "verified-current");
     assert.equal(result.corpora["cukta-cll"], "stale");
   } finally {
@@ -497,9 +503,10 @@ test("an interrupted remote CLL download retries only that corpus", async () => 
   const retry = remoteFixture(data);
   globalThis.fetch = retry.fetch;
   try {
-    const result = await w.setup(JSON.stringify(retry.doc), "https://fixture.invalid", false, false);
-    assert.equal(result.corpora["vlacku-en"], "verified-current");
-    assert.equal(result.corpora["cukta-cll"], "verified-current");
+    const fresh = await worker();
+    fresh.configureTestStore(db);
+    const result = await fresh.setup(JSON.stringify(retry.doc), "https://fixture.invalid", false, false);
+    assertReadyPair(result);
   } finally {
     globalThis.fetch = oldFetch;
   }
