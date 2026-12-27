@@ -519,9 +519,9 @@ pub fn syntax_text_structure(
 ///
 /// `Open` and `MatchedClose` name the container at `depth`.
 /// `AtDepth` is every other token, at the depth after the preceding step.
-#[invariant(::Open { .. } => true)]
-#[invariant(::MatchedClose { .. } => true)]
-#[invariant(::UnmatchedClose { .. } => true)]
+#[invariant(::Open { opener, .. } => grammar::syntax_text_closer_for_opener(*opener).is_some())]
+#[invariant(::MatchedClose { closer, .. } => grammar::is_syntax_text_closer(*closer))]
+#[invariant(::UnmatchedClose { closer, .. } => grammar::is_syntax_text_closer(*closer))]
 #[invariant(::AtDepth { .. } => true)]
 enum SyntaxTextDepthStep {
     Open { opener: Cmavo, depth: usize },
@@ -3811,9 +3811,14 @@ mod tests {
         assert_eq!(syntax_text_closer_for_opener(Cmavo::Tuhai), None);
     }
 
-    #[invariant(::Open { .. } => true)]
-    #[invariant(::Close { .. } => true)]
-    #[invariant(::Boundary { .. } => true)]
+    #[invariant(::Open { opener, .. } => {
+        super::grammar::syntax_text_closer_for_opener(*opener).is_some()
+    })]
+    #[invariant(::Close { closer, .. } => super::grammar::is_syntax_text_closer(*closer))]
+    #[invariant(::Boundary { kind, .. } => matches!(
+        *kind,
+        SyntaxTextBoundaryKind::I | SyntaxTextBoundaryKind::Niho
+    ))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum StructureMark {
         Open {

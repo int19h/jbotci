@@ -1338,6 +1338,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLI gimfihi scorer is a closed selector mapped directly to the typed scoring mode",
     ),
     (
+        "apps/jbotci/src/lsp.rs:BoundPoll::Pending",
+        "the pending look carries the subscription taken before the lock opens",
+    ),
+    (
+        "apps/jbotci/src/lsp.rs:BoundPoll::Ready",
+        "the ready look carries the confirmed snapshot and the subscription taken before the lock opens",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:DocumentWait::Ready",
         "the ready variant carries the stored document value",
     ),
@@ -3592,6 +3600,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::Interrupted",
         "unit signal that the cancellation flag stopped a recovery parse before any tree was kept",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:SyntaxTextDepthStep::AtDepth",
+        "a token outside a text container is valid at any depth",
     ),
     (
         "crates/jbotci-syntax/src/tree.rs:WithIndicators::Plain",

@@ -246,7 +246,6 @@ struct FeatureTarget {
 
 /// The answer of a wait for one document.
 #[invariant(::Ready(_) => true)]
-#[invariant(::Stale => true)]
 #[derive(Debug)]
 enum DocumentWait<T> {
     /// The document is not open.
@@ -263,8 +262,6 @@ enum DocumentWait<T> {
 }
 
 /// One locked look at the revision a feature request captured.
-#[invariant(::Stale => true)]
-#[invariant(::Failed => true)]
 #[invariant(::Ready { .. } => true)]
 #[invariant(::Pending(_) => true)]
 #[derive(Debug)]
@@ -4748,9 +4745,7 @@ mod tests {
     }
 
     /// How a held revision is invalidated.
-    #[invariant(::Change => true)]
-    #[invariant(::Close => true)]
-    #[invariant(::CloseReopen => true)]
+    #[invariant(true)]
     #[derive(Clone, Copy)]
     enum BoundInvalidation {
         Change,
