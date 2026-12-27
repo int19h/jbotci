@@ -460,6 +460,7 @@ fn is_general_experimental_cmavo_for_context(
                 | Cmavo::Juhoi
                 | Cmavo::Kohoi
                 | Cmavo::Oiha
+                | Cmavo::Sehau
                 | Cmavo::Seihi
                 | Cmavo::Sihau
                 | Cmavo::Sohei
