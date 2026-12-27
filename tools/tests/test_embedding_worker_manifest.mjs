@@ -26,7 +26,16 @@ const identity = { modelRevision: "revision", modelSha256: manifest.q4_onnx_sha2
   tokenizerSha256: "b".repeat(64), artifactManifestSha256: "c".repeat(64) };
 manifest.model_revision = identity.modelRevision;
 modelRuntime = { modelIdentity: identity };
-const corpus = { inputHash: manifest.input_hash, inputFormatVersion: manifest.input_format_version };
+// The corpus check reads both records. The row counts come from the manifest.
+const manifestCorpus = Object.fromEntries(manifest.corpora.map((entry) => [entry.corpus_id, entry]));
+const corpus = {
+  inputHash: manifest.input_hash,
+  inputFormatVersion: manifest.input_format_version,
+  dictionaryHash: manifestCorpus["vlacku-en"].input_hash,
+  cllHash: manifestCorpus["cukta-cll"].input_hash,
+  dictionary: Array(manifestCorpus["vlacku-en"].row_count),
+  cll: Array(manifestCorpus["cukta-cll"].row_count),
+};
 assert.equal(manifestCompatibilityIssue(manifest, corpus, manifest.compatible_query_runtimes[0]), null);
 assert.equal(manifestCompatibilityIssue({ ...manifest, dimensions: 1 }, corpus,
     manifest.compatible_query_runtimes[0]).field, "dimensions");
@@ -44,8 +53,19 @@ const context = { ...corpus, modelIdentity: identity, runtime: releaseRuntime, v
 assert.equal(partialLocalBuildCompatible({ ...oldPack, source: "browser-partial", packId: "pack" }, context), false);
 // These are proof references for the metadata pre-filter. The corpus tests exercise the actual byte proof.
 const proofReferences = { rawItemsKey: "items", itemsSha256: "a".repeat(64), vectorSha256: "b".repeat(64) };
+function storedCorpus(entry) {
+  return {
+    ...proofReferences,
+    inputHash: entry.input_hash,
+    rowCount: entry.row_count,
+    items: Array(entry.row_count),
+  };
+}
 const currentPack = { ...oldPack, vectorSpaceKey: releaseSpace, compatibleQueryRuntimes: [releaseRuntime], pooling: "token_weighted_mean_normalized_windows",
-  corpora: { "vlacku-en": proofReferences, "cukta-cll": proofReferences } };
+  corpora: {
+    "vlacku-en": storedCorpus(manifestCorpus["vlacku-en"]),
+    "cukta-cll": storedCorpus(manifestCorpus["cukta-cll"]),
+  } };
 assert.equal(cachedPackMatchesCorpus(currentPack, corpus, releaseRuntime, releaseSpace), true);
 const previousSpace = "jbotci-browser-f2llm-q4-f16-windowed-512-v2";
 const previousPack = { ...currentPack, vectorSpaceKey: previousSpace };
