@@ -2776,11 +2776,11 @@ pub(super) fn vlacku_rafsi_add_piece_view(
                         rafsi_value.clone(),
                         Some(source_value.clone()),
                     ),
-                    {children}
+                    span { {children} }
                 }
             }
         } else {
-            rsx! { span { class: "rafsi-split-left", {children} } }
+            rsx! { span { class: "rafsi-split-left", span { {children} } } }
         }
     })
 }

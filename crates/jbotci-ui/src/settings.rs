@@ -294,7 +294,7 @@ pub(super) fn dialect_settings_view(
                     r#type: "button",
                     onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
                     { render_add_icon() }
-                    {children}
+                    span { {children} }
                 }
             }
         },
