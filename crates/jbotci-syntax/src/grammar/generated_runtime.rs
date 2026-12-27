@@ -13,8 +13,8 @@ use std::{
 use super::location::{FailureSite, RuleInstance, TokenLocation};
 pub(crate) use super::parser_core::SharedSyntaxOutput;
 use super::{
-    BoxedParser, ParserInput, RecoveryCheckpointKind, SyntaxFound, SyntaxFoundData,
-    SyntaxMemoContext, SyntaxParseError,
+    BoxedParser, Failure, FailureData, ParserInput, RecoveryCheckpointKind, SyntaxFound,
+    SyntaxFoundData, SyntaxMemoContext, SyntaxParseError,
     parser_core::{
         Checkpoint, InputRef, LabelError, MapExtra, Parser, ProbeFailure, custom,
         empty as parser_empty,
@@ -24,6 +24,11 @@ use super::{
         is_koha_argument, is_letter_word, is_relation_word, tanru_unit_relation_word_categories,
         token_matching,
     },
+};
+#[cfg(test)]
+use super::{
+    MemoSite,
+    failure_tests::{Decision, record},
 };
 use crate::{
     ExperimentalConstruct, ParseOptions, SyntaxExpectedToken, SyntaxExpectedTokenData,
@@ -56,7 +61,7 @@ where
             Ok(jbotci_tree::Recovered::Error(_)) => {
                 input.rewind(before);
                 input.state().restore_diagnostics(diagnostic_snapshot);
-                Err(expected_found_named_at_current(input, expected.to_owned()))
+                Err(expected_found_at_current(input, expected))
             }
             Err(error) => {
                 input.rewind(before);
@@ -207,7 +212,7 @@ struct RuleRun<'tokens, 'parse> {
 #[invariant(::Run(_) => true)]
 enum RuleEntry<'tokens, 'parse> {
     Replay(Rc<dyn Any>),
-    Fail(SyntaxParseError<'tokens>),
+    Fail(Failure<'tokens>),
     Run(RuleRun<'tokens, 'parse>),
 }
 
@@ -339,13 +344,37 @@ fn rule_enter<'tokens, 'parse>(
                 .state()
                 .replay_syntax_memo_side_effects(&replay.side_effects);
             input.state().finish_syntax_memo_rule_frame();
+            #[cfg(test)]
+            record(
+                name,
+                start_location,
+                replay.end_location,
+                Decision::ReplaySuccess,
+            );
             return RuleEntry::Replay(value);
         }
     }
-    let failure = input
-        .state()
-        .syntax_memo_failure(name, start_location, memo_context.clone());
-    if let Some(failure) = failure {
+    if input.state().disposable() {
+        if let Some(hit) = input
+            .state()
+            .memo_site(RuleInstance::new(name, start_location))
+        {
+            input.rewind(checkpoint);
+            input.state().finish_syntax_memo_rule_frame();
+            #[cfg(test)]
+            record(
+                name,
+                start_location,
+                hit.exit_location,
+                Decision::ReplayFailure(hit),
+            );
+            return RuleEntry::Fail(new!(Failure::Site(hit.site)));
+        }
+    } else if let Some(failure) =
+        input
+            .state()
+            .syntax_memo_failure(name, start_location, memo_context.clone())
+    {
         #[cfg(test)]
         record_rule_enter_branch(
             input,
@@ -370,7 +399,19 @@ fn rule_enter<'tokens, 'parse>(
         );
         let caller_rules = input.state().active_syntax_rule_stack();
         input.state().finish_syntax_memo_rule_frame();
-        return RuleEntry::Fail(failure.into_error_for(&caller_rules));
+        #[cfg(test)]
+        record(
+            name,
+            start_location,
+            failure.exit_location,
+            Decision::ReplayFailure(new!(MemoSite {
+                start_location,
+                exit_location: failure.exit_location,
+                site: failure.error.site().unwrap(),
+                observed_failure_upper_bound: failure.observed_failure_upper_bound,
+            })),
+        );
+        return RuleEntry::Fail(new!(Failure::Report(failure.into_error_for(&caller_rules))));
     }
     match input
         .state()
@@ -378,6 +419,8 @@ fn rule_enter<'tokens, 'parse>(
     {
         super::SyntaxMemoRuleEntry::Entered => {}
         super::SyntaxMemoRuleEntry::AlreadyInProgress => {
+            #[cfg(test)]
+            record(name, start_location, start_location, Decision::InProgress);
             #[cfg(test)]
             record_rule_enter_branch(
                 input,
@@ -397,7 +440,7 @@ fn rule_enter<'tokens, 'parse>(
             );
             input.rewind(checkpoint);
             input.state().finish_syntax_memo_rule_frame();
-            return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+            return RuleEntry::Fail(expected_found_at_current(input, name));
         }
         super::SyntaxMemoRuleEntry::Stopped => {
             #[cfg(test)]
@@ -405,9 +448,11 @@ fn rule_enter<'tokens, 'parse>(
             // The parse is stopping, not replaying anything: no event.
             input.rewind(checkpoint);
             input.state().finish_syntax_memo_rule_frame();
-            return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+            return RuleEntry::Fail(expected_found_at_current(input, name));
         }
     }
+    #[cfg(test)]
+    record(name, start_location, start_location, Decision::Enter);
     let warning_start = input.state().warning_effect_position();
     let accepted_trace_start = input.state().enter_rule_construction_trace(name);
     // A full-token byte start (see `ParserState::byte_offset_for_location`),
@@ -422,7 +467,9 @@ fn rule_enter<'tokens, 'parse>(
             .state()
             .push_syntax_rule(RuleInstance::new(name, start_location));
     }
-    if let Some(construct) = context {
+    if let Some(construct) = context
+        && !input.state().disposable()
+    {
         if input
             .state()
             .trace_should_record(TraceLevel::Top, construct)
@@ -459,7 +506,9 @@ fn rule_exit_success<'tokens, 'parse>(
     memo_value: Rc<dyn Any>,
 ) {
     let end_location = ParserInput::cursor_location(input.cursor().inner());
-    if let Some(construct) = context {
+    if let Some(construct) = context
+        && !input.state().disposable()
+    {
         let span = input.byte_span_for_locations(run.start_location, end_location);
         trace_rule_exit(input, construct, TraceEventKind::ConstructSuccess, span);
         input.state().pop_syntax_context();
@@ -499,30 +548,35 @@ fn rule_exit_failure<'tokens, 'parse>(
     name: &'static str,
     context: Option<&'static str>,
     run: &RuleRun<'tokens, 'parse>,
-    error: SyntaxParseError<'tokens>,
-) -> SyntaxParseError<'tokens> {
+    error: Failure<'tokens>,
+) -> Failure<'tokens> {
     let failure_location = ParserInput::cursor_location(input.cursor().inner());
-    let error = if let Some(construct) = context {
-        let span = input.byte_span_for_locations(run.start_location, failure_location);
-        trace_rule_exit(input, construct, TraceEventKind::ConstructFailure, span);
-        let error = error.with_rule_context_from_progress(
-            construct,
-            run.start_byte,
-            failure_location > run.start_location,
+    let error = error.map_report(|error| {
+        let error = if let Some(construct) = context {
+            let span = input.byte_span_for_locations(run.start_location, failure_location);
+            trace_rule_exit(input, construct, TraceEventKind::ConstructFailure, span);
+            let error = error.with_rule_context_from_progress(
+                construct,
+                run.start_byte,
+                failure_location > run.start_location,
+            );
+            let error = error
+                .with_active_contexts(input.state().active_syntax_context_stack())
+                .with_active_rule_contexts(input.state().active_syntax_rule_stack());
+            #[cfg(test)]
+            super::recovery_history_tests::record_error("capture_rule_stack", &error);
+            input.state().pop_syntax_context();
+            error
+        } else {
+            error
+        };
+        input.state().record_continuation_rule_failure(
+            run.start_location,
+            failure_location,
+            &error,
         );
-        let error = error
-            .with_active_contexts(input.state().active_syntax_context_stack())
-            .with_active_rule_contexts(input.state().active_syntax_rule_stack());
-        #[cfg(test)]
-        super::recovery_history_tests::record_error("capture_rule_stack", &error);
-        input.state().pop_syntax_context();
         error
-    } else {
-        error
-    };
-    input
-        .state()
-        .record_continuation_rule_failure(run.start_location, failure_location, &error);
+    });
     if run.track_recovery_branches {
         input.state().pop_syntax_rule();
     }
@@ -586,8 +640,8 @@ where
 #[ensures(true)]
 pub(crate) fn with_synthetic_root_text_paragraphs_occurrence<'tokens, 'parse, T>(
     input: &mut InputRef<'tokens, 'parse>,
-    f: impl FnOnce(&mut InputRef<'tokens, 'parse>) -> Result<T, SyntaxParseError<'tokens>>,
-) -> Result<T, SyntaxParseError<'tokens>> {
+    f: impl FnOnce(&mut InputRef<'tokens, 'parse>) -> Result<T, Failure<'tokens>>,
+) -> Result<T, Failure<'tokens>> {
     let scope = input
         .state()
         .enter_synthetic_struct_field_trace("text", Some(6));
@@ -769,10 +823,9 @@ where
                 return input.parse(&parser);
             }
 
-            Err(expected_found_named_at_current(
-                input,
-                condition.expected_name(),
-            ))
+            Err(expected_found_named_at_current(input, || {
+                condition.expected_name()
+            }))
         },
     )
 }
@@ -792,7 +845,7 @@ where
                 Ok(output) => Ok(Some(output)),
                 Err(error) => {
                     input.rewind(checkpoint);
-                    input.state().record_diagnostic_candidate(error);
+                    error.abandon(input.state());
                     Ok(None)
                 }
             }
@@ -835,7 +888,7 @@ pub(crate) fn strict_greedy_many_parser<
                     }
                     Err(error) => {
                         input.rewind(checkpoint);
-                        input.state().record_diagnostic_candidate(error);
+                        error.abandon(input.state());
                         break;
                     }
                 }
@@ -914,7 +967,7 @@ pub(crate) fn strict_greedy_many1_parser<
                     }
                     Err(error) => {
                         input.rewind(checkpoint);
-                        input.state().record_diagnostic_candidate(error);
+                        error.abandon(input.state());
                         break;
                     }
                 }
@@ -1045,7 +1098,7 @@ where
                                 .truncate_accepted_rule_occurrences(occurrence_start);
                             return Err(error);
                         }
-                        input.state().record_diagnostic_candidate(error);
+                        error.abandon(input.state());
                         break;
                     }
                 }
@@ -1119,7 +1172,7 @@ where
                                 .truncate_accepted_rule_occurrences(occurrence_start);
                             return Err(error);
                         }
-                        input.state().record_diagnostic_candidate(error);
+                        error.abandon(input.state());
                         break;
                     }
                 }
@@ -1166,7 +1219,7 @@ pub(crate) fn recovered_greedy_many_parser<'tokens, O: 'tokens>(
                 }
                 Err(error) => {
                     input.rewind(checkpoint);
-                    input.state().record_diagnostic_candidate(error);
+                    error.abandon(input.state());
                     break;
                 }
             }
@@ -1240,7 +1293,7 @@ pub(crate) fn recovered_greedy_many1_parser<
                     }
                     Err(error) => {
                         input.rewind(checkpoint);
-                        input.state().record_diagnostic_candidate(error);
+                        error.abandon(input.state());
                         break;
                     }
                 }
@@ -1291,7 +1344,7 @@ pub(crate) fn recovered_chain_zero_or_more_parser<'tokens, E: 'tokens, L: 'token
                 }
                 Err(error) => {
                     input.rewind(checkpoint);
-                    input.state().record_diagnostic_candidate(error);
+                    error.abandon(input.state());
                     break;
                 }
             }
@@ -1367,7 +1420,7 @@ pub(crate) fn recovered_chain_one_or_more_parser<'tokens, E: 'tokens, L: 'tokens
                 }
                 Err(error) => {
                     input.rewind(checkpoint);
-                    input.state().record_diagnostic_candidate(error);
+                    error.abandon(input.state());
                     break;
                 }
             }
@@ -1506,7 +1559,7 @@ pub(crate) trait OrderedChoiceAlternatives<'tokens, O> {
     fn drive_emit_alternatives(
         &self,
         input: &mut InputRef<'tokens, '_>,
-        abandoned: &mut Option<SyntaxParseError<'tokens>>,
+        abandoned: &mut Option<Failure<'tokens>>,
     ) -> Result<O, ()>;
 
     /// Whether the list has no alternative left.
@@ -1523,7 +1576,7 @@ impl<'tokens, O> OrderedChoiceAlternatives<'tokens, O> for ChoiceNil {
     fn drive_emit_alternatives(
         &self,
         _input: &mut InputRef<'tokens, '_>,
-        abandoned: &mut Option<SyntaxParseError<'tokens>>,
+        abandoned: &mut Option<Failure<'tokens>>,
     ) -> Result<O, ()> {
         debug_assert!(
             abandoned.is_some(),
@@ -1548,7 +1601,7 @@ where
     fn drive_emit_alternatives(
         &self,
         input: &mut InputRef<'tokens, '_>,
-        abandoned: &mut Option<SyntaxParseError<'tokens>>,
+        abandoned: &mut Option<Failure<'tokens>>,
     ) -> Result<O, ()> {
         let checkpoint = input.save();
         match input.parse(&self.head) {
@@ -1580,7 +1633,7 @@ where
     fn drive_emit_alternatives(
         &self,
         input: &mut InputRef<'tokens, '_>,
-        abandoned: &mut Option<SyntaxParseError<'tokens>>,
+        abandoned: &mut Option<Failure<'tokens>>,
     ) -> Result<O, ()> {
         let dialect = input.state().syntax_grammar_env().dialect;
         let disabled = self
@@ -1604,10 +1657,9 @@ where
         };
         if self.rest.is_empty() && abandoned.is_none() {
             // Every alternative of the choice was skipped.
-            *abandoned = Some(expected_found_named_at_current(
-                input,
-                disabled.expected_name(),
-            ));
+            *abandoned = Some(expected_found_named_at_current(input, || {
+                disabled.expected_name()
+            }));
             return Err(());
         }
         self.rest.drive_emit_alternatives(input, abandoned)
@@ -1626,10 +1678,10 @@ where
 #[inline(never)]
 fn record_abandoned_choice_error<'tokens>(
     input: &mut InputRef<'tokens, '_>,
-    abandoned: &mut Option<SyntaxParseError<'tokens>>,
+    abandoned: &mut Option<Failure<'tokens>>,
 ) {
     if let Some(error) = abandoned.take() {
-        input.state().record_diagnostic_candidate(error);
+        error.abandon(input.state());
     }
 }
 
@@ -1639,12 +1691,12 @@ fn record_abandoned_choice_error<'tokens>(
 #[ensures(abandoned.is_some())]
 #[inline(never)]
 fn merge_abandoned_choice_error<'tokens>(
-    abandoned: &mut Option<SyntaxParseError<'tokens>>,
-    error: SyntaxParseError<'tokens>,
+    abandoned: &mut Option<Failure<'tokens>>,
+    error: Failure<'tokens>,
 ) {
     *abandoned = Some(match abandoned.take() {
         None => error,
-        Some(previous) => merge_choice_errors(previous, error),
+        Some(previous) => previous.merge(error),
     });
 }
 
@@ -1683,17 +1735,6 @@ where
             }
         },
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn merge_choice_errors<'tokens>(
-    previous: SyntaxParseError<'tokens>,
-    error: SyntaxParseError<'tokens>,
-) -> SyntaxParseError<'tokens> {
-    // The parser merge keeps the furthest failure by logical position, and unions the
-    // expectations of two failures at the same position.
-    previous.merge_for_parser(error)
 }
 
 #[requires(true)]
@@ -2578,7 +2619,7 @@ where
                         None => {}
                     }
                     if values.len() >= min_count {
-                        input.state().record_diagnostic_candidate(error);
+                        error.abandon(input.state());
                         break;
                     }
                     {
@@ -2602,7 +2643,7 @@ where
                     .state()
                     .truncate_accepted_recovery_emissions(emission_start);
             }
-            return Err(expected_found_named_at_current(input, rule.to_owned()));
+            return Err(expected_found_at_current(input, rule));
         }
         Ok(values)
     })
@@ -2704,10 +2745,9 @@ pub(crate) fn not_next_selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens
         match input.next() {
             Some(token) if token.is_selmaho(selmaho) => {
                 input.rewind(checkpoint);
-                Err(expected_found_named_at_current(
-                    input,
-                    format!("not {}", selmaho.name()),
-                ))
+                Err(expected_found_named_at_current(input, || {
+                    format!("not {}", selmaho.name())
+                }))
             }
             _ => {
                 input.rewind(checkpoint);
@@ -2828,36 +2868,38 @@ where
 fn expected_found_at_current<'tokens>(
     input: &mut InputRef<'tokens, '_>,
     expected: &'static str,
-) -> SyntaxParseError<'tokens> {
-    expected_found_named_at_current(input, expected.to_owned())
+) -> Failure<'tokens> {
+    expected_found_named_at_current(input, || expected.to_owned())
 }
 
-#[requires(!expected.is_empty())]
-#[ensures(true)]
+#[requires(true)]
+#[ensures(ret.failure_location() == input.position())]
 fn expected_found_named_at_current<'tokens>(
     input: &mut InputRef<'tokens, '_>,
-    expected: String,
-) -> SyntaxParseError<'tokens> {
-    expected_found_tokens_at_current(input, vec![new!(SyntaxExpectedToken::Named(expected))])
+    name: impl FnOnce() -> String,
+) -> Failure<'tokens> {
+    expected_found_tokens_at_current(input, || new!(SyntaxExpectedToken::Named(name())))
 }
 
-#[requires(!expected.is_empty())]
-#[ensures(true)]
+#[requires(true)]
+#[ensures(ret.failure_location() == input.position())]
 fn expected_found_tokens_at_current<'tokens>(
     input: &mut InputRef<'tokens, '_>,
-    expected: Vec<SyntaxExpectedToken>,
-) -> SyntaxParseError<'tokens> {
+    expected: impl FnOnce() -> SyntaxExpectedToken,
+) -> Failure<'tokens> {
     let position = input.position();
     let checkpoint = input.save();
     let cursor = input.cursor();
-    let found = input
-        .next()
-        .map(|token| new!(SyntaxFound::Token(token)))
-        .unwrap_or_else(|| new!(SyntaxFound::EndOfInput));
+    let token = input.next();
     let span = input.span_since(&cursor);
     let site = FailureSite::new(position, input.position());
     input.rewind(checkpoint);
-    SyntaxParseError::expected_found(span, expected, found).at_site(site)
+    Failure::at(input.state(), site, || {
+        let found = token
+            .map(|token| new!(SyntaxFound::Token(token)))
+            .unwrap_or_else(|| new!(SyntaxFound::EndOfInput));
+        SyntaxParseError::expected_found(span, vec![expected()], found)
+    })
 }
 
 /// Succeeds where `parser` matches, without consuming input. Nothing that `parser` collects on
@@ -2905,32 +2947,17 @@ fn failed_probe_error<'tokens>(
     input: &mut InputRef<'tokens, '_>,
     failure: ProbeFailure<'tokens>,
     construct: Option<&'static str>,
-) -> SyntaxParseError<'tokens> {
+) -> Failure<'tokens> {
     match failure {
-        ProbeFailure::AtProbePosition(failure) => failure.into_report(construct),
+        ProbeFailure::AtProbePosition(failure) => failure.into_failure(construct),
         ProbeFailure::FurtherIn => {
             let label = construct.unwrap_or(POSITIVE_PREDICATE_LABEL);
-            let mut error = expected_found_named_at_current(input, label.to_owned());
-            LabelError::label_with(&mut error, label);
-            error
+            expected_found_at_current(input, label).map_report(|mut error| {
+                LabelError::label_with(&mut error, label);
+                error
+            })
         }
     }
-}
-
-/// What a probe found at the current position: the next token, or the end of input.
-#[requires(true)]
-#[ensures(
-    ParserInput::cursor_location(input.cursor().inner())
-        == old(ParserInput::cursor_location(input.cursor().inner()))
-)]
-fn found_at_current(input: &mut InputRef<'_, '_>) -> SyntaxFound {
-    let checkpoint = input.save();
-    let found = input
-        .next()
-        .map(|token| new!(SyntaxFound::Token(token)))
-        .unwrap_or_else(|| new!(SyntaxFound::EndOfInput));
-    input.rewind(checkpoint);
-    found
 }
 
 thread_local! {
@@ -3085,10 +3112,9 @@ where
         }
         input.rewind(before);
         input.state().restore_diagnostics(diagnostic_snapshot);
-        Err(expected_found_named_at_current(
-            input,
-            format!("not {}", rejection.rejected_name()),
-        ))
+        Err(expected_found_named_at_current(input, || {
+            format!("not {}", rejection.rejected_name())
+        }))
     })
     .boxed()
 }
@@ -3107,11 +3133,18 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| match input.probe(&parser) {
-        Ok(success) => Err(SyntaxParseError::unexpected_found(
-            success.span,
-            found_at_current(input),
-        )
-        .at_site(FailureSite::new(input.position(), success.end_location))),
+        Ok(success) => {
+            let site = FailureSite::new(input.position(), success.end_location);
+            let checkpoint = input.save();
+            let token = input.next();
+            input.rewind(checkpoint);
+            Err(Failure::at(input.state(), site, || {
+                let found = token
+                    .map(|token| new!(SyntaxFound::Token(token)))
+                    .unwrap_or_else(|| new!(SyntaxFound::EndOfInput));
+                SyntaxParseError::unexpected_found(success.span, found)
+            }))
+        }
         Err(_) => Ok(()),
     })
     .boxed()
@@ -3236,10 +3269,9 @@ pub(crate) fn text_leading_cmevla_word<'tokens>() -> BoxedParser<'tokens, Token>
             }
             Some(_) | None => {
                 input.rewind(checkpoint);
-                Err(expected_found_tokens_at_current(
-                    input,
-                    vec![new!(SyntaxExpectedToken::WordCategory(category))],
-                ))
+                Err(expected_found_tokens_at_current(input, || {
+                    new!(SyntaxExpectedToken::WordCategory(category))
+                }))
             }
         }
     })
