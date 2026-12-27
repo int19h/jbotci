@@ -628,8 +628,14 @@ fn issue_1180_memo_ranges_follow_failed_reads_instead_of_full_span_bytes() {
     assert_eq!((site.at, site.extent_end), (lo, ku));
     state.begin_syntax_memo_rule_frame();
     let context = state.syntax_memo_context();
-    assert!(state.store_syntax_memo_failure("terminal", lo, context, error.clone(), lo));
-    let memo = &state.syntax_failure_memo[&location::RuleInstance::new("terminal", lo)];
+    assert!(state.store_syntax_memo_failure(
+        "terminal",
+        lo,
+        context,
+        new!(Failure::Report(error.clone())),
+        lo
+    ));
+    let memo = &state.syntax_failure_memo.reports()[&location::RuleInstance::new("terminal", lo)];
     assert_eq!(
         (memo.start_location, memo.end_location, memo.exit_location),
         (lo, ku, lo)
@@ -683,10 +689,11 @@ fn issue_1180_memo_ranges_follow_failed_reads_instead_of_full_span_bytes() {
         "guard",
         guard_start,
         context,
-        error.clone(),
+        new!(Failure::Report(error.clone())),
         guard_start
     ));
-    let memo = &state.syntax_failure_memo[&location::RuleInstance::new("guard", guard_start)];
+    let memo =
+        &state.syntax_failure_memo.reports()[&location::RuleInstance::new("guard", guard_start)];
     assert_eq!(
         (memo.start_location, memo.end_location, memo.exit_location),
         (guard_start, guard_end, guard_start)
