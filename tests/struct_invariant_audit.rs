@@ -2550,6 +2550,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a single accumulating flag whose every value is a valid state of the traversal",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/failure_tests.rs:Work",
+        "The test collects counts and rule events independently. It compares them after each parse.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/generated_runtime.rs:RecoveredSourceExtentProbe",
         "one optional endpoint pair, so a half-set extent cannot be spelled at all",
     ),
@@ -4184,6 +4188,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/rank.rs:RankChainPainter",
         "jump links between live chain nodes and a partial rank map form a valid painting state",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:HangGuard",
+        "the guard stores the reader name and the input of the call in progress, and any pair of strings is a valid note",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:ReaderClock",
+        "each reader stores its total beside its input times in one value, and any map of those records is a valid report",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:ReaderTiming",
+        "a total and a list of input times are one record, and any duration with any list is valid",
     ),
 ];
 

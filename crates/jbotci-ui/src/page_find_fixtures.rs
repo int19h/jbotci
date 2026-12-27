@@ -4,7 +4,9 @@ use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
 use jbotci_gentufa::WordKind;
 use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan};
-use jbotci_web_core::{GentufaCell, GentufaIpaTextData, GentufaMeksoRun, GentufaMeksoRunData};
+use jbotci_web_core::{
+    GentufaCell, GentufaIpaText, GentufaIpaTextData, GentufaMeksoRun, GentufaMeksoRunData,
+};
 
 #[requires(true)]
 #[ensures(true)]

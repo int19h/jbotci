@@ -3414,6 +3414,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic candidates delegate validity to the private copy-on-write SyntaxParseError payload",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/failure.rs:Failure::Site",
+        "The failure site type guarantees that its extent ends at or after its position.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure.rs:StrictFailureMemo::Reports",
+        "The table holds validated report entries. ParserState owns the links between keys and entries.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure.rs:StrictFailureMemo::Sites",
+        "The table holds validated site entries. ParserState owns the links between keys and entries.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure_tests.rs:Decision::ReplayFailure",
+        "The test records a validated failure memo entry on replay.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure_tests.rs:Decision::StoreFailure",
+        "The test records a validated failure memo entry on store.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/generated_runtime.rs:RuleEntry::Fail",
         "a memoized rule failure delegates validity to the replayed parse error",
     ),
@@ -4172,18 +4192,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:WebComputeRequest::EmbeddingCorpusJson",
         "embedding corpus worker request has no input payload beyond the discriminant",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Language",
-        "the language field is one of the three places a source row can fail",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Weight",
-        "the weight field is one of the three places a source row can fail",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Word",
-        "the word field is one of the three places a source row can fail",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:WebComputeRequest::GentufaBlocksPng",
