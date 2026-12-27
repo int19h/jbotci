@@ -15,9 +15,10 @@ use jbotci_diagnostics::{
 };
 use jbotci_dialect::{
     CustomDialect, DialectSettings, add_dialect_formula_reference, builtin_dialect_names,
-    custom_dialect_is_valid, dialect_definition_to_text, dialect_formula_top_level_references,
-    dialect_name_shows_in_gentufa_picker, find_builtin_dialect, parse_dialect_selection_formula,
-    remove_dialect_formula_reference, replace_dialect_formula_reference,
+    custom_dialect_is_valid, custom_dialect_name, dialect_definition_to_text,
+    dialect_formula_top_level_references, dialect_name_shows_in_gentufa_picker,
+    find_builtin_dialect, parse_dialect_definition_with_custom_dialects,
+    parse_dialect_selection_formula, remove_dialect_formula_reference, rename_custom_dialect,
 };
 #[cfg(test)]
 use jbotci_gentufa::ReferenceMarkerKind;

@@ -3886,6 +3886,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the reference-card DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
+        "crates/jbotci-ui/src/settings.rs:DialectEditorSelection::Custom",
+        "a custom row is an index plus an optional name draft, and every combination of those values is valid",
+    ),
+    (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:CardLinkRoute::CardLinkPage",
         "the card-link DOM test router has one payload-free page and no route parameters to constrain",
     ),

@@ -1805,8 +1805,11 @@ pub(super) fn gentufa_picker_dialect_names(settings: &DialectSettings) -> Vec<St
     }
     for custom in &settings.custom_dialects {
         let name = custom.name.trim();
+        // A slash stays out of the picker, and so does a name that cannot be
+        // stored: an empty name, a shape the scanner rejects, or a built-in.
         if custom.show_in_gentufa
             && dialect_name_shows_in_gentufa_picker(name)
+            && custom_dialect_name(&[], None, name).is_ok()
             && seen.insert(name.to_owned())
         {
             names.push(name.to_owned());

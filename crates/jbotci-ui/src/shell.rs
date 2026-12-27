@@ -2099,7 +2099,7 @@ pub(super) fn topbar_settings_button_class(open: bool) -> &'static str {
 pub(super) struct RoutePageSignals {
     pub(super) settings: Signal<UserSettings>,
     pub(super) dialect_settings: Signal<DialectSettings>,
-    pub(super) settings_dialect_selection: Signal<String>,
+    pub(super) settings_dialect_selection: Signal<DialectEditorSelection>,
     pub(super) embedding_settings: Signal<EmbeddingSettingsState>,
     pub(super) activity: Signal<AsyncActivityState>,
     pub(super) input_text: Signal<String>,

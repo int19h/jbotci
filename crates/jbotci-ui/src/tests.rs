@@ -9,6 +9,57 @@ const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_picker_omits_unusable_names_and_builtin_aliases() {
+    let settings = DialectSettings {
+        custom_dialects: vec![
+            CustomDialect {
+                name: "A/b".to_owned(),
+                definition: "(cbm)".to_owned(),
+                show_in_gentufa: true,
+            },
+            CustomDialect {
+                name: "my dialect".to_owned(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            },
+            CustomDialect {
+                name: "cbm".to_owned(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            },
+            CustomDialect {
+                name: "+CBM".to_owned(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            },
+            CustomDialect {
+                name: "personal".to_owned(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            },
+            CustomDialect {
+                name: String::new(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            },
+        ],
+        hidden_builtin_gentufa_dialects: BTreeSet::from(["cbm".to_owned()]),
+    };
+    let names = gentufa_picker_dialect_names(&settings);
+    assert!(names.iter().any(|name| name == "personal"));
+    assert!(!names.iter().any(|name| name == "cbm"));
+    assert!(
+        !names
+            .iter()
+            .any(|name| name == "A/b" || name == "my dialect" || name == "+CBM")
+    );
+    assert!(!names.iter().any(|name| name.is_empty()));
+    assert_eq!(names.iter().filter(|name| *name == "personal").count(), 1);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn compounds_display_state_round_trips_disabled_and_explicit_empty_routes() {
     assert!(GentufaDisplayState::default().show_compounds);
     let current = parse_test_route("", "/gentufa?text=");

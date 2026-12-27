@@ -245,7 +245,9 @@ fn use_host_route_page_signals() -> RoutePageSignals {
     RoutePageSignals {
         settings: use_signal(UserSettings::default),
         dialect_settings: use_signal(DialectSettings::default),
-        settings_dialect_selection: use_signal(String::new),
+        settings_dialect_selection: use_signal(|| {
+            initial_dialect_settings_selection(&DialectSettings::default())
+        }),
         embedding_settings: use_signal(EmbeddingSettingsState::default),
         activity: use_signal(AsyncActivityState::default),
         input_text: use_signal(String::new),
@@ -331,7 +333,12 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
         }
         "settings-stale" => {
             pages.dialect_settings.set(broken_dialect_settings());
-            pages.settings_dialect_selection.set("gone".to_owned());
+            pages
+                .settings_dialect_selection
+                .set(new!(DialectEditorSelection::Custom {
+                    index: usize::MAX,
+                    draft: None,
+                }));
             AppRoute::Settings
         }
         "settings-mirror" => {
@@ -343,7 +350,12 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 }],
                 hidden_builtin_gentufa_dialects: Default::default(),
             });
-            pages.settings_dialect_selection.set("mirror".to_owned());
+            pages
+                .settings_dialect_selection
+                .set(new!(DialectEditorSelection::Custom {
+                    index: 0,
+                    draft: None,
+                }));
             AppRoute::Settings
         }
         "cukta-them" => {
