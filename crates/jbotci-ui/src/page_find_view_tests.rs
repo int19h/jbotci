@@ -259,6 +259,79 @@ fn settings_find_uses_the_resolved_dialect_editor() {
     assert_eq!(count, 0);
 }
 
+/// Issue #1468: a cleared dialect field, and characters inserted inside `()`,
+/// stay on the settings page. Gentufa can retry a finished formula after `+`.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn settings_and_gentufa_accept_an_unfinished_dialect_edit() {
+    let cleared = [
+        ("", "Expected a dialect list."),
+        ("(", "Unclosed dialect list."),
+        ("(+", "Expected a feature name after + or -."),
+        ("(+c", "Unknown dialect feature: C"),
+        ("(+cb", "Unknown dialect feature: CB"),
+        ("(+cbm", "Unclosed dialect list."),
+        ("(+cbm)", "Definition is valid."),
+    ];
+    for (definition, message) in cleared {
+        assert_dialect_editor_message(definition, message);
+    }
+
+    let inserted = [
+        ("()", "Definition is valid."),
+        ("(+)", "Expected a feature name after + or -."),
+        ("(+c)", "Unknown dialect feature: C"),
+        ("(+cb)", "Unknown dialect feature: CB"),
+        ("(+cbm)", "Definition is valid."),
+    ];
+    for (definition, message) in inserted {
+        assert_dialect_editor_message(definition, message);
+    }
+
+    let settings = DialectSettings::default();
+    assert_eq!(
+        resolved_dialect_formula_for_request(&settings, "(+)"),
+        "(+)"
+    );
+    assert_eq!(
+        resolved_dialect_formula_for_request(&settings, "(cbm)"),
+        "(+CBM)"
+    );
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_dialect_editor_message(definition: &str, message: &str) {
+    let dialects = DialectSettings {
+        custom_dialects: vec![CustomDialect {
+            name: "draft".to_owned(),
+            definition: definition.to_owned(),
+            show_in_gentufa: true,
+        }],
+        hidden_builtin_gentufa_dialects: BTreeSet::new(),
+    };
+    let (html, _) = settings_view_case("", dialects, "draft", EmbeddingSettingsState::default());
+    assert!(
+        html.contains(message),
+        "definition {definition:?} missing {message:?}\n{html}"
+    );
+    assert!(
+        html.contains(&format!("value=\"{definition}\"")),
+        "definition {definition:?} is not in the field\n{html}"
+    );
+    if message == "Definition is valid." {
+        assert!(html.contains("settings-dialect-validation is-ok"), "{html}");
+        assert!(!html.contains("is-invalid"), "{html}");
+    } else {
+        assert!(
+            html.contains("settings-dialect-validation is-error"),
+            "{html}"
+        );
+        assert!(html.contains("is-invalid"), "{html}");
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

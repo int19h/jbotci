@@ -1299,6 +1299,24 @@ fn stable_cli_omits_gerna() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn unfinished_dialect_feature_exits_with_status_one() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_jbotci"))
+        .args(["gentufa", "--dialect", "(+)", "mi klama"])
+        .output()
+        .expect("run gentufa");
+    let stderr = String::from_utf8(output.stderr.clone()).expect("stderr is UTF-8");
+    let stdout = String::from_utf8(output.stdout.clone()).expect("stdout is UTF-8");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Expected a feature name after + or -."),
+        "{stderr}"
+    );
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn parses_gentufa_formats_and_flags() {
     let Command::Gentufa(default_input) = Cli::try_parse_from(["jbotci", "gentufa", "coi"])
         .expect("default gentufa")
