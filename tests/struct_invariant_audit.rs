@@ -4185,6 +4185,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "crates/jbotci-syntax/src/grammar/rank.rs:RankChainPainter",
         "jump links between live chain nodes and a partial rank map form a valid painting state",
     ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:HangGuard",
+        "the guard stores the reader name and the input of the call in progress, and any pair of strings is a valid note",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:InputCase",
+        "a case records text, its seed, the edit kind, and a scalar index, and any combination can be read",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:ReaderClock",
+        "timing totals and per-input rows are independent records, and any pair of maps is a valid report",
+    ),
 ];
 
 #[test]
