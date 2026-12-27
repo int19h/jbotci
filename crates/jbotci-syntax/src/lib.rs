@@ -370,14 +370,8 @@ pub struct SyntaxTextUnit {
     *kind,
     SyntaxTextBoundaryKind::I | SyntaxTextBoundaryKind::Niho
 ))]
-#[invariant(::ContainerOpen { opener, .. } => matches!(
-    *opener,
-    Cmavo::Lu | Cmavo::Tuhe | Cmavo::To
-))]
-#[invariant(::ContainerClose { closer, .. } => matches!(
-    *closer,
-    Cmavo::Lihu | Cmavo::Tuhu | Cmavo::Toi
-))]
+#[invariant(::ContainerOpen { opener, .. } => grammar::syntax_text_closer_for_opener(*opener).is_some())]
+#[invariant(::ContainerClose { closer, .. } => grammar::is_syntax_text_closer(*closer))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntaxTextStructureEvent {
     Boundary {
@@ -440,8 +434,8 @@ pub fn syntax_tokens(words: &[WordLike]) -> Result<Vec<Token>, PreparedTokenOrde
 
 /// Partition syntax tokens at formal top-level text boundaries.
 ///
-/// Text containers are tracked structurally, so I and NIhO inside LU/LIhU,
-/// TUhE/TUhU, or TO/TOI never split the surrounding text.
+/// Text containers are tracked structurally.
+/// `I` and `NIhO` inside `lu` with `li'u`, `tu'e` with `tu'u`, or `to` and `to'i` with `toi` never split the surrounding text.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|units| units.iter().all(|unit| unit.token_end <= tokens.len())) || ret.is_err())]
 pub fn partition_syntax_text_units(
@@ -451,28 +445,16 @@ pub fn partition_syntax_text_units(
     grammar::validate_prepared_token_order(tokens)?;
     let mut units = Vec::new();
     let mut unit_start = 0;
-    let mut text_closers = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if text_closers
-            .last()
-            .is_some_and(|closer| token.is_cmavo(*closer))
-        {
-            text_closers.pop();
-            continue;
-        }
-        if let Some(closer) = token.cmavo().and_then(syntax_text_closer_for_opener) {
-            text_closers.push(closer);
-            continue;
-        }
-        if !text_closers.is_empty() {
-            continue;
-        }
+    walk_syntax_text(tokens, |index, token, step| {
+        let SyntaxTextDepthStep::AtDepth { depth: 0 } = step else {
+            return;
+        };
         let split = token.is_selmaho(Selmaho::Niho)
             || (granularity == SyntaxTextUnitGranularity::Statement
                 && token.is_cmavo(Cmavo::I)
                 && unit_start < index);
         if !split {
-            continue;
+            return;
         }
         push_syntax_text_unit(&mut units, unit_start, index);
         unit_start = if token.is_selmaho(Selmaho::Niho) {
@@ -480,7 +462,7 @@ pub fn partition_syntax_text_units(
         } else {
             index
         };
-    }
+    });
     push_syntax_text_unit(&mut units, unit_start, tokens.len());
     Ok(units)
 }
@@ -496,55 +478,115 @@ pub fn syntax_text_structure(
 ) -> Result<Vec<SyntaxTextStructureEvent>, PreparedTokenOrderError> {
     grammar::validate_prepared_token_order(tokens)?;
     let mut events = Vec::new();
-    let mut text_closers = Vec::new();
-    for token in tokens {
-        if let Some(closer) = token.cmavo() {
-            if text_closers
-                .last()
-                .is_some_and(|expected| *expected == closer)
-            {
-                let depth = text_closers.len() - 1;
-                text_closers.pop();
-                events.push(new!(SyntaxTextStructureEvent::ContainerClose {
-                    closer,
-                    depth,
-                    matched: true,
-                }));
-                continue;
-            }
-            if let Some(expected_closer) = syntax_text_closer_for_opener(closer) {
-                let depth = text_closers.len();
-                text_closers.push(expected_closer);
-                events.push(new!(SyntaxTextStructureEvent::ContainerOpen {
-                    opener: closer,
-                    depth,
-                }));
-                continue;
-            }
-            if matches!(closer, Cmavo::Lihu | Cmavo::Tuhu | Cmavo::Toi) {
-                events.push(new!(SyntaxTextStructureEvent::ContainerClose {
-                    closer,
-                    depth: text_closers.len(),
-                    matched: false,
-                }));
-                continue;
-            }
-        }
-        let kind = if token.is_cmavo(Cmavo::I) {
-            Some(SyntaxTextBoundaryKind::I)
-        } else if token.is_selmaho(Selmaho::Niho) {
-            Some(SyntaxTextBoundaryKind::Niho)
-        } else {
-            None
-        };
-        if let Some(kind) = kind {
-            events.push(new!(SyntaxTextStructureEvent::Boundary {
-                kind,
-                depth: text_closers.len(),
+    walk_syntax_text(tokens, |_index, token, step| match step {
+        SyntaxTextDepthStep::Open { opener, depth } => {
+            events.push(new!(SyntaxTextStructureEvent::ContainerOpen {
+                opener,
+                depth
             }));
         }
-    }
+        SyntaxTextDepthStep::MatchedClose { closer, depth } => {
+            events.push(new!(SyntaxTextStructureEvent::ContainerClose {
+                closer,
+                depth,
+                matched: true,
+            }));
+        }
+        SyntaxTextDepthStep::UnmatchedClose { closer, depth } => {
+            events.push(new!(SyntaxTextStructureEvent::ContainerClose {
+                closer,
+                depth,
+                matched: false,
+            }));
+        }
+        SyntaxTextDepthStep::AtDepth { depth } => {
+            let kind = if token.is_cmavo(Cmavo::I) {
+                Some(SyntaxTextBoundaryKind::I)
+            } else if token.is_selmaho(Selmaho::Niho) {
+                Some(SyntaxTextBoundaryKind::Niho)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                events.push(new!(SyntaxTextStructureEvent::Boundary { kind, depth }));
+            }
+        }
+    });
     Ok(events)
+}
+
+/// One step of the shared text-container walk.
+///
+/// `Open` and `MatchedClose` name the container at `depth`.
+/// `AtDepth` is every other token, at the depth after the preceding step.
+#[invariant(::Open { .. } => true)]
+#[invariant(::MatchedClose { .. } => true)]
+#[invariant(::UnmatchedClose { .. } => true)]
+#[invariant(::AtDepth { .. } => true)]
+enum SyntaxTextDepthStep {
+    Open { opener: Cmavo, depth: usize },
+    MatchedClose { closer: Cmavo, depth: usize },
+    UnmatchedClose { closer: Cmavo, depth: usize },
+    AtDepth { depth: usize },
+}
+
+/// Walk tokens once and report container depth at each token.
+///
+/// A closer pops only the matching top.
+/// An opener pushes the closer from the grammar pair.
+/// The same walk feeds partition and structure.
+#[requires(true)]
+#[ensures(true)]
+fn walk_syntax_text(tokens: &[Token], mut visit: impl FnMut(usize, &Token, SyntaxTextDepthStep)) {
+    let mut closers = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(cmavo) = token.cmavo() {
+            if closers.last().copied() == Some(cmavo) {
+                let depth = closers.len() - 1;
+                closers.pop();
+                visit(
+                    index,
+                    token,
+                    SyntaxTextDepthStep::MatchedClose {
+                        closer: cmavo,
+                        depth,
+                    },
+                );
+                continue;
+            }
+            if let Some(closer) = grammar::syntax_text_closer_for_opener(cmavo) {
+                let depth = closers.len();
+                closers.push(closer);
+                visit(
+                    index,
+                    token,
+                    SyntaxTextDepthStep::Open {
+                        opener: cmavo,
+                        depth,
+                    },
+                );
+                continue;
+            }
+            if grammar::is_syntax_text_closer(cmavo) {
+                visit(
+                    index,
+                    token,
+                    SyntaxTextDepthStep::UnmatchedClose {
+                        closer: cmavo,
+                        depth: closers.len(),
+                    },
+                );
+                continue;
+            }
+        }
+        visit(
+            index,
+            token,
+            SyntaxTextDepthStep::AtDepth {
+                depth: closers.len(),
+            },
+        );
+    }
 }
 
 #[requires(start <= end)]
@@ -558,20 +600,15 @@ fn push_syntax_text_unit(units: &mut Vec<SyntaxTextUnit>, start: usize, end: usi
     }
 }
 
+/// Return the literal closer paired with `opener`.
+///
+/// `to` and `to'i` both pair with `toi`.
+/// `lu` pairs with `li'u`, and `tu'e` pairs with `tu'u`.
+/// Any other cmavo, including the other `LU` members, returns none.
 #[requires(true)]
-#[ensures(ret == match opener {
-    Cmavo::Lu => Some(Cmavo::Lihu),
-    Cmavo::Tuhe => Some(Cmavo::Tuhu),
-    Cmavo::To => Some(Cmavo::Toi),
-    _ => None,
-})]
-fn syntax_text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
-    match opener {
-        Cmavo::Lu => Some(Cmavo::Lihu),
-        Cmavo::Tuhe => Some(Cmavo::Tuhu),
-        Cmavo::To => Some(Cmavo::Toi),
-        _ => None,
-    }
+#[ensures(ret == grammar::syntax_text_closer_for_opener(opener))]
+pub fn syntax_text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
+    grammar::syntax_text_closer_for_opener(opener)
 }
 
 impl generated_model::TextSyntax {
@@ -3613,7 +3650,7 @@ mod tests {
 
     #[allow(unused_imports)]
     use bityzba::{data, ensures, expensive_requires, new, requires};
-    use jbotci_morphology::WordLikeData;
+    use jbotci_morphology::{Cmavo, WordLikeData};
 
     use super::*;
 
@@ -3664,6 +3701,165 @@ mod tests {
                 .len(),
             2,
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn to_and_toi_pairs_keep_inner_boundaries_and_reject_other_lu_members() {
+        for (opener, closer, opener_cmavo, closer_cmavo) in [
+            ("to", "toi", Cmavo::To, Cmavo::Toi),
+            ("to'i", "toi", Cmavo::Tohi, Cmavo::Toi),
+            ("lu", "li'u", Cmavo::Lu, Cmavo::Lihu),
+            ("tu'e", "tu'u", Cmavo::Tuhe, Cmavo::Tuhu),
+        ] {
+            let tokens = formal_tokens(&format!("mi {opener} do .i mi ni'o do {closer} .i do"));
+            let paragraphs =
+                partition_syntax_text_units(&tokens, SyntaxTextUnitGranularity::Paragraph)
+                    .expect("ordered tokens");
+            assert_eq!(
+                paragraphs
+                    .iter()
+                    .map(|unit| (unit.token_start, unit.token_end))
+                    .collect::<Vec<_>>(),
+                vec![(0, 10)],
+                "{opener}"
+            );
+            let statements =
+                partition_syntax_text_units(&tokens, SyntaxTextUnitGranularity::Statement)
+                    .expect("ordered tokens");
+            assert_eq!(
+                statements
+                    .iter()
+                    .map(|unit| (unit.token_start, unit.token_end))
+                    .collect::<Vec<_>>(),
+                vec![(0, 8), (8, 10)],
+                "{opener}"
+            );
+            let events = syntax_text_structure(&tokens).expect("ordered tokens");
+            assert_eq!(
+                structure_marks(&events),
+                vec![
+                    StructureMark::Open {
+                        opener: opener_cmavo,
+                        depth: 0,
+                    },
+                    StructureMark::Boundary {
+                        kind: SyntaxTextBoundaryKind::I,
+                        depth: 1,
+                    },
+                    StructureMark::Boundary {
+                        kind: SyntaxTextBoundaryKind::Niho,
+                        depth: 1,
+                    },
+                    StructureMark::Close {
+                        closer: closer_cmavo,
+                        depth: 0,
+                        matched: true,
+                    },
+                    StructureMark::Boundary {
+                        kind: SyntaxTextBoundaryKind::I,
+                        depth: 0,
+                    },
+                ],
+                "{opener}"
+            );
+        }
+
+        let nested = formal_tokens("to to'i mi .i do ni'o mi toi toi");
+        assert_eq!(
+            structure_marks(&syntax_text_structure(&nested).expect("ordered tokens")),
+            vec![
+                StructureMark::Open {
+                    opener: Cmavo::To,
+                    depth: 0,
+                },
+                StructureMark::Open {
+                    opener: Cmavo::Tohi,
+                    depth: 1,
+                },
+                StructureMark::Boundary {
+                    kind: SyntaxTextBoundaryKind::I,
+                    depth: 2,
+                },
+                StructureMark::Boundary {
+                    kind: SyntaxTextBoundaryKind::Niho,
+                    depth: 2,
+                },
+                StructureMark::Close {
+                    closer: Cmavo::Toi,
+                    depth: 1,
+                    matched: true,
+                },
+                StructureMark::Close {
+                    closer: Cmavo::Toi,
+                    depth: 0,
+                    matched: true,
+                },
+            ]
+        );
+
+        let quoted = formal_tokens("zo to'i ni'o do");
+        assert_eq!(
+            structure_marks(&syntax_text_structure(&quoted).expect("ordered tokens")),
+            vec![StructureMark::Boundary {
+                kind: SyntaxTextBoundaryKind::Niho,
+                depth: 0,
+            }]
+        );
+        assert_eq!(syntax_text_closer_for_opener(Cmavo::Lahau), None);
+        assert_eq!(syntax_text_closer_for_opener(Cmavo::Tuhai), None);
+    }
+
+    #[invariant(::Open { .. } => true)]
+    #[invariant(::Close { .. } => true)]
+    #[invariant(::Boundary { .. } => true)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum StructureMark {
+        Open {
+            opener: Cmavo,
+            depth: usize,
+        },
+        Close {
+            closer: Cmavo,
+            depth: usize,
+            matched: bool,
+        },
+        Boundary {
+            kind: SyntaxTextBoundaryKind,
+            depth: usize,
+        },
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == events.len())]
+    fn structure_marks(events: &[SyntaxTextStructureEvent]) -> Vec<StructureMark> {
+        events
+            .iter()
+            .map(|event| match event.as_data() {
+                data!(SyntaxTextStructureEvent::ContainerOpen { opener, depth }) => {
+                    StructureMark::Open {
+                        opener: *opener,
+                        depth: *depth,
+                    }
+                }
+                data!(SyntaxTextStructureEvent::ContainerClose {
+                    closer,
+                    depth,
+                    matched,
+                }) => StructureMark::Close {
+                    closer: *closer,
+                    depth: *depth,
+                    matched: *matched,
+                },
+                data!(SyntaxTextStructureEvent::Boundary { kind, depth }) => {
+                    StructureMark::Boundary {
+                        kind: *kind,
+                        depth: *depth,
+                    }
+                }
+            })
+            .collect()
     }
 
     #[test]

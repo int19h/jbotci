@@ -8884,17 +8884,63 @@ fn scan_for_recovery_anchor_reference(
     None
 }
 
+/// The closer paired with `opener` by the grammar's subtext containers.
+///
+/// `TO` matches by class, so `to` and `to'i` both pair with `toi`.
+/// `LU` and `TUhE` match the literal opener only.
+/// A pair has one literal closer. A cmavo outside those pairs returns none.
 #[requires(true)]
-#[ensures(true)]
-fn token_cmavo_opens_subtext_container(cmavo: Option<Cmavo>) -> bool {
+#[ensures(match opener {
+    Cmavo::Lu => ret == Some(Cmavo::Lihu),
+    Cmavo::Tuhe => ret == Some(Cmavo::Tuhu),
+    opener if Selmaho::To.contains(opener) => ret == Some(Cmavo::Toi),
+    _ => ret.is_none(),
+})]
+pub(crate) fn syntax_text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
+    let mut closer = None;
+    for container in generated::generated_model::SYNTAX_GRAMMAR_SUBTEXT_CONTAINERS {
+        let opens = container
+            .opener_tokens
+            .iter()
+            .any(|anchor| recovery_anchor_matches_cmavo(*anchor, Some(opener)));
+        if !opens {
+            continue;
+        }
+        let Some(literal) = single_literal_closer(container.closer_tokens) else {
+            continue;
+        };
+        if closer.is_some() {
+            return None;
+        }
+        closer = Some(literal);
+    }
+    closer
+}
+
+/// True when `cmavo` is the one literal closer of a subtext pair.
+#[requires(true)]
+#[ensures(ret == matches!(cmavo, Cmavo::Lihu | Cmavo::Tuhu | Cmavo::Toi))]
+pub(crate) fn is_syntax_text_closer(cmavo: Cmavo) -> bool {
     generated::generated_model::SYNTAX_GRAMMAR_SUBTEXT_CONTAINERS
         .iter()
-        .any(|container| {
-            container
-                .opener_tokens
-                .iter()
-                .any(|anchor| recovery_anchor_matches_cmavo(*anchor, cmavo))
-        })
+        .any(|container| single_literal_closer(container.closer_tokens) == Some(cmavo))
+}
+
+#[requires(true)]
+#[ensures(ret.is_none() || matches!(ret, Some(Cmavo::Lihu | Cmavo::Tuhu | Cmavo::Toi)))]
+fn single_literal_closer(
+    tokens: &[generated::generated_model::SyntaxGrammarAnchorToken],
+) -> Option<Cmavo> {
+    match tokens {
+        [generated::generated_model::SyntaxGrammarAnchorToken::Cmavo(cmavo)] => Some(*cmavo),
+        _ => None,
+    }
+}
+
+#[requires(true)]
+#[ensures(ret == cmavo.is_some_and(|cmavo| syntax_text_closer_for_opener(cmavo).is_some()))]
+fn token_cmavo_opens_subtext_container(cmavo: Option<Cmavo>) -> bool {
+    cmavo.is_some_and(|cmavo| syntax_text_closer_for_opener(cmavo).is_some())
 }
 
 #[requires(true)]
@@ -14584,6 +14630,34 @@ mod tests {
             3,
             AnchorCmavo(Cmavo::Tuhu),
         );
+        for container in generated::generated_model::SYNTAX_GRAMMAR_SUBTEXT_CONTAINERS {
+            assert!(
+                single_literal_closer(container.closer_tokens).is_some(),
+                "{} must have one literal closer",
+                container.rule
+            );
+        }
+        for cmavo in Cmavo::ALL {
+            let mut closers = Vec::new();
+            for container in generated::generated_model::SYNTAX_GRAMMAR_SUBTEXT_CONTAINERS {
+                let opens = container
+                    .opener_tokens
+                    .iter()
+                    .any(|anchor| recovery_anchor_matches_cmavo(*anchor, Some(*cmavo)));
+                if opens {
+                    closers.push(single_literal_closer(container.closer_tokens));
+                }
+            }
+            assert!(
+                closers.len() <= 1,
+                "{cmavo:?} matches more than one subtext pair"
+            );
+            let expected = closers.first().copied().flatten();
+            assert_eq!(syntax_text_closer_for_opener(*cmavo), expected, "{cmavo:?}");
+        }
+        assert_eq!(syntax_text_closer_for_opener(Cmavo::Lahau), None);
+        assert_eq!(syntax_text_closer_for_opener(Cmavo::Tuhai), None);
+        assert_eq!(syntax_text_closer_for_opener(Cmavo::Tohi), Some(Cmavo::Toi));
 
         for token in [AnchorCmavo(Cmavo::Doi), AnchorSelmaho(Selmaho::Coi)] {
             assert!(

@@ -1392,6 +1392,40 @@ fn folding_ranges_are_plain_encoding_independent_lines_on_recovered_text() {
     );
 }
 
+/// Both `to` and `to'i` fold through `toi`.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn folding_ranges_pair_to_and_toi_around_niho() {
+    for opener in ["to", "to'i"] {
+        let uri = format!("file:///fold-{}.jbo", opener.replace('\'', "-"));
+        let text = format!("mi klama\n{opener}\ndo cadzu\nni'o mi tavla\ntoi\n.i do klama");
+        let mut client = LspClient::spawn();
+        initialize(&mut client, "utf-16", true);
+        open_document_text(&mut client, &uri, 1, &text);
+        let diagnostics = client.request(
+            "textDocument/diagnostic",
+            json!({
+                "textDocument": { "uri": &uri },
+                "identifier": "jbotci",
+                "previousResultId": null
+            }),
+        );
+        assert_eq!(diagnostics["items"], json!([]), "{opener}");
+        let ranges = folding_ranges(&mut client, &uri);
+        assert_eq!(
+            ranges,
+            json!([
+                { "startLine": 0, "endLine": 5 },
+                { "startLine": 0, "endLine": 4 },
+                { "startLine": 1, "endLine": 4 }
+            ]),
+            "{opener}"
+        );
+        client.shutdown();
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

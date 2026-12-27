@@ -263,6 +263,8 @@ It refuses initialization that supplies both shapes.
 Structure brackets use source fragments from the recovered syntax tree.
 Selection ranges provide nested source regions for Expand and Shrink Selection.
 Folding ranges provide source regions for code folding.
+A parenthetical that opens with `to` or `to'i` folds through the matching `toi`.
+An `i` or a `ni'o` inside that pair stays inside the fold.
 
 ## Reference and place analysis
 
