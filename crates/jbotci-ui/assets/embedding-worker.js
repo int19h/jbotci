@@ -2338,8 +2338,7 @@ function cachedPackMatchesCorpus(pack, corpus, runtime, vectorSpaceKey) {
     && Object.values(pack.corpora || {}).length === 2
     && Object.values(pack.corpora).every((corpus) => corpus.rawItemsKey && corpus.itemsSha256 && corpus.vectorSha256)
     && pack.modelKey === activeModelSpec().modelKey
-    && pack.inputHash === corpus.inputHash
-    && pack.inputFormatVersion === corpus.inputFormatVersion
+    && packCorpusCompatibilityIssue(pack, corpusIdentityFromCorpus(corpus)) === null
     && pack.vectorSpaceKey === vectorSpaceKey
     && pack.pooling === activeOutputPooling()
     && pack.maxWindowTokens === activeModelSpec().maxSequenceLength
