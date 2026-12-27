@@ -3974,10 +3974,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This serialized UI state is a unit selector with no data to constrain.",
     ),
     (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunWait::Finished",
-        "The finish record is the accepted result of one run. The ledger checks the generation before it stores the record. Superseded carries no data.",
-    ),
-    (
         "crates/jbotci-ui/src/platform.rs:PlatformAvailability::Available",
         "platform availability success state is a unit discriminant with no payload to constrain",
     ),

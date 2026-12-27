@@ -2190,8 +2190,9 @@ pub(super) async fn refresh_embedding_settings(
     token: EmbeddingRunToken,
     activity: Signal<AsyncActivityState>,
 ) {
-    configure_embedding_model_key(&settings.peek().selected_model_key);
-    let json = match embedding_status_json().await {
+    let model_key = settings.peek().selected_model_key.clone();
+    configure_embedding_model_key(&model_key);
+    let json = match embedding_status_json(&model_key).await {
         Ok(json) => json,
         Err(error) => {
             fail_embedding_run(&settings, &runs, token, "unavailable", error);
@@ -2231,7 +2232,8 @@ pub(super) async fn setup_embeddings(
     token: EmbeddingRunToken,
     allow_browser_local_build: bool,
 ) {
-    configure_embedding_model_key(&settings.peek().selected_model_key);
+    let model_key = settings.peek().effective_model_key.clone();
+    configure_embedding_model_key(&model_key);
     let corpus_json = match embedding_setup_corpus_json().await {
         Ok(json) => json,
         Err(error) => {
@@ -2239,7 +2241,7 @@ pub(super) async fn setup_embeddings(
             return;
         }
     };
-    match embedding_setup_json(&corpus_json, allow_browser_local_build).await {
+    match embedding_setup_json(&model_key, &corpus_json, allow_browser_local_build).await {
         Ok(json) => finish_embedding_run(
             &settings,
             &runs,
@@ -2256,9 +2258,9 @@ pub(super) async fn setup_embeddings(
             // One status read, with no automatic setup. A split result keeps
             // the fresh corpora and appends the worker error. A failed read
             // keeps the original error and does not copy the previous corpora.
-            match embedding_status_json().await {
+            match embedding_status_json(&model_key).await {
                 Ok(json) => {
-                    let decoded = embedding_settings_from_json(&json, "");
+                    let decoded = embedding_settings_from_json(&json, "", &model_key);
                     let detail = embedding_manual_failure_detail(&decoded.corpora, &error);
                     finish_embedding_run(&settings, &runs, token, &json, Some(detail), false);
                 }
@@ -2368,23 +2370,26 @@ pub(super) fn embedding_corpus_identity_json(corpus_json: &str) -> Result<String
 #[ensures(true)]
 pub(super) async fn poll_embedding_settings_while_busy(
     mut settings: Signal<EmbeddingSettingsState>,
+    runs: EmbeddingRunLedger,
     token: EmbeddingRunToken,
 ) {
+    let model_key = settings.peek().effective_model_key.clone();
     loop {
         platform::sleep_ms(350).await;
         if !embedding_run_owns(&settings.peek(), token) {
             return;
         }
-        let status = embedding_status_json().await;
+        let status = embedding_status_json(&model_key).await;
         if !embedding_run_owns(&settings.peek(), token) {
             return;
         }
         let Ok(json) = status else {
             continue;
         };
-        settings.with_mut(|state| {
-            let _ = accept_embedding_progress(state, token, &json);
-        });
+        let accepted = settings.with_mut(|state| accept_embedding_progress(state, token, &json));
+        if accepted {
+            note_verified_corpora(&runs, token.generation, &json);
+        }
     }
 }
 
@@ -2395,8 +2400,9 @@ pub(super) async fn remove_embeddings(
     runs: EmbeddingRunLedger,
     token: EmbeddingRunToken,
 ) {
-    configure_embedding_model_key(&settings.peek().selected_model_key);
-    match embedding_remove_json().await {
+    let model_key = settings.peek().selected_model_key.clone();
+    configure_embedding_model_key(&model_key);
+    match embedding_remove_json(&model_key).await {
         Ok(json) => finish_embedding_run(&settings, &runs, token, &json, None, false),
         Err(error) => fail_embedding_run(&settings, &runs, token, "error", error),
     }
@@ -2804,6 +2810,7 @@ pub(super) fn vlacku_semantic_result_is_pending(
 #[ensures(page.meta.is_some())]
 #[ensures(page.loading)]
 #[ensures(page.error.is_none())]
+#[ensures(semantic.state.as_ref() != Some(state) || page.result.message == semantic.message)]
 pub(super) fn apply_vlacku_semantic_pending_page(
     page: &mut VlackuAsyncResultState,
     base_path: &str,
@@ -2817,10 +2824,13 @@ pub(super) fn apply_vlacku_semantic_pending_page(
     ));
     page.loading = true;
     page.error = None;
-    if semantic.state.as_ref() == Some(state)
-        && let Some(message) = &semantic.message
-    {
-        page.result = vlacku_loading_result(state, message);
+    // The page keeps the last sentence until this copy changes.
+    // A cleared wait has to drop that sentence.
+    if semantic.state.as_ref() == Some(state) {
+        page.result = match &semantic.message {
+            Some(message) => vlacku_loading_result(state, message),
+            None => page.result.clone().with_data(data! { message: None }),
+        };
     }
 }
 
@@ -2900,7 +2910,8 @@ pub(super) fn cukta_compute_request(
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) async fn embedding_status_json() -> Result<String, String> {
+pub(super) async fn embedding_status_json(model_key: &str) -> Result<String, String> {
+    let _ = model_key;
     let corpus = browser_embedding_corpus().await?;
     promise_to_string(js_embedding_status(&corpus.identity_json)).await
 }
@@ -2926,14 +2937,16 @@ where
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) async fn embedding_status_json() -> Result<String, String> {
-    run_native_embedding_task(native_embedding_status_json_result).await
+pub(super) async fn embedding_status_json(model_key: &str) -> Result<String, String> {
+    let model_key = model_key.to_owned();
+    run_native_embedding_task(move || native_embedding_status_json_result(model_key)).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_some())]
-pub(super) async fn embedding_status_json() -> Result<String, String> {
+pub(super) async fn embedding_status_json(model_key: &str) -> Result<String, String> {
+    let _ = model_key;
     Err("Native embeddings are not available for this platform yet.".to_owned())
 }
 
@@ -2941,9 +2954,11 @@ pub(super) async fn embedding_status_json() -> Result<String, String> {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_setup_json(
+    model_key: &str,
     corpus_json: &str,
     allow_browser_local_build: bool,
 ) -> Result<String, String> {
+    let _ = model_key;
     let promise = if allow_browser_local_build {
         js_embedding_setup(corpus_json, web_embeddings_base_url(), true)
     } else {
@@ -2956,11 +2971,12 @@ pub(super) async fn embedding_setup_json(
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_setup_json(
+    model_key: &str,
     corpus_json: &str,
     allow_browser_local_build: bool,
 ) -> Result<String, String> {
     let _ = (corpus_json, allow_browser_local_build);
-    let model_key = load_embedding_model_key();
+    let model_key = model_key.to_owned();
     run_native_embedding_task(move || native_embedding_setup_json_result(model_key)).await
 }
 
@@ -2968,6 +2984,7 @@ pub(super) async fn embedding_setup_json(
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_some())]
 pub(super) async fn embedding_setup_json(
+    _model_key: &str,
     _corpus_json: &str,
     _allow_browser_local_build: bool,
 ) -> Result<String, String> {
@@ -2977,22 +2994,24 @@ pub(super) async fn embedding_setup_json(
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) async fn embedding_remove_json() -> Result<String, String> {
+pub(super) async fn embedding_remove_json(model_key: &str) -> Result<String, String> {
+    let _ = model_key;
     promise_to_string(js_embedding_remove()).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) async fn embedding_remove_json() -> Result<String, String> {
-    let model_key = load_embedding_model_key();
+pub(super) async fn embedding_remove_json(model_key: &str) -> Result<String, String> {
+    let model_key = model_key.to_owned();
     run_native_embedding_task(move || native_embedding_remove_json_result(model_key)).await
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_some())]
-pub(super) async fn embedding_remove_json() -> Result<String, String> {
+pub(super) async fn embedding_remove_json(model_key: &str) -> Result<String, String> {
+    let _ = model_key;
     Err("Native embeddings are not available for this platform yet.".to_owned())
 }
 
@@ -3000,6 +3019,7 @@ pub(super) async fn embedding_remove_json() -> Result<String, String> {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_search_json(
+    model_key: &str,
     channel: &str,
     corpus_id: &str,
     query: &str,
@@ -3007,7 +3027,7 @@ pub(super) async fn embedding_search_json(
     kind_filters: &[String],
     entry_eligibility: Option<VlackuSemanticEligibility>,
 ) -> Result<String, String> {
-    configure_embedding_model_key(&load_embedding_model_key());
+    configure_embedding_model_key(model_key);
     let kind_filters_json = serde_json::to_string(kind_filters).unwrap_or_else(|_| "[]".to_owned());
     let corpus = browser_embedding_corpus().await?;
     let entry_eligibility_json =
@@ -3028,6 +3048,7 @@ pub(super) async fn embedding_search_json(
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_search_json(
+    model_key: &str,
     channel: &str,
     corpus_id: &str,
     query: &str,
@@ -3036,7 +3057,7 @@ pub(super) async fn embedding_search_json(
     entry_eligibility: Option<VlackuSemanticEligibility>,
 ) -> Result<String, String> {
     let _ = channel;
-    let model_key = load_embedding_model_key();
+    let model_key = model_key.to_owned();
     let corpus_id = corpus_id.to_owned();
     let query = query.to_owned();
     let kind_filters = kind_filters.to_owned();
@@ -3057,6 +3078,7 @@ pub(super) async fn embedding_search_json(
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_some())]
 pub(super) async fn embedding_search_json(
+    _model_key: &str,
     _channel: &str,
     _corpus_id: &str,
     _query: &str,
@@ -3179,8 +3201,7 @@ impl NativeEmbeddingSearchWorkerHandle {
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
-pub(super) fn native_embedding_status_json_result() -> Result<String, String> {
-    let model_key = load_embedding_model_key();
+pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<String, String> {
     let spec = jbotci_embeddings::model_spec(&model_key)
         .ok_or_else(|| format!("unsupported native embedding model `{model_key}`"))?;
     let model_root = jbotci_embeddings::default_model_root().map_err(|error| error.to_string())?;
@@ -3272,7 +3293,7 @@ pub(super) fn native_embedding_setup_json_result(model_key: String) -> Result<St
     clear_native_embedding_setup_progress();
     setup_result.map_err(|error| error.to_string())?;
     native_clear_embedding_search_service()?;
-    native_embedding_status_json_result()
+    native_embedding_status_json_result(options.model_key)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -3287,7 +3308,7 @@ pub(super) fn native_embedding_remove_json_result(model_key: String) -> Result<S
     let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
     jbotci_embeddings::remove_cached_embedding_setup(&index_root, Some(&model_root), &spec)
         .map_err(|error| error.to_string())?;
-    native_embedding_status_json_result()
+    native_embedding_status_json_result(model_key)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -3736,11 +3757,18 @@ pub(super) fn js_value_to_string(value: JsValue) -> String {
 pub(super) fn embedding_settings_from_json(
     json: &str,
     fallback_detail: &str,
+    fallback_model_key: &str,
 ) -> EmbeddingSettingsState {
     let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
     let selected_model_key = json_string(&value, "selectedModelKey")
         .filter(|key| is_supported_embedding_model_key(key))
-        .unwrap_or_else(load_embedding_model_key);
+        .unwrap_or_else(|| {
+            if is_supported_embedding_model_key(fallback_model_key) {
+                fallback_model_key.to_owned()
+            } else {
+                preferred_embedding_model_key()
+            }
+        });
     let effective_model_key = json_string(&value, "effectiveModelKey")
         .or_else(|| json_string(&value, "modelKey"))
         .filter(|key| is_supported_embedding_model_key(key))
@@ -3898,7 +3926,9 @@ pub(super) fn accept_embedding_final(
     let confirmation_open = state.remove_confirmation_open;
     let previous_selected = state.selected_model_key.clone();
     let previous_webgpu = state.webgpu_available;
-    let mut decoded = embedding_settings_from_json(json, "Embeddings are ready.");
+    let fallback_model_key = state.selected_model_key.clone();
+    let mut decoded =
+        embedding_settings_from_json(json, "Embeddings are ready.", &fallback_model_key);
     decoded.generation = generation;
     decoded.remove_confirmation_open = confirmation_open;
     // A reply that does not mention WebGPU is not a new discovery.
@@ -3951,7 +3981,8 @@ pub(super) fn accept_embedding_progress(
     if !embedding_run_owns(state, token) || !token.phase.is_setup() {
         return false;
     }
-    let decoded = embedding_settings_from_json(json, "");
+    let fallback_model_key = state.selected_model_key.clone();
+    let decoded = embedding_settings_from_json(json, "", &fallback_model_key);
     state.progress_kind = decoded.progress_kind;
     state.progress_label = decoded.progress_label;
     state.progress_loaded = decoded.progress_loaded;
@@ -4009,23 +4040,25 @@ fn finish_embedding_run(
 ) {
     let mut settings = *settings;
     let finished = settings.with_mut(|state| {
-        let accepted = accept_embedding_final(
+        if !accept_embedding_final(
             state,
             token,
             json,
             detail_override.as_deref(),
             manual_partial,
-        );
-        accepted.then(|| {
-            new!(EmbeddingRunFinish {
-                generation: token.generation,
-                phase: token.phase,
-                corpora: state.corpora.clone(),
-            })
-        })
+        ) || !token.phase.is_setup()
+        {
+            return None;
+        }
+        Some((
+            state.corpora.get(EMBEDDING_CORPUS_VLACKU).copied()
+                == Some(EmbeddingCorpusState::VerifiedCurrent),
+            state.corpora.get(EMBEDDING_CORPUS_CUKTA).copied()
+                == Some(EmbeddingCorpusState::VerifiedCurrent),
+        ))
     });
-    if let Some(finish) = finished {
-        runs.note_finished(finish);
+    if let Some((vlacku, cukta)) = finished {
+        runs.finish_setup(token.generation, vlacku, cukta, true);
     }
 }
 
@@ -4040,16 +4073,10 @@ fn fail_embedding_run(
 ) {
     let mut settings = *settings;
     let finished = settings.with_mut(|state| {
-        accept_embedding_error(state, token, status, detail).then(|| {
-            new!(EmbeddingRunFinish {
-                generation: token.generation,
-                phase: token.phase,
-                corpora: state.corpora.clone(),
-            })
-        })
+        accept_embedding_error(state, token, status, detail) && token.phase.is_setup()
     });
-    if let Some(finish) = finished {
-        runs.note_finished(finish);
+    if finished {
+        runs.finish_setup(token.generation, false, false, false);
     }
 }
 
@@ -4239,6 +4266,43 @@ impl Drop for CancelSearchProbe {
 
 #[requires(true)]
 #[ensures(true)]
+fn clear_semantic_wait(surface: &SemanticWaitSurface) {
+    match surface.as_data() {
+        data!(SemanticWaitSurface::Vlacku { signal, state }) => {
+            let mut signal = *signal;
+            signal.with_mut(|current| {
+                if current.loading && current.state.as_ref() == Some(state) {
+                    current.message = None;
+                }
+            });
+        }
+        data!(SemanticWaitSurface::Cukta { signal, state }) => {
+            let mut signal = *signal;
+            signal.with_mut(|current| {
+                if current.loading && current.state.as_ref() == Some(state) {
+                    current.message = None;
+                }
+            });
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn publish_plan(surface: &SemanticWaitSurface, plan: &SemanticUpdatePlan) {
+    match plan.as_data() {
+        data!(SemanticUpdatePlan::Join(_)) => {
+            publish_semantic_wait(surface, SEMANTIC_UPDATE_RUNNING_MESSAGE);
+        }
+        data!(SemanticUpdatePlan::NoSetup { loading_model }) if *loading_model => {
+            publish_semantic_wait(surface, "Loading semantic search model.");
+        }
+        _ => clear_semantic_wait(surface),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn publish_semantic_wait(surface: &SemanticWaitSurface, message: &str) {
     match surface.as_data() {
         data!(SemanticWaitSurface::Vlacku { signal, state }) => {
@@ -4288,70 +4352,73 @@ fn semantic_search_needs_update(json: &str) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn settled_setup_plan(
-    runs: &EmbeddingRunLedger,
-    corpus_id: &str,
-    seen_generation: u64,
-) -> Option<SemanticUpdatePlan> {
-    let finish = runs
-        .inner
-        .borrow()
-        .finished
-        .iter()
-        .rev()
-        .find(|finish| finish.generation > seen_generation && finish.phase.is_setup())
-        .cloned()?;
-    if embedding_corpus_verified(&finish.corpora, corpus_id) {
-        Some(new!(SemanticUpdatePlan::AlreadyCurrent))
-    } else {
-        Some(new!(SemanticUpdatePlan::NoSetup {
-            loading_model: false,
-        }))
+fn semantic_plan_has_no_setup(plan: &SemanticUpdatePlan) -> bool {
+    match plan.as_data() {
+        data!(SemanticUpdatePlan::NoSetup { .. }) => true,
+        _ => false,
     }
 }
 
-/// The newest setup that has already finished, or 0 when none has.
-#[requires(true)]
+#[requires(!json.is_empty())]
 #[ensures(true)]
-fn last_finished_setup_generation(runs: &EmbeddingRunLedger) -> u64 {
-    runs.inner
-        .borrow()
-        .finished
-        .iter()
-        .filter(|finish| finish.phase.is_setup())
-        .map(|finish| finish.generation)
-        .max()
-        .unwrap_or(0)
+fn semantic_search_pack_absent(json: &str) -> bool {
+    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    value
+        .get("error")
+        .and_then(|error| json_string(error, "code"))
+        .as_deref()
+        == Some(EMBEDDING_PACK_ABSENT_CODE)
 }
 
-/// A setup that finished after `seen_generation`, or one that is still running.
-///
-/// The search records `seen_generation` when it starts. It calls this again
-/// after every wait, so a setup that finishes during the wait is not missed.
+#[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
+#[ensures(true)]
+fn setup_corpus_verified(record: &EmbeddingSetupRecord, corpus_id: &str) -> bool {
+    match corpus_id {
+        EMBEDDING_CORPUS_VLACKU => record.vlacku_verified,
+        EMBEDDING_CORPUS_CUKTA => record.cukta_verified,
+        _ => false,
+    }
+}
+
+/// The setup this search can see. A setup that ended before the search started is ignored.
 #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
 #[ensures(true)]
 fn observe_setup(
     runs: &EmbeddingRunLedger,
-    settings: Signal<EmbeddingSettingsState>,
+    model_key: &str,
     corpus_id: &str,
-    seen_generation: u64,
+    ignored_generation: u64,
 ) -> Option<SemanticUpdatePlan> {
-    if let Some(plan) = settled_setup_plan(runs, corpus_id, seen_generation) {
-        return Some(plan);
+    let Some(record) = runs.latest() else {
+        return None;
+    };
+    if record.generation == ignored_generation || record.model_key != model_key {
+        return None;
     }
-    let state = settings.peek();
-    if state.phase.is_setup() && state.generation > seen_generation {
-        return Some(new!(SemanticUpdatePlan::Join(state.generation)));
+    if setup_corpus_verified(&record, corpus_id) {
+        return Some(new!(SemanticUpdatePlan::AlreadyCurrent));
     }
-    None
+    if record.outcome == EmbeddingSetupOutcome::Running {
+        return Some(new!(SemanticUpdatePlan::Join(record.generation)));
+    }
+    Some(new!(SemanticUpdatePlan::NoSetup {
+        loading_model: false,
+    }))
 }
 
-#[requires(true)]
-#[ensures(ret.is_none_or(|generation| generation > 0))]
-fn joined_setup(plan: &SemanticUpdatePlan) -> Option<u64> {
-    match plan.as_data() {
-        data!(SemanticUpdatePlan::Join(generation)) => Some(*generation),
-        _ => None,
+#[requires(generation > 0)]
+#[ensures(true)]
+fn note_verified_corpora(runs: &EmbeddingRunLedger, generation: u64, json: &str) {
+    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    for corpus_id in [EMBEDDING_CORPUS_VLACKU, EMBEDDING_CORPUS_CUKTA] {
+        let verified = value
+            .get("corpora")
+            .and_then(|corpora| corpora.get(corpus_id))
+            .and_then(|state| serde_json::from_value::<EmbeddingCorpusState>(state.clone()).ok())
+            == Some(EmbeddingCorpusState::VerifiedCurrent);
+        if verified {
+            runs.note_verified(generation, corpus_id);
+        }
     }
 }
 
@@ -4382,21 +4449,13 @@ fn spawn_automatic_setup(
     token: EmbeddingRunToken,
 ) {
     let settings_for_setup = settings;
-    let runs_for_setup = runs;
+    let runs_for_setup = runs.clone();
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
         setup_embeddings(settings_for_setup, runs_for_setup, token, false).await;
     });
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        poll_embedding_settings_while_busy(settings, token).await;
+        poll_embedding_settings_while_busy(settings, runs, token).await;
     });
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn publish_joined_setup(surface: &SemanticWaitSurface, plan: &SemanticUpdatePlan) {
-    if joined_setup(plan).is_some() {
-        publish_semantic_wait(surface, SEMANTIC_UPDATE_RUNNING_MESSAGE);
-    }
 }
 
 #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
@@ -4406,46 +4465,57 @@ async fn choose_semantic_update_plan(
     settings: Signal<EmbeddingSettingsState>,
     runs: &EmbeddingRunLedger,
     activity: Signal<AsyncActivityState>,
+    model_key: &str,
     corpus_id: &str,
-    seen_generation: u64,
+    ignored_generation: u64,
     surface: &SemanticWaitSurface,
 ) -> SemanticUpdatePlan {
     // Look before the status read, and look again after it.
     // A running setup, or one that finishes during the read, wins over that reply.
-    if let Some(plan) = observe_setup(runs, settings, corpus_id, seen_generation) {
-        publish_joined_setup(surface, &plan);
+    if let Some(plan) = observe_setup(runs, model_key, corpus_id, ignored_generation) {
+        publish_plan(surface, &plan);
         return plan;
     }
     if cancelled.get() {
-        return new!(SemanticUpdatePlan::NoSetup {
+        let plan = new!(SemanticUpdatePlan::NoSetup {
             loading_model: false,
         });
+        publish_plan(surface, &plan);
+        return plan;
     }
     publish_semantic_wait(surface, SEMANTIC_UPDATE_CHECKING_MESSAGE);
-    let status_json = embedding_status_json().await;
-    if let Some(plan) = observe_setup(runs, settings, corpus_id, seen_generation) {
-        publish_joined_setup(surface, &plan);
+    let status_json = embedding_status_json(model_key).await;
+    if let Some(plan) = observe_setup(runs, model_key, corpus_id, ignored_generation) {
+        publish_plan(surface, &plan);
         return plan;
     }
     if cancelled.get() {
-        return new!(SemanticUpdatePlan::NoSetup {
+        let plan = new!(SemanticUpdatePlan::NoSetup {
             loading_model: false,
         });
+        publish_plan(surface, &plan);
+        return plan;
     }
     let Ok(json) = status_json else {
-        return new!(SemanticUpdatePlan::NoSetup {
+        let plan = new!(SemanticUpdatePlan::NoSetup {
             loading_model: false,
         });
+        publish_plan(surface, &plan);
+        return plan;
     };
-    let decoded = embedding_settings_from_json(&json, "");
+    let decoded = embedding_settings_from_json(&json, "", model_key);
     if embedding_corpus_verified(&decoded.corpora, corpus_id) {
-        return new!(SemanticUpdatePlan::AlreadyCurrent);
+        let plan = new!(SemanticUpdatePlan::AlreadyCurrent);
+        publish_plan(surface, &plan);
+        return plan;
     }
     let value = serde_json::from_str::<serde_json::Value>(&json).unwrap_or(serde_json::Value::Null);
     let loading_model = json_string(&value, "status").as_deref() == Some("loading-model");
     let phase = settings.peek().phase;
     if phase.is_busy() || cancelled.get() || !embedding_status_should_auto_update(&value) {
-        return new!(SemanticUpdatePlan::NoSetup { loading_model });
+        let plan = new!(SemanticUpdatePlan::NoSetup { loading_model });
+        publish_plan(surface, &plan);
+        return plan;
     }
     let token = {
         let mut settings = settings;
@@ -4453,63 +4523,60 @@ async fn choose_semantic_update_plan(
         settings.with_mut(|state| begin_automatic_setup(state, &runs))
     };
     let Some(token) = token else {
-        if let Some(plan) = observe_setup(runs, settings, corpus_id, seen_generation) {
-            publish_joined_setup(surface, &plan);
+        if let Some(plan) = observe_setup(runs, model_key, corpus_id, ignored_generation) {
+            publish_plan(surface, &plan);
             return plan;
         }
-        return new!(SemanticUpdatePlan::NoSetup {
+        let plan = new!(SemanticUpdatePlan::NoSetup {
             loading_model: false,
         });
+        publish_plan(surface, &plan);
+        return plan;
     };
-    publish_semantic_wait(surface, SEMANTIC_UPDATE_RUNNING_MESSAGE);
     spawn_automatic_setup(settings, runs.clone(), activity, token);
-    new!(SemanticUpdatePlan::Join(token.generation))
+    let plan = new!(SemanticUpdatePlan::Join(token.generation));
+    publish_plan(surface, &plan);
+    plan
 }
 
 #[requires(generation > 0)]
 #[ensures(true)]
 async fn requested_corpus_becomes_current(
     runs: &EmbeddingRunLedger,
-    settings: Signal<EmbeddingSettingsState>,
+    model_key: &str,
     corpus_id: &str,
-    mut generation: u64,
+    generation: u64,
 ) -> bool {
     loop {
-        // A verified finish is enough. Every other wait looks again.
-        // The second look sees a setup that finished during the wait.
-        let verified = match runs.wait(generation).await {
-            EmbeddingRunWait::Finished(finish) => {
-                embedding_corpus_verified(&finish.corpora, corpus_id)
-            }
-            EmbeddingRunWait::Superseded => false,
-        };
-        if verified {
-            return true;
-        }
-        let Some(plan) = observe_setup(runs, settings, corpus_id, generation) else {
+        let Some(record) = runs.latest() else {
             return false;
         };
-        match plan.as_data() {
-            data!(SemanticUpdatePlan::AlreadyCurrent) => return true,
-            data!(SemanticUpdatePlan::Join(next)) if *next > generation => {
-                generation = *next;
-            }
-            _ => return false,
+        if record.generation != generation || record.model_key != model_key {
+            return false;
         }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn apply_probe_plan(surface: &SemanticWaitSurface, plan: &SemanticUpdatePlan) {
-    match plan.as_data() {
-        data!(SemanticUpdatePlan::Join(_)) => {
-            publish_semantic_wait(surface, SEMANTIC_UPDATE_RUNNING_MESSAGE);
+        if setup_corpus_verified(&record, corpus_id) {
+            return true;
         }
-        data!(SemanticUpdatePlan::NoSetup { loading_model }) if *loading_model => {
-            publish_semantic_wait(surface, "Loading semantic search model.");
+        if record.outcome != EmbeddingSetupOutcome::Running {
+            return false;
         }
-        _ => {}
+        let seen = runs.revision();
+        let Some(again) = runs.latest() else {
+            return false;
+        };
+        if again.generation != generation || again.model_key != model_key {
+            return false;
+        }
+        if setup_corpus_verified(&again, corpus_id) {
+            return true;
+        }
+        if again.outcome != EmbeddingSetupOutcome::Running {
+            return false;
+        }
+        if runs.revision() != seen {
+            continue;
+        }
+        runs.wait_after(seen).await;
     }
 }
 
@@ -4521,8 +4588,9 @@ async fn probe_semantic_update(
     settings: Signal<EmbeddingSettingsState>,
     runs: EmbeddingRunLedger,
     activity: Signal<AsyncActivityState>,
+    model_key: String,
     corpus_id: String,
-    seen_generation: u64,
+    ignored_generation: u64,
     surface: SemanticWaitSurface,
 ) {
     platform::sleep_ms(SEMANTIC_LOADING_MESSAGE_DELAY_MS).await;
@@ -4532,7 +4600,7 @@ async fn probe_semantic_update(
     if !decision.try_lead() {
         let plan = decision.wait().await;
         if !cancelled.get() {
-            apply_probe_plan(&surface, &plan);
+            publish_plan(&surface, &plan);
         }
         return;
     }
@@ -4547,14 +4615,15 @@ async fn probe_semantic_update(
         settings,
         &runs,
         activity,
+        &model_key,
         &corpus_id,
-        seen_generation,
+        ignored_generation,
         &surface,
     )
     .await;
     decision.set_plan(plan.clone());
     if !cancelled.get() {
-        apply_probe_plan(&surface, &plan);
+        publish_plan(&surface, &plan);
     }
 }
 
@@ -4590,7 +4659,8 @@ async fn resolve_embedding_search(
     activity: Signal<AsyncActivityState>,
     surface: SemanticWaitSurface,
 ) -> Result<String, String> {
-    let seen_generation = last_finished_setup_generation(&runs);
+    let model_key = settings.peek().effective_model_key.clone();
+    let ignored_generation = runs.ignored_generation();
     // The first corpus fetch is slower than the probe delay. Fill the cache
     // before the probe starts, so the search is posted on a cache hit and a
     // fast success still finds the probe asleep.
@@ -4603,8 +4673,9 @@ async fn resolve_embedding_search(
         settings,
         runs.clone(),
         activity,
+        model_key.clone(),
         corpus_id.to_owned(),
-        seen_generation,
+        ignored_generation,
         surface.clone(),
     ));
     let guard = CancelSearchProbe {
@@ -4612,6 +4683,7 @@ async fn resolve_embedding_search(
         probe,
     };
     let first = embedding_search_json(
+        &model_key,
         channel,
         corpus_id,
         query,
@@ -4620,21 +4692,34 @@ async fn resolve_embedding_search(
         entry_eligibility.clone(),
     )
     .await;
+    let pack_absent = first
+        .as_ref()
+        .is_ok_and(|json| semantic_search_pack_absent(json));
     let needs_update = first
         .as_ref()
         .is_ok_and(|json| semantic_search_needs_update(json));
-    if !needs_update {
+    let plan = if pack_absent {
+        guard.cancel_now();
+        let Some(plan) = observe_setup(&runs, &model_key, corpus_id, ignored_generation) else {
+            return first;
+        };
+        if semantic_plan_has_no_setup(&plan) {
+            return first;
+        }
+        publish_plan(&surface, &plan);
+        plan
+    } else if !needs_update {
         guard.cancel_now();
         return first;
-    }
-    let plan = if decision.try_lead() {
+    } else if decision.try_lead() {
         let plan = choose_semantic_update_plan(
             &cancelled,
             settings,
             &runs,
             activity,
+            &model_key,
             corpus_id,
-            seen_generation,
+            ignored_generation,
             &surface,
         )
         .await;
@@ -4647,14 +4732,15 @@ async fn resolve_embedding_search(
         data!(SemanticUpdatePlan::AlreadyCurrent) => true,
         data!(SemanticUpdatePlan::NoSetup { .. }) => false,
         data!(SemanticUpdatePlan::Join(generation)) => {
-            publish_semantic_wait(&surface, SEMANTIC_UPDATE_RUNNING_MESSAGE);
-            requested_corpus_becomes_current(&runs, settings, corpus_id, *generation).await
+            requested_corpus_becomes_current(&runs, &model_key, corpus_id, *generation).await
         }
     };
     if !retry {
         return first;
     }
+    clear_semantic_wait(&surface);
     embedding_search_json(
+        &model_key,
         channel,
         corpus_id,
         query,

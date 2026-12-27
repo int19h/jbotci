@@ -215,6 +215,10 @@ pub(super) fn AppShell() -> Element {
     let embedding_settings = use_signal(EmbeddingSettingsState::default);
     let embedding_runs = use_signal(EmbeddingRunLedger::default);
     let activity = use_signal(AsyncActivityState::default);
+    // The callback is created here, so its tasks stay with the shell after Settings unmounts.
+    let embedding_action = use_callback(move |action: EmbeddingSettingsAction| {
+        dispatch_embedding_settings_action(embedding_settings, embedding_runs, activity, action);
+    });
     let activity_indicator_visible = use_signal(|| false);
     let activity_indicator_delay_task = use_signal(|| None::<Task>);
     let topbar_settings_layout = use_signal(|| TopbarSettingsLayout::BothInline);
@@ -372,8 +376,8 @@ pub(super) fn AppShell() -> Element {
         dialect_settings,
         settings_dialect_selection,
         embedding_settings,
-        embedding_runs,
         activity,
+        embedding_action,
         input_text,
         dialect,
         gentufa_dialect_picker_open,
@@ -2157,8 +2161,8 @@ pub(super) struct RoutePageSignals {
     pub(super) dialect_settings: Signal<DialectSettings>,
     pub(super) settings_dialect_selection: Signal<String>,
     pub(super) embedding_settings: Signal<EmbeddingSettingsState>,
-    pub(super) embedding_runs: Signal<EmbeddingRunLedger>,
     pub(super) activity: Signal<AsyncActivityState>,
+    pub(super) embedding_action: Callback<EmbeddingSettingsAction>,
     pub(super) input_text: Signal<String>,
     pub(super) dialect: Signal<String>,
     pub(super) gentufa_dialect_picker_open: Signal<bool>,
@@ -2219,8 +2223,7 @@ pub(super) fn route_find_view(
             pages.dialect_settings,
             pages.settings_dialect_selection,
             pages.embedding_settings,
-            pages.embedding_runs,
-            pages.activity,
+            pages.embedding_action,
         ),
         AppRoute::Gimfihi => gimfihi_results_view(
             &pages.gimfihi_committed_state.read(),

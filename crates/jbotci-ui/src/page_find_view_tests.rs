@@ -194,15 +194,13 @@ fn settings_view_case(
         let requested = requested_dialect.clone();
         let selected_dialect = use_signal(move || requested.clone());
         let embedding_settings = use_signal(|| embedding.clone());
-        let embedding_runs = use_signal(EmbeddingRunLedger::default);
-        let activity = use_signal(AsyncActivityState::default);
+        let embedding_action = use_callback(|_action: EmbeddingSettingsAction| {});
         settings_page_view(
             settings,
             dialect_settings,
             selected_dialect,
             embedding_settings,
-            embedding_runs,
-            activity,
+            embedding_action,
         )
     })
 }

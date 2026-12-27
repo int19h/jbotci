@@ -3550,6 +3550,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding model options are fixed presentation rows projected from the embedding model catalog",
     ),
     (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunInner",
+        "The latest setup is already checked. The waiter and the revision have no further constraint.",
+    ),
+    (
         "crates/jbotci-ui/src/lib.rs:EmbeddingRunLedger",
         "The ledger is a shared pointer to the inner record. Every clone shares that record. The pointer has no further constraint.",
     ),

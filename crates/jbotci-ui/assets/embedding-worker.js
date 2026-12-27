@@ -94,7 +94,11 @@ self.onmessage = async (event) => {
         payload?.allowBrowserLocalBuild !== false,
       );
     } else if (type === "remove") {
-      value = await removeSelectedModel();
+      if (selectedModelKey && activeModelKey && selectedModelKey !== activeModelKey) {
+        value = await status(undefined, false);
+      } else {
+        value = await removeSelectedModel();
+      }
     } else if (type === "search") {
       value = await search(
         payload?.corpusIdentityJson,
@@ -648,6 +652,10 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
     return {
       hits: [],
       message: "Download model and embeddings to use semantic search",
+      error: {
+        code: "embedding-pack-absent",
+        message: "Download model and embeddings to use semantic search",
+      },
     };
   }
   const corpusIdentity = normalizeCorpusIdentity(corpusIdentityJson);
