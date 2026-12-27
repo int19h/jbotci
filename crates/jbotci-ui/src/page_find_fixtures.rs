@@ -4,7 +4,7 @@ use super::*;
 use jbotci_gentufa::ReferenceMarkerKind;
 use jbotci_gentufa::WordKind;
 use jbotci_output::mekso::{MeksoExpr, MeksoExprData, NotationOrigin, WordSpan};
-use jbotci_web_core::{GentufaCell, GentufaMeksoRun, GentufaMeksoRunData};
+use jbotci_web_core::{GentufaCell, GentufaIpaTextData, GentufaMeksoRun, GentufaMeksoRunData};
 
 #[requires(true)]
 #[ensures(true)]
@@ -290,7 +290,7 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
         tooltip: None,
     };
     GentufaSuccess {
-        ipa_text: "ipa-visible".to_owned(),
+        ipa_text: new!(GentufaIpaText::Pronunciation("ipa-visible".to_owned())),
         surface_text: String::new(),
         brackets_text: "bracket visible".to_owned(),
         bracket_fragments: vec![GentufaBracketFragment::Text {

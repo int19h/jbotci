@@ -302,11 +302,26 @@ pub enum GentufaWebResult {
     Error(GentufaError),
 }
 
+/// Pronunciation for one successful gentufa parse.
+///
+/// Absence is JSON null. Erasure can leave a successful parse with no
+/// surviving word, and that parse has no pronunciation to show.
+#[invariant(::Pronunciation(text) => !text.is_empty())]
+#[invariant(::Absence => true)]
+#[invariant(::Error { message } => !message.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GentufaIpaText {
+    Pronunciation(String),
+    Absence,
+    Error { message: String },
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct GentufaSuccess {
-    pub ipa_text: String,
+    pub ipa_text: GentufaIpaText,
     pub surface_text: String,
     pub brackets_text: String,
     pub bracket_fragments: Vec<GentufaBracketFragment>,
@@ -4681,6 +4696,10 @@ const GENTUFA_DEFAULT_METADATA_DESCRIPTION: &str =
 /// describe text no reader submitted, and its social image would be a
 /// `gentufa.png` naming no text, which the export endpoint rejects. An empty
 /// route text therefore yields exactly what a blank parse does.
+///
+/// A successful parse whose bracket preview is empty is the same kind of page.
+/// Erasure can leave nothing to quote and nothing to draw, so the description
+/// and the image stay provisional.
 #[requires(true)]
 #[ensures(ret.title == gentufa_page_meta_title(state))]
 #[ensures(
@@ -4690,6 +4709,13 @@ const GENTUFA_DEFAULT_METADATA_DESCRIPTION: &str =
 #[ensures(
     state.text.trim().is_empty() -> ret.description == GENTUFA_DEFAULT_METADATA_DESCRIPTION,
     "a route with no text is described by the blank page, not by a parse of other text"
+)]
+#[expensive_ensures(
+    !matches!(
+        result,
+        GentufaWebResult::Success(success)
+            if truncate_preview(&success.brackets_text, 160).is_empty()
+    ) || (ret.description == GENTUFA_DEFAULT_METADATA_DESCRIPTION && ret.image.is_none())
 )]
 pub fn build_gentufa_page_meta_from_result(
     base_path: &str,
@@ -4722,20 +4748,25 @@ fn build_gentufa_page_meta_for_source(
         return Ok(build_gentufa_provisional_page_meta(base_path, state));
     }
     let title = gentufa_page_meta_title(state);
-    let description = match result {
-        GentufaWebResult::Blank => GENTUFA_DEFAULT_METADATA_DESCRIPTION.to_owned(),
-        GentufaWebResult::Success(success) => truncate_preview(&success.brackets_text, 160),
-        GentufaWebResult::Error(error) => gentufa_error_metadata_description(error, source),
-    };
-    let image = match result {
-        GentufaWebResult::Success(success) => gentufa_social_image_from_success_with_limits(
-            base_path,
-            state,
-            success,
-            limits,
-            cancellation,
-        )?,
-        GentufaWebResult::Blank | GentufaWebResult::Error(_) => None,
+    let (description, image) = match result {
+        GentufaWebResult::Blank => (GENTUFA_DEFAULT_METADATA_DESCRIPTION.to_owned(), None),
+        GentufaWebResult::Success(success) => {
+            let preview = truncate_preview(&success.brackets_text, 160);
+            // An empty preview has nothing to quote and nothing to draw.
+            // Return the provisional page before any image export.
+            if preview.is_empty() {
+                return Ok(build_gentufa_provisional_page_meta(base_path, state));
+            }
+            let image = gentufa_social_image_from_success_with_limits(
+                base_path,
+                state,
+                success,
+                limits,
+                cancellation,
+            )?;
+            (preview, image)
+        }
+        GentufaWebResult::Error(error) => (gentufa_error_metadata_description(error, source), None),
     };
     Ok(page_meta(
         title,
@@ -8900,6 +8931,18 @@ mod tests {
     }
 
     #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn pronunciation_text(ipa: &GentufaIpaText) -> &str {
+        match ipa.as_data() {
+            GentufaIpaTextData::Pronunciation(text) => text.as_str(),
+            GentufaIpaTextData::Absence => panic!("expected a pronunciation, found absence"),
+            GentufaIpaTextData::Error { message } => {
+                panic!("expected a pronunciation, found {message}")
+            }
+        }
+    }
+
+    #[requires(true)]
     #[expensive_ensures(ret.iter().all(|block| block.role == GentufaBlockRole::Error))]
     fn recovered_error_blocks(success: &GentufaSuccess) -> Vec<&GentufaBlock> {
         let mut blocks = success
@@ -9293,7 +9336,7 @@ mod tests {
         };
         assert!(!success.blocks_layout.blocks.is_empty());
         assert!(!success.tree_rows.is_empty());
-        assert!(success.ipa_text.contains("ˈkla.ma"));
+        assert!(pronunciation_text(&success.ipa_text).contains("ˈkla.ma"));
         assert!(success.surface_text.contains("mi"));
     }
 
@@ -10522,7 +10565,10 @@ mod tests {
             .iter()
             .filter(|block| !block.is_leaf)
             .collect::<Vec<_>>();
-        assert_eq!(success.ipa_text, "mi ˈkla.ma le ˈzar.ʃi");
+        assert_eq!(
+            pronunciation_text(&success.ipa_text),
+            "mi ˈkla.ma le ˈzar.ʃi"
+        );
         assert_eq!(success.blocks_layout.max_col, 4);
         assert_eq!(leaf_blocks.len(), 4);
         assert!(
@@ -12686,6 +12732,172 @@ mod tests {
             block.contains("content=\"https://example.test/jbotci/assets/social/image&quot;.png\"")
         );
         assert!(block.contains(META_BLOCK_END));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn erased_gentufa_input_keeps_a_success_without_a_pronunciation() {
+        for text in ["mi si", "do su", ".", "y", "mi klama sa y"] {
+            let state = GentufaWebState {
+                text: text.to_owned(),
+                ..GentufaWebState::default()
+            };
+            let request = GentufaWebRequest {
+                text: text.to_owned(),
+                options: GentufaWebOptions::default(),
+            };
+            let response = run_web_compute_request(WebComputeRequest::GentufaPage {
+                base_path: String::new(),
+                state: state.clone(),
+                request: request.clone(),
+            })
+            .unwrap_or_else(|error| panic!("compute {text:?}: {error}"));
+            let WebComputeResponse::GentufaPage { result, meta } = response else {
+                panic!("expected gentufa page for {text:?}");
+            };
+            let GentufaWebResult::Success(success) = &result else {
+                panic!("expected success for {text:?}, got {result:?}");
+            };
+            assert_eq!(success.surface_text, text, "{text:?}");
+            assert_eq!(success.brackets_text, "", "{text:?}");
+            assert!(success.blocks_layout.blocks.is_empty(), "{text:?}");
+            assert!(success.tree_rows.is_empty(), "{text:?}");
+            assert!(
+                success.diagnostics.is_empty(),
+                "{text:?} {:?}",
+                success.diagnostics
+            );
+            assert!(
+                matches!(success.ipa_text.as_data(), GentufaIpaTextData::Absence),
+                "{text:?} {:?}",
+                success.ipa_text
+            );
+            let route = WebRoute::Gentufa(state.clone());
+            let route_meta = build_route_page_meta("", &route);
+            assert_eq!(meta, route_meta, "{text:?}");
+            let direct =
+                parse_gentufa_indexed_for_web(&IndexedSource::borrowed(text), &request.options);
+            assert_eq!(result, direct, "{text:?}");
+            assert_eq!(
+                meta,
+                build_gentufa_page_meta_from_result(
+                    "",
+                    &state,
+                    &direct,
+                    &IndexedSource::borrowed(text)
+                ),
+                "{text:?}"
+            );
+            assert_eq!(
+                meta,
+                blocking::build_computed_page_meta("", &route),
+                "{text:?}"
+            );
+            if text == "mi si" {
+                assert_eq!(meta.title, "mi si - jbotci gentufa");
+                assert_eq!(meta.canonical_url, "/gentufa?text=mi+si");
+                assert_eq!(meta.description, GENTUFA_DEFAULT_METADATA_DESCRIPTION);
+                assert!(meta.image.is_none());
+            }
+        }
+
+        let state = GentufaWebState {
+            text: "mi si".to_owned(),
+            ..GentufaWebState::default()
+        };
+        let request_json = serde_json::to_string(&WebComputeRequest::GentufaPage {
+            base_path: String::new(),
+            state: state.clone(),
+            request: GentufaWebRequest {
+                text: state.text.clone(),
+                options: GentufaWebOptions::default(),
+            },
+        })
+        .expect("request json");
+        let response_json = run_web_compute_request_json(&request_json).expect("json compute");
+        let response_value: serde_json::Value =
+            serde_json::from_str(&response_json).expect("response json");
+        assert_eq!(response_value["type"], "gentufa-page");
+        assert_eq!(response_value["result"]["status"], "success");
+        assert!(response_value["result"]["ipa-text"].is_null());
+        let response: WebComputeResponse =
+            serde_json::from_str(&response_json).expect("response round trip");
+        let WebComputeResponse::GentufaPage { result, .. } = response else {
+            panic!("expected gentufa page");
+        };
+        let GentufaWebResult::Success(success) = result else {
+            panic!("expected success");
+        };
+        assert!(matches!(
+            success.ipa_text.as_data(),
+            GentufaIpaTextData::Absence
+        ));
+
+        let pronunciation = new!(GentufaIpaText::Pronunciation("mi ˈkla.ma".to_owned()));
+        let pronunciation_json = serde_json::to_string(&pronunciation).expect("pronunciation json");
+        assert_eq!(pronunciation_json, "\"mi ˈkla.ma\"");
+        assert_eq!(
+            serde_json::from_str::<GentufaIpaText>(&pronunciation_json).expect("pronunciation"),
+            pronunciation
+        );
+        let absence = new!(GentufaIpaText::Absence);
+        assert_eq!(
+            serde_json::to_string(&absence).expect("absence json"),
+            "null"
+        );
+        assert_eq!(
+            serde_json::from_str::<GentufaIpaText>("null").expect("absence"),
+            absence
+        );
+        let ipa_error = new!(GentufaIpaText::Error {
+            message: "failed to render IPA: no pronounceable words".to_owned(),
+        });
+        let error_json = serde_json::to_string(&ipa_error).expect("error json");
+        assert_eq!(
+            error_json,
+            "{\"message\":\"failed to render IPA: no pronounceable words\"}"
+        );
+        assert_eq!(
+            serde_json::from_str::<GentufaIpaText>(&error_json).expect("ipa error"),
+            ipa_error
+        );
+
+        assert_eq!(
+            parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(" \n "),
+                &GentufaWebOptions::default()
+            ),
+            GentufaWebResult::Blank
+        );
+
+        let empty_state = GentufaWebState::default();
+        let sample = GentufaWebResult::Success(parse_success(DEFAULT_GENTUFA_TEXT));
+        let sample_meta = build_gentufa_page_meta_from_result(
+            "",
+            &empty_state,
+            &sample,
+            &IndexedSource::borrowed(DEFAULT_GENTUFA_TEXT),
+        );
+        assert_eq!(
+            sample_meta,
+            build_route_page_meta("", &WebRoute::Gentufa(empty_state))
+        );
+        assert_eq!(
+            sample_meta.description,
+            GENTUFA_DEFAULT_METADATA_DESCRIPTION
+        );
+        assert!(sample_meta.image.is_none());
+
+        let ordinary = blocking::build_computed_page_meta(
+            "",
+            &WebRoute::Gentufa(GentufaWebState {
+                text: "mi klama".to_owned(),
+                ..GentufaWebState::default()
+            }),
+        );
+        let image = ordinary.image.as_ref().expect("ordinary gentufa image");
+        assert_eq!(image.href, "/gentufa.png?text=mi+klama");
     }
 
     #[test]
@@ -15069,21 +15281,31 @@ fn escape_html_attr_in_scope(input: &str, scope: &jbotci_output::budget::TextSco
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(
+    !words.is_empty()
+        || matches!(ret, Ok(ref ipa) if matches!(ipa.as_data(), GentufaIpaTextData::Absence))
+)]
 fn render_ipa_for_web_with_limits(
     words: &[WordLike],
     source: &str,
     limits: Option<jbotci_output::budget::RenderLimits>,
-) -> Result<String, WebComputeError> {
+) -> Result<GentufaIpaText, WebComputeError> {
+    if words.is_empty() {
+        return Ok(new!(GentufaIpaText::Absence));
+    }
     let limit = limits.map(|limits| limits.text).unwrap_or_else(|| {
         jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
     });
     match jbotci_output::ipa_morphology_text_with_limit(words, source, limit) {
-        Ok(text) => Ok(text),
+        Ok(text) if text.is_empty() => Ok(new!(GentufaIpaText::Absence)),
+        Ok(text) => Ok(new!(GentufaIpaText::Pronunciation(text))),
         Err(error) => match web_compute_error_for_output(&error) {
-            Some(web_error) if web_error.is_output_limit() => Err(web_error),
-            _ => jbotci_output::budget::bounded_format(format_args!("{error}"), limit)
-                .map_err(|_| WebComputeError::output_limit()),
+            Some(web_error) => Err(web_error),
+            None => {
+                let message = jbotci_output::budget::bounded_format(format_args!("{error}"), limit)
+                    .map_err(|_| WebComputeError::output_limit())?;
+                Ok(new!(GentufaIpaText::Error { message }))
+            }
         },
     }
 }

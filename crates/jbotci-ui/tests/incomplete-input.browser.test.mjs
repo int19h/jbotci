@@ -202,3 +202,39 @@ test("gimfihi keeps an empty word and a bad IPA preview off the worker", { skip:
     await context.close();
   }
 });
+
+test("gentufa shows an empty IPA panel for erased text and groups the survivor", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gentufa?text=mi+si");
+  try {
+    await page.locator("#gentufa-text-output").waitFor({ timeout: 120000 });
+    await page.waitForFunction(
+      () => window.__jbotciOutgoingWorkerMessages.gentufa >= 1,
+      { timeout: 120000 },
+    );
+    await page.locator("#gentufa-text-tab-ipa").click();
+    const ipa = page.locator('#gentufa-text-output[data-mode="ipa"]');
+    await ipa.waitFor();
+    const ipaText = await ipa.innerText();
+    assert.equal(ipaText.trim(), "");
+    assert.equal(ipaText.toLowerCase().includes("pronounceable"), false);
+    await page.locator("#gentufa-text").fill("mi si do");
+    const beforeParse = await page.evaluate(() => window.__jbotciOutgoingWorkerMessages.gentufa);
+    await page.locator("button.btn-parse").click();
+    await page.locator("#gentufa-text-tab-groups").click();
+    await page.locator('#gentufa-text-output[data-mode="groups"] .bracket-word-link', { hasText: "do" }).waitFor({ timeout: 120000 });
+    await page.waitForFunction(
+      (before) => window.__jbotciOutgoingWorkerMessages.gentufa > before,
+      beforeParse,
+      { timeout: 120000 },
+    );
+    assert.equal(await page.locator('meta[name="description"]').getAttribute("content"), "do");
+    assert.equal(await page.locator('meta[property="og:description"]').getAttribute("content"), "do");
+    const image = await page.locator('meta[property="og:image"]').getAttribute("content");
+    assert.ok(image && image.includes("gentufa.png"), image);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
