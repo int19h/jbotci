@@ -259,3 +259,172 @@ test("gentufa shows an empty IPA panel for erased text and groups the survivor",
     await context.close();
   }
 });
+
+const presetGimfihiPath =
+  "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
+const weightAlert = "source language `ang` needs an explicit weight without --preset";
+const emptyCmnWordAlert =
+  "source word `` for `cmn` must be non-empty Lojbanized text using only gismu-scoring letters";
+
+function rowAlerts(page) {
+  return page.locator("div.gimfihi-source-error[role=alert]");
+}
+
+async function openPresetGimfihi(browser) {
+  const opened = await openPage(browser, presetGimfihiPath);
+  const languages = opened.page.locator("input.gimfihi-lang-input");
+  const words = opened.page.locator("input.gimfihi-word-input");
+  await languages.first().waitFor({ timeout: 120000 });
+  await opened.page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 120000 });
+  assert.equal(await languages.first().inputValue(), "cmn");
+  assert.equal(await words.first().inputValue(), "mlatu");
+  return { ...opened, languages, words };
+}
+
+async function waitForRow(page, language, word) {
+  await page.waitForFunction(
+    ([language, word]) => {
+      const lang = document.querySelector("input.gimfihi-lang-input");
+      const wordInput = document.querySelector("input.gimfihi-word-input");
+      return lang && lang.value === language && wordInput && wordInput.value === word;
+    },
+    [language, word],
+    { timeout: 120000 },
+  );
+}
+
+async function assertQuietRow(page) {
+  assert.equal(await rowAlerts(page).count(), 0);
+  assert.equal(await page.locator("input.gimfihi-lang-input").first().getAttribute("aria-invalid"), "false");
+}
+
+test("gimfihi drops a row error after Back and Forward", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps, languages, words } = await openPresetGimfihi(browser);
+  try {
+    await words.first().fill("gerku");
+    await page.locator("button.gimfihi-generate-button").click();
+    await page.waitForFunction(() => location.href.includes("gerku"), null, { timeout: 120000 });
+    await page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 120000 });
+    const beforeReject = await gimfihiCount(page);
+    await languages.first().fill("Old English");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
+    assert.equal(await languages.first().inputValue(), "Old English");
+    assert.equal(page.url().includes("gerku"), true);
+    assert.equal(await gimfihiCount(page), beforeReject);
+
+    await languages.first().fill("a b");
+    await rowAlerts(page).filter({ hasText: languageAlert("a b") }).waitFor();
+    assert.equal(await gimfihiCount(page), beforeReject);
+    await page.locator(".gimfihi-preset-control select").selectOption("1985");
+    await rowAlerts(page).filter({ hasText: emptyCmnWordAlert }).waitFor();
+    assert.equal(await languages.first().inputValue(), "cmn");
+    assert.equal(await rowAlerts(page).filter({ hasText: "old english" }).count(), 0);
+    assert.equal(await gimfihiCount(page), beforeReject);
+
+    await page.goBack();
+    await waitForRow(page, "cmn", "mlatu");
+    await assertQuietRow(page);
+    await page.goForward();
+    await waitForRow(page, "cmn", "gerku");
+    await assertQuietRow(page);
+    await languages.first().fill("Old English");
+    await page.waitForFunction(
+      () => {
+        const lang = document.querySelector("input.gimfihi-lang-input");
+        const alerts = document.querySelectorAll("div.gimfihi-source-error[role=alert]");
+        return lang && lang.value === "Old English" && alerts.length === 0 && lang.getAttribute("aria-invalid") === "false";
+      },
+      null,
+      { timeout: 30000 },
+    );
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi drops a row error after a candidate click", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps, languages } = await openPresetGimfihi(browser);
+  try {
+    await languages.nth(1).fill("a b");
+    await languages.first().fill("Old English");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
+    await page.locator("button.gimfihi-delete-button").first().click();
+    await rowAlerts(page).filter({ hasText: languageAlert("a b") }).waitFor();
+    assert.equal(await languages.first().inputValue(), "a b");
+    await page.locator(".gimfihi-candidate-button").first().click();
+    await waitForRow(page, "cmn", "mlatu");
+    await assertQuietRow(page);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi drops a row error after Load more", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps, languages } = await openPresetGimfihi(browser);
+  try {
+    await languages.first().fill("Old English");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
+    const beforeLoad = await gimfihiCount(page);
+    await page.locator("button.load-more-link").click();
+    await waitForRow(page, "cmn", "mlatu");
+    await assertQuietRow(page);
+    await page.waitForFunction(() => location.href.includes("count=40"), null, { timeout: 120000 });
+    assert.equal(await gimfihiCount(page), beforeLoad + 1);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi moves an open weight error to the added row", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const opened = await openPage(browser, "/gimfihi?preset=&source=eng:5:kat");
+  const { context, page, traps } = opened;
+  const languages = page.locator("input.gimfihi-lang-input");
+  const words = page.locator("input.gimfihi-word-input");
+  try {
+    await languages.first().waitFor({ timeout: 120000 });
+    assert.equal(await languages.first().inputValue(), "eng");
+    assert.equal(await words.first().inputValue(), "kat");
+    await languages.first().fill("ang");
+    await page.locator("button.gimfihi-generate-button").click();
+    await page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 180000 });
+    assert.equal(await languages.first().inputValue(), "ang");
+    assert.equal(await words.first().inputValue(), "kat");
+    assert.equal(await rowAlerts(page).count(), 0);
+    const weight = page.locator("input.gimfihi-weight-number").first();
+    await weight.fill("");
+    await weight.press("Tab");
+    const beforeReject = await gimfihiCount(page);
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: weightAlert }).waitFor();
+    assert.equal(await gimfihiCount(page), beforeReject);
+    await languages.first().fill("a b");
+    await rowAlerts(page).filter({ hasText: languageAlert("a b") }).waitFor();
+    assert.equal(await gimfihiCount(page), beforeReject);
+    await languages.first().fill("ang");
+    await rowAlerts(page).filter({ hasText: weightAlert }).waitFor();
+    await page.locator("button.gimfihi-add-button").click();
+    const firstRow = page.locator("tr.gimfihi-source-row").nth(0);
+    const secondRow = page.locator("tr.gimfihi-source-row").nth(1);
+    await secondRow.locator("input.gimfihi-lang-input").waitFor();
+    assert.equal(await firstRow.locator("div.gimfihi-source-error[role=alert]").count(), 0);
+    assert.equal((await secondRow.locator("div.gimfihi-source-error[role=alert]").innerText()).trim(), languageAlert(""));
+    assert.equal(await gimfihiCount(page), beforeReject);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});

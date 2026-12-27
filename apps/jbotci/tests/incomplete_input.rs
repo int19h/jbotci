@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -219,12 +218,10 @@ fn incomplete_input_readers_agree() {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
-            println!(
-                "TIMEOUT reader={reader} x={input:?} the incomplete input test exceeded 120 seconds"
-            );
-            println!("ELAPSED_MS={}", HANG_GUARD.as_millis());
-            let _ = std::io::stdout().flush();
-            std::process::exit(101);
+            // Drop the worker without joining. A join waits for the hung call.
+            // process::exit hides the panic text under libtest capture.
+            drop(worker);
+            panic!("TIMEOUT reader={reader} x={input:?}");
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
             Ok(()) => panic!("the incomplete input worker stopped without a result"),
@@ -356,8 +353,9 @@ fn source_texts() -> Vec<String> {
 
 #[requires(true)]
 #[ensures(true)]
-fn trace(reader: &str, case: &InputCase, phase: &str) {
-    trace_on(reader, case, &case.text, phase);
+fn trace(reader: &str, input: &str) {
+    note_progress(reader, input);
+    println!("CALL reader={reader} x={input:?}");
 }
 
 #[requires(true)]
@@ -374,39 +372,12 @@ fn rejection_is_nonempty(message: &str) {
 
 #[requires(true)]
 #[ensures(true)]
-fn trace_on(reader: &str, case: &InputCase, text: &str, phase: &str) {
-    note_progress(reader, text);
-    let edit = match case.edit {
-        InputEdit::Prefix => "prefix",
-        InputEdit::Delete => "delete",
-    };
-    println!(
-        "CALL reader={reader} seed={:?} edit={edit} scalar={} x={:?} phase={phase}",
-        case.seed, case.scalar_index, text
-    );
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn trace_fixed(reader: &str, text: &str, phase: &str) {
-    note_progress(reader, text);
-    println!("CALL reader={reader} seed={text:?} edit=prefix scalar=0 x={text:?} phase={phase}");
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn verdict_fixed(reader: &str, text: &str, verdict_text: &str) {
-    println!("VERDICT reader={reader} x={text:?} {verdict_text}");
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn read_dialect(case: &InputCase) {
-    trace("dialect-definition", case, "parse");
+    trace("dialect-definition", &case.text);
     let definition = parse_dialect_definition(&case.text);
-    trace("dialect-custom", case, "parse");
+    trace("dialect-custom", &case.text);
     let custom = parse_dialect_definition_with_custom_dialects(&[], &case.text);
-    trace("dialect-draft", case, "validate");
+    trace("dialect-draft", &case.text);
     let draft = custom_dialect_is_valid(
         &[],
         &CustomDialect {
@@ -424,14 +395,32 @@ fn read_dialect(case: &InputCase) {
             outcome_label(draft.is_ok())
         );
     }
-    if let Err(error) = &definition {
-        rejection_is_nonempty(error.message());
-    }
-    if let Err(error) = &custom {
-        rejection_is_nonempty(error.message());
+    match (&definition, &custom) {
+        (Ok(left), Ok(right)) => {
+            if left != right {
+                panic!(
+                    "expected dialect definition {left:?} actual custom definition {right:?} for {:?}",
+                    case.text
+                );
+            }
+        }
+        (Err(left), Err(right)) => {
+            rejection_is_nonempty(left.message());
+            rejection_is_nonempty(right.message());
+        }
+        _ => unreachable!("the definition readers agreed on the verdict"),
     }
     if let Err(error) = &draft {
         rejection_is_nonempty(error.message());
+    }
+    if case.text == "(+cbm)" {
+        let enabled = definition.as_ref().expect("(+cbm) is a dialect definition");
+        assert!(
+            enabled.cmavo_entries.is_empty()
+                && enabled.features == BTreeSet::from([DialectFeature::Cbm]),
+            "expected only Cbm actual {enabled:?}"
+        );
+        assert!(draft.is_ok(), "a draft named draft accepts (+cbm)");
     }
     verdict(
         "dialect-definition",
@@ -439,9 +428,9 @@ fn read_dialect(case: &InputCase) {
         if definition.is_ok() { "ok" } else { "err" },
     );
 
-    trace("dialect-formula", case, "parse");
+    trace("dialect-formula", &case.text);
     let formula = parse_dialect_selection_formula(&DialectSettings::default(), &case.text);
-    trace("dialect-cli", case, "parse");
+    trace("dialect-cli", &case.text);
     let cli = cli_dialect(&case.text);
     match (&formula, &cli) {
         (Ok(formula), Ok(cli)) => {
@@ -468,6 +457,18 @@ fn read_dialect(case: &InputCase) {
             case.text
         ),
     }
+    if case.text == "(+cbm)" {
+        let Ok(formula_value) = &formula else {
+            panic!("expected (+cbm) from the formula parser");
+        };
+        let enabled = definition.as_ref().expect("(+cbm) is a dialect definition");
+        if formula_value != enabled {
+            panic!(
+                "expected dialect definition {enabled:?} actual formula {formula_value:?} for {:?}",
+                case.text
+            );
+        }
+    }
 }
 
 #[requires(true)]
@@ -491,11 +492,11 @@ fn cli_dialect(source: &str) -> Result<DialectDefinition, String> {
 #[requires(true)]
 #[ensures(true)]
 fn read_gimfihi_spec(case: &InputCase) {
-    trace("gimfihi-spec", case, "parse");
+    trace("gimfihi-spec", &case.text);
     let parsed = parse_source_spec(&case.text);
-    trace("gimfihi-from-spec", case, "parse");
+    trace("gimfihi-from-spec", &case.text);
     let from_tool = ToolGimfihiSource::from_spec(&case.text);
-    trace("gimfihi-cli", case, "parse");
+    trace("gimfihi-cli", &case.text);
     let from_cli = cli_gimfihi_source(&case.text);
     let parsed_ok = parsed.is_ok();
     if parsed_ok != from_tool.is_ok() || parsed_ok != from_cli.is_ok() {
@@ -520,13 +521,26 @@ fn read_gimfihi_spec(case: &InputCase) {
                     case.text
                 );
             }
-            trace("gimfihi-resolve", case, "resolve");
+            trace("gimfihi-resolve", &case.text);
             match resolve_sources(None, &[parsed]) {
-                Ok(resolved) => verdict(
-                    "gimfihi-spec",
-                    case,
-                    &format!("resolved {}", resolved.len()),
-                ),
+                Ok(resolved) => {
+                    if case.text == "eng:5:kat" {
+                        assert_eq!(
+                            resolved.len(),
+                            1,
+                            "expected one source actual {}",
+                            resolved.len()
+                        );
+                        assert_eq!(resolved[0].language, "eng");
+                        assert_eq!(resolved[0].weight, 5);
+                        assert_eq!(resolved[0].word, "kat");
+                    }
+                    verdict(
+                        "gimfihi-spec",
+                        case,
+                        &format!("resolved {}", resolved.len()),
+                    )
+                }
                 Err(error) => {
                     let message = error.to_string();
                     rejection_is_nonempty(&message);
@@ -543,7 +557,7 @@ fn read_gimfihi_spec(case: &InputCase) {
         _ => unreachable!("the three readers agreed on the verdict"),
     }
 
-    trace("gimfihi-weight", case, "parse");
+    trace("gimfihi-weight", &case.text);
     match parse_weight(&case.text) {
         Ok(weight) => verdict("gimfihi-weight", case, &format!("ok {weight}")),
         Err(error) => {
@@ -597,7 +611,7 @@ fn read_gimfihi_language(case: &InputCase) {
 #[requires(true)]
 #[ensures(true)]
 fn exercise_language(language: &str, case: &InputCase, reader: &str) {
-    trace_on(reader, case, language, "fields");
+    trace(reader, language);
     let letters = GimfihiSourceInput::from_fields(language, "kat", Some(5));
     let ipa = GimfihiSourceInput::from_ipa_fields(language, "kæt", Some(5));
     let letters_resolved = resolve_sources(None, &[letters]);
@@ -606,13 +620,13 @@ fn exercise_language(language: &str, case: &InputCase, reader: &str) {
     if let Some(expected) = expected {
         assert_language_error(letters_resolved.err(), &expected, reader, language);
         assert_language_error(ipa_resolved.err(), &expected, reader, language);
-        trace_on(reader, case, language, "tool-letters");
+        trace(reader, language);
         assert_tool_language_error(
             &tool_request(language, "kat"),
             GimfihiSourceWordKind::LojbanOrBracketedIpa,
             &expected,
         );
-        trace_on(reader, case, language, "tool-ipa");
+        trace(reader, language);
         assert_tool_language_error(
             &tool_request(language, "kæt"),
             GimfihiSourceWordKind::Ipa,
@@ -625,13 +639,13 @@ fn exercise_language(language: &str, case: &InputCase, reader: &str) {
     let ipa_resolved = ipa_resolved.expect("a usable language resolves kæt");
     assert_kat_source(&letters_resolved, language);
     assert_kat_source(&ipa_resolved, language);
-    trace_on(reader, case, language, "tool-letters");
+    trace(reader, language);
     let letters_tool = run_tool_gimfihi(
         tool_request(language, "kat"),
         GimfihiSourceWordKind::LojbanOrBracketedIpa,
     )
     .unwrap_or_else(|error| panic!("expected tool success actual {error} for {language:?}"));
-    trace_on(reader, case, language, "tool-ipa");
+    trace(reader, language);
     let ipa_tool = run_tool_gimfihi(tool_request(language, "kæt"), GimfihiSourceWordKind::Ipa)
         .unwrap_or_else(|error| panic!("expected tool success actual {error} for {language:?}"));
     assert_tool_kat(&letters_tool, language);
@@ -733,19 +747,22 @@ fn language_rejection(language: &str) -> Option<String> {
 #[requires(true)]
 #[ensures(true)]
 fn read_gimfihi_web(case: &InputCase) {
-    trace("gimfihi-web", case, "record");
+    trace("gimfihi-web", &case.text);
     let source = gimfihi_web_source_from_record(&case.text);
-    trace("gimfihi-web", case, "row");
+    trace("gimfihi-web", &case.text);
     let row = check_gimfihi_source_row(&source, None);
-    trace("gimfihi-web", case, "compute");
+    trace("gimfihi-web", &case.text);
     let result = gimfihi_page(source.clone());
     match row {
         Ok(()) => {
-            if result.output.is_none() {
+            let Some(output) = result.output.as_ref() else {
                 panic!(
                     "expected gimfihi output actual errors {:?} for {:?}",
                     result.errors, case.text
                 );
+            };
+            if case.text == "eng:5:kat" {
+                assert_kat_source(&output.resolved_sources, "eng");
             }
             verdict("gimfihi-web", case, "output");
         }
@@ -801,19 +818,31 @@ fn gimfihi_page(source: GimfihiWebSource) -> jbotci_web_core::GimfihiWebResult {
 #[requires(true)]
 #[ensures(true)]
 fn read_gentufa(case: &InputCase) {
-    trace("gentufa", case, "compute");
-    let (_result, meta) = gentufa_page(&case.text);
-    verdict(
-        "gentufa",
-        case,
-        if case.text.trim().is_empty() {
-            "blank"
-        } else if meta.description == GENTUFA_BLANK_DESCRIPTION && meta.image.is_none() {
-            "empty-preview"
-        } else {
-            "parsed"
-        },
-    );
+    trace("gentufa", &case.text);
+    let (result, meta) = gentufa_page(&case.text);
+    let verdict_text = match &result {
+        GentufaWebResult::Blank => "blank".to_owned(),
+        GentufaWebResult::Success(success)
+            if truncate_preview(&success.brackets_text, 160).is_empty() =>
+        {
+            assert_eq!(meta.description, GENTUFA_BLANK_DESCRIPTION);
+            assert!(meta.image.is_none());
+            "empty-preview".to_owned()
+        }
+        GentufaWebResult::Success(_) => format!("success {}", meta.description),
+        GentufaWebResult::Error(error) => {
+            rejection_is_nonempty(&error.message);
+            "error".to_owned()
+        }
+    };
+    match case.text.as_str() {
+        "" => assert_eq!(verdict_text, "blank"),
+        "mi si" => assert_eq!(verdict_text, "empty-preview"),
+        "mi" => assert_eq!(verdict_text, "success mi"),
+        "zoi gy." => assert_eq!(verdict_text, "error"),
+        _ => {}
+    }
+    verdict("gentufa", case, &verdict_text);
 }
 
 #[requires(true)]
@@ -863,7 +892,7 @@ fn gentufa_page(text: &str) -> (GentufaWebResult, PageMeta) {
 #[requires(true)]
 #[ensures(true)]
 fn read_snapshot(case: &InputCase, confirmed: &DocumentSnapshot, mi_open: &DocumentSnapshot) {
-    trace("snapshot-v2", case, "prepare");
+    trace("snapshot-v2", &case.text);
     let prepared = PreparedDocumentAnalysis::prepare_indexed(
         Some(confirmed),
         LineIndex::new(std::sync::Arc::from(case.text.as_str())),
@@ -871,13 +900,13 @@ fn read_snapshot(case: &InputCase, confirmed: &DocumentSnapshot, mi_open: &Docum
         &CancellationToken::never(),
     )
     .expect("a never token does not stop preparation");
-    trace("snapshot-v2", case, "confirm");
+    trace("snapshot-v2", &case.text);
     let version_two = prepared
         .confirm(&CancellationToken::never())
         .expect("a never token does not stop confirmation");
     assert_eq!(version_two.text.as_ref(), case.text);
     fresh_open_matches(&version_two);
-    trace("snapshot-v3", case, "prepare");
+    trace("snapshot-v3", "mi");
     let prepared = PreparedDocumentAnalysis::prepare_indexed(
         Some(&version_two),
         LineIndex::new(std::sync::Arc::from("mi")),
@@ -885,7 +914,7 @@ fn read_snapshot(case: &InputCase, confirmed: &DocumentSnapshot, mi_open: &Docum
         &CancellationToken::never(),
     )
     .expect("a never token does not stop preparation");
-    trace("snapshot-v3", case, "confirm");
+    trace("snapshot-v3", "mi");
     let version_three = prepared
         .confirm(&CancellationToken::never())
         .expect("a never token does not stop confirmation");
@@ -897,80 +926,45 @@ fn read_snapshot(case: &InputCase, confirmed: &DocumentSnapshot, mi_open: &Docum
 #[requires(true)]
 #[ensures(true)]
 fn check_dialect_good() {
-    trace_fixed("dialect-good", "(+cbm)", "parse");
-    let enabled = parse_dialect_definition("(+cbm)").expect("(+cbm) is a dialect definition");
-    assert!(
-        enabled.cmavo_entries.is_empty()
-            && enabled.features == BTreeSet::from([DialectFeature::Cbm]),
-        "expected only Cbm actual {enabled:?}"
-    );
-    let cli_enabled = cli_dialect("(+cbm)").expect("(+cbm) is a cli dialect");
-    assert!(
-        cli_enabled.cmavo_entries.is_empty()
-            && cli_enabled.features == BTreeSet::from([DialectFeature::Cbm]),
-        "expected only Cbm actual {cli_enabled:?}"
-    );
-    verdict_fixed("dialect-good", "(+cbm)", "only-cbm");
+    read_dialect(&finished_case("(+cbm)"));
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn check_gimfihi_good_spec() {
-    trace_fixed("gimfihi-good-spec", "eng:5:kat", "resolve");
-    let good = parse_source_spec("eng:5:kat").expect("eng:5:kat parses");
-    let resolved = resolve_sources(None, &[good]).expect("eng:5:kat resolves");
-    assert_eq!(
-        resolved.len(),
-        1,
-        "expected one source actual {}",
-        resolved.len()
-    );
-    assert_eq!(resolved[0].language, "eng");
-    assert_eq!(resolved[0].weight, 5);
-    assert_eq!(resolved[0].word, "kat");
+    read_gimfihi_spec(&finished_case("eng:5:kat"));
     let weight = parse_weight("5").expect("weight 5 parses");
     assert_eq!(weight, 5, "expected weight 5 actual {weight}");
-    verdict_fixed("gimfihi-good-spec", "eng:5:kat", "eng:5:kat");
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn check_language_good() {
-    let case = new!(InputCase {
-        text: "eng".to_owned(),
-        seed: "eng".to_owned(),
-        edit: InputEdit::Prefix,
-        scalar_index: 3,
-    });
+    let case = finished_case("eng");
     exercise_language("eng", &case, "gimfihi-language-good");
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn check_gimfihi_web_good() {
-    trace_fixed("gimfihi-web-good", "eng:5:kat", "compute");
-    let good = gimfihi_web_source_from_record("eng:5:kat");
-    check_gimfihi_source_row(&good, None).expect("eng:5:kat is a valid row");
-    let good_result = gimfihi_page(good);
-    let output = good_result
-        .output
-        .as_ref()
-        .expect("eng:5:kat produces candidates");
-    assert_kat_source(&output.resolved_sources, "eng");
-    verdict_fixed("gimfihi-web-good", "eng:5:kat", "eng:5:kat");
+    read_gimfihi_web(&finished_case("eng:5:kat"));
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn check_gentufa_good() {
-    trace_fixed("gentufa-good", "mi", "compute");
-    let (_good, good_meta) = gentufa_page("mi");
-    assert_eq!(
-        good_meta.description, "mi",
-        "expected description mi actual {}",
-        good_meta.description
-    );
-    verdict_fixed("gentufa-good", "mi", "mi");
+    read_gentufa(&finished_case("mi"));
+}
+
+#[requires(!text.is_empty())]
+#[ensures(ret.text == text && ret.seed == text && ret.scalar_index == text.chars().count())]
+fn finished_case(text: &str) -> InputCase {
+    new!(InputCase {
+        text: text.to_owned(),
+        seed: text.to_owned(),
+        edit: InputEdit::Prefix,
+        scalar_index: text.chars().count(),
+    })
 }
 
 #[requires(true)]

@@ -760,17 +760,20 @@ pub fn parse_collision_scope(value: &str) -> Result<CollisionScope, GimfihiError
 pub fn parse_source_spec(spec: &str) -> Result<GimfihiSourceInput, GimfihiError> {
     let parts = spec.split(':').collect::<Vec<_>>();
     match parts.as_slice() {
-        [language, word] => parsed_source_spec(spec, language, None, word),
+        [language, word] => {
+            let language = normalized_source_language(language)?;
+            Ok(parsed_source_spec(language, None, word))
+        }
         [language, weight, word] => {
             // A missing or spaced code is reported before a bad weight, so
             // the two failures keep the field order of the spec.
-            let _language = normalized_source_language(language)?;
+            let language = normalized_source_language(language)?;
             let explicit_weight = if weight.is_empty() {
                 None
             } else {
                 Some(parse_weight(weight)?)
             };
-            parsed_source_spec(spec, language, explicit_weight, word)
+            Ok(parsed_source_spec(language, explicit_weight, word))
         }
         _ => Err(GimfihiError::InvalidSourceSpec {
             spec: spec.to_owned(),
@@ -779,23 +782,21 @@ pub fn parse_source_spec(spec: &str) -> Result<GimfihiSourceInput, GimfihiError>
     }
 }
 
-#[requires(!spec.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|source| source_language_is_usable(&source.language)) || ret.is_err())]
+#[requires(source_language_is_usable(&language))]
+#[ensures(source_language_is_usable(&ret.language))]
+#[ensures(ret.explicit_weight == explicit_weight)]
+#[ensures(ret.ipa.is_none())]
 fn parsed_source_spec(
-    spec: &str,
-    language: &str,
+    language: String,
     explicit_weight: Option<u16>,
     word: &str,
-) -> Result<GimfihiSourceInput, GimfihiError> {
-    let _spec = spec;
-    let language = normalized_source_language(language)?;
-    let word = normalize_source_word(word);
-    Ok(GimfihiSourceInput {
+) -> GimfihiSourceInput {
+    GimfihiSourceInput {
         language,
         explicit_weight,
-        word,
+        word: normalize_source_word(word),
         ipa: None,
-    })
+    }
 }
 
 #[requires(true)]
@@ -1042,7 +1043,8 @@ pub fn resolve_source_word(word: &str) -> Result<ResolvedSourceWord, GimfihiErro
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|prepared| prepared.language == normalize_language(&source.language) && prepared.explicit_weight == source.explicit_weight) || ret.is_err())]
+#[ensures(ret.as_ref().is_ok_and(|prepared| prepared.explicit_weight == source.explicit_weight) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|prepared| prepared.language == normalize_language(&source.language)) || ret.is_err())]
 pub fn prepare_source_word(
     source: &GimfihiSourceInput,
 ) -> Result<GimfihiSourceInput, GimfihiError> {
