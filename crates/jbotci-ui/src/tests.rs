@@ -2949,60 +2949,46 @@ fn embedding_corpus_identity_is_compact_and_complete() {
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(true)]
 #[ensures(true)]
-fn embedding_worker_stale_pack_regressions_pass() {
-    let test_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/embedding-worker.test.mjs");
-    let output = std::process::Command::new("node")
-        .args(["--test", test_path.to_str().unwrap()])
-        .output()
-        .expect("Node.js must run the embedding worker regression tests");
+fn non_browser_ui_node_tests_pass() {
+    let tests_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut test_paths = Vec::new();
+    for entry in
+        std::fs::read_dir(&tests_dir).expect("the UI Node tests directory must be readable")
+    {
+        let entry = entry.expect("a UI Node test directory entry must be readable");
+        let file_type = entry
+            .file_type()
+            .expect("a UI Node test entry must have a file type");
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a UI Node test file name must be Unicode");
+        if name.ends_with(".test.mjs") && !name.ends_with(".browser.test.mjs") {
+            test_paths.push(path);
+        }
+    }
+    test_paths.sort();
+    assert!(
+        !test_paths.is_empty(),
+        "the UI tests directory must contain at least one non-browser Node test"
+    );
 
+    let output = std::process::Command::new("node")
+        .arg("--test")
+        .args(&test_paths)
+        .output()
+        .expect("Node.js must run the UI regression tests");
     assert!(
         output.status.success(),
-        "embedding worker regression tests failed\nstdout:\n{}\nstderr:\n{}",
+        "UI node tests failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-}
-
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-fn app_module_ready_contract_passes() {
-    let test_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/app-module-ready.test.mjs");
-    let output = std::process::Command::new("node")
-        .args(["--test", test_path.to_str().unwrap()])
-        .output()
-        .expect("Node.js must run the app module readiness tests");
-
-    assert!(
-        output.status.success(),
-        "app module readiness tests failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-fn worker_client_fatal_disposal_regressions_pass() {
-    let test_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worker-client.test.mjs");
-    let output = std::process::Command::new("node")
-        .args(["--test", test_path.to_str().unwrap()])
-        .output()
-        .expect("Node.js must run the worker client regression tests");
-
-    assert!(
-        output.status.success(),
-        "worker client regression tests failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    println!("{}", String::from_utf8_lossy(&output.stdout));
 }
 
 #[test]

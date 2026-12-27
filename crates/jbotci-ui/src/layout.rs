@@ -3246,7 +3246,7 @@ pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<S
         (
             "invalid-model",
             format!(
-                "The installed native embedding model has {} bytes; expected {}.",
+                "The installed native embedding model has {} bytes; expected {}. Remove the invalid model file and retry.",
                 model_bytes, spec.native_size_bytes
             ),
         )

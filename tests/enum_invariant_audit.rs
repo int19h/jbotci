@@ -2102,6 +2102,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This unit variant selects the partial download suffix.",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:FileSuffix::Lock",
+        "This unit variant selects the download lock suffix.",
+    ),
+    (
         "crates/jbotci-embeddings/src/pack_install.rs:PackSlot::Primary",
         "This unit variant selects the primary pack directory.",
     ),

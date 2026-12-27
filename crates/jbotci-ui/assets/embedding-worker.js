@@ -131,6 +131,7 @@ self.onmessage = async (event) => {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
       retryWithWasm: false,
+      ...(error?.fatal === true ? { fatal: true } : {}),
     });
   }
 };
@@ -272,14 +273,20 @@ function setMainModuleUrl(moduleUrl) {
 
 function appModuleReadyModule() {
   if (appModuleReadyModulePromise === null) {
-    appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"));
+    appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"))
+      .catch((error) => {
+        throw fatalModuleStartup(error);
+      });
   }
   return appModuleReadyModulePromise;
 }
 
 function modelCatalogModule() {
   if (modelCatalogModulePromise === null) {
-    modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"));
+    modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"))
+      .catch((error) => {
+        throw fatalModuleStartup(error);
+      });
   }
   return modelCatalogModulePromise;
 }
@@ -442,6 +449,9 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm, allowBrowserLocalBuil
       : "Using a browser-built vector pack with local query embeddings.");
     return status(corpusIdentity);
   } catch (error) {
+    if (error?.fatal === true) {
+      throw error;
+    }
     if (!allowBrowserLocalBuild && corpusIdentity !== null) {
       logWarn("automatic remote update failed; keeping stale embedding pack", {
         error: errorMessage(error),
@@ -704,7 +714,15 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
 
 async function ensureModel(forceWasm = false) {
   if (modelLoadPromise === null) {
-    modelLoadPromise = loadTokenizerAndModel(forceWasm);
+    // Clear this attempt only. A reset may already have stored the next attempt.
+    const attempt = loadTokenizerAndModel(forceWasm).catch((error) => {
+      if (modelLoadPromise === attempt) {
+        modelLoadPromise = null;
+        modelRuntime = null;
+      }
+      throw error;
+    });
+    modelLoadPromise = attempt;
   }
   return modelLoadPromise;
 }
@@ -749,15 +767,22 @@ async function loadCustomRuntime(spec, forceWasm = false) {
         progress.progress || null,
       );
   });
-  modelRuntime = {
-    modelKey: spec.modelKey,
-    modelIdentity: source.identity(),
-    runtime: runtime.runtime,
-    version: runtime.version,
-    dtype: runtime.dtype,
-    device: runtime.device,
-  };
-  await putModelMeta("modelRuntime", modelRuntime);
+  let runtimeRecord;
+  try {
+    runtimeRecord = {
+      modelKey: spec.modelKey,
+      modelIdentity: source.identity(),
+      runtime: runtime.runtime,
+      version: runtime.version,
+      dtype: runtime.dtype,
+      device: runtime.device,
+    };
+    await putModelMeta("modelRuntime", runtimeRecord);
+  } catch (error) {
+    await releaseUnpublishedHandle(loaded);
+    throw error;
+  }
+  modelRuntime = runtimeRecord;
   return loaded;
 }
 
@@ -777,10 +802,15 @@ async function loadOnnxWasmRuntime(spec) {
   ]);
   const { tokenizer, modelIdentity } = await loadF2LlmTokenizer(spec, appModule);
   const onnxBytes = await loadOnnxModelBytes(spec, modelIdentity);
-  const session = await ort.InferenceSession.create(new Uint8Array(onnxBytes), {
-    executionProviders: ["wasm"],
-    graphOptimizationLevel: "all",
-  });
+  let session;
+  try {
+    session = await ort.InferenceSession.create(new Uint8Array(onnxBytes), {
+      executionProviders: ["wasm"],
+      graphOptimizationLevel: "all",
+    });
+  } catch (error) {
+    throw fatalModuleStartup(error);
+  }
   const loaded = new F2LlmOnnxWasmRuntime({
     ort,
     session,
@@ -788,7 +818,7 @@ async function loadOnnxWasmRuntime(spec) {
     dimensions: spec.dimensions,
     maxSequenceLength: spec.maxSequenceLength,
   });
-  modelRuntime = {
+  const runtimeRecord = {
     modelKey: spec.modelKey,
     modelIdentity,
     runtime: runtime.runtime,
@@ -796,21 +826,29 @@ async function loadOnnxWasmRuntime(spec) {
     dtype: runtime.dtype,
     device: runtime.device,
   };
-  await putModelMeta("modelRuntime", modelRuntime);
-  await updateStatus(
-    "loading-model",
-    `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
-    progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
-  );
+  try {
+    await updateStatus(
+      "loading-model",
+      `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
+      progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
+    );
+    await putModelMeta("modelRuntime", runtimeRecord);
+  } catch (error) {
+    await releaseUnpublishedHandle(session);
+    throw error;
+  }
+  modelRuntime = runtimeRecord;
   return loaded;
 }
 
 async function f2llmRuntimeModule() {
   if (typeof mainModuleUrl !== "string" || mainModuleUrl.length === 0) {
-    throw new Error("embedding app module URL is not configured.");
+    throw fatalModuleStartup(new Error("embedding app module URL is not configured."));
   }
   if (mainModulePromise === null) {
-    mainModulePromise = loadEmbeddingAppModule(mainModuleUrl);
+    mainModulePromise = loadEmbeddingAppModule(mainModuleUrl).catch((error) => {
+      throw fatalModuleStartup(error);
+    });
   }
   return mainModulePromise;
 }
@@ -832,17 +870,51 @@ async function loadEmbeddingAppModule(moduleUrl) {
 
 async function ortModule() {
   if (ortModulePromise === null) {
-    ortModulePromise = import(ortModuleUrl).then((ort) => {
-      ort.env.wasm.wasmPaths = {
-        mjs: ortWasmMjsUrl,
-        wasm: ortWasmUrl,
-      };
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.proxy = false;
-      return ort;
-    });
+    ortModulePromise = import(ortModuleUrl)
+      .then((ort) => {
+        ort.env.wasm.wasmPaths = {
+          mjs: ortWasmMjsUrl,
+          wasm: ortWasmUrl,
+        };
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.proxy = false;
+        return ort;
+      })
+      .catch((error) => {
+        throw fatalModuleStartup(error);
+      });
   }
   return ortModulePromise;
+}
+
+// The client retires the worker when the message says fatal.
+// The loader sets that flag. The text of the error does not.
+function fatalModuleStartup(error) {
+  if (error instanceof Error) {
+    error.fatal = true;
+    return error;
+  }
+  const wrapped = new Error(errorMessage(error));
+  wrapped.fatal = true;
+  return wrapped;
+}
+
+// Publication failed, so this handle must not stay in the runtime map.
+// The caller reports the storage error. A failed release stays ignored.
+async function releaseUnpublishedHandle(handle) {
+  const release = typeof handle?.release === "function"
+    ? handle.release
+    : typeof handle?.free === "function"
+      ? handle.free
+      : null;
+  if (release === null) {
+    return;
+  }
+  try {
+    await release.call(handle);
+  } catch {
+    // The storage error is the one the caller sees.
+  }
 }
 
 class F2LlmOnnxWasmRuntime {
@@ -972,12 +1044,19 @@ async function readModelArtifactIdentity(bytes, spec) {
 }
 
 // Capture the same manifest bytes that the Rust loader reads, without a second fetch.
+// Later chunk fetches use the digests from those bytes. A mismatch is not stored.
 function modelArtifactSource(spec, fetchBinary) {
   let identity = null;
+  let digests = new Map();
   return {
     fetchArrayBuffer: async (url, label) => {
-      const bytes = await fetchBinary(url, label);
-      if (isModelManifestUrl(url)) identity = (await readModelArtifactIdentity(bytes, spec)).modelIdentity;
+      const normalized = new URL(url, globalThis.location.href).href;
+      const bytes = await fetchBinary(url, label, digests.get(normalized) ?? null);
+      if (isModelManifestUrl(url)) {
+        const parsed = await readModelArtifactIdentity(bytes, spec);
+        identity = parsed.modelIdentity;
+        digests = artifactDigestsByUrl(parsed.manifest, normalized);
+      }
       return bytes;
     },
     identity: () => {
@@ -1031,17 +1110,14 @@ function manifestModelIdentity(manifest) {
 
 async function loadF2LlmTokenizer(spec, appModule) {
   const fetchModel = cachedFetchArrayBufferForSpec(spec);
-  const manifestBytes = await fetchModel(`${spec.customRuntime.artifactBaseUrl}/manifest.json`, `${spec.label} WebGPU manifest`);
+  const manifestUrl = `${spec.customRuntime.artifactBaseUrl}/manifest.json`;
+  const manifestBytes = await fetchModel(manifestUrl, `${spec.label} WebGPU manifest`);
   const { manifest, modelIdentity } = await readModelArtifactIdentity(manifestBytes, spec);
   const tokenizerSpec = manifest.tokenizer;
   const bytes = await fetchModel(
-    `${spec.customRuntime.artifactBaseUrl}/${tokenizerSpec.url}`,
+    new URL(tokenizerSpec.url, manifestUrl).href,
     `${spec.label} tokenizer`,
-  );
-  await verifySha256(
-    bytes,
-    tokenizerSpec.canonical_json_sha256,
-    `${spec.label} tokenizer canonical JSON`,
+    requireSha256(tokenizerSpec.canonical_json_sha256, "tokenizer digest"),
   );
   const tokenizer = parseJsonBytes(bytes, `${spec.label} tokenizer`);
   if (tokenizer.schema_version !== 1) {
@@ -2297,8 +2373,7 @@ function cachedPackMatchesCorpus(pack, corpus, runtime, vectorSpaceKey) {
     && Object.values(pack.corpora || {}).length === 2
     && Object.values(pack.corpora).every((corpus) => corpus.rawItemsKey && corpus.itemsSha256 && corpus.vectorSha256)
     && pack.modelKey === activeModelSpec().modelKey
-    && pack.inputHash === corpus.inputHash
-    && pack.inputFormatVersion === corpus.inputFormatVersion
+    && packCorpusCompatibilityIssue(pack, corpusIdentityFromCorpus(corpus)) === null
     && pack.vectorSpaceKey === vectorSpaceKey
     && pack.pooling === activeOutputPooling()
     && pack.maxWindowTokens === activeModelSpec().maxSequenceLength
@@ -2358,8 +2433,24 @@ async function fetchJsonIfAvailable(url, label = "JSON") {
   }
 }
 
+function artifactDigestsByUrl(manifest, manifestUrl) {
+  const digests = new Map();
+  const add = (path, value) => {
+    if (typeof path !== "string" || path.length === 0 || typeof value !== "string") return;
+    digests.set(new URL(path, manifestUrl).href, value);
+  };
+  add(manifest?.tokenizer?.url, manifest?.tokenizer?.canonical_json_sha256);
+  for (const tensor of Object.values(manifest?.tensors || {})) {
+    for (const part of ["data", "qweight", "scales", "zero_points"]) {
+      for (const chunk of tensor?.[part]?.chunks || []) add(chunk?.url, chunk?.sha256);
+    }
+  }
+  return digests;
+}
+
 function cachedFetchArrayBufferForSpec(spec) {
-  return (url, label = "model artifact") => cachedFetchArrayBuffer(spec, url, label);
+  return (url, label = "model artifact", expectedSha256 = null) =>
+    cachedFetchArrayBuffer(spec, url, label, expectedSha256);
 }
 
 async function cachedFetchArrayBuffer(spec, url, label, expectedSha256 = null) {
@@ -3004,7 +3095,7 @@ async function openDb() {
   if (dbPromise !== null) {
     return dbPromise;
   }
-  dbPromise = new Promise((resolve, reject) => {
+  const attempt = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -3017,7 +3108,13 @@ async function openDb() {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error("failed to open IndexedDB"));
+  }).catch((error) => {
+    if (dbPromise === attempt) {
+      dbPromise = null;
+    }
+    throw error;
   });
+  dbPromise = attempt;
   return dbPromise;
 }
 
@@ -3203,6 +3300,7 @@ export {
   localVectorPackId,
   cachedFetchArrayBuffer,
   loadOnnxModelBytes,
+  loadF2LlmTokenizer,
   readModelArtifactIdentity,
   modelArtifactSource,
   modelIdentityCompatibilityIssue,

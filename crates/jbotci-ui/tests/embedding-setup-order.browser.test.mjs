@@ -168,6 +168,9 @@ async function release(page, index, spec) {
     let data;
     if (spec.error) {
       data = { id: call.id, ok: false, error: spec.error };
+      if (spec.fatal === true) {
+        data.fatal = true;
+      }
     } else {
       const value = {
         selectedModelKey: spec.selectedModelKey || call.modelKey,
@@ -1990,6 +1993,50 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       });
       await page.getByText(staleMessage("vlacku-en"), { exact: true }).waitFor({ timeout: SHORT });
       await page.waitForTimeout(400);
+      assert.equal((await counts(page)).search, 1);
+      assert.equal((await counts(page)).setup, 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a fatal setup failure leaves Settings idle and fails the waiting search once", async () => {
+    const { context, page, errors } = await openApp(browser, DICTIONARY_PATH, MODEL_330);
+    try {
+      const first = await waitCall(page, { type: "search", timeout: SHORT });
+      await release(page, first.index, { value: staleValue("vlacku-en") });
+      const status = await waitCall(page, { type: "status", timeout: SHORT });
+      await release(page, status.index, {
+        value: statusValue("needs-update", "packs are old", "stale", "stale", { webGpuAvailable: true }),
+      });
+      const setup = await waitCall(page, { type: "setup", timeout: SHORT });
+      assert.equal(setup.allowBrowserLocalBuild, false);
+      await page.getByText(UPDATING, { exact: true }).waitFor({ timeout: SHORT });
+      const poll = await waitCall(page, {
+        type: "status",
+        after: setup.index + 1,
+        setupActive: true,
+        timeout: SHORT,
+      });
+      await release(page, poll.index, {
+        value: statusValue("preparing", "still old", "stale", "stale", { webGpuAvailable: true }),
+      });
+      await release(page, setup.index, { error: "runtime trap", fatal: true });
+      await page.getByText(staleMessage("vlacku-en"), { exact: true }).waitFor({ timeout: SHORT });
+      await page.waitForTimeout(400);
+      assert.equal((await counts(page)).search, 1);
+      assert.equal((await counts(page)).setup, 1);
+      await leaveForSettings(page);
+      const failed = await readSettings(page);
+      assert.equal(failed.status, "error");
+      assert.equal(failed.detail, "runtime trap");
+      assertControls(failed, true);
+      await page.waitForTimeout(400);
+      const after = await readSettings(page);
+      assert.equal(after.detail, "runtime trap");
+      assert.equal(after.status, "error");
+      assertControls(after, true);
       assert.equal((await counts(page)).search, 1);
       assert.equal((await counts(page)).setup, 1);
       assert.deepEqual(errors, []);
