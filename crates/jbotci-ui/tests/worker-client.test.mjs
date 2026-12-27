@@ -290,11 +290,83 @@ loadTokenizerAndModel = async () => {
   return { embedTexts: async () => [] };
 };
 `;
+  const sessionLoader = `
+let sessionCreates = 0;
+f2llmRuntimeModule = async () => ({
+  jbotciF2LlmQueryInput() {
+    return "query";
+  },
+});
+loadF2LlmTokenizer = async () => ({
+  tokenizer: {},
+  modelIdentity: { modelRevision: "rev", modelSha256: "${"ab".repeat(32)}" },
+});
+loadOnnxModelBytes = async () => new ArrayBuffer(4);
+ortModule = async () => ({
+  InferenceSession: {
+    async create() {
+      sessionCreates += 1;
+      throw new Error("wasm backend aborted");
+    },
+  },
+});
+getModelMeta = async (kind) => (kind === "pack" ? { modelKey: "test" } : null);
+corpusState = async () => new VerifiedCorpus(
+  corpusProofToken,
+  { shards: [{ key: "blob" }] },
+  [],
+  new ArrayBuffer(0),
+);
+export function sessionCreateCount() {
+  return sessionCreates;
+}
+export async function shareSessionLoad() {
+  await configureWorkerContext({});
+  const left = ensureModel(false);
+  const right = ensureModel(false);
+  const settled = await Promise.allSettled([left, right]);
+  return {
+    creates: sessionCreates,
+    statuses: settled.map((entry) => entry.status),
+    messages: settled.map((entry) => entry.reason?.message || null),
+    fatals: settled.map((entry) => entry.reason?.fatal === true),
+    same: settled[0].reason === settled[1].reason,
+  };
+}
+`;
+  const fetchLoader = `
+let fetchStarts = 0;
+f2llmRuntimeModule = async () => ({});
+loadF2LlmTokenizer = async () => ({
+  tokenizer: {},
+  modelIdentity: { modelRevision: "rev", modelSha256: "${"ab".repeat(32)}" },
+});
+loadOnnxModelBytes = async () => {
+  fetchStarts += 1;
+  if (fetchStarts === 1) {
+    throw new Error("offline");
+  }
+  return new ArrayBuffer(4);
+};
+ortModule = async () => ({
+  InferenceSession: {
+    async create() {
+      return { inputNames: [] };
+    },
+  },
+});
+`;
   if (mode === "fatal") {
     return context;
   }
   if (mode === "success") {
     return `${context}\n${readyLoader}`;
+  }
+  if (mode === "session") {
+    return `${context}\n${sessionLoader}`;
+  }
+  if (mode === "fetch") {
+    return `${context}\n${fetchLoader}`;
   }
   return `${context}
 let ordinaryStarts = 0;
@@ -391,7 +463,7 @@ function embeddingClient() {
     requestMessage: ({ id, payload }) => ({
       kind: "request",
       id,
-      type: "setup",
+      type: payload?.requestType || "setup",
       payload,
     }),
   });
@@ -402,6 +474,25 @@ function embeddingSetupPayload(allowBrowserLocalBuild) {
     corpusJson: embeddingCorpusJson,
     allowBrowserLocalBuild,
     remoteBaseUrl: "https://fixture.invalid",
+  };
+}
+
+function embeddingSearchPayload() {
+  return {
+    requestType: "search",
+    corpusIdentityJson: JSON.stringify({
+      inputHash: "hash",
+      inputFormatVersion: "fmt",
+      corpora: {
+        "vlacku-en": { inputHash: "dictionary", rowCount: 1 },
+        "cukta-cll": { inputHash: "cll", rowCount: 1 },
+      },
+    }),
+    corpusId: "vlacku-en",
+    query: "klama",
+    limit: 1,
+    kindFiltersJson: "[]",
+    entryEligibilityJson: "null",
   };
 }
 
@@ -483,6 +574,80 @@ test("an ordinary embedding model failure keeps the worker", async () => {
     assert.equal(embeddingWorkers.length, 1);
     const worker = embeddingWorkers[0];
     assert.equal(worker.terminated, false, "an ordinary model failure keeps the worker");
+    assert.equal(worker.sent.some((message) => message.fatal === true), false);
+    assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 1);
+    const second = client.request("embedding-setup", embeddingSetupPayload(true));
+    const value = await second;
+    assert.ok(value);
+    assert.equal(embeddingWorkers.length, 1);
+    assert.equal(embeddingWorkers[0], worker);
+    assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 2);
+    client.terminateAllWorkers();
+  } finally {
+    restore();
+  }
+});
+
+test("a failed session start retires the worker for search and both setup modes", async () => {
+  const restore = useEmbeddingWorkers();
+  try {
+    const requests = [
+      ["manual setup", "embedding-setup", embeddingSetupPayload(true)],
+      ["automatic setup", "embedding-setup", embeddingSetupPayload(false)],
+      ["search", "embedding-search", embeddingSearchPayload()],
+    ];
+    for (const [name, channel, payload] of requests) {
+      embeddingModes.length = 0;
+      embeddingWorkers.length = 0;
+      embeddingModes.push("session", "success");
+      const client = embeddingClient();
+      const first = client.request(channel, payload);
+      await assert.rejects(first, /wasm backend aborted/);
+      assert.equal(embeddingWorkers.length, 1, name);
+      const failed = embeddingWorkers[0];
+      assert.equal(failed.terminated, true, `${name} retires the worker`);
+      assert.equal(failed.posted.filter((message) => message.kind !== "warm").length, 1, name);
+      assert.equal(failed.sent.some((message) => message.fatal === true), true, name);
+      const second = client.request("embedding-setup", embeddingSetupPayload(true));
+      const value = await second;
+      assert.ok(value, name);
+      assert.equal(embeddingWorkers.length, 2, name);
+      assert.notEqual(embeddingWorkers[1], failed, `${name} uses a fresh worker`);
+      assert.equal(embeddingWorkers[1].terminated, false, name);
+      client.terminateAllWorkers();
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("two waiters share one rejected session", async () => {
+  const moduleText = `const self = { postMessage() {}, location: { href: "https://fixture.invalid/embedding-worker.js" } };
+${embeddingWorkerSource}
+${embeddingHarness("session")}
+// ${Math.random()}
+`;
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`;
+  const worker = await import(moduleUrl);
+  const shared = await worker.shareSessionLoad();
+  assert.deepEqual(shared.statuses, ["rejected", "rejected"]);
+  assert.equal(shared.same, true);
+  assert.equal(shared.creates, 1);
+  assert.deepEqual(shared.fatals, [true, true]);
+  assert.match(shared.messages[0], /wasm backend aborted/);
+  assert.equal(shared.messages[0], shared.messages[1]);
+});
+
+test("an ordinary model fetch keeps the worker and the next request retries there", async () => {
+  const restore = useEmbeddingWorkers();
+  try {
+    embeddingModes.push("fetch");
+    const client = embeddingClient();
+    const first = client.request("embedding-setup", embeddingSetupPayload(true));
+    await assert.rejects(first, /offline/);
+    assert.equal(embeddingWorkers.length, 1);
+    const worker = embeddingWorkers[0];
+    assert.equal(worker.terminated, false, "a fetch error keeps the worker");
     assert.equal(worker.sent.some((message) => message.fatal === true), false);
     assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 1);
     const second = client.request("embedding-setup", embeddingSetupPayload(true));

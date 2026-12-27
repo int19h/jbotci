@@ -315,3 +315,250 @@ test("a late rejection does not drop the attempt that replaced it", async () => 
     restore();
   }
 });
+
+const probeDigest = "ab".repeat(32);
+
+const probeWasmSpec = {
+  modelKey: "test",
+  label: "Test",
+  dimensions: 2,
+  maxSequenceLength: 8,
+  outputPooling: "mean",
+  minFreeBytesByDtype: {},
+  modelSizeEstimates: {},
+  preferredRuntime: { dtype: "q4", device: "wasm" },
+  wasmRuntime: { runtime: "onnx", version: "1", dtype: "q4", device: "wasm" },
+};
+
+const probeWebGpuSpec = {
+  ...probeWasmSpec,
+  preferredRuntime: { dtype: "q4", device: "webgpu" },
+  customRuntime: {
+    runtime: "f2llm",
+    version: "1",
+    dtype: "q4",
+    device: "webgpu",
+    artifactBaseUrl: "https://fixture.invalid/artifacts",
+  },
+};
+
+function probeModuleUrl(extra) {
+  const source = `const self = { postMessage() {}, location: { href: "https://fixture.invalid/embedding-worker.js" } };
+${attemptWorkerSource}
+${extra}
+// ${Math.random()}`;
+  return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+}
+
+test("a failed publication releases the unpublished session once", async () => {
+  const worker = await import(probeModuleUrl(`
+modelCatalog = { defaultDesktopModelKey: "test", models: { test: ${JSON.stringify(probeWasmSpec)} } };
+selectedModelKey = "test";
+activeModelKey = "test";
+activeRuntimeMode = "wasm";
+let creates = 0;
+let releases = 0;
+let stage = "status";
+updateStatus = async () => {
+  if (stage === "status" && creates > 0) {
+    stage = "meta";
+    throw new Error("quota");
+  }
+};
+putModelMeta = async (kind) => {
+  if (kind === "modelRuntime" && stage === "meta") {
+    stage = "done";
+    throw new Error("quota");
+  }
+};
+f2llmRuntimeModule = async () => ({});
+loadF2LlmTokenizer = async () => ({
+  tokenizer: {},
+  modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" },
+});
+loadOnnxModelBytes = async () => new ArrayBuffer(4);
+ortModule = async () => ({
+  InferenceSession: {
+    async create() {
+      creates += 1;
+      return {
+        async release() {
+          releases += 1;
+        },
+      };
+    },
+  },
+});
+export function publicationCounts() {
+  return { creates, releases };
+}
+export async function publishWaiters() {
+  const left = ensureModel(false);
+  const right = ensureModel(false);
+  const settled = await Promise.allSettled([left, right]);
+  return {
+    statuses: settled.map((entry) => entry.status),
+    messages: settled.map((entry) => entry.reason?.message || null),
+    fatals: settled.map((entry) => entry.reason?.fatal === true),
+    same: settled[0].reason === settled[1].reason,
+    value: settled[0].value || null,
+  };
+}
+`));
+  const first = await worker.publishWaiters();
+  assert.deepEqual(first.statuses, ["rejected", "rejected"]);
+  assert.equal(first.same, true);
+  assert.deepEqual(first.messages, ["quota", "quota"]);
+  assert.deepEqual(first.fatals, [false, false]);
+  const second = await worker.publishWaiters();
+  assert.deepEqual(second.statuses, ["rejected", "rejected"]);
+  assert.equal(second.same, true);
+  assert.deepEqual(second.messages, ["quota", "quota"]);
+  assert.deepEqual(second.fatals, [false, false]);
+  const third = await worker.publishWaiters();
+  assert.deepEqual(third.statuses, ["fulfilled", "fulfilled"]);
+  assert.equal(third.value === null, false);
+  const reused = await worker.publishWaiters();
+  assert.equal(reused.value, third.value);
+  assert.deepEqual(worker.publicationCounts(), { creates: 3, releases: 2 });
+});
+
+test("a release error leaves the storage error in place", async () => {
+  const worker = await import(probeModuleUrl(`
+modelCatalog = { defaultDesktopModelKey: "test", models: { test: ${JSON.stringify(probeWasmSpec)} } };
+selectedModelKey = "test";
+activeModelKey = "test";
+activeRuntimeMode = "wasm";
+let releases = 0;
+updateStatus = async () => {};
+putModelMeta = async (kind) => {
+  if (kind === "modelRuntime") {
+    throw new Error("quota");
+  }
+};
+f2llmRuntimeModule = async () => ({});
+loadF2LlmTokenizer = async () => ({
+  tokenizer: {},
+  modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" },
+});
+loadOnnxModelBytes = async () => new ArrayBuffer(4);
+ortModule = async () => ({
+  InferenceSession: {
+    async create() {
+      return {
+        async release() {
+          releases += 1;
+          throw new Error("release failed");
+        },
+      };
+    },
+  },
+});
+export function releaseCount() {
+  return releases;
+}
+export function loadOnce() {
+  return ensureModel(false);
+}
+`));
+  await assert.rejects(worker.loadOnce(), (error) => {
+    assert.equal(error.message, "quota");
+    assert.equal(error.fatal, undefined);
+    return true;
+  });
+  assert.equal(worker.releaseCount(), 1);
+});
+
+test("a failed WebGPU publication releases the unpublished handle once", async () => {
+  const worker = await import(probeModuleUrl(`
+modelCatalog = { defaultDesktopModelKey: "test", models: { test: ${JSON.stringify(probeWebGpuSpec)} } };
+selectedModelKey = "test";
+activeModelKey = "test";
+activeRuntimeMode = "webgpu";
+let creates = 0;
+let releases = 0;
+hasUsableWebGpu = async () => true;
+updateStatus = async () => {};
+putModelMeta = async (kind) => {
+  if (kind === "modelRuntime") {
+    throw new Error("quota");
+  }
+};
+modelArtifactSource = () => ({
+  fetchArrayBuffer: async () => new ArrayBuffer(0),
+  identity() {
+    return { modelRevision: "rev", modelSha256: "${probeDigest}" };
+  },
+});
+f2llmRuntimeModule = async () => ({
+  async jbotciF2LlmWebGpuRuntimeLoad() {
+    creates += 1;
+    return {
+      free() {
+        releases += 1;
+      },
+    };
+  },
+});
+export function webGpuCounts() {
+  return { creates, releases };
+}
+export async function webGpuWaiters() {
+  const left = ensureModel(false);
+  const right = ensureModel(false);
+  const settled = await Promise.allSettled([left, right]);
+  return {
+    statuses: settled.map((entry) => entry.status),
+    messages: settled.map((entry) => entry.reason?.message || null),
+    fatals: settled.map((entry) => entry.reason?.fatal === true),
+    same: settled[0].reason === settled[1].reason,
+  };
+}
+`));
+  const failed = await worker.webGpuWaiters();
+  assert.deepEqual(failed.statuses, ["rejected", "rejected"]);
+  assert.equal(failed.same, true);
+  assert.deepEqual(failed.messages, ["quota", "quota"]);
+  assert.deepEqual(failed.fatals, [false, false]);
+  assert.deepEqual(worker.webGpuCounts(), { creates: 1, releases: 1 });
+});
+
+test("the tokenizer digest is checked once", async () => {
+  const worker = await import(probeModuleUrl(`
+let hashes = 0;
+verifySha256 = async () => {
+  hashes += 1;
+};
+cachedFetchArrayBufferForSpec = () => async (_url, _label, expectedSha256 = null) => {
+  if (expectedSha256 !== null) {
+    hashes += 1;
+  }
+  return new TextEncoder().encode(JSON.stringify({ schema_version: 1 })).buffer;
+};
+readModelArtifactIdentity = async () => ({
+  manifest: {
+    tokenizer: {
+      url: "tokenizer.json",
+      canonical_json_sha256: "${probeDigest}",
+    },
+  },
+  modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" },
+});
+export function hashCount() {
+  return hashes;
+}
+export function loadProbeTokenizer() {
+  return loadF2LlmTokenizer({
+    label: "Test",
+    customRuntime: { artifactBaseUrl: "https://fixture.invalid/artifacts" },
+  }, {
+    jbotciF2LlmTokenizerLoad() {
+      return { loaded: true };
+    },
+  });
+}
+`));
+  const loaded = await worker.loadProbeTokenizer();
+  assert.equal(loaded.tokenizer.loaded, true);
+  assert.equal(worker.hashCount(), 1);
+});

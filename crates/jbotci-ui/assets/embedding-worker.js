@@ -706,16 +706,13 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
 async function ensureModel(forceWasm = false) {
   if (modelLoadPromise === null) {
     // Clear this attempt only. A reset may already have stored the next attempt.
-    const attempt = loadTokenizerAndModel(forceWasm).then(
-      (loaded) => loaded,
-      (error) => {
-        if (modelLoadPromise === attempt) {
-          modelLoadPromise = null;
-          modelRuntime = null;
-        }
-        throw error;
-      },
-    );
+    const attempt = loadTokenizerAndModel(forceWasm).catch((error) => {
+      if (modelLoadPromise === attempt) {
+        modelLoadPromise = null;
+        modelRuntime = null;
+      }
+      throw error;
+    });
     modelLoadPromise = attempt;
   }
   return modelLoadPromise;
@@ -761,15 +758,21 @@ async function loadCustomRuntime(spec, forceWasm = false) {
         progress.progress || null,
       );
   });
-  const runtimeRecord = {
-    modelKey: spec.modelKey,
-    modelIdentity: source.identity(),
-    runtime: runtime.runtime,
-    version: runtime.version,
-    dtype: runtime.dtype,
-    device: runtime.device,
-  };
-  await putModelMeta("modelRuntime", runtimeRecord);
+  let runtimeRecord;
+  try {
+    runtimeRecord = {
+      modelKey: spec.modelKey,
+      modelIdentity: source.identity(),
+      runtime: runtime.runtime,
+      version: runtime.version,
+      dtype: runtime.dtype,
+      device: runtime.device,
+    };
+    await putModelMeta("modelRuntime", runtimeRecord);
+  } catch (error) {
+    await releaseUnpublishedHandle(loaded);
+    throw error;
+  }
   modelRuntime = runtimeRecord;
   return loaded;
 }
@@ -790,10 +793,15 @@ async function loadOnnxWasmRuntime(spec) {
   ]);
   const { tokenizer, modelIdentity } = await loadF2LlmTokenizer(spec, appModule);
   const onnxBytes = await loadOnnxModelBytes(spec, modelIdentity);
-  const session = await ort.InferenceSession.create(new Uint8Array(onnxBytes), {
-    executionProviders: ["wasm"],
-    graphOptimizationLevel: "all",
-  });
+  let session;
+  try {
+    session = await ort.InferenceSession.create(new Uint8Array(onnxBytes), {
+      executionProviders: ["wasm"],
+      graphOptimizationLevel: "all",
+    });
+  } catch (error) {
+    throw fatalModuleStartup(error);
+  }
   const loaded = new F2LlmOnnxWasmRuntime({
     ort,
     session,
@@ -809,12 +817,17 @@ async function loadOnnxWasmRuntime(spec) {
     dtype: runtime.dtype,
     device: runtime.device,
   };
-  await updateStatus(
-    "loading-model",
-    `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
-    progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
-  );
-  await putModelMeta("modelRuntime", runtimeRecord);
+  try {
+    await updateStatus(
+      "loading-model",
+      `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
+      progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
+    );
+    await putModelMeta("modelRuntime", runtimeRecord);
+  } catch (error) {
+    await releaseUnpublishedHandle(session);
+    throw error;
+  }
   modelRuntime = runtimeRecord;
   return loaded;
 }
@@ -875,6 +888,24 @@ function fatalModuleStartup(error) {
   const wrapped = new Error(errorMessage(error));
   wrapped.fatal = true;
   return wrapped;
+}
+
+// Publication failed, so this handle must not stay in the runtime map.
+// The caller reports the storage error. A failed release stays ignored.
+async function releaseUnpublishedHandle(handle) {
+  const release = typeof handle?.release === "function"
+    ? handle.release
+    : typeof handle?.free === "function"
+      ? handle.free
+      : null;
+  if (release === null) {
+    return;
+  }
+  try {
+    await release.call(handle);
+  } catch {
+    // The storage error is the one the caller sees.
+  }
 }
 
 class F2LlmOnnxWasmRuntime {
@@ -1078,11 +1109,6 @@ async function loadF2LlmTokenizer(spec, appModule) {
     new URL(tokenizerSpec.url, manifestUrl).href,
     `${spec.label} tokenizer`,
     requireSha256(tokenizerSpec.canonical_json_sha256, "tokenizer digest"),
-  );
-  await verifySha256(
-    bytes,
-    tokenizerSpec.canonical_json_sha256,
-    `${spec.label} tokenizer canonical JSON`,
   );
   const tokenizer = parseJsonBytes(bytes, `${spec.label} tokenizer`);
   if (tokenizer.schema_version !== 1) {
@@ -3073,15 +3099,12 @@ async function openDb() {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error("failed to open IndexedDB"));
-  }).then(
-    (db) => db,
-    (error) => {
-      if (dbPromise === attempt) {
-        dbPromise = null;
-      }
-      throw error;
-    },
-  );
+  }).catch((error) => {
+    if (dbPromise === attempt) {
+      dbPromise = null;
+    }
+    throw error;
+  });
   dbPromise = attempt;
   return dbPromise;
 }
