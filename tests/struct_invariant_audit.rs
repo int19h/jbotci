@@ -918,8 +918,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "completion cancellation guard owns one independently valid shared token and cancels it on drop",
     ),
     (
+        "apps/jbotci/src/lsp.rs:ConfirmationVersionGuard",
+        "the guard has no fields and restores the confirmation hook version when the test ends",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:DocumentStore",
         "DocumentTable holds the epoch rule, and the permit pool has no second constraint",
+    ),
+    (
+        "apps/jbotci/src/lsp.rs:FeatureTarget",
+        "the address, the checked analysis identity, and the document version are valid in every combination",
+    ),
+    (
+        "apps/jbotci/src/lsp.rs:HeldConfirmation",
+        "the test holds one start signal and one release signal, and each channel is valid on its own",
     ),
     (
         "apps/jbotci/src/lsp.rs:InlayInitializationOptions",
@@ -1662,8 +1674,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "private TreeVisitor accumulator whose word-set and current-word relationship is enforced by record and completion_document_words contracts",
     ),
     (
+        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionWordCollector",
+        "the visitor appends checked morphology units, and every list of those units is a valid collection",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:DocumentCmevlaCollector",
         "private TreeVisitor accumulator whose non-empty word set is enforced by enter_node and document_cmevla",
+    ),
+    (
+        "crates/jbotci-ide/src/snapshot/completion.rs:LeafSpanCollector",
+        "the test visitor appends raw source spans, and the test checks those spans after the visit",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion/tree_context.rs:NodeFrame",
