@@ -167,10 +167,25 @@ The parser supplies reason groups for continuations, nested constructs, and cons
 It supplies expectations for both incomplete and completed source prefixes through `expected_continuations_with_time_limit`.
 `SyntaxExpectation` groups typed tokens under `ContinueCurrent`, `StartNested`, or `EndThenStart` reasons.
 
-The cursor query offers two interpretations of the trailing word-forming text.
-It can extend that text as a prefix or continue after completed morphology words.
+The cursor query edits one morphology word, or it inserts text at a gap.
+When the cursor is inside a word, an Extend edit replaces that whole word.
+The prefix is the text from the start of the word through the cursor.
+When the cursor is on the shared boundary of two words, the query offers only the Extend edit for the left word.
+When the cursor is at the start of a separate word, a Continue edit replaces that word.
+The prefix of that edit is empty.
+
+When the cursor is at the end of a complete word and a break follows, the query keeps the Extend edit.
+The end of the text counts as a break for this choice.
+The query also offers a Continue edit that inserts one leading space.
+In a gap, the query inserts at the cursor.
 Completed-word continuations rank before prefix extensions.
-The morphology parser rejects candidates that merge with adjacent source into a different word.
+When the replacement joins a neighboring word into a different word, the query drops that candidate.
+
+A comma does not end that comparison.
+The comparison covers the separator-bounded run that contains the edit.
+When one failed spelling ends at the cursor, an Extend edit starts at the first character of that spelling.
+When that extent is uncertain, the query offers no items.
+When a suffix of the spelling stays unparsed, the query offers no items.
 
 Expected cmavo and selma'o expand to their words.
 Expected brivla and selbri words expand to dictionary brivla.
@@ -179,7 +194,11 @@ Expected quotations expand to quotation-opening cmavo.
 `EndOfInput` and named expectations add no candidates.
 Expected cmevla use names from the document.
 The dictionary supplies normalized prefix ranges through its sorted word index.
-Foreign quotation payloads receive no completion, while unrestricted word quotations use an unfiltered word list.
+A foreign quotation payload receives no completion.
+The empty space in that payload and the end of the payload also receive no completion.
+A payload with a missing closer also receives no completion.
+A closer that does not repeat the opening word also receives no completion.
+An unrestricted word quotation uses an unfiltered word list.
 
 The grammar query has a one-second time limit.
 The syntax API separates complete expectations from timeout and recovery-limit errors.

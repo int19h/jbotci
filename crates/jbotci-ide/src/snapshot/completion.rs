@@ -8,13 +8,13 @@ use std::{
 };
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 use jbotci_dictionary::{Dictionary, LookupKey, LookupPrefix, WordType, normalize_lookup_query};
 use jbotci_morphology::{
-    Cmavo, MorphologyContextKind, MorphologyError, NodeRef as MorphologyNodeRef, Selmaho,
-    TreeNode as MorphologyTreeNode, ValsiCategory, ValsiClassification, Word, WordKind, WordLike,
-    WordLikeData, analyze_valsi, is_word_forming_character, segment_words_with_modifiers,
-    segment_words_with_modifiers_recovered,
+    Cmavo, MorphologyContextKind, MorphologyError, MorphologyErrorKind,
+    NodeRef as MorphologyNodeRef, Selmaho, TreeNode as MorphologyTreeNode, ValsiCategory,
+    ValsiClassification, Word, WordKind, WordLike, WordLikeData, analyze_valsi, awaits_next_unit,
+    is_separator_character, is_word_forming_character, segment_words_with_modifiers_recovered,
 };
 use jbotci_output::render_vlacku_cards_markdown;
 use jbotci_search::vlacku::dictionary_entry_card;
@@ -27,6 +27,7 @@ use jbotci_syntax::{
 use jbotci_tree::TreeVisitor;
 
 use super::DocumentSnapshot;
+use crate::line_index::TextOffsets;
 
 mod tree_context;
 
@@ -206,11 +207,63 @@ enum CursorCompletionContext {
     SuppressedNonLojbanQuote,
 }
 
+/// One place where completion may edit the document.
+///
+/// The prefix is the text from the start of the target through the cursor.
+/// A Continue insertion has an empty prefix and a zero-length span.
+#[invariant(span.byte_start <= *prefix_byte_end && *prefix_byte_end <= span.byte_end)]
+#[invariant(span.char_start <= *prefix_char_end && *prefix_char_end <= span.char_end)]
+#[invariant(*interpretation != CompletionInterpretation::Continue || (*prefix_byte_end == span.byte_start && *prefix_char_end == span.char_start))]
+#[invariant(span.byte_start != span.byte_end || (span.char_start == span.char_end && *interpretation == CompletionInterpretation::Continue))]
+#[derive(Debug, Clone)]
+struct CompletionCut {
+    interpretation: CompletionInterpretation,
+    span: SourceSpan,
+    prefix_byte_end: usize,
+    prefix_char_end: usize,
+}
+
+/// One morphology word inside a separator-bounded completion run.
+#[invariant(!canonical.is_empty())]
+#[invariant(byte_start < byte_end && char_start < char_end)]
+#[derive(Debug, Clone)]
+struct CompletionRunUnit {
+    canonical: String,
+    byte_start: usize,
+    byte_end: usize,
+    char_start: usize,
+    char_end: usize,
+}
+
+/// The separator-bounded source run that an edit can touch.
+///
+/// A comma is not a break, so it stays inside the run with the words around it.
+#[invariant(byte_start <= byte_end && char_start <= char_end)]
+#[invariant(units.windows(2).all(|pair| pair[0].byte_end <= pair[1].byte_start))]
+#[invariant(self.units.iter().all(|unit| {
+    self.byte_start <= unit.byte_start
+        && unit.byte_end <= self.byte_end
+        && self.char_start <= unit.char_start
+        && unit.char_end <= self.char_end
+}))]
+#[derive(Debug, Clone)]
+struct CompletionRun {
+    byte_start: usize,
+    byte_end: usize,
+    char_start: usize,
+    char_end: usize,
+    units: Vec<CompletionRunUnit>,
+}
+
 // This short-lived context captures the immutable facts shared by one
 // cursor interpretation. Candidate accumulation remains an explicit mutable
 // parameter, so the validated wrapper never needs interior mutation.
 #[invariant(replacement_span.byte_end <= snapshot.text.len())]
 #[invariant(replacement_span.char_end <= snapshot.line_index.char_len())]
+#[invariant(run.byte_start <= replacement_span.byte_start && replacement_span.byte_end <= run.byte_end)]
+#[invariant(run.char_start <= replacement_span.char_start && replacement_span.char_end <= run.char_end)]
+#[invariant(run.byte_end <= snapshot.text.len())]
+#[invariant(run.char_end <= snapshot.line_index.char_len())]
 #[invariant(!*insert_leading_space || (*interpretation == CompletionInterpretation::Continue && replacement_span.byte_start == replacement_span.byte_end && replacement_span.char_start == replacement_span.char_end))]
 #[invariant(!*insert_leading_space || (snapshot.text[..replacement_span.byte_start].chars().next_back().is_some_and(is_word_forming_character) && snapshot.text[replacement_span.byte_end..].chars().next().is_none_or(|value| !is_word_forming_character(value))))]
 struct CompletionContext<'snapshot, 'dictionary, 'entries, 'cancellation> {
@@ -221,6 +274,9 @@ struct CompletionContext<'snapshot, 'dictionary, 'entries, 'cancellation> {
     cancellation: &'cancellation CompletionCancellationToken,
     interpretation: CompletionInterpretation,
     replacement_span: SourceSpan,
+    /// Morphology words in the separator-bounded run that contains the edit.
+    /// Commas stay inside the run. The candidate filter reads this once.
+    run: CompletionRun,
     insert_leading_space: bool,
     /// The prefix key of the text before the cursor, or `None` when the
     /// prefix has a character that a lookup rejects, so that no dictionary
@@ -301,13 +357,43 @@ impl<'tree> TreeVisitor<'tree> for CompletionDocumentWordCollector<'_> {
     }
 }
 
+#[invariant(true)]
+struct CompletionWordCollector {
+    words: Vec<CompletionRunUnit>,
+}
+
+impl<'tree> TreeVisitor<'tree> for CompletionWordCollector {
+    type Node = MorphologyNodeRef<'tree>;
+    type Atom = jbotci_morphology::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(self.words.len() >= old(self.words.len()))]
+    fn enter_node(&mut self, node: Self::Node) {
+        let word = match node {
+            MorphologyNodeRef::WordCmavo(word)
+            | MorphologyNodeRef::WordGismu(word)
+            | MorphologyNodeRef::WordLujvo(word)
+            | MorphologyNodeRef::WordFuhivla(word)
+            | MorphologyNodeRef::WordCmevla(word) => word,
+            _ => return,
+        };
+        let span = word.span();
+        self.words.push(new!(CompletionRunUnit {
+            canonical: word.canonical_phonemes(),
+            byte_start: span.byte_start,
+            byte_end: span.byte_end,
+            char_start: span.char_start,
+            char_end: span.char_end,
+        }));
+    }
+}
+
 impl DocumentSnapshot {
     /// Return grammar- and morphology-filtered completions at `char_offset`.
     ///
-    /// The cursor is clamped through the snapshot's line index. Non-empty seeds
-    /// are interpreted both as an incomplete word and, when the cursor is at
-    /// the word end and the seed segments cleanly, as a complete word before a
-    /// new insertion point.
+    /// The line index maps the cursor. The edit replaces the morphology word
+    /// at the cursor, or it inserts at a gap. A finished word before a break
+    /// also offers a new word after one space.
     #[requires(true)]
     #[ensures(true)]
     pub fn completions(&self, char_offset: usize) -> CompletionResult {
@@ -356,92 +442,48 @@ impl DocumentSnapshot {
             return cancelled_completion();
         }
         let cursor = self.line_index.offsets_for_char(char_offset);
-        let seed_span = self.completion_seed_span(cursor.byte, cursor.char);
-        let seed = &self.text[seed_span.byte_start..seed_span.byte_end];
-        let replacement_span = self.completion_replacement_span(&seed_span);
-        let (document_words, current_word) = self.completion_document_words(&replacement_span);
-        let preceding_source = &self.text[..seed_span.byte_start];
-        let preceding_segmentation =
-            segment_words_with_modifiers_recovered(preceding_source).into_data();
-        let preceding_awaits_zo_target = segmentation_awaits_zo_target(
-            &preceding_segmentation.errors,
-            &preceding_segmentation.error_regions,
-            seed_span.char_start,
-        );
-        let preceding_words = preceding_segmentation.words;
+        let cuts = self.completion_cuts(cursor);
+        if cuts.is_empty() {
+            return new!(CompletionResult::Complete { items: Vec::new() });
+        }
+        let preselect_span = cuts
+            .iter()
+            .find(|cut| cut.interpretation == CompletionInterpretation::Extend)
+            .or_else(|| {
+                cuts.iter()
+                    .find(|cut| cut.span.byte_start != cut.span.byte_end)
+            })
+            .map(|cut| cut.span.clone())
+            .unwrap_or_else(|| cuts[0].span.clone());
+        let (document_words, current_word) = self.completion_document_words(&preselect_span);
         let dictionary = jbotci_dictionary_data::english();
         let document_cmevla = self.document_cmevla();
         let mut items = BTreeMap::new();
         let mut incomplete = None;
 
-        if !seed.is_empty() {
-            let unavailable = self.add_completion_interpretation(
-                dictionary,
-                &document_cmevla,
-                &document_words,
-                CompletionInterpretation::Extend,
-                replacement_span.clone(),
-                seed,
-                &preceding_words,
-                preceding_awaits_zo_target,
-                grammar_time_limit,
-                cancellation,
-                &mut items,
+        for cut in &cuts {
+            if cancellation.is_cancelled() {
+                return cancelled_completion();
+            }
+            // The prefix ends at the target start, so word offsets stay global.
+            let preceding =
+                segment_words_with_modifiers_recovered(&self.text[..cut.span.byte_start])
+                    .into_data();
+            let awaits_zo_target = segmentation_awaits_zo_target(
+                &preceding.errors,
+                &preceding.error_regions,
+                cut.span.char_start,
             );
-            incomplete = incomplete.or(unavailable);
-        }
-
-        if cancellation.is_cancelled() {
-            return cancelled_completion();
-        }
-
-        let cursor_ends_word = self.text[cursor.byte..]
-            .chars()
-            .next()
-            .is_none_or(|value| !is_word_forming_character(value));
-        let seed_is_complete =
-            seed.is_empty() || (cursor_ends_word && segment_words_with_modifiers(seed).is_ok());
-        if seed_is_complete {
-            // Segmenting `seed` alone establishes the Continue interpretation,
-            // but those word spans start at zero. Re-segment the complete
-            // source prefix so syntax recovery receives globally ordered spans.
-            let completed_words;
-            let continuation_awaits_zo_target;
-            let continuation_words = if seed.is_empty() {
-                continuation_awaits_zo_target = preceding_awaits_zo_target;
-                &preceding_words
-            } else {
-                let completed_segmentation =
-                    segment_words_with_modifiers_recovered(&self.text[..cursor.byte]).into_data();
-                continuation_awaits_zo_target = segmentation_awaits_zo_target(
-                    &completed_segmentation.errors,
-                    &completed_segmentation.error_regions,
-                    cursor.char,
-                );
-                completed_words = completed_segmentation.words;
-                &completed_words
-            };
-            let continuation_span =
-                if seed.is_empty() && replacement_span.byte_start < replacement_span.byte_end {
-                    // At the left edge of an existing word, completion replaces
-                    // that word. Treating the cut as a zero-width insertion would
-                    // fuse every candidate to the right-hand word and force a
-                    // separate morphology parse for every candidate merely to
-                    // reject most of them.
-                    replacement_span.clone()
-                } else {
-                    SourceSpan::new(None, cursor.byte, cursor.byte, cursor.char, cursor.char)
-                        .expect("a cursor position is an ordered empty source span")
-                };
+            let prefix = &self.text[cut.span.byte_start..cut.prefix_byte_end];
             let unavailable = self.add_completion_interpretation(
                 dictionary,
                 &document_cmevla,
                 &document_words,
-                CompletionInterpretation::Continue,
-                continuation_span,
-                "",
-                continuation_words,
-                continuation_awaits_zo_target,
+                cut.interpretation,
+                cut.span.clone(),
+                prefix,
+                &preceding.words,
+                awaits_zo_target,
                 grammar_time_limit,
                 cancellation,
                 &mut items,
@@ -480,7 +522,7 @@ impl DocumentSnapshot {
             .into_iter()
             .map(|item| {
                 let should_preselect = !preselected
-                    && item.replacement_span == replacement_span
+                    && item.replacement_span == preselect_span
                     && current_word
                         .as_ref()
                         .is_some_and(|current| item.lookup_key.as_str() == current.as_str());
@@ -572,6 +614,331 @@ impl DocumentSnapshot {
         .expect("the current word is an ordered source slice")
     }
 
+    #[requires(byte_start <= byte_end && byte_end <= self.text.len())]
+    #[requires(char_start <= char_end && char_end <= self.line_index.char_len())]
+    #[ensures(ret.byte_start == byte_start && ret.byte_end == byte_end)]
+    #[ensures(ret.char_start == char_start && ret.char_end == char_end)]
+    fn completion_span(
+        &self,
+        byte_start: usize,
+        byte_end: usize,
+        char_start: usize,
+        char_end: usize,
+    ) -> SourceSpan {
+        SourceSpan::new(None, byte_start, byte_end, char_start, char_end)
+            .expect("the completion span is an ordered in-bounds slice")
+    }
+
+    #[requires(span.byte_start <= cursor.byte && cursor.byte <= span.byte_end)]
+    #[requires(span.char_start <= cursor.char && cursor.char <= span.char_end)]
+    #[ensures(ret.prefix_byte_end == cursor.byte && ret.prefix_char_end == cursor.char)]
+    #[ensures(ret.interpretation == CompletionInterpretation::Extend)]
+    fn extend_cut(&self, span: SourceSpan, cursor: TextOffsets) -> CompletionCut {
+        new!(CompletionCut {
+            interpretation: CompletionInterpretation::Extend,
+            span,
+            prefix_byte_end: cursor.byte,
+            prefix_char_end: cursor.char,
+        })
+    }
+
+    #[requires(span.byte_end <= self.text.len())]
+    #[requires(span.char_end <= self.line_index.char_len())]
+    #[ensures(ret.prefix_byte_end == span.byte_start && ret.prefix_char_end == span.char_start)]
+    #[ensures(ret.interpretation == CompletionInterpretation::Continue)]
+    fn continue_word_cut(&self, span: SourceSpan) -> CompletionCut {
+        let prefix_byte_end = span.byte_start;
+        let prefix_char_end = span.char_start;
+        new!(CompletionCut {
+            interpretation: CompletionInterpretation::Continue,
+            span: span.clone(),
+            prefix_byte_end,
+            prefix_char_end,
+        })
+    }
+
+    #[requires(cursor.byte <= self.text.len())]
+    #[requires(cursor.char <= self.line_index.char_len())]
+    #[ensures(ret.span.byte_start == cursor.byte && ret.span.byte_end == cursor.byte)]
+    #[ensures(ret.interpretation == CompletionInterpretation::Continue)]
+    fn continue_insert_cut(&self, cursor: TextOffsets) -> CompletionCut {
+        let span = self.completion_span(cursor.byte, cursor.byte, cursor.char, cursor.char);
+        new!(CompletionCut {
+            interpretation: CompletionInterpretation::Continue,
+            span,
+            prefix_byte_end: cursor.byte,
+            prefix_char_end: cursor.char,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.iter().all(|unit| unit.byte_start < unit.byte_end))]
+    fn collect_completion_words(&self) -> Vec<CompletionRunUnit> {
+        let mut collector = CompletionWordCollector { words: Vec::new() };
+        for word_like in &self.words.words {
+            word_like.visit_in_order(&mut collector);
+        }
+        collector.words
+    }
+
+    #[requires(!words.is_empty())]
+    #[ensures(words.iter().any(|word| word.byte_start == ret.byte_start && word.byte_end == ret.byte_end))]
+    fn narrowest_word<'a>(words: &[&'a CompletionRunUnit]) -> &'a CompletionRunUnit {
+        words
+            .iter()
+            .copied()
+            .min_by_key(|word| word.byte_end - word.byte_start)
+            .expect("the word list is not empty")
+    }
+
+    #[requires(word.byte_end <= self.text.len())]
+    #[requires(word.char_end <= self.line_index.char_len())]
+    #[ensures(ret.byte_start == word.byte_start && ret.byte_end == word.byte_end)]
+    fn word_span(&self, word: &CompletionRunUnit) -> SourceSpan {
+        self.completion_span(
+            word.byte_start,
+            word.byte_end,
+            word.char_start,
+            word.char_end,
+        )
+    }
+
+    #[requires(cursor.byte <= self.text.len())]
+    #[requires(cursor.char <= self.line_index.char_len())]
+    #[ensures(ret.iter().all(|cut| cut.prefix_byte_end == cursor.byte && cut.prefix_char_end == cursor.char))]
+    #[ensures(ret.iter().all(|cut| cut.span.byte_end <= self.text.len()))]
+    #[expensive_ensures(
+        !self.cursor_is_quote_hidden(cursor.char) || ret.is_empty(),
+        "a cursor in a delimited quote has no completion"
+    )]
+    #[expensive_ensures(
+        ret.iter().all(|cut| self.gap_cut_is_outside_a_quote(cut)),
+        "a gap insertion stays outside a quote that erasure removed from the document"
+    )]
+    fn completion_cuts(&self, cursor: TextOffsets) -> Vec<CompletionCut> {
+        if self.cursor_is_quote_hidden(cursor.char) {
+            return Vec::new();
+        }
+        let words = self.collect_completion_words();
+        let inside = words
+            .iter()
+            .filter(|word| {
+                word.byte_start < cursor.byte
+                    && cursor.byte < word.byte_end
+                    && word.char_start < cursor.char
+                    && cursor.char < word.char_end
+            })
+            .collect::<Vec<_>>();
+        if !inside.is_empty() {
+            return vec![self.extend_cut(self.word_span(Self::narrowest_word(&inside)), cursor)];
+        }
+        let ending = words
+            .iter()
+            .filter(|word| word.byte_end == cursor.byte && word.char_end == cursor.char)
+            .collect::<Vec<_>>();
+        let starting = words
+            .iter()
+            .filter(|word| word.byte_start == cursor.byte && word.char_start == cursor.char)
+            .collect::<Vec<_>>();
+        if !ending.is_empty() && !starting.is_empty() {
+            return vec![self.extend_cut(self.word_span(Self::narrowest_word(&ending)), cursor)];
+        }
+        if !ending.is_empty() {
+            let mut cuts =
+                vec![self.extend_cut(self.word_span(Self::narrowest_word(&ending)), cursor)];
+            let next_is_break = self.text[cursor.byte..]
+                .chars()
+                .next()
+                .is_none_or(is_separator_character);
+            if next_is_break {
+                cuts.push(self.continue_insert_cut(cursor));
+            }
+            return cuts;
+        }
+        if !starting.is_empty() {
+            return vec![self.continue_word_cut(self.word_span(Self::narrowest_word(&starting)))];
+        }
+        if let Some(cut) = self.shorthand_extend_cut(cursor) {
+            return vec![cut];
+        }
+        if let Some(cut) = self.lexical_extend_cut(cursor) {
+            return vec![cut];
+        }
+        let previous_is_break = self.text[..cursor.byte]
+            .chars()
+            .next_back()
+            .is_none_or(is_separator_character);
+        if previous_is_break && !self.prefix_quote_hides_cursor(cursor.byte, cursor.char) {
+            return vec![self.continue_insert_cut(cursor)];
+        }
+        Vec::new()
+    }
+
+    #[requires(cursor.byte <= self.text.len())]
+    #[requires(cursor.char <= self.line_index.char_len())]
+    #[ensures(ret.as_ref().is_none_or(|cut| cut.prefix_byte_end == cursor.byte))]
+    fn shorthand_extend_cut(&self, cursor: TextOffsets) -> Option<CompletionCut> {
+        let seed_span = self.completion_seed_span(cursor.byte, cursor.char);
+        let seed = &self.text[seed_span.byte_start..seed_span.byte_end];
+        if !seed.chars().next_back().is_some_and(awaits_next_unit) {
+            return None;
+        }
+        if LookupPrefix::from_typed(seed).is_err() {
+            return None;
+        }
+        let span = self.completion_replacement_span(&seed_span);
+        Some(self.extend_cut(span, cursor))
+    }
+
+    #[requires(cursor.byte <= self.text.len())]
+    #[requires(cursor.char <= self.line_index.char_len())]
+    #[ensures(ret.as_ref().is_none_or(|cut| cut.prefix_char_end == cursor.char && cut.prefix_byte_end == cursor.byte))]
+    fn lexical_extend_cut(&self, cursor: TextOffsets) -> Option<CompletionCut> {
+        for (error, region) in self.words.errors.iter().zip(&self.words.error_regions) {
+            let MorphologyError::Invalid {
+                kind,
+                char_start,
+                char_end,
+                ..
+            } = error
+            else {
+                continue;
+            };
+            if !is_lexical_spelling_kind(*kind) {
+                continue;
+            }
+            // A completed word with an unparsed suffix is not one spelling.
+            if *kind == MorphologyErrorKind::UnrecognizedWord && *char_start > region.char_start {
+                continue;
+            }
+            let (end_char, end_byte) = self.spelling_end(region.char_start, region.byte_start);
+            if end_char <= region.char_start || end_char != cursor.char || end_byte != cursor.byte {
+                continue;
+            }
+            // The diagnostic can mark only the apostrophe. It must still sit
+            // inside the spelling that starts at the failed checkpoint.
+            if *char_start < region.char_start || *char_end > end_char {
+                continue;
+            }
+            let spelling = &self.text[region.byte_start..end_byte];
+            if spelling.chars().any(is_separator_character)
+                || LookupPrefix::from_typed(spelling).is_err()
+            {
+                continue;
+            }
+            let span =
+                self.completion_span(region.byte_start, end_byte, region.char_start, end_char);
+            return Some(self.extend_cut(span, cursor));
+        }
+        None
+    }
+
+    #[requires(start_byte <= self.text.len())]
+    #[requires(start_char <= self.line_index.char_len())]
+    #[ensures(ret.0 >= start_char && ret.1 >= start_byte && ret.1 <= self.text.len())]
+    fn spelling_end(&self, start_char: usize, start_byte: usize) -> (usize, usize) {
+        let mut end_byte = start_byte;
+        let mut end_char = start_char;
+        for (offset, value) in self.text[start_byte..].char_indices() {
+            if is_separator_character(value) {
+                break;
+            }
+            end_byte = start_byte + offset + value.len_utf8();
+            end_char += 1;
+        }
+        while end_char > start_char {
+            let Some(',') = self.text[..end_byte].chars().next_back() else {
+                break;
+            };
+            end_byte -= ','.len_utf8();
+            end_char -= 1;
+        }
+        (end_char, end_byte)
+    }
+
+    #[requires(cursor_char <= self.line_index.char_len())]
+    #[ensures(true)]
+    fn cursor_is_quote_hidden(&self, cursor_char: usize) -> bool {
+        errors_hide_cursor(&self.words.errors, cursor_char, self.line_index.char_len())
+            || self
+                .words
+                .words
+                .iter()
+                .any(|word| word_like_hides_cursor(word, cursor_char))
+    }
+
+    #[requires(cursor_byte <= self.text.len())]
+    #[requires(cursor_char <= self.line_index.char_len())]
+    #[ensures(true)]
+    fn prefix_quote_hides_cursor(&self, cursor_byte: usize, cursor_char: usize) -> bool {
+        if cursor_byte == 0 {
+            return false;
+        }
+        let segmentation = segment_words_with_modifiers_recovered(&self.text[..cursor_byte]);
+        errors_hide_cursor(&segmentation.errors, cursor_char, cursor_char)
+            || segmentation
+                .words
+                .iter()
+                .any(|word| word_like_hides_cursor(word, cursor_char))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn gap_cut_is_outside_a_quote(&self, cut: &CompletionCut) -> bool {
+        if cut.span.byte_start != cut.span.byte_end {
+            return true;
+        }
+        let left_forms_a_word = self.text[..cut.span.byte_start]
+            .chars()
+            .next_back()
+            .is_some_and(is_word_forming_character);
+        if left_forms_a_word {
+            return true;
+        }
+        !self.prefix_quote_hides_cursor(cut.span.byte_start, cut.span.char_start)
+    }
+
+    #[requires(replacement_span.byte_end <= self.text.len())]
+    #[requires(replacement_span.char_end <= self.line_index.char_len())]
+    #[ensures(ret.byte_start <= replacement_span.byte_start && replacement_span.byte_end <= ret.byte_end)]
+    #[ensures(ret.char_start <= replacement_span.char_start && replacement_span.char_end <= ret.char_end)]
+    fn completion_run(&self, replacement_span: &SourceSpan) -> CompletionRun {
+        let mut byte_start = replacement_span.byte_start;
+        for (offset, value) in self.text[..byte_start].char_indices().rev() {
+            if is_separator_character(value) {
+                break;
+            }
+            byte_start = offset;
+        }
+        let mut byte_end = replacement_span.byte_end;
+        for value in self.text[byte_end..].chars() {
+            if is_separator_character(value) {
+                break;
+            }
+            byte_end += value.len_utf8();
+        }
+        let char_start = replacement_span.char_start
+            - self.text[byte_start..replacement_span.byte_start]
+                .chars()
+                .count();
+        let char_end = replacement_span.char_end
+            + self.text[replacement_span.byte_end..byte_end]
+                .chars()
+                .count();
+        let units = self
+            .collect_completion_words()
+            .into_iter()
+            .filter(|unit| byte_start <= unit.byte_start && unit.byte_end <= byte_end)
+            .collect();
+        new!(CompletionRun {
+            byte_start,
+            byte_end,
+            char_start,
+            char_end,
+            units,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[requires(replacement_span.byte_end <= self.text.len())]
     #[requires(replacement_span.char_end <= self.line_index.char_len())]
@@ -627,6 +994,7 @@ impl DocumentSnapshot {
                 .chars()
                 .next()
                 .is_none_or(|value| !is_word_forming_character(value));
+        let run = self.completion_run(&replacement_span);
         let completion_context = new!(CompletionContext {
             snapshot: self,
             dictionary,
@@ -635,6 +1003,7 @@ impl DocumentSnapshot {
             cancellation,
             interpretation,
             replacement_span,
+            run,
             insert_leading_space,
             normalized_prefix: match LookupPrefix::from_typed(prefix) {
                 Ok(prefix) => Some(prefix),
@@ -698,37 +1067,8 @@ impl DocumentSnapshot {
     #[ensures(true)]
     fn cursor_completion_context(&self, replacement_span: &SourceSpan) -> CursorCompletionContext {
         for word_like in &self.words.words {
-            match word_like.as_data() {
-                data!(WordLike::DelimitedNonLojbanQuote { quoted_text, .. })
-                    if span_or_cursor_is_within(replacement_span, &quoted_text.span) =>
-                {
-                    return CursorCompletionContext::SuppressedNonLojbanQuote;
-                }
-                data!(WordLike::QuotedWord { zo, word })
-                    if zo.is_cmavo(Cmavo::Zo)
-                        && ((replacement_span.char_start < replacement_span.char_end
-                            && word.span().char_start <= replacement_span.char_start
-                            && replacement_span.char_end <= word.span().char_end)
-                            || (replacement_span.char_start == replacement_span.char_end
-                                && zo.span().char_end <= replacement_span.char_start
-                                && replacement_span.char_start <= word.span().char_start)) =>
-                {
-                    return CursorCompletionContext::UnfilteredQuotedWord;
-                }
-                data!(WordLike::ReplacementQuote { runs, lehai })
-                    if runs.first().is_some_and(|run| {
-                        run.marker.span().char_end <= replacement_span.char_start
-                    }) && replacement_span.char_end <= lehai.span().char_start =>
-                {
-                    return CursorCompletionContext::UnfilteredQuotedWords;
-                }
-                data!(WordLike::QuotedWords { lohu, lehu, .. })
-                    if lohu.span().char_end <= replacement_span.char_start
-                        && replacement_span.char_end <= lehu.span().char_start =>
-                {
-                    return CursorCompletionContext::UnfilteredQuotedWords;
-                }
-                _ => {}
+            if let Some(context) = word_like_cursor_context(word_like, replacement_span) {
+                return context;
             }
         }
         CursorCompletionContext::Grammar
@@ -749,68 +1089,127 @@ impl DocumentSnapshot {
     #[requires(!label.is_empty())]
     #[requires(replacement_span.byte_end <= self.text.len())]
     #[requires(replacement_span.char_end <= self.line_index.char_len())]
+    #[requires(run.byte_start <= replacement_span.byte_start && replacement_span.byte_end <= run.byte_end)]
+    #[requires(run.byte_end <= self.text.len())]
     #[requires(!insert_leading_space || (replacement_span.byte_start == replacement_span.byte_end && replacement_span.char_start == replacement_span.char_end && self.text[..replacement_span.byte_start].chars().next_back().is_some_and(is_word_forming_character) && self.text[replacement_span.byte_end..].chars().next().is_none_or(|value| !is_word_forming_character(value))))]
-    #[ensures(true)]
+    #[ensures(!insert_leading_space || ret)]
+    #[ensures(!(run.byte_start == replacement_span.byte_start && run.byte_end == replacement_span.byte_end) || ret)]
+    #[expensive_ensures(
+        !ret
+            || insert_leading_space
+            || (run.byte_start == replacement_span.byte_start && run.byte_end == replacement_span.byte_end)
+            || self.joined_edit_keeps_neighbors(label, replacement_span, run),
+        "an accepted join keeps every neighboring word"
+    )]
     fn completion_candidate_surfaces(
         &self,
         label: &str,
         replacement_span: &SourceSpan,
         insert_leading_space: bool,
+        run: &CompletionRun,
     ) -> bool {
-        // A leading ASCII space separates the inserted word from the completed
-        // word on the left by construction. `insert_leading_space` is selected
-        // only at a zero-width cut whose right side is already separated, so
-        // no candidate-specific morphology parse can reject this edit.
+        // A leading ASCII space separates the inserted word from the word on
+        // the left. The right side is already a break, so the edit cannot
+        // merge two words.
         if insert_leading_space {
             return true;
         }
-        let mut byte_start = replacement_span.byte_start;
-        for (byte_offset, value) in self.text[..replacement_span.byte_start]
-            .char_indices()
-            .rev()
+        // Separators already bound the edit. No neighbor can change.
+        if run.byte_start == replacement_span.byte_start
+            && run.byte_end == replacement_span.byte_end
+            && run.char_start == replacement_span.char_start
+            && run.char_end == replacement_span.char_end
         {
-            if !is_word_forming_character(value) {
-                break;
-            }
-            byte_start = byte_offset;
-        }
-        let mut byte_end = replacement_span.byte_end;
-        for value in self.text[replacement_span.byte_end..].chars() {
-            if !is_word_forming_character(value) {
-                break;
-            }
-            byte_end += value.len_utf8();
-        }
-
-        // Every candidate source already guarantees that `label` is a word in
-        // isolation. With separators on both sides there is no morphology
-        // boundary to re-check, which is the common empty-prefix path.
-        if byte_start == replacement_span.byte_start && byte_end == replacement_span.byte_end {
             return true;
         }
+        self.joined_edit_keeps_neighbors(label, replacement_span, run)
+    }
 
-        let left = &self.text[byte_start..replacement_span.byte_start];
-        let right = &self.text[replacement_span.byte_end..byte_end];
+    #[requires(!label.is_empty())]
+    #[requires(run.byte_start <= replacement_span.byte_start && replacement_span.byte_end <= run.byte_end)]
+    #[requires(run.byte_end <= self.text.len())]
+    #[ensures(true)]
+    fn joined_edit_keeps_neighbors(
+        &self,
+        label: &str,
+        replacement_span: &SourceSpan,
+        run: &CompletionRun,
+    ) -> bool {
+        if !analyze_valsi(label).result.is_valid() {
+            return false;
+        }
+        let left = &self.text[run.byte_start..replacement_span.byte_start];
+        let right = &self.text[replacement_span.byte_end..run.byte_end];
         let mut updated = String::with_capacity(left.len() + label.len() + right.len());
         updated.push_str(left);
         updated.push_str(label);
         updated.push_str(right);
-        let candidate_byte_start = left.len();
-        let candidate_byte_end = candidate_byte_start + label.len();
-        let candidate_char_start = left.chars().count();
-        let candidate_char_end = candidate_char_start + label.chars().count();
+        let label_byte_start = left.len();
+        let label_byte_end = label_byte_start + label.len();
+        let label_char_start = left.chars().count();
+        let label_char_end = label_char_start + label.chars().count();
+        let mut new_words = CompletionWordCollector { words: Vec::new() };
         let segmentation = segment_words_with_modifiers_recovered(&updated);
-        let mut spans = Vec::new();
-        segmentation.words.iter().any(|word| {
-            spans.clear();
-            word.source_spans_into(&mut spans);
-            spans.iter().any(|span| {
-                span.byte_start == candidate_byte_start
-                    && span.byte_end == candidate_byte_end
-                    && span.char_start == candidate_char_start
-                    && span.char_end == candidate_char_end
-            })
-        })
+        for word_like in &segmentation.words {
+            word_like.visit_in_order(&mut new_words);
+        }
+        let replaced_bytes = replacement_span.byte_end - replacement_span.byte_start;
+        let replaced_chars = replacement_span.char_end - replacement_span.char_start;
+        let delta_bytes = label.len() as isize - replaced_bytes as isize;
+        let delta_chars = (label_char_end - label_char_start) as isize - replaced_chars as isize;
+        let mut expected = Vec::new();
+        for unit in &run.units {
+            if unit.byte_end <= replacement_span.byte_start {
+                expected.push((
+                    Some(unit.canonical.clone()),
+                    unit.byte_start - run.byte_start,
+                    unit.byte_end - run.byte_start,
+                    unit.char_start - run.char_start,
+                    unit.char_end - run.char_start,
+                ));
+            }
+        }
+        expected.push((
+            None,
+            label_byte_start,
+            label_byte_end,
+            label_char_start,
+            label_char_end,
+        ));
+        for unit in &run.units {
+            if unit.byte_start >= replacement_span.byte_end {
+                let byte_start = (unit.byte_start - run.byte_start) as isize + delta_bytes;
+                let byte_end = (unit.byte_end - run.byte_start) as isize + delta_bytes;
+                let char_start = (unit.char_start - run.char_start) as isize + delta_chars;
+                let char_end = (unit.char_end - run.char_start) as isize + delta_chars;
+                if byte_start < 0
+                    || byte_end < byte_start
+                    || char_start < 0
+                    || char_end < char_start
+                {
+                    return false;
+                }
+                expected.push((
+                    Some(unit.canonical.clone()),
+                    byte_start as usize,
+                    byte_end as usize,
+                    char_start as usize,
+                    char_end as usize,
+                ));
+            }
+        }
+        if new_words.words.len() != expected.len() {
+            return false;
+        }
+        new_words.words.iter().zip(expected).all(
+            |(word, (canonical, byte_start, byte_end, char_start, char_end))| {
+                word.byte_start == byte_start
+                    && word.byte_end == byte_end
+                    && word.char_start == char_start
+                    && word.char_end == char_end
+                    && canonical.is_none_or(|expected| word.canonical == expected)
+            },
+        )
     }
 }
 
@@ -1078,6 +1477,7 @@ impl CompletionContext<'_, '_, '_, '_> {
                 label,
                 &self.replacement_span,
                 self.insert_leading_space,
+                &self.run,
             )
         {
             return;
@@ -1188,6 +1588,144 @@ fn statement_local_words(words: &[WordLike], restart_byte: usize) -> &[WordLike]
     &words[start..]
 }
 
+#[requires(true)]
+#[ensures(ret == matches!(
+    kind,
+    MorphologyErrorKind::UnrecognizedWord
+        | MorphologyErrorKind::InvalidApostrophe
+        | MorphologyErrorKind::GeminatedConsonant
+        | MorphologyErrorKind::VoicingMismatch
+        | MorphologyErrorKind::ForbiddenConsonantPair
+        | MorphologyErrorKind::ForbiddenConsonantTriple
+        | MorphologyErrorKind::VowelHiatus
+        | MorphologyErrorKind::YHiatus
+        | MorphologyErrorKind::BreveNotGlide
+        | MorphologyErrorKind::DigitApostrophe
+        | MorphologyErrorKind::DigitVowel
+        | MorphologyErrorKind::Slinkuhi
+        | MorphologyErrorKind::InvalidLujvo
+        | MorphologyErrorKind::IncompleteLujvo
+))]
+fn is_lexical_spelling_kind(kind: MorphologyErrorKind) -> bool {
+    matches!(
+        kind,
+        MorphologyErrorKind::UnrecognizedWord
+            | MorphologyErrorKind::InvalidApostrophe
+            | MorphologyErrorKind::GeminatedConsonant
+            | MorphologyErrorKind::VoicingMismatch
+            | MorphologyErrorKind::ForbiddenConsonantPair
+            | MorphologyErrorKind::ForbiddenConsonantTriple
+            | MorphologyErrorKind::VowelHiatus
+            | MorphologyErrorKind::YHiatus
+            | MorphologyErrorKind::BreveNotGlide
+            | MorphologyErrorKind::DigitApostrophe
+            | MorphologyErrorKind::DigitVowel
+            | MorphologyErrorKind::Slinkuhi
+            | MorphologyErrorKind::InvalidLujvo
+            | MorphologyErrorKind::IncompleteLujvo
+    )
+}
+
+#[requires(cursor_char <= char_len)]
+#[ensures(true)]
+fn errors_hide_cursor(errors: &[MorphologyError], cursor_char: usize, char_len: usize) -> bool {
+    errors.iter().any(|error| {
+        matches!(
+            error,
+            MorphologyError::UnterminatedZoiQuote { char_offset, .. }
+                if *char_offset <= cursor_char && cursor_char <= char_len
+        )
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_like_hides_cursor(word_like: &WordLike, cursor_char: usize) -> bool {
+    match word_like.as_data() {
+        data!(WordLike::DelimitedNonLojbanQuote {
+            opening_delimiter,
+            quoted_text,
+            closing_delimiter,
+            ..
+        }) => {
+            let payload = quoted_text.span.as_ref();
+            let between_delimiters = opening_delimiter.span().char_end <= cursor_char
+                && cursor_char < closing_delimiter.span().char_start;
+            let at_payload_end =
+                payload.char_start <= cursor_char && cursor_char <= payload.char_end;
+            between_delimiters || at_payload_end
+        }
+        data!(WordLike::DelimitedWordQuote { quoted_text, .. }) => {
+            let payload = quoted_text.span.as_ref();
+            payload.char_start <= cursor_char && cursor_char <= payload.char_end
+        }
+        data!(WordLike::LerfuWord { base, .. }) => word_like_hides_cursor(base, cursor_char),
+        data!(WordLike::ZeiCompound { left, .. }) => word_like_hides_cursor(left, cursor_char),
+        data!(WordLike::ReplacementQuote { runs, .. }) => runs.iter().any(|run| {
+            run.words
+                .iter()
+                .any(|word| word_like_hides_cursor(&word.word, cursor_char))
+        }),
+        _ => false,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_like_cursor_context(
+    word_like: &WordLike,
+    replacement_span: &SourceSpan,
+) -> Option<CursorCompletionContext> {
+    let matched = match word_like.as_data() {
+        data!(WordLike::DelimitedNonLojbanQuote { quoted_text, .. })
+            if span_or_cursor_is_within(replacement_span, &quoted_text.span) =>
+        {
+            Some(CursorCompletionContext::SuppressedNonLojbanQuote)
+        }
+        data!(WordLike::QuotedWord { zo, word })
+            if zo.is_cmavo(Cmavo::Zo)
+                && ((replacement_span.char_start < replacement_span.char_end
+                    && word.span().char_start <= replacement_span.char_start
+                    && replacement_span.char_end <= word.span().char_end)
+                    || (replacement_span.char_start == replacement_span.char_end
+                        && zo.span().char_end <= replacement_span.char_start
+                        && replacement_span.char_start <= word.span().char_start)) =>
+        {
+            Some(CursorCompletionContext::UnfilteredQuotedWord)
+        }
+        data!(WordLike::ReplacementQuote { runs, lehai })
+            if runs
+                .first()
+                .is_some_and(|run| run.marker.span().char_end <= replacement_span.char_start)
+                && replacement_span.char_end <= lehai.span().char_start =>
+        {
+            Some(CursorCompletionContext::UnfilteredQuotedWords)
+        }
+        data!(WordLike::QuotedWords { lohu, lehu, .. })
+            if lohu.span().char_end <= replacement_span.char_start
+                && replacement_span.char_end <= lehu.span().char_start =>
+        {
+            Some(CursorCompletionContext::UnfilteredQuotedWords)
+        }
+        _ => None,
+    };
+    if matched.is_some() {
+        return matched;
+    }
+    match word_like.as_data() {
+        data!(WordLike::LerfuWord { base, .. }) => word_like_cursor_context(base, replacement_span),
+        data!(WordLike::ZeiCompound { left, .. }) => {
+            word_like_cursor_context(left, replacement_span)
+        }
+        data!(WordLike::ReplacementQuote { runs, .. }) => runs.iter().find_map(|run| {
+            run.words
+                .iter()
+                .find_map(|word| word_like_cursor_context(&word.word, replacement_span))
+        }),
+        _ => None,
+    }
+}
+
 #[requires(span.byte_start <= span.byte_end && container.byte_start <= container.byte_end)]
 #[requires(span.char_start <= span.char_end && container.char_start <= container.char_end)]
 #[ensures(true)]
@@ -1243,7 +1781,9 @@ fn is_elidable_terminator(cmavo: Cmavo) -> bool {
 mod tests {
     use std::time::Duration;
 
+    use jbotci_morphology::TreeNode;
     use jbotci_syntax::{ContinuationTestClock, ParserWork, ParserWorkBudget, ParserWorkRun};
+    use jbotci_tree::TreeVisitor;
 
     use super::*;
 
@@ -2189,6 +2729,379 @@ mod tests {
         assert!(lo_index < la_index);
     }
 
+    /// One morphology word and the source text it covers.
+    #[invariant(byte_start < byte_end && char_start < char_end)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LeafWord {
+        text: String,
+        byte_start: usize,
+        byte_end: usize,
+        char_start: usize,
+        char_end: usize,
+    }
+
+    #[invariant(true)]
+    struct LeafSpanCollector {
+        spans: Vec<(usize, usize, usize, usize)>,
+    }
+
+    impl<'tree> TreeVisitor<'tree> for LeafSpanCollector {
+        type Node = jbotci_morphology::NodeRef<'tree>;
+        type Atom = jbotci_morphology::AtomRef<'tree>;
+
+        #[requires(true)]
+        #[ensures(self.spans.len() >= old(self.spans.len()))]
+        fn enter_node(&mut self, node: Self::Node) {
+            let word = match node {
+                jbotci_morphology::NodeRef::WordCmavo(word)
+                | jbotci_morphology::NodeRef::WordGismu(word)
+                | jbotci_morphology::NodeRef::WordLujvo(word)
+                | jbotci_morphology::NodeRef::WordFuhivla(word)
+                | jbotci_morphology::NodeRef::WordCmevla(word) => word,
+                _ => return,
+            };
+            let span = word.span();
+            self.spans.push((
+                span.byte_start,
+                span.byte_end,
+                span.char_start,
+                span.char_end,
+            ));
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.iter().all(|word| word.text.len() == word.byte_end - word.byte_start))]
+    fn leaf_words(snapshot: &DocumentSnapshot) -> Vec<LeafWord> {
+        let mut collector = LeafSpanCollector { spans: Vec::new() };
+        for word_like in &snapshot.words.words {
+            word_like.visit_in_order(&mut collector);
+        }
+        collector
+            .spans
+            .into_iter()
+            .map(|(byte_start, byte_end, char_start, char_end)| {
+                new!(LeafWord {
+                    text: snapshot.text[byte_start..byte_end].to_owned(),
+                    byte_start,
+                    byte_end,
+                    char_start,
+                    char_end,
+                })
+            })
+            .collect()
+    }
+
+    /// `^` is the cursor. The returned text has that mark removed.
+    #[requires(source.matches('^').count() == 1)]
+    #[ensures(ret.0.matches('^').count() == 0)]
+    #[ensures(ret.1 <= ret.0.chars().count())]
+    fn source_at_caret(source: &str) -> (String, usize) {
+        let marker = source.find('^').expect("the source has one caret");
+        let cursor = source[..marker].chars().count();
+        (source.replacen('^', "", 1), cursor)
+    }
+
+    #[requires(source.matches('^').count() == 1)]
+    #[ensures(true)]
+    fn result_at(source: &str, limit: Option<Duration>) -> CompletionResult {
+        let (text, cursor) = source_at_caret(source);
+        DocumentSnapshot::new(text, 1).completions_with_grammar_time_limit(cursor, limit)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn result_items(result: &CompletionResult) -> &[CompletionItem] {
+        match result.as_data() {
+            data!(CompletionResult::Complete { items }) => items,
+            data!(CompletionResult::Incomplete { items, .. }) => items,
+        }
+    }
+
+    #[requires(source.matches('^').count() == 1)]
+    #[ensures(true)]
+    fn assert_shared_span(
+        source: &str,
+        items: &[CompletionItem],
+        byte_start: usize,
+        byte_end: usize,
+        char_start: usize,
+        char_end: usize,
+    ) {
+        assert!(!items.is_empty(), "{source} has no completion");
+        for item in items {
+            assert_eq!(
+                (
+                    item.replacement_span.byte_start,
+                    item.replacement_span.byte_end,
+                    item.replacement_span.char_start,
+                    item.replacement_span.char_end,
+                ),
+                (byte_start, byte_end, char_start, char_end),
+                "{source} item {} uses another span",
+                item.label
+            );
+        }
+    }
+
+    /// Apply `label` and return the morphology words of the edited text.
+    #[requires(source.matches('^').count() == 1)]
+    #[ensures(true)]
+    fn words_after_label(source: &str, items: &[CompletionItem], label: &str) -> Vec<LeafWord> {
+        let item = items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("{source} has no item {label}"));
+        assert_eq!(item.replacement_text, label, "{source} changes {label}");
+        let (text, _) = source_at_caret(source);
+        let mut edited = String::new();
+        edited.push_str(&text[..item.replacement_span.byte_start]);
+        edited.push_str(&item.replacement_text);
+        edited.push_str(&text[item.replacement_span.byte_end..]);
+        leaf_words(&DocumentSnapshot::new(edited, 1))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_complete_empty(source: &str) {
+        let result = result_at(source, None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("{source} is incomplete");
+        };
+        assert!(items.is_empty(), "{source} offers {items:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_replaces_one_word_inside_a_spaceless_run() {
+        for source in ["m^iklama", "mi^klama", "^miklama"] {
+            let result = result_at(source, None);
+            let data!(CompletionResult::Complete { items }) = result.as_data() else {
+                panic!("{source} is incomplete");
+            };
+            assert_shared_span(source, items, 0, 2, 0, 2);
+            let words = words_after_label(source, items, "mi");
+            assert_eq!(words[0].text, "mi");
+            assert_eq!((words[0].byte_start, words[0].byte_end), (0, 2));
+            assert_eq!(words[1].text, "klama");
+            assert_eq!((words[1].byte_start, words[1].byte_end), (2, 7));
+        }
+
+        let mido = result_at("m^ido", None);
+        let data!(CompletionResult::Complete { items }) = mido.as_data() else {
+            panic!("mido is incomplete");
+        };
+        assert_shared_span("m^ido", items, 0, 2, 0, 2);
+        let words = words_after_label("m^ido", items, "mi");
+        assert_eq!(words[0].text, "mi");
+        assert_eq!(words[1].text, "do");
+        assert_eq!((words[1].byte_start, words[1].byte_end), (2, 4));
+
+        let comma = result_at("m^i,do", None);
+        let data!(CompletionResult::Complete { items }) = comma.as_data() else {
+            panic!("mi,do is incomplete");
+        };
+        assert_shared_span("m^i,do", items, 0, 2, 0, 2);
+        let words = words_after_label("m^i,do", items, "mi");
+        assert_eq!(words[0].text, "mi");
+        assert_eq!(words[1].text, "do");
+        assert_eq!((words[1].byte_start, words[1].byte_end), (3, 5));
+        let (text, _) = source_at_caret("m^i,do");
+        assert_eq!(text.as_bytes()[2], b',');
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_keeps_both_flanks_of_the_word_at_the_cursor() {
+        let open = result_at("mikl^ama", None);
+        let data!(CompletionResult::Complete { items }) = open.as_data() else {
+            panic!("an untimed query is incomplete");
+        };
+        assert_shared_span("mikl^ama", items, 2, 7, 2, 7);
+        let words = words_after_label("mikl^ama", items, "klama");
+        assert_eq!(words[0].text, "mi");
+        assert_eq!((words[0].byte_start, words[0].byte_end), (0, 2));
+        assert_eq!(words[1].text, "klama");
+        assert_eq!((words[1].byte_start, words[1].byte_end), (2, 7));
+
+        let timed = result_at("mikl^ama", Some(Duration::ZERO));
+        assert!(grammar_timed_out(&timed));
+        let timed_items = result_items(&timed);
+        assert_shared_span("mikl^ama", timed_items, 2, 7, 2, 7);
+        assert!(timed_items.iter().any(|item| item.label == "klama"));
+
+        let open_ba = result_at("mib^ado", None);
+        let data!(CompletionResult::Complete { items: ba_items }) = open_ba.as_data() else {
+            panic!("an untimed query is incomplete");
+        };
+        assert_shared_span("mib^ado", ba_items, 2, 4, 2, 4);
+        let words = words_after_label("mib^ado", ba_items, "ba");
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| (word.text.as_str(), word.byte_start, word.byte_end))
+                .collect::<Vec<_>>(),
+            vec![("mi", 0, 2), ("ba", 2, 4), ("do", 4, 6)]
+        );
+
+        let timed_ba = result_at("mib^ado", Some(Duration::ZERO));
+        assert!(grammar_timed_out(&timed_ba));
+        let timed_ba_items = result_items(&timed_ba);
+        assert_shared_span("mib^ado", timed_ba_items, 2, 4, 2, 4);
+        assert!(timed_ba_items.iter().any(|item| item.label == "ba"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_cluster_completion_replaces_only_the_stressed_word() {
+        let source = "m^\u{ed}klama";
+        let result = result_at(source, None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("stressed cluster is incomplete");
+        };
+        assert_shared_span(source, items, 0, 6, 0, 5);
+        let (text, _) = source_at_caret(source);
+        let utf16_units = text[..6].encode_utf16().count();
+        assert_eq!(utf16_units, 5);
+        let words = words_after_label(source, items, "mi");
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| (word.text.as_str(), word.byte_start, word.byte_end))
+                .collect::<Vec<_>>(),
+            vec![("mi", 0, 2), ("ma", 2, 4)]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_omits_a_name_that_would_join_the_next_word() {
+        let source = "la .djan. cu klama .i la d^omi";
+        let result = result_at(source, None);
+        let data!(CompletionResult::Complete { items }) = result.as_data() else {
+            panic!("name query is incomplete");
+        };
+        assert_shared_span(source, items, 25, 27, 25, 27);
+        assert!(items.iter().all(|item| item.label != "djan"));
+        let words = words_after_label(source, items, "do");
+        assert!(
+            words
+                .iter()
+                .any(|word| { word.text == "do" && word.byte_start == 25 && word.byte_end == 27 })
+        );
+        assert!(
+            words
+                .iter()
+                .any(|word| { word.text == "mi" && word.byte_start == 27 && word.byte_end == 29 })
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn partial_spelling_completes_only_at_the_end_of_one_spelling() {
+        let kla = result_at("mi kla^", None);
+        let data!(CompletionResult::Complete { items }) = kla.as_data() else {
+            panic!("kla is incomplete");
+        };
+        assert_shared_span("mi kla^", items, 3, 6, 3, 6);
+        assert!(items.iter().any(|item| item.label == "klama"));
+
+        let gaurki = result_at("mi gaurki'^", None);
+        let data!(CompletionResult::Complete { items }) = gaurki.as_data() else {
+            panic!("gaurki is incomplete");
+        };
+        assert_shared_span("mi gaurki'^", items, 3, 10, 3, 10);
+        assert!(items.iter().any(|item| item.label == "gaurki'u"));
+
+        assert_complete_empty("mi klam^a@@@do");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn quote_and_compound_completion_replaces_one_component() {
+        let zo_mi = result_at("zo m^iklama", None);
+        let data!(CompletionResult::Complete { items }) = zo_mi.as_data() else {
+            panic!("zo query is incomplete");
+        };
+        assert_shared_span("zo m^iklama", items, 3, 5, 3, 5);
+        assert!(items.iter().any(|item| {
+            item.label == "mi"
+                && matches!(
+                    item.provenance.as_data(),
+                    data!(CompletionProvenance::UnfilteredQuote)
+                )
+        }));
+        let words = words_after_label("zo m^iklama", items, "mi");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "klama" && word.byte_start == 5 && word.byte_end == 10)
+        );
+
+        let bu = result_at("mi kl^ama bu", None);
+        let data!(CompletionResult::Complete { items }) = bu.as_data() else {
+            panic!("bu query is incomplete");
+        };
+        assert_shared_span("mi kl^ama bu", items, 3, 8, 3, 8);
+        let words = words_after_label("mi kl^ama bu", items, "klama");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "bu" && word.byte_start == 9 && word.byte_end == 11)
+        );
+
+        let zei = result_at("mi zei kl^ama", None);
+        let data!(CompletionResult::Complete { items }) = zei.as_data() else {
+            panic!("zei query is incomplete");
+        };
+        assert_shared_span("mi zei kl^ama", items, 7, 12, 7, 12);
+        let words = words_after_label("mi zei kl^ama", items, "klama");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "mi" && word.byte_start == 0 && word.byte_end == 2)
+        );
+
+        let zo_empty = result_at("zo ^", None);
+        let data!(CompletionResult::Complete { items }) = zo_empty.as_data() else {
+            panic!("zo gap is incomplete");
+        };
+        assert_shared_span("zo ^", items, 3, 3, 3, 3);
+        assert!(items.iter().any(|item| {
+            item.label == "ku"
+                && matches!(
+                    item.provenance.as_data(),
+                    data!(CompletionProvenance::UnfilteredQuote)
+                )
+        }));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn delimited_quotes_offer_no_completion() {
+        for source in [
+            "zoi gy. kl^ama .gy.",
+            "zoi gy. kl^ama",
+            "zoi gy. kl^ama .gyy.",
+            "la'o gy. klama^",
+            "zoi gy. ^ .gy.",
+            "zoi gy. klama^ .gy.",
+            "zo'oi kl^ama",
+            "zoi gy. kl^ama .gy. bu",
+            "zoi gy. kl^ama .gy. zei broda",
+            "zoi gy. kl^ama .gy. si",
+        ] {
+            assert_complete_empty(source);
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -2336,6 +3249,13 @@ mod tests {
         let replacement_span = SourceSpan::new(None, cursor, cursor, cursor, cursor)
             .expect("the cursor is an ordered empty span");
         let document_words = snapshot.completion_document_words(&replacement_span).0;
+        let run = new!(CompletionRun {
+            byte_start: replacement_span.byte_start,
+            byte_end: replacement_span.byte_end,
+            char_start: replacement_span.char_start,
+            char_end: replacement_span.char_end,
+            units: Vec::new(),
+        });
         let context = new!(CompletionContext {
             snapshot: &snapshot,
             dictionary,
@@ -2344,6 +3264,7 @@ mod tests {
             cancellation: &cancellation,
             interpretation: CompletionInterpretation::Continue,
             replacement_span,
+            run,
             insert_leading_space: false,
             normalized_prefix: Some(LookupPrefix::from_typed("").expect("the empty prefix")),
             suffix_consistent_labels: BTreeSet::new(),
@@ -2372,6 +3293,13 @@ mod tests {
         let mid_word_cursor = phrase_start + "mukti l".len();
         let seed_span = snapshot.completion_seed_span(mid_word_cursor, mid_word_cursor);
         let replacement_span = snapshot.completion_replacement_span(&seed_span);
+        let run = new!(CompletionRun {
+            byte_start: replacement_span.byte_start,
+            byte_end: replacement_span.byte_end,
+            char_start: replacement_span.char_start,
+            char_end: replacement_span.char_end,
+            units: Vec::new(),
+        });
         let context = new!(CompletionContext {
             snapshot: &snapshot,
             dictionary,
@@ -2380,6 +3308,7 @@ mod tests {
             cancellation: &cancellation,
             interpretation: CompletionInterpretation::Extend,
             replacement_span,
+            run,
             insert_leading_space: false,
             normalized_prefix: Some(LookupPrefix::from_typed("l").expect("prefix")),
             suffix_consistent_labels: BTreeSet::new(),
