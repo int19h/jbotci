@@ -1485,6 +1485,29 @@ fn completion_after_a_prepended_line_uses_the_new_line_index() {
         let mut client = LspClient::spawn();
         initialize_completion(&mut client, encoding, None);
         open_document_text(&mut client, &uri, 1, text);
+        let deadline = Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT;
+        loop {
+            let report = client.request_until(
+                "textDocument/diagnostic",
+                json!({
+                    "textDocument": { "uri": &uri },
+                    "identifier": "jbotci",
+                    "previousResultId": null
+                }),
+                deadline,
+            );
+            if report["resultId"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(":1:confirmed"))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "version 1 did not confirm within the hang limit; last report: {report}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         client.notify(
             "textDocument/didChange",
             json!({
@@ -1526,10 +1549,13 @@ fn completion_after_a_prepended_line_uses_the_new_line_index() {
             .expect("bar extends to barda on the restored line")
             .clone();
         assert_eq!(
-            item["textEdit"]["range"],
+            item["textEdit"],
             json!({
-                "start": { "line": 0, "character": start },
-                "end": { "line": 0, "character": end }
+                "range": {
+                    "start": { "line": 0, "character": start },
+                    "end": { "line": 0, "character": end }
+                },
+                "newText": "barda"
             })
         );
         client.shutdown();

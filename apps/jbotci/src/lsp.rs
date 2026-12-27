@@ -5118,49 +5118,55 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn completion_invalidated_while_waiting_for_a_permit_is_content_modified() {
-        let permits = Arc::new(Semaphore::new(1));
-        let store = DocumentStore::with_worker_permits(Arc::clone(&permits));
-        let uri = Url::parse("file:///permit-race.jbo").expect("valid test URI");
-        store.open(
-            uri.clone(),
-            "mi klama".to_owned(),
-            1,
-            no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare_indexed,
-        );
-        let target = store.feature_target(&uri).expect("the document is open");
-        let _ = expect_ready(
-            tokio::time::timeout(
-                Duration::from_secs(60),
-                store.snapshot_for_features(&target),
-            )
-            .await
-            .expect("confirmation completes"),
-            "confirmation completes",
-        );
-        let held = permits
-            .acquire()
-            .await
-            .expect("the test takes the only permit");
-        let mut completion = std::pin::pin!(document_completion(
-            store.clone(),
-            Some(target),
-            ServerPositionEncoding::Utf16,
-            completion_at(&uri, 0, 5),
-            None,
-        ));
-        assert!(
-            poll_now(completion.as_mut()).is_pending(),
-            "completion waits for the permit"
-        );
-        assert!(store.close(&uri));
-        let error = tokio::time::timeout(Duration::from_secs(60), completion)
-            .await
-            .expect("the invalidated completion returns")
-            .expect_err("the closed revision is content modified");
-        assert_content_modified(&error);
-        assert_eq!(permits.available_permits(), 0);
-        drop(held);
+        for kind in [
+            BoundInvalidation::Change,
+            BoundInvalidation::Close,
+            BoundInvalidation::CloseReopen,
+        ] {
+            let permits = Arc::new(Semaphore::new(1));
+            let store = DocumentStore::with_worker_permits(Arc::clone(&permits));
+            let uri = Url::parse("file:///permit-race.jbo").expect("valid test URI");
+            store.open(
+                uri.clone(),
+                "mi klama".to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            let target = store.feature_target(&uri).expect("the document is open");
+            let _ = expect_ready(
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    store.snapshot_for_features(&target),
+                )
+                .await
+                .expect("confirmation completes"),
+                "confirmation completes",
+            );
+            let held = permits
+                .acquire()
+                .await
+                .expect("the test takes the only permit");
+            let mut completion = std::pin::pin!(document_completion(
+                store.clone(),
+                Some(target),
+                ServerPositionEncoding::Utf16,
+                completion_at(&uri, 0, 5),
+                None,
+            ));
+            assert!(
+                poll_now(completion.as_mut()).is_pending(),
+                "completion waits for the permit"
+            );
+            invalidate_bound(&store, &uri, kind);
+            let error = tokio::time::timeout(Duration::from_secs(60), completion)
+                .await
+                .expect("the invalidated completion returns")
+                .expect_err("the closed revision is content modified");
+            assert_content_modified(&error);
+            assert_eq!(permits.available_permits(), 0);
+            drop(held);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -5168,48 +5174,54 @@ mod tests {
     #[ensures(true)]
     async fn completion_invalidated_inside_the_worker_is_content_modified() {
         let _guard = ConfirmationVersionGuard;
-        let store = DocumentStore::new();
-        let uri = Url::parse("file:///worker-race.jbo").expect("valid test URI");
-        store.open(
-            uri.clone(),
-            "mi klama".to_owned(),
-            1,
-            no_diagnostics_publisher(),
-            PreparedDocumentAnalysis::prepare_indexed,
-        );
-        let target = store.feature_target(&uri).expect("the document is open");
-        let _ = expect_ready(
-            tokio::time::timeout(
-                Duration::from_secs(60),
-                store.snapshot_for_features(&target),
-            )
-            .await
-            .expect("confirmation completes"),
-            "confirmation completes",
-        );
-        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        COMPLETION_JOB_HOOK.set(Some(Box::new(move || {
-            let _ = started_tx.send(());
-            let _ = release_rx.recv();
-        })));
-        let completion = document_completion(
-            store.clone(),
-            Some(target),
-            ServerPositionEncoding::Utf16,
-            completion_at(&uri, 0, 5),
-            None,
-        );
-        let completion = tokio::spawn(completion);
-        wait_for_signal(started_rx, "the completion worker did not start").await;
-        assert!(store.close(&uri));
-        let error = tokio::time::timeout(Duration::from_secs(60), completion)
-            .await
-            .expect("the completion task returns")
-            .expect("the completion task does not panic")
-            .expect_err("invalidation inside the worker is content modified");
-        assert_content_modified(&error);
-        release_tx.send(()).expect("release the completion worker");
+        for kind in [
+            BoundInvalidation::Change,
+            BoundInvalidation::Close,
+            BoundInvalidation::CloseReopen,
+        ] {
+            let store = DocumentStore::new();
+            let uri = Url::parse("file:///worker-race.jbo").expect("valid test URI");
+            store.open(
+                uri.clone(),
+                "mi klama".to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            let target = store.feature_target(&uri).expect("the document is open");
+            let _ = expect_ready(
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    store.snapshot_for_features(&target),
+                )
+                .await
+                .expect("confirmation completes"),
+                "confirmation completes",
+            );
+            let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            COMPLETION_JOB_HOOK.set(Some(Box::new(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            })));
+            let completion = document_completion(
+                store.clone(),
+                Some(target),
+                ServerPositionEncoding::Utf16,
+                completion_at(&uri, 0, 5),
+                None,
+            );
+            let completion = tokio::spawn(completion);
+            wait_for_signal(started_rx, "the completion worker did not start").await;
+            invalidate_bound(&store, &uri, kind);
+            let error = tokio::time::timeout(Duration::from_secs(60), completion)
+                .await
+                .expect("the completion task returns")
+                .expect("the completion task does not panic")
+                .expect_err("invalidation inside the worker is content modified");
+            assert_content_modified(&error);
+            release_tx.send(()).expect("release the completion worker");
+        }
     }
 
     #[requires(message.is_object())]
@@ -5717,6 +5729,8 @@ mod tests {
                 let provisional = read_response(&mut input).await;
                 assert_eq!(provisional["result"]["resultId"], "1:2:2:provisional");
                 wait_for_signal(held.started, "version 2 confirmation did not start").await;
+                write_features(&mut output, URI, 10).await;
+                assert_no_response_yet(&mut input).await;
                 write_message(
                     &mut output,
                     json!({
@@ -5747,7 +5761,6 @@ mod tests {
                     }),
                 )
                 .await;
-                write_features(&mut output, URI, 10).await;
                 assert_no_response_yet(&mut input).await;
                 held.release.send(()).expect("fail version 2 confirmation");
                 for _ in 0..6 {
