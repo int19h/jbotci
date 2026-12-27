@@ -6966,7 +6966,6 @@ pub mod generated_model {
         words: &[Token],
         options: &ParseOptions,
     ) -> GeneratedParsedTextRecognitionAttempt {
-        generated_runtime::install_start_lookup(strict_start_atoms);
         let tokens = spanned_tokens(words);
         let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
         let mut state = ParserState::new_disposable(words, options);

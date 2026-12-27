@@ -10,7 +10,10 @@ use generated::generated_model::{parse_entry_recognition_attempt, strict_start_a
 use generated_runtime::StartAtom;
 use jbotci_diagnostics::{TraceLevel, TraceOptions, TracePhase};
 use jbotci_dialect::parse_dialect_definition;
-use jbotci_morphology::{Selmaho, segment_words_with_modifiers};
+use jbotci_morphology::{
+    Cmavo, MorphologyOptions, Selmaho, segment_words_with_modifiers,
+    segment_words_with_modifiers_with_options_and_source_id,
+};
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -178,6 +181,7 @@ fn measure(
     tokens: &[Token],
     force_reports: bool,
     prediction: PredictionMode,
+    options: &ParseOptions,
 ) -> (
     generated::generated_model::GeneratedParsedTextRecognitionAttempt,
     Work,
@@ -188,7 +192,7 @@ fn measure(
         prediction,
         ..Work::default()
     }));
-    let attempt = parse_entry_recognition_attempt(entry, tokens, &ParseOptions::default());
+    let attempt = parse_entry_recognition_attempt(entry, tokens, options);
     let work = WORK.take().unwrap();
     (attempt, work)
 }
@@ -222,8 +226,9 @@ fn disposable_attempt_keeps_every_rule_decision_without_building_reports() {
     ] {
         let tokens = syntax_tokens(&segment_words_with_modifiers(source).unwrap());
         // Prediction is off, so both runs keep every rule event.
-        let (original, rich) = measure(entry, &tokens, true, PredictionMode::Off);
-        let (attempt, compact) = measure(entry, &tokens, false, PredictionMode::Off);
+        let options = ParseOptions::default();
+        let (original, rich) = measure(entry, &tokens, true, PredictionMode::Off, &options);
+        let (attempt, compact) = measure(entry, &tokens, false, PredictionMode::Off, &options);
         assert_eq!(original.result.is_ok(), valid, "{source}");
         assert_eq!(attempt.result.is_ok(), valid, "{source}");
         if let (Ok(left), Ok(right)) = (original.result, attempt.result) {
@@ -303,6 +308,9 @@ fn start_sets_name_only_proven_heads() {
     assert_eq!(
         start_set("leading_indicator"),
         Some(&[
+            StartAtom::Cmavo(Cmavo::Daho),
+            StartAtom::Cmavo(Cmavo::Fuhe),
+            StartAtom::Cmavo(Cmavo::Fuho),
             StartAtom::Selmaho(Selmaho::Cai),
             StartAtom::Selmaho(Selmaho::Ui),
         ] as &[_])
@@ -438,9 +446,11 @@ fn disposable_parse_rejects_impossible_starts() {
     ] {
         let words = segment_words_with_modifiers(source).unwrap();
         let tokens = syntax_tokens(&words);
-        let (audit_attempt, audit) = measure(entry, &tokens, false, PredictionMode::Audit);
-        let (predicted, on) = measure(entry, &tokens, false, PredictionMode::On);
-        let (_, off) = measure(entry, &tokens, false, PredictionMode::Off);
+        let options = ParseOptions::default();
+        let (audit_attempt, audit) =
+            measure(entry, &tokens, false, PredictionMode::Audit, &options);
+        let (predicted, on) = measure(entry, &tokens, false, PredictionMode::On, &options);
+        let (_, off) = measure(entry, &tokens, false, PredictionMode::Off, &options);
         assert_eq!(
             audit_attempt.result.is_ok(),
             predicted.result.is_ok(),
@@ -478,6 +488,7 @@ fn disposable_parse_rejects_impossible_starts() {
         &tokens,
         false,
         PredictionMode::Audit,
+        &ParseOptions::default(),
     );
     assert!(audit.events.iter().any(|event| {
         event.would_reject == Some(true)
@@ -499,12 +510,25 @@ fn options_for(dialect: Option<&str>) -> ParseOptions {
 
 #[requires(true)]
 #[ensures(true)]
+fn segment_for(source: &str, dialect: Option<&str>) -> Vec<jbotci_morphology::WordLike> {
+    let morphology = match dialect {
+        Some(dialect) => {
+            let definition = parse_dialect_definition(dialect).unwrap();
+            MorphologyOptions::default().with_dialect_definition(&definition)
+        }
+        None => MorphologyOptions::default(),
+    };
+    segment_words_with_modifiers_with_options_and_source_id(source, &morphology, None).unwrap()
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn parse_case(
     source: &str,
     dialect: Option<&str>,
     mode: PredictionMode,
 ) -> (Result<crate::SyntaxParse, crate::SyntaxError>, Work) {
-    let words = segment_words_with_modifiers(source).unwrap();
+    let words = segment_for(source, dialect);
     let options = options_for(dialect);
     under_prediction(mode, || {
         crate::parse_syntax_tree_with_source_and_options(&words, source, &options)
@@ -521,11 +545,65 @@ fn recovered_case(
     Result<crate::RecoveredSyntaxParse, crate::SyntaxError>,
     Work,
 ) {
-    let words = segment_words_with_modifiers(source).unwrap();
+    let words = segment_for(source, dialect);
     let options = options_for(dialect);
     under_prediction(mode, || {
         crate::parse_syntax_tree_recovered_with_source_and_options(&words, source, &options)
     })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_audit_pair(source: &str, dialect: Option<&str>, require_ok: bool) {
+    let words = segment_for(source, dialect);
+    let tokens = syntax_tokens(&words);
+    let options = options_for(dialect);
+    let (audit_attempt, audit) = measure(
+        SyntaxParseEntry::Text,
+        &tokens,
+        false,
+        PredictionMode::Audit,
+        &options,
+    );
+    let (on_attempt, on) = measure(
+        SyntaxParseEntry::Text,
+        &tokens,
+        false,
+        PredictionMode::On,
+        &options,
+    );
+    assert_eq!(
+        audit_attempt.result.is_ok(),
+        on_attempt.result.is_ok(),
+        "{source} {dialect:?}"
+    );
+    if require_ok {
+        assert!(audit_attempt.result.is_ok(), "{source} {dialect:?}");
+    }
+    if let (Ok(left), Ok(right)) = (&audit_attempt.result, &on_attempt.result) {
+        assert_eq!(left.text, right.text, "{source} {dialect:?}");
+        assert_eq!(left.warnings, right.warnings, "{source} {dialect:?}");
+    }
+    assert_eq!(audit.rejections, 0, "{source} {dialect:?}");
+    assert_rejection_sites(&audit.events, tokens.len());
+    assert_eq!(
+        direct_rejections(&audit.events),
+        on.rejections,
+        "{source} {dialect:?}"
+    );
+    assert_eq!(audit.bound, on.bound, "{source} {dialect:?}");
+    let kept = retained(&audit.events);
+    assert_eq!(kept.len(), on.events.len(), "{source} {dialect:?}");
+    for (index, (left, right)) in kept.iter().zip(&on.events).enumerate() {
+        assert!(
+            same_decision(left, right),
+            "{source} {dialect:?} at kept decision {index}: {left:?} vs {right:?}"
+        );
+    }
+    assert!(
+        WOULD_STACK.with(|stack| stack.borrow().is_empty()),
+        "{source} {dialect:?}"
+    );
 }
 
 #[test]
@@ -536,7 +614,8 @@ fn prediction_preserves_parses() {
         ("mi va klama", None),
         ("mi zu'a klama", None),
         ("klama", None),
-        ("mi viska ko'oi", None),
+        ("mi viska ko'oi", Some("((ko'oi -> lo ku))")),
+        ("fu'e mi klama .i fu'o", None),
         ("", None),
         ("mi klama ku", None),
         ("mi fa klama do", None),
@@ -632,4 +711,69 @@ fn cancellation_during_a_rejection_is_an_interrupt() {
         "the rejection poll must see the cancellation flag"
     );
     assert_eq!(work.rejections, 0);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn unpruned_audit_matches_the_predicted_pass() {
+    let rows = [
+        ("mi va zu'a klama", None, false),
+        ("ko'a na joi ko'e broda", Some("()"), false),
+        ("ko'a na joi ko'e broda", Some("(+na-joik)"), false),
+        ("", None, false),
+        ("mi klama ku", None, false),
+        ("mi fa klama do", None, false),
+        ("zo'u", None, false),
+        (
+            "mi panzi be ny ci mei",
+            Some("(+split-number-lerfu)"),
+            false,
+        ),
+        ("fu'e mi klama .i fu'o", None, true),
+    ];
+    for (source, dialect, require_ok) in rows {
+        assert_audit_pair(source, dialect, require_ok);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn shared_span_expansion_keeps_one_source_span() {
+    let dialect = Some("((ko'oi -> lo ku))");
+    let words = segment_for("mi viska ko'oi", dialect);
+    let lo = words
+        .iter()
+        .find(|word| word.is_cmavo(Cmavo::Lo))
+        .expect("the dialect expands ko'oi to lo");
+    let ku = words
+        .iter()
+        .find(|word| word.is_cmavo(Cmavo::Ku))
+        .expect("the dialect expands ko'oi to ku");
+    assert_eq!(lo.byte_range(), Some(9..14));
+    assert_eq!(ku.byte_range(), Some(9..14));
+    assert_audit_pair("mi viska ko'oi", dialect, false);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn predicted_recovered_parse_honors_the_exit_check() {
+    let source = "mi klama";
+    let words = segment_words_with_modifiers(source).unwrap();
+    // The helper calls the closure three times. One work record keeps prediction on for all three.
+    under_prediction(PredictionMode::On, || {
+        jbotci_interrupt::assert_exit_check(
+            |token| {
+                reset_would_stack();
+                crate::parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    source,
+                    &ParseOptions::default().with_cancellation(token),
+                )
+            },
+            |error| matches!(error, crate::SyntaxError::Interrupted),
+        );
+    });
 }

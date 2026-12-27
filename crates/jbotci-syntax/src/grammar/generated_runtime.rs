@@ -8,7 +8,6 @@ use jbotci_tree::RecoveryItemState;
 use std::{
     any::{Any, TypeId},
     rc::Rc,
-    sync::OnceLock,
 };
 
 use super::location::{FailureSite, RuleInstance, TokenLocation};
@@ -316,23 +315,13 @@ impl StartAtom {
     }
 }
 
-static START_LOOKUP: OnceLock<fn(&str) -> Option<&'static [StartAtom]>> = OnceLock::new();
-
-/// Install the proved start sets. A second install leaves the first one in place.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn install_start_lookup(lookup: fn(&str) -> Option<&'static [StartAtom]>) {
-    let _ = START_LOOKUP.set(lookup);
-}
-
 #[requires(true)]
 #[ensures(true)]
 fn start_would_reject<'tokens, 'parse>(
     input: &mut InputRef<'tokens, 'parse>,
     name: &str,
 ) -> Option<bool> {
-    let lookup = START_LOOKUP.get().copied()?;
-    let atoms = lookup(name)?;
+    let atoms = super::generated::generated_model::strict_start_atoms(name)?;
     let found = input.peeked_token_cmavo();
     let matched = match found {
         Some(cmavo) => atoms.iter().copied().any(|atom| atom.matches(cmavo)),

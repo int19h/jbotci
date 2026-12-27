@@ -8,7 +8,7 @@ use std::{
 };
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, requires};
+use bityzba::{data, ensures, invariant, new, requires};
 use bityzba_contract_syntax::unraw;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
@@ -19,15 +19,15 @@ use super::{
     VectorItem, call_name, choice_alternative_exprs, path_expr_last_segment,
 };
 
-#[invariant(::Cmavo(_) => true)]
-#[invariant(::Selmaho(_) => true)]
+#[invariant(::Cmavo(name) => !name.is_empty())]
+#[invariant(::Selmaho(name) => !name.is_empty())]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Atom {
     Cmavo(String),
     Selmaho(String),
 }
 
-#[invariant(::Proven(_) => true)]
+#[invariant(::Proven(atoms) => !atoms.is_empty())]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Head {
     /// The rule may succeed without consuming, or a path is not proved.
@@ -66,7 +66,7 @@ impl<'a> Prover<'a> {
         }
         if self.stack.borrow().iter().any(|stacked| stacked == name) {
             // A cycle in the head is not proved. Do not store that miss as the rule's result.
-            return Head::Unknown;
+            return new!(Head::Unknown);
         }
         self.stack.borrow_mut().push(name.to_owned());
         let head = self.prove_body(name);
@@ -79,7 +79,7 @@ impl<'a> Prover<'a> {
     #[ensures(true)]
     fn prove_body(&self, name: &str) -> Head {
         let Some(rule) = self.rules.get(name).copied() else {
-            return Head::Unknown;
+            return new!(Head::Unknown);
         };
         match rule {
             Rule::Alias(rule) => self.prove_alias(rule),
@@ -108,7 +108,7 @@ impl<'a> Prover<'a> {
         let entries = plan.parser_entries();
         match entries.first() {
             Some(entry) => self.prove_parser(&entry.field.parser),
-            None => Head::Unknown,
+            None => new!(Head::Unknown),
         }
     }
 
@@ -145,7 +145,7 @@ impl<'a> Prover<'a> {
     fn prove_vector(&self, expr: &VectorExpr) -> Head {
         match expr.items.first() {
             Some(item) => self.prove_vector_item(item),
-            None => Head::Unknown,
+            None => new!(Head::Unknown),
         }
     }
 
@@ -159,7 +159,7 @@ impl<'a> Prover<'a> {
             | VectorItem::OneOrMoreSpread(expr) => self.prove_parser(expr),
             VectorItem::ZeroOrMore(_)
             | VectorItem::ZeroOrMoreSpread(_)
-            | VectorItem::Assert { .. } => Head::Unknown,
+            | VectorItem::Assert { .. } => new!(Head::Unknown),
         }
     }
 
@@ -174,7 +174,7 @@ impl<'a> Prover<'a> {
     fn prove_postfix(&self, receiver: &ParserExpr, method: &Ident, args: &[Expr]) -> Head {
         match (unraw(method).to_string().as_str(), args.len()) {
             ("preceded_by", 1) => self.prove_rust(&args[0]),
-            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => Head::Unknown,
+            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => new!(Head::Unknown),
             (
                 "project"
                 | "elidable_terminator"
@@ -188,7 +188,7 @@ impl<'a> Prover<'a> {
                 | "prohibited_wf",
                 _,
             ) => self.prove_parser(receiver),
-            _ => Head::Unknown,
+            _ => new!(Head::Unknown),
         }
     }
 
@@ -203,13 +203,13 @@ impl<'a> Prover<'a> {
             Expr::Path(path) => self.prove_path(path),
             Expr::Tuple(tuple) => match tuple.elems.first() {
                 Some(first) => self.prove_rust(first),
-                None => Head::Unknown,
+                None => new!(Head::Unknown),
             },
             Expr::Array(array) => match array.elems.first() {
                 Some(first) => self.prove_rust(first),
-                None => Head::Unknown,
+                None => new!(Head::Unknown),
             },
-            _ => Head::Unknown,
+            _ => new!(Head::Unknown),
         }
     }
 
@@ -217,16 +217,16 @@ impl<'a> Prover<'a> {
     #[ensures(true)]
     fn prove_path(&self, path: &syn::ExprPath) -> Head {
         if path.qself.is_some() || path.path.segments.len() != 1 {
-            return Head::Unknown;
+            return new!(Head::Unknown);
         }
         let Some(segment) = path.path.segments.first() else {
-            return Head::Unknown;
+            return new!(Head::Unknown);
         };
         let name = unraw(&segment.ident).to_string();
         if self.rules.contains_key(&name) {
             self.prove_rule(&name)
         } else {
-            Head::Unknown
+            new!(Head::Unknown)
         }
     }
 
@@ -234,14 +234,14 @@ impl<'a> Prover<'a> {
     #[ensures(true)]
     fn prove_call(&self, call: &ExprCall) -> Head {
         let Some(function) = call_name(call) else {
-            return Head::Unknown;
+            return new!(Head::Unknown);
         };
         if self.rules.contains_key(&function) {
             return self.prove_rule(&function);
         }
         match (function.as_str(), call.args.len()) {
-            ("cmavo", 1) => atom_head(Atom::Cmavo, &call.args[0]),
-            ("selmaho", 1) => atom_head(Atom::Selmaho, &call.args[0]),
+            ("cmavo", 1) => atom_head(|name| new!(Atom::Cmavo(name)), &call.args[0]),
+            ("selmaho", 1) => atom_head(|name| new!(Atom::Selmaho(name)), &call.args[0]),
             ("feature", 2) => self.prove_rust(&call.args[1]),
             ("boxed" | "arc", 1) => self.prove_rust(&call.args[0]),
             ("choice", 1) => union(
@@ -251,7 +251,7 @@ impl<'a> Prover<'a> {
                     .collect(),
             ),
             ("choice", _) => union(call.args.iter().map(|expr| self.prove_rust(expr)).collect()),
-            _ => Head::Unknown,
+            _ => new!(Head::Unknown),
         }
     }
 
@@ -262,7 +262,7 @@ impl<'a> Prover<'a> {
             unraw(&method.method).to_string().as_str(),
             method.args.len(),
         ) {
-            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => Head::Unknown,
+            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => new!(Head::Unknown),
             (
                 "elidable_terminator"
                 | "warn"
@@ -279,47 +279,47 @@ impl<'a> Prover<'a> {
                 | "prohibited_wf",
                 _,
             ) => self.prove_rust(&method.receiver),
-            _ => Head::Unknown,
+            _ => new!(Head::Unknown),
         }
     }
 }
 
 #[requires(true)]
-#[ensures(ret == Head::Unknown || matches!(ret, Head::Proven(_)))]
-fn atom_head(kind: fn(String) -> Atom, expr: &Expr) -> Head {
+#[ensures(true)]
+fn atom_head(kind: impl FnOnce(String) -> Atom, expr: &Expr) -> Head {
     let Some(name) = path_expr_last_segment(expr) else {
-        return Head::Unknown;
+        return new!(Head::Unknown);
     };
     if name.is_empty() {
-        return Head::Unknown;
+        return new!(Head::Unknown);
     }
     let mut atoms = BTreeSet::new();
     atoms.insert(kind(name));
-    Head::Proven(atoms)
+    new!(Head::Proven(atoms))
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn union(heads: Vec<Head>) -> Head {
     if heads.is_empty() {
-        return Head::Unknown;
+        return new!(Head::Unknown);
     }
     let mut atoms = BTreeSet::new();
     for head in heads {
-        match head {
-            Head::Unknown => return Head::Unknown,
-            Head::Proven(set) => atoms.extend(set),
+        match head.into_data() {
+            data!(Head::Unknown) => return new!(Head::Unknown),
+            data!(Head::Proven(set)) => atoms.extend(set),
         }
     }
-    Head::Proven(atoms)
+    new!(Head::Proven(atoms))
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn atom_tokens(atom: &Atom) -> TokenStream {
-    let (kind, name) = match atom {
-        Atom::Cmavo(name) => ("Cmavo", name.as_str()),
-        Atom::Selmaho(name) => ("Selmaho", name.as_str()),
+    let (kind, name) = match atom.as_data() {
+        data!(Atom::Cmavo(name)) => ("Cmavo", name.as_str()),
+        data!(Atom::Selmaho(name)) => ("Selmaho", name.as_str()),
     };
     let kind = format_ident!("{kind}");
     let name = Ident::new(name, Span::call_site());
@@ -335,7 +335,7 @@ pub(super) fn expand_start_atoms(rules: &[Rule]) -> TokenStream {
     let mut names = prover.rules.keys().cloned().collect::<Vec<_>>();
     names.sort();
     for name in names {
-        let Head::Proven(atoms) = prover.prove_rule(&name) else {
+        let data!(Head::Proven(atoms)) = prover.prove_rule(&name).into_data() else {
             continue;
         };
         let atoms = atoms.iter().map(atom_tokens);

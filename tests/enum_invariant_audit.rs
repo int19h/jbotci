@@ -3374,18 +3374,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "macro parser AST variants delegate validity to their typed syn or grammar payloads",
     ),
     (
-        "crates/jbotci-syntax-macros/src/start_set.rs:Atom::Cmavo",
-        "The string is the cmavo name copied from the grammar. The type has no smaller set of names.",
-    ),
-    (
-        "crates/jbotci-syntax-macros/src/start_set.rs:Atom::Selmaho",
-        "The string is the selma'o name copied from the grammar. The type has no smaller set of names.",
-    ),
-    (
-        "crates/jbotci-syntax-macros/src/start_set.rs:Head::Proven",
-        "Any set of atoms is a proved start set, including the empty set. Unknown is a separate variant.",
-    ),
-    (
         "crates/jbotci-syntax/src/grammar/baseline_tag.rs:AtomKind::Faha",
         "the motion-prefix flag is intentionally unconstrained; both Boolean states identify valid FAhA atoms",
     ),
