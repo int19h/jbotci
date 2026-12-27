@@ -2167,7 +2167,6 @@ pub(super) fn route_find_view(
         AppRoute::Gimfihi => gimfihi_results_view(
             &pages.gimfihi_committed_state.read(),
             &pages.gimfihi_result.read(),
-            pages.gimfihi_draft_state,
             pages.gimfihi_committed_state,
             pages.gimfihi_result,
             base_path,

@@ -237,8 +237,9 @@ pub(super) fn render_gimfihi_controls(
                             return;
                         }
                         row_alert.set(None);
-                        gimfihi_draft_state.set(next.clone());
-                        gimfihi_committed_state.set(next);
+                        let submitted = gimfihi_submission_state(&next);
+                        gimfihi_draft_state.set(submitted.clone());
+                        gimfihi_committed_state.set(submitted);
                     },
                     "Generate"
                 }
@@ -980,22 +981,46 @@ pub(super) fn gimfihi_state_with_shape_toggled(
     next
 }
 
+#[requires(true)]
+#[ensures(ret.count == GIMFIHI_WEB_DEFAULT_COUNT && ret.highlight.is_none())]
+#[expensive_ensures({
+    let mut expected = normalize_gimfihi_state(draft);
+    expected.count = GIMFIHI_WEB_DEFAULT_COUNT;
+    expected.highlight = None;
+    ret == expected
+})]
+pub(super) fn gimfihi_submission_state(draft: &GimfihiWebState) -> GimfihiWebState {
+    let mut next = normalize_gimfihi_state(draft);
+    next.count = GIMFIHI_WEB_DEFAULT_COUNT;
+    next.highlight = None;
+    next
+}
+
 #[requires(!highlight.trim().is_empty())]
 #[ensures(ret.highlight.as_ref().is_some_and(|value| value == &highlight.trim().to_ascii_lowercase()))]
+#[ensures({
+    let mut expected = state.clone();
+    expected.highlight = Some(highlight.trim().to_ascii_lowercase());
+    ret == expected
+})]
 pub(super) fn gimfihi_state_with_highlight(
     state: &GimfihiWebState,
     highlight: &str,
 ) -> GimfihiWebState {
     let mut next = state.clone();
-    next.highlight = Some(highlight.trim().to_owned());
-    normalize_gimfihi_state(&next)
+    next.highlight = Some(highlight.trim().to_ascii_lowercase());
+    next
 }
 
 #[requires(true)]
-#[ensures(ret.count >= 1 && ret.count <= GIMFIHI_MAX_COUNT)]
+#[ensures({
+    let mut expected = state.clone();
+    expected.count = state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
+    ret == expected
+})]
 pub(super) fn gimfihi_load_more_state(state: &GimfihiWebState) -> GimfihiWebState {
     let mut next = state.clone();
-    next.count = next.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
+    next.count = state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
     next
 }
 
@@ -1130,7 +1155,6 @@ pub(super) fn trim_gimfihi_float(value: &str) -> String {
 pub(super) fn gimfihi_results_view(
     committed_state: &GimfihiWebState,
     result_state: &GimfihiAsyncResultState,
-    gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1157,7 +1181,6 @@ pub(super) fn gimfihi_results_view(
     }
     children.push(gimfihi_output_view(
         &result,
-        gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_result,
         base_path,
@@ -1178,7 +1201,6 @@ pub(super) fn gimfihi_error_view(error: &str) -> PageFindNode {
 #[ensures(true)]
 pub(super) fn gimfihi_output_view(
     result: &GimfihiWebResult,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1204,7 +1226,6 @@ pub(super) fn gimfihi_output_view(
                 gimfihi_candidate_row_view(
                     candidate,
                     show_collisions,
-                    gimfihi_draft_state,
                     gimfihi_committed_state,
                     gimfihi_result,
                     base_path,
@@ -1259,7 +1280,6 @@ pub(super) fn gimfihi_output_view(
                             r#type: "button",
                             onclick: move |_| {
                                 let next = gimfihi_load_more_state(&gimfihi_committed_state.read());
-                                gimfihi_draft_state.set(next.clone());
                                 gimfihi_committed_state.set(next);
                             },
                             {children}
@@ -1279,7 +1299,6 @@ pub(super) fn gimfihi_output_view(
 pub(super) fn gimfihi_candidate_row_view(
     candidate: &GimfihiCandidate,
     show_collisions: bool,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     mut gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1314,7 +1333,6 @@ pub(super) fn gimfihi_candidate_row_view(
                             ) {
                                 gimfihi_result.set(highlighted_result);
                             }
-                            gimfihi_draft_state.set(next.clone());
                             gimfihi_committed_state.set(next);
                         },
                         {children}

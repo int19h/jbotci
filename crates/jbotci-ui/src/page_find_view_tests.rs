@@ -475,13 +475,11 @@ fn gimfihi_view_case(
     orthography: GentufaOrthography,
 ) -> (String, usize) {
     render_page_find_view_case(query, move || {
-        let draft = use_signal(GimfihiWebState::default);
         let committed_signal = use_signal(GimfihiWebState::default);
         let result_signal = use_signal(GimfihiAsyncResultState::default);
         gimfihi_results_view(
             &committed,
             &result_state,
-            draft,
             committed_signal,
             result_signal,
             "",

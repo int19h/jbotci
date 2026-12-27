@@ -2652,7 +2652,7 @@ pub(super) fn gimfihi_result_state_with_highlight(
         errors: current.result.errors.clone(),
     };
     Some(GimfihiAsyncResultState {
-        state: Some(normalized.clone()),
+        state: Some(state.clone()),
         result,
         meta: Some(build_gimfihi_page_meta_from_output(
             base_path,

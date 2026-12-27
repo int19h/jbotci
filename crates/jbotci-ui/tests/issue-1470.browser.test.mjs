@@ -179,7 +179,7 @@ test("Enter trims one dialect name and rewrites only its references", { skip: !b
     ])));
     await page.reload();
     await page.waitForFunction(
-      () => document.querySelector('input[aria-label="Dialect name"]').value === "personal",
+      () => document.querySelector('input[aria-label="Dialect name"]')?.value === "personal",
     );
     assert.deepEqual(await savedDialects(page), saved);
     assert.equal(await definitionField(page).inputValue(), "(cbm)");
@@ -512,8 +512,8 @@ async function assertCustomGimfihiResult(page) {
     { timeout: 120000 },
   );
   await page.locator("button.gimfihi-candidate-button").nth(19).waitFor({ timeout: 120000 });
-  assert.equal(await page.locator(".gimfihi-preset-row select").inputValue(), "");
-  assert.equal(await page.locator("tr.gimfihi-source-row").count(), 2);
+  assert.equal(await page.locator(".gimfihi-preset-control select").inputValue(), "");
+  assert.equal(await page.locator("tr.gimfihi-source-row:not(.gimfihi-add-row)").count(), 2);
   assert.equal(await page.locator("input.gimfihi-lang-input").nth(0).inputValue(), "cmn");
   assert.equal(await page.locator("input.gimfihi-weight-number").nth(0).inputValue(), "500");
   assert.equal(await page.locator("input.gimfihi-word-input").nth(0).inputValue(), "mlatu");
@@ -529,16 +529,18 @@ test("a custom gimfihi link stays custom after reload", { skip: !baseUrl }, asyn
   t.after(() => browser.close());
   const { context, page, traps } = await openApp(browser, "/gimfihi?preset=1995");
   try {
-    const preset = page.locator(".gimfihi-preset-row select");
+    const preset = page.locator(".gimfihi-preset-control select");
     await preset.waitFor({ timeout: 120000 });
     await preset.selectOption("");
-    await page.waitForFunction(() => document.querySelector(".gimfihi-preset-row select").value === "");
+    await page.waitForFunction(
+      () => document.querySelector(".gimfihi-preset-control select")?.value === "",
+    );
     for (let step = 0; step < 4; step += 1) {
-      const rows = page.locator("tr.gimfihi-source-row");
+      const rows = page.locator("tr.gimfihi-source-row:not(.gimfihi-add-row)");
       const count = await rows.count();
       await rows.nth(count - 1).locator("button.gimfihi-delete-button").click();
       await page.waitForFunction(
-        (expected) => document.querySelectorAll("tr.gimfihi-source-row").length === expected,
+        (expected) => document.querySelectorAll("tr.gimfihi-source-row:not(.gimfihi-add-row)").length === expected,
         count - 1,
       );
     }
@@ -556,6 +558,178 @@ test("a custom gimfihi link stays custom after reload", { skip: !baseUrl }, asyn
     await assertCustomGimfihiResult(page);
     await page.reload();
     await assertCustomGimfihiResult(page);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+const gimfihiStart =
+  "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
+const gimfihiForty =
+  `${gimfihiStart}&count=40&highlight=glato`;
+
+function firstSourceRow(page) {
+  return page.locator("tr.gimfihi-source-row").nth(0);
+}
+
+async function setFirstSource(page, word, weight) {
+  const row = firstSourceRow(page);
+  await row.locator("input.gimfihi-word-input").fill(word);
+  const weightInput = row.locator("input.gimfihi-weight-number");
+  await weightInput.fill(weight);
+  await weightInput.press("Tab");
+  await page.waitForFunction(
+    ({ word, weight }) => {
+      const row = document.querySelector("tr.gimfihi-source-row");
+      return row?.querySelector("input.gimfihi-word-input")?.value === word
+        && row?.querySelector("input.gimfihi-weight-number")?.value === weight;
+    },
+    { word, weight },
+  );
+}
+
+async function formControls(page) {
+  return page.locator(".gimfihi-form").evaluate((form) =>
+    Array.from(form.querySelectorAll("input, select, textarea, .gimfihi-shape-group button")).map((node) => ({
+      tag: node.tagName,
+      type: node.getAttribute("type"),
+      className: node.className,
+      value: "value" in node ? node.value : null,
+      checked: node instanceof HTMLInputElement ? node.checked : null,
+      pressed: node.getAttribute("aria-pressed"),
+      text: node.tagName === "BUTTON" ? node.textContent : null,
+    })),
+  );
+}
+
+async function waitForGimfihiQuery(page, expected) {
+  await page.waitForFunction(
+    (expected) => {
+      const params = new URL(location.href).searchParams;
+      if (params.getAll("source")[0] !== expected.firstSource) return false;
+      if (params.get("count") !== expected.count) return false;
+      if (expected.highlight == null) {
+        if (params.has("highlight")) return false;
+      } else if (params.get("highlight") !== expected.highlight) {
+        return false;
+      }
+      if (expected.noShapes && params.getAll("shape").length !== 0) return false;
+      return true;
+    },
+    expected,
+    { timeout: 120000 },
+  );
+}
+
+async function assertOnlyPressed(page, word) {
+  await page.waitForFunction(
+    (word) => {
+      const pressed = Array.from(
+        document.querySelectorAll('button.gimfihi-candidate-button[aria-pressed="true"]'),
+      );
+      return pressed.length === 1 && pressed[0].textContent.trim() === word;
+    },
+    word,
+    { timeout: 120000 },
+  );
+}
+
+async function assertCandidateCount(page, count) {
+  await page.locator("button.gimfihi-candidate-button").nth(count - 1).waitFor({ timeout: 120000 });
+  assert.equal(await page.locator("button.gimfihi-candidate-button").count(), count);
+}
+
+test("a gimfihi result click keeps the typed draft", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, gimfihiStart);
+  try {
+    const glato = page.getByRole("button", { name: "glato", exact: true });
+    await glato.waitFor({ timeout: 120000 });
+    await setFirstSource(page, "gerku", "400");
+    const beforeHighlight = await formControls(page);
+    await glato.click();
+    await waitForGimfihiQuery(page, {
+      firstSource: "cmn::mlatu",
+      highlight: "glato",
+      count: "20",
+      noShapes: true,
+    });
+    await assertOnlyPressed(page, "glato");
+    assert.deepEqual(await formControls(page), beforeHighlight);
+    assert.equal(await page.locator(".spa-error").count(), 0);
+
+    await setFirstSource(page, "cukta", "401");
+    const beforeLoadMore = await formControls(page);
+    await page.locator("button.load-more-link").click();
+    await waitForGimfihiQuery(page, {
+      firstSource: "cmn::mlatu",
+      highlight: "glato",
+      count: "40",
+      noShapes: true,
+    });
+    await assertCandidateCount(page, 40);
+    await assertOnlyPressed(page, "glato");
+    assert.deepEqual(await formControls(page), beforeLoadMore);
+
+    await page.locator("button.gimfihi-generate-button").click();
+    await waitForGimfihiQuery(page, {
+      firstSource: "cmn:401:cukta",
+      highlight: null,
+      count: "20",
+      noShapes: false,
+    });
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-word-input").inputValue(), "cukta");
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-weight-number").inputValue(), "401");
+
+    await firstSourceRow(page).locator("input.gimfihi-word-input").fill("gerku");
+    await page.waitForFunction(
+      () => document.querySelector("tr.gimfihi-source-row input.gimfihi-word-input")?.value === "gerku",
+    );
+    await page.goBack({ waitUntil: "commit" });
+    await waitForGimfihiQuery(page, {
+      firstSource: "cmn::mlatu",
+      highlight: "glato",
+      count: "40",
+      noShapes: true,
+    });
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-word-input").inputValue(), "mlatu");
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-weight-number").inputValue(), "347");
+    await page.goForward({ waitUntil: "commit" });
+    await waitForGimfihiQuery(page, {
+      firstSource: "cmn:401:cukta",
+      highlight: null,
+      count: "20",
+      noShapes: false,
+    });
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-word-input").inputValue(), "cukta");
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-weight-number").inputValue(), "401");
+    assert.equal(await page.locator(".spa-error").count(), 0);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("generate from a forty row gimfihi link resets count and highlight", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, gimfihiForty);
+  try {
+    await assertCandidateCount(page, 40);
+    await assertOnlyPressed(page, "glato");
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-word-input").inputValue(), "mlatu");
+    assert.equal(await firstSourceRow(page).locator("input.gimfihi-weight-number").inputValue(), "347");
+    await setFirstSource(page, "cukta", "401");
+    await page.locator("button.gimfihi-generate-button").click();
+    await waitForGimfihiQuery(page, {
+      firstSource: "cmn:401:cukta",
+      highlight: null,
+      count: "20",
+      noShapes: false,
+    });
+    assert.equal(await page.locator(".spa-error").count(), 0);
     assertNoTraps(traps);
   } finally {
     await context.close();

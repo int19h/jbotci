@@ -407,10 +407,18 @@ fn gimfihi_load_more_state_doubles_and_clamps_count() {
         ..GimfihiWebState::default()
     };
 
-    assert_eq!(gimfihi_load_more_state(&state).count, 40);
+    state.highlight = Some("glato".to_owned());
+    state.sources[0].word = "mlatu".to_owned();
+    let doubled = gimfihi_load_more_state(&state);
+    assert_eq!(doubled.count, 40);
+    assert_eq!(doubled.highlight.as_deref(), Some("glato"));
+    assert_eq!(doubled.sources[0].word, "mlatu");
 
     state.count = GIMFIHI_MAX_COUNT;
-    assert_eq!(gimfihi_load_more_state(&state).count, GIMFIHI_MAX_COUNT);
+    let clamped = gimfihi_load_more_state(&state);
+    assert_eq!(clamped.count, GIMFIHI_MAX_COUNT);
+    assert_eq!(clamped.highlight.as_deref(), Some("glato"));
+    assert_eq!(clamped.sources[0].word, "mlatu");
 }
 
 #[test]
@@ -464,11 +472,33 @@ fn gimfihi_initial_state_hydrates_from_route() {
 #[requires(true)]
 #[ensures(true)]
 fn gimfihi_highlight_helper_preserves_row_selection_in_state() {
-    let state = GimfihiWebState::default();
+    let mut state = GimfihiWebState::default();
+    state.shapes.clear();
+    state.count = 40;
+    state.sources[0].word = "mlatu".to_owned();
 
     let next = gimfihi_state_with_highlight(&state, "Nanpe");
 
     assert_eq!(next.highlight.as_deref(), Some("nanpe"));
+    let mut expected = state;
+    expected.highlight = Some("nanpe".to_owned());
+    assert_eq!(next, expected);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_submission_resets_count_and_highlight() {
+    let mut draft = GimfihiWebState::default();
+    draft.count = 40;
+    draft.highlight = Some("glato".to_owned());
+    draft.sources[0].word = "  Cukta ".to_owned();
+
+    let next = gimfihi_submission_state(&draft);
+
+    assert_eq!(next.count, GIMFIHI_WEB_DEFAULT_COUNT);
+    assert!(next.highlight.is_none());
+    assert_eq!(next.sources[0].word, "cukta");
 }
 
 #[test]
