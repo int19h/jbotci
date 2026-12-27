@@ -29,8 +29,8 @@ use jbotci_dialect::{
     parse_dialect_selection_formula,
 };
 use jbotci_gimfihi::{
-    GimfihiOutput, GimfihiSourceInput, default_shapes, parse_source_spec, parse_weight,
-    resolve_sources,
+    GimfihiOutput, GimfihiSourceInput, ResolvedSource, default_shapes, parse_source_spec,
+    parse_weight, resolve_sources,
 };
 use jbotci_ide::{
     DocumentSnapshot, LineIndex, PositionEncoding, PositionRange, PreparedDocumentAnalysis,
@@ -245,12 +245,14 @@ fn run_incomplete_input(guard: &Arc<HangGuard>) {
         let input = case.text.clone();
         time_reader(&mut clock, "dialect", &input, || read_dialect(case));
         time_reader(&mut clock, "gimfihi-spec", &input, || {
-            read_gimfihi_spec(case)
+            let _ = read_gimfihi_spec(case);
         });
         time_reader(&mut clock, "gimfihi-language", &input, || {
             read_gimfihi_language(case);
         });
-        time_reader(&mut clock, "gimfihi-web", &input, || read_gimfihi_web(case));
+        time_reader(&mut clock, "gimfihi-web", &input, || {
+            let _ = read_gimfihi_web(case);
+        });
         time_reader(&mut clock, "gentufa", &input, || read_gentufa(case));
         time_reader(&mut clock, "snapshot", &input, || {
             read_snapshot(case, &confirmed, &mi_open);
@@ -490,8 +492,8 @@ fn cli_dialect(source: &str) -> Result<DialectDefinition, String> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn read_gimfihi_spec(case: &InputCase) {
+#[ensures(ret.as_ref().is_none_or(|rows| !rows.is_empty()))]
+fn read_gimfihi_spec(case: &InputCase) -> Option<Vec<ResolvedSource>> {
     trace("gimfihi-spec", &case.text);
     let parsed = parse_source_spec(&case.text);
     trace("gimfihi-from-spec", &case.text);
@@ -508,7 +510,7 @@ fn read_gimfihi_spec(case: &InputCase) {
             outcome_label(from_cli.is_ok())
         );
     }
-    match (parsed, from_tool, from_cli) {
+    let resolved_rows = match (parsed, from_tool, from_cli) {
         (Ok(parsed), Ok(from_tool), Ok(from_cli)) => {
             if !same_source_fields(&parsed, &from_tool, &from_cli) {
                 panic!(
@@ -524,27 +526,18 @@ fn read_gimfihi_spec(case: &InputCase) {
             trace("gimfihi-resolve", &case.text);
             match resolve_sources(None, &[parsed]) {
                 Ok(resolved) => {
-                    if case.text == "eng:5:kat" {
-                        assert_eq!(
-                            resolved.len(),
-                            1,
-                            "expected one source actual {}",
-                            resolved.len()
-                        );
-                        assert_eq!(resolved[0].language, "eng");
-                        assert_eq!(resolved[0].weight, 5);
-                        assert_eq!(resolved[0].word, "kat");
-                    }
                     verdict(
                         "gimfihi-spec",
                         case,
                         &format!("resolved {}", resolved.len()),
-                    )
+                    );
+                    Some(resolved)
                 }
                 Err(error) => {
                     let message = error.to_string();
                     rejection_is_nonempty(&message);
                     verdict("gimfihi-spec", case, "resolve-err");
+                    None
                 }
             }
         }
@@ -553,9 +546,10 @@ fn read_gimfihi_spec(case: &InputCase) {
             rejection_is_nonempty(&from_tool);
             rejection_is_nonempty(&from_cli);
             verdict("gimfihi-spec", case, "err");
+            None
         }
         _ => unreachable!("the three readers agreed on the verdict"),
-    }
+    };
 
     trace("gimfihi-weight", &case.text);
     match parse_weight(&case.text) {
@@ -566,6 +560,7 @@ fn read_gimfihi_spec(case: &InputCase) {
             verdict("gimfihi-weight", case, "err");
         }
     }
+    resolved_rows
 }
 
 #[requires(true)]
@@ -745,8 +740,8 @@ fn language_rejection(language: &str) -> Option<String> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn read_gimfihi_web(case: &InputCase) {
+#[ensures(ret.as_ref().is_none_or(|rows| !rows.is_empty()))]
+fn read_gimfihi_web(case: &InputCase) -> Option<Vec<ResolvedSource>> {
     trace("gimfihi-web", &case.text);
     let source = gimfihi_web_source_from_record(&case.text);
     trace("gimfihi-web", &case.text);
@@ -755,16 +750,14 @@ fn read_gimfihi_web(case: &InputCase) {
     let result = gimfihi_page(source.clone());
     match row {
         Ok(()) => {
-            let Some(output) = result.output.as_ref() else {
+            let Some(output) = result.output else {
                 panic!(
                     "expected gimfihi output actual errors {:?} for {:?}",
                     result.errors, case.text
                 );
             };
-            if case.text == "eng:5:kat" {
-                assert_kat_source(&output.resolved_sources, "eng");
-            }
             verdict("gimfihi-web", case, "output");
+            Some(output.resolved_sources)
         }
         Err(error) => {
             rejection_is_nonempty(&error.message);
@@ -785,6 +778,7 @@ fn read_gimfihi_web(case: &InputCase) {
                 rejection_is_nonempty(&preview_error);
             }
             verdict("gimfihi-web", case, "err");
+            None
         }
     }
 }
@@ -932,7 +926,11 @@ fn check_dialect_good() {
 #[requires(true)]
 #[ensures(true)]
 fn check_gimfihi_good_spec() {
-    read_gimfihi_spec(&finished_case("eng:5:kat"));
+    let case = finished_case("eng:5:kat");
+    let resolved = read_gimfihi_spec(&case)
+        .unwrap_or_else(|| panic!("expected resolved rows for {:?}", case.text));
+    assert_kat_source(&resolved, "eng");
+    trace("gimfihi-weight", "5");
     let weight = parse_weight("5").expect("weight 5 parses");
     assert_eq!(weight, 5, "expected weight 5 actual {weight}");
 }
@@ -947,7 +945,10 @@ fn check_language_good() {
 #[requires(true)]
 #[ensures(true)]
 fn check_gimfihi_web_good() {
-    read_gimfihi_web(&finished_case("eng:5:kat"));
+    let case = finished_case("eng:5:kat");
+    let resolved = read_gimfihi_web(&case)
+        .unwrap_or_else(|| panic!("expected resolved rows for {:?}", case.text));
+    assert_kat_source(&resolved, "eng");
 }
 
 #[requires(true)]
