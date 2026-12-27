@@ -1450,10 +1450,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "native incremental rebuild rows are loaded from a previously validated pack and keyed by stored input hashes",
     ),
     (
-        "crates/jbotci-embeddings/src/lib.rs:ScriptedModelServer",
-        "The fixture owns a loopback socket, a request count, a stop flag, and an optional worker. A missing worker is a stopped state.",
-    ),
-    (
         "crates/jbotci-embeddings/src/lib.rs:SetupOptions",
         "embedding setup options are validated by model lookup and path resolution",
     ),
@@ -1467,7 +1463,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:TestModelEndpointGuard",
-        "The guard has no fields. Drop clears the private test download address.",
+        "Drop joins the scripted download thread and clears the test endpoint. A real invariant cannot wrap a type that implements Drop.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:VectorShardManifest",

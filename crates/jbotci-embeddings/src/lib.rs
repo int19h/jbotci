@@ -7102,19 +7102,21 @@ mod tests {
 
     const WIFI_PAGE: &[u8] = b"<html>Sign in to Wi-Fi</html>";
 
+    #[invariant(address.port() != 0)]
     #[derive(Debug)]
-    #[invariant(true)]
     struct ScriptedModelServer {
         address: std::net::SocketAddr,
         gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl ScriptedModelServer {
         #[requires(true)]
-        #[ensures(ret.address.port() != 0)]
-        fn start(bodies: Vec<Vec<u8>>) -> Self {
+        #[ensures(ret.0.address.port() != 0)]
+        #[ensures(TEST_MODEL_ENDPOINT.with(|slot| {
+            slot.borrow().as_deref() == Some(ret.0.endpoint().as_str())
+        }))]
+        fn start(bodies: Vec<Vec<u8>>) -> (Self, TestModelEndpointGuard) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind model server");
             let address = listener.local_addr().expect("model server address");
             let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7127,12 +7129,19 @@ mod tests {
             let thread = std::thread::spawn(move || {
                 serve_scripted_model_bodies(listener, bodies, gets_for_thread, stop_for_thread);
             });
-            Self {
+            // The guard joins the thread. A real invariant cannot wrap that Drop type.
+            let guard = TestModelEndpointGuard {
                 address,
-                gets,
-                stop,
+                stop: std::sync::Arc::clone(&stop),
                 thread: Some(thread),
-            }
+            };
+            let server = new!(ScriptedModelServer {
+                address: address,
+                gets: gets,
+                stop: stop,
+            });
+            set_test_model_endpoint(Some(server.endpoint()));
+            (server, guard)
         }
 
         #[requires(true)]
@@ -7148,26 +7157,25 @@ mod tests {
         }
     }
 
-    impl Drop for ScriptedModelServer {
+    // Drop joins the download thread. A real invariant wraps the type, and that wrapper cannot implement Drop.
+    #[invariant(true)]
+    #[derive(Debug)]
+    struct TestModelEndpointGuard {
+        address: std::net::SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for TestModelEndpointGuard {
         #[requires(true)]
         #[ensures(self.thread.is_none())]
+        #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().is_none()))]
         fn drop(&mut self) {
             self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = std::net::TcpStream::connect(self.address);
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
-        }
-    }
-
-    #[derive(Debug)]
-    #[invariant(true)]
-    struct TestModelEndpointGuard;
-
-    impl Drop for TestModelEndpointGuard {
-        #[requires(true)]
-        #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().is_none()))]
-        fn drop(&mut self) {
             set_test_model_endpoint(None);
         }
     }
@@ -7231,13 +7239,6 @@ mod tests {
     }
 
     #[requires(true)]
-    #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().as_deref() == Some(server.endpoint().as_str())))]
-    fn use_model_server(server: &ScriptedModelServer) -> TestModelEndpointGuard {
-        set_test_model_endpoint(Some(server.endpoint()));
-        TestModelEndpointGuard
-    }
-
-    #[requires(true)]
     #[ensures(ret.native_size_bytes == 3)]
     #[ensures(ret.native_sha256 == sha256_hex_bytes(b"abc"))]
     fn tiny_download_spec() -> EmbeddingModelSpec {
@@ -7253,8 +7254,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let spec = tiny_download_spec();
         let path = dir.path().join("model.gguf");
-        let server = ScriptedModelServer::start(vec![first_body.to_vec(), b"abc".to_vec()]);
-        let _guard = use_model_server(&server);
+        let (server, _guard) =
+            ScriptedModelServer::start(vec![first_body.to_vec(), b"abc".to_vec()]);
         let mut progress = |_| {};
         let error = ensure_model_file_with_progress(&spec, &path, false, false, &mut progress)
             .expect_err("the first body is not the model");
@@ -7290,17 +7291,17 @@ mod tests {
     fn public_download_keeps_the_good_model_when_the_replacement_is_invalid() {
         let spec = tiny_download_spec();
         for body in [b"abd".as_slice(), b"ab".as_slice()] {
-            for with_progress in [false, true] {
+            for api in 0..4 {
                 let dir = tempfile::tempdir().expect("tempdir");
                 let path = dir.path().join("model.gguf");
                 std::fs::write(&path, b"abc").expect("existing model");
-                let server = ScriptedModelServer::start(vec![body.to_vec()]);
-                let _guard = use_model_server(&server);
+                let (server, _guard) = ScriptedModelServer::start(vec![body.to_vec()]);
                 let mut progress = |_| {};
-                let result = if with_progress {
-                    download_model_file_with_progress(&spec, &path, &mut progress)
-                } else {
-                    download_model_file(&spec, &path)
+                let result = match api {
+                    0 => download_model_file(&spec, &path),
+                    1 => download_model_file_with_progress(&spec, &path, &mut progress),
+                    2 => ensure_model_file(&spec, &path, true),
+                    _ => ensure_model_file_with_progress(&spec, &path, true, false, &mut progress),
                 };
                 let error = result.expect_err("the replacement is not the model");
                 assert!(
@@ -7308,6 +7309,11 @@ mod tests {
                     "{error}"
                 );
                 assert_eq!(std::fs::read(&path).expect("final model"), b"abc");
+                assert_eq!(
+                    server.get_count(),
+                    1,
+                    "api {api} did not fetch the replacement"
+                );
             }
         }
     }
@@ -7320,8 +7326,7 @@ mod tests {
         let spec = tiny_download_spec();
         let path = dir.path().join("model.gguf");
         std::fs::write(&path, b"abd").expect("existing model");
-        let server = ScriptedModelServer::start(Vec::new());
-        let _guard = use_model_server(&server);
+        let (server, _guard) = ScriptedModelServer::start(Vec::new());
         let error = ensure_model_file(&spec, &path, false).expect_err("the file is not the model");
         let text = error.to_string();
         assert!(
@@ -7342,8 +7347,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let spec = tiny_download_spec();
         let path = dir.path().join("model.gguf");
-        let server = ScriptedModelServer::start(vec![b"ab".to_vec(), b"abd".to_vec()]);
-        let _guard = use_model_server(&server);
+        let (server, _guard) = ScriptedModelServer::start(vec![b"ab".to_vec(), b"abd".to_vec()]);
         let mut progress = |_| {};
         let error = ensure_model_file_with_progress(&spec, &path, false, true, &mut progress)
             .expect_err("the first body has the wrong size");
