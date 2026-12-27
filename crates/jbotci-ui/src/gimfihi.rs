@@ -56,6 +56,15 @@ pub(super) fn GimfihiControlsPanel(
             show_row_errors.set(false);
         }
     });
+    // A route write stores one value in the draft and the submitted state.
+    // Close the flag then, even when the new rows are empty.
+    // A result click that changes only the submitted state leaves the flag open.
+    let committed_state = gimfihi_committed_state.read().clone();
+    use_effect(use_reactive((&committed_state,), move |_| {
+        if *gimfihi_draft_state.peek() == *gimfihi_committed_state.peek() {
+            show_row_errors.set(false);
+        }
+    }));
     render_gimfihi_controls(
         gimfihi_draft_state,
         gimfihi_committed_state,
