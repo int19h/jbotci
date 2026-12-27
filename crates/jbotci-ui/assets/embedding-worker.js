@@ -1004,12 +1004,19 @@ async function readModelArtifactIdentity(bytes, spec) {
 }
 
 // Capture the same manifest bytes that the Rust loader reads, without a second fetch.
+// Later chunk fetches use the digests from those bytes. A mismatch is not stored.
 function modelArtifactSource(spec, fetchBinary) {
   let identity = null;
+  let digests = new Map();
   return {
     fetchArrayBuffer: async (url, label) => {
-      const bytes = await fetchBinary(url, label);
-      if (isModelManifestUrl(url)) identity = (await readModelArtifactIdentity(bytes, spec)).modelIdentity;
+      const normalized = new URL(url, globalThis.location.href).href;
+      const bytes = await fetchBinary(url, label, digests.get(normalized) ?? null);
+      if (isModelManifestUrl(url)) {
+        const parsed = await readModelArtifactIdentity(bytes, spec);
+        identity = parsed.modelIdentity;
+        digests = artifactDigestsByUrl(parsed.manifest, normalized);
+      }
       return bytes;
     },
     identity: () => {
@@ -1063,12 +1070,14 @@ function manifestModelIdentity(manifest) {
 
 async function loadF2LlmTokenizer(spec, appModule) {
   const fetchModel = cachedFetchArrayBufferForSpec(spec);
-  const manifestBytes = await fetchModel(`${spec.customRuntime.artifactBaseUrl}/manifest.json`, `${spec.label} WebGPU manifest`);
+  const manifestUrl = `${spec.customRuntime.artifactBaseUrl}/manifest.json`;
+  const manifestBytes = await fetchModel(manifestUrl, `${spec.label} WebGPU manifest`);
   const { manifest, modelIdentity } = await readModelArtifactIdentity(manifestBytes, spec);
   const tokenizerSpec = manifest.tokenizer;
   const bytes = await fetchModel(
-    `${spec.customRuntime.artifactBaseUrl}/${tokenizerSpec.url}`,
+    new URL(tokenizerSpec.url, manifestUrl).href,
     `${spec.label} tokenizer`,
+    requireSha256(tokenizerSpec.canonical_json_sha256, "tokenizer digest"),
   );
   await verifySha256(
     bytes,
@@ -2390,8 +2399,24 @@ async function fetchJsonIfAvailable(url, label = "JSON") {
   }
 }
 
+function artifactDigestsByUrl(manifest, manifestUrl) {
+  const digests = new Map();
+  const add = (path, value) => {
+    if (typeof path !== "string" || path.length === 0 || typeof value !== "string") return;
+    digests.set(new URL(path, manifestUrl).href, value);
+  };
+  add(manifest?.tokenizer?.url, manifest?.tokenizer?.canonical_json_sha256);
+  for (const tensor of Object.values(manifest?.tensors || {})) {
+    for (const part of ["data", "qweight", "scales", "zero_points"]) {
+      for (const chunk of tensor?.[part]?.chunks || []) add(chunk?.url, chunk?.sha256);
+    }
+  }
+  return digests;
+}
+
 function cachedFetchArrayBufferForSpec(spec) {
-  return (url, label = "model artifact") => cachedFetchArrayBuffer(spec, url, label);
+  return (url, label = "model artifact", expectedSha256 = null) =>
+    cachedFetchArrayBuffer(spec, url, label, expectedSha256);
 }
 
 async function cachedFetchArrayBuffer(spec, url, label, expectedSha256 = null) {
@@ -3244,6 +3269,7 @@ export {
   localVectorPackId,
   cachedFetchArrayBuffer,
   loadOnnxModelBytes,
+  loadF2LlmTokenizer,
   readModelArtifactIdentity,
   modelArtifactSource,
   modelIdentityCompatibilityIssue,
