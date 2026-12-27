@@ -6724,6 +6724,29 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn indicator_boundary_chains_keep_the_indicator_and_the_following_ui() {
+        // `fu'e`, `fu'o`, and `da'o` stay separate from a following UI word.
+        // The pause in the vlasei line comes from that boundary.
+        let cases = [
+            ("fu'eui", &["fu'e", "ŭi"][..]),
+            ("fu'oui", &["fu'o", "ŭi"][..]),
+            ("da'oui", &["da'o", "ŭi"][..]),
+        ];
+
+        for (source, expected) in cases {
+            let words = crate::segment_words_with_modifiers_with_options_and_source_id(
+                source,
+                &MorphologyOptions::default(),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{source} should parse as an indicator chain: {error}"));
+            assert_eq!(bare_phonemes(&words), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn indicator_chains_still_require_pause_before_vowel_nucleus() {
         let error = crate::segment_words_with_modifiers_with_options_and_source_id(
             "ju'ou'i mi zasti",

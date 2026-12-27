@@ -1601,6 +1601,49 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn indicator_group_controls_keep_current_bracket_text() {
+        for (source, expected) in [
+            ("fu'eui", "(fu'e .ŭi)"),
+            ("fu'oui", "(fu'o .ŭi)"),
+            ("da'oui", "(da'o .ŭi)"),
+        ] {
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            assert_eq!(
+                pretty_morphology_brackets_with_options(
+                    &words,
+                    source,
+                    BracketRenderOptions::default(),
+                )
+                .expect("morphology brackets"),
+                expected,
+                "{source}"
+            );
+        }
+
+        for (source, expected) in [
+            ("fu'e .ui mi klama fu'o", "([fu'e .ŭi] [mi {kláma fu'o}])"),
+            ("mi da'o klama", "([mi da'o] kláma)"),
+            ("mi fu'e nai klama", "([mi fu'e naĭ] kláma)"),
+        ] {
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            let parsed = parse_syntax_tree(&words).expect("valid syntax");
+            assert!(parsed.warnings.is_empty(), "{source}");
+            assert_eq!(
+                pretty_brackets_with_options(
+                    parsed.parse_tree.as_ref(),
+                    source,
+                    BracketRenderOptions::default(),
+                )
+                .expect("syntax brackets"),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn generated_model_tree_renders_leading_i_statement_marker() {
         let source = "i mi klama";
         let words = segment_words_with_modifiers(source).expect("valid morphology");
