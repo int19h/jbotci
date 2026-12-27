@@ -276,8 +276,10 @@ putMeta = async () => {};
 getMeta = async () => null;
 installPackForSetup = async () => ({ installed: true });
 `;
-  const readyModel = `
-ensureModel = async () => {
+  // Replace the loader that ensureModel calls. The real ensureModel clears
+  // modelLoadPromise after a rejection, so the next request can try again.
+  const readyLoader = `
+loadTokenizerAndModel = async () => {
   modelRuntime = {
     modelKey: "test",
     runtime: "onnx",
@@ -292,11 +294,11 @@ ensureModel = async () => {
     return context;
   }
   if (mode === "success") {
-    return `${context}\n${readyModel}`;
+    return `${context}\n${readyLoader}`;
   }
   return `${context}
 let ordinaryStarts = 0;
-ensureModel = async () => {
+loadTokenizerAndModel = async () => {
   ordinaryStarts += 1;
   if (ordinaryStarts === 1) {
     throw new Error("offline");
