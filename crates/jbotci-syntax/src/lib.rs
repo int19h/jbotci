@@ -446,9 +446,12 @@ pub fn partition_syntax_text_units(
     let mut units = Vec::new();
     let mut unit_start = 0;
     walk_syntax_text(tokens, |index, token, step| {
-        let SyntaxTextDepthStep::AtDepth { depth: 0 } = step else {
+        let data!(SyntaxTextDepthStep::AtDepth { depth }) = step.as_data() else {
             return;
         };
+        if *depth != 0 {
+            return;
+        }
         let split = token.is_selmaho(Selmaho::Niho)
             || (granularity == SyntaxTextUnitGranularity::Statement
                 && token.is_cmavo(Cmavo::I)
@@ -478,28 +481,28 @@ pub fn syntax_text_structure(
 ) -> Result<Vec<SyntaxTextStructureEvent>, PreparedTokenOrderError> {
     grammar::validate_prepared_token_order(tokens)?;
     let mut events = Vec::new();
-    walk_syntax_text(tokens, |_index, token, step| match step {
-        SyntaxTextDepthStep::Open { opener, depth } => {
+    walk_syntax_text(tokens, |_index, token, step| match step.as_data() {
+        data!(SyntaxTextDepthStep::Open { opener, depth }) => {
             events.push(new!(SyntaxTextStructureEvent::ContainerOpen {
-                opener,
-                depth
+                opener: *opener,
+                depth: *depth,
             }));
         }
-        SyntaxTextDepthStep::MatchedClose { closer, depth } => {
+        data!(SyntaxTextDepthStep::MatchedClose { closer, depth }) => {
             events.push(new!(SyntaxTextStructureEvent::ContainerClose {
-                closer,
-                depth,
+                closer: *closer,
+                depth: *depth,
                 matched: true,
             }));
         }
-        SyntaxTextDepthStep::UnmatchedClose { closer, depth } => {
+        data!(SyntaxTextDepthStep::UnmatchedClose { closer, depth }) => {
             events.push(new!(SyntaxTextStructureEvent::ContainerClose {
-                closer,
-                depth,
+                closer: *closer,
+                depth: *depth,
                 matched: false,
             }));
         }
-        SyntaxTextDepthStep::AtDepth { depth } => {
+        data!(SyntaxTextDepthStep::AtDepth { depth }) => {
             let kind = if token.is_cmavo(Cmavo::I) {
                 Some(SyntaxTextBoundaryKind::I)
             } else if token.is_selmaho(Selmaho::Niho) {
@@ -508,7 +511,10 @@ pub fn syntax_text_structure(
                 None
             };
             if let Some(kind) = kind {
-                events.push(new!(SyntaxTextStructureEvent::Boundary { kind, depth }));
+                events.push(new!(SyntaxTextStructureEvent::Boundary {
+                    kind,
+                    depth: *depth,
+                }));
             }
         }
     });
@@ -547,10 +553,10 @@ fn walk_syntax_text(tokens: &[Token], mut visit: impl FnMut(usize, &Token, Synta
                 visit(
                     index,
                     token,
-                    SyntaxTextDepthStep::MatchedClose {
+                    new!(SyntaxTextDepthStep::MatchedClose {
                         closer: cmavo,
                         depth,
-                    },
+                    }),
                 );
                 continue;
             }
@@ -560,10 +566,10 @@ fn walk_syntax_text(tokens: &[Token], mut visit: impl FnMut(usize, &Token, Synta
                 visit(
                     index,
                     token,
-                    SyntaxTextDepthStep::Open {
+                    new!(SyntaxTextDepthStep::Open {
                         opener: cmavo,
                         depth,
-                    },
+                    }),
                 );
                 continue;
             }
@@ -571,10 +577,10 @@ fn walk_syntax_text(tokens: &[Token], mut visit: impl FnMut(usize, &Token, Synta
                 visit(
                     index,
                     token,
-                    SyntaxTextDepthStep::UnmatchedClose {
+                    new!(SyntaxTextDepthStep::UnmatchedClose {
                         closer: cmavo,
                         depth: closers.len(),
-                    },
+                    }),
                 );
                 continue;
             }
@@ -582,9 +588,9 @@ fn walk_syntax_text(tokens: &[Token], mut visit: impl FnMut(usize, &Token, Synta
         visit(
             index,
             token,
-            SyntaxTextDepthStep::AtDepth {
+            new!(SyntaxTextDepthStep::AtDepth {
                 depth: closers.len(),
-            },
+            }),
         );
     }
 }
@@ -3740,27 +3746,27 @@ mod tests {
             assert_eq!(
                 structure_marks(&events),
                 vec![
-                    StructureMark::Open {
+                    new!(StructureMark::Open {
                         opener: opener_cmavo,
                         depth: 0,
-                    },
-                    StructureMark::Boundary {
+                    }),
+                    new!(StructureMark::Boundary {
                         kind: SyntaxTextBoundaryKind::I,
                         depth: 1,
-                    },
-                    StructureMark::Boundary {
+                    }),
+                    new!(StructureMark::Boundary {
                         kind: SyntaxTextBoundaryKind::Niho,
                         depth: 1,
-                    },
-                    StructureMark::Close {
+                    }),
+                    new!(StructureMark::Close {
                         closer: closer_cmavo,
                         depth: 0,
                         matched: true,
-                    },
-                    StructureMark::Boundary {
+                    }),
+                    new!(StructureMark::Boundary {
                         kind: SyntaxTextBoundaryKind::I,
                         depth: 0,
-                    },
+                    }),
                 ],
                 "{opener}"
             );
@@ -3770,42 +3776,42 @@ mod tests {
         assert_eq!(
             structure_marks(&syntax_text_structure(&nested).expect("ordered tokens")),
             vec![
-                StructureMark::Open {
+                new!(StructureMark::Open {
                     opener: Cmavo::To,
                     depth: 0,
-                },
-                StructureMark::Open {
+                }),
+                new!(StructureMark::Open {
                     opener: Cmavo::Tohi,
                     depth: 1,
-                },
-                StructureMark::Boundary {
+                }),
+                new!(StructureMark::Boundary {
                     kind: SyntaxTextBoundaryKind::I,
                     depth: 2,
-                },
-                StructureMark::Boundary {
+                }),
+                new!(StructureMark::Boundary {
                     kind: SyntaxTextBoundaryKind::Niho,
                     depth: 2,
-                },
-                StructureMark::Close {
+                }),
+                new!(StructureMark::Close {
                     closer: Cmavo::Toi,
                     depth: 1,
                     matched: true,
-                },
-                StructureMark::Close {
+                }),
+                new!(StructureMark::Close {
                     closer: Cmavo::Toi,
                     depth: 0,
                     matched: true,
-                },
+                }),
             ]
         );
 
         let quoted = formal_tokens("zo to'i ni'o do");
         assert_eq!(
             structure_marks(&syntax_text_structure(&quoted).expect("ordered tokens")),
-            vec![StructureMark::Boundary {
+            vec![new!(StructureMark::Boundary {
                 kind: SyntaxTextBoundaryKind::Niho,
                 depth: 0,
-            }]
+            })]
         );
         assert_eq!(syntax_text_closer_for_opener(Cmavo::Lahau), None);
         assert_eq!(syntax_text_closer_for_opener(Cmavo::Tuhai), None);
@@ -3843,25 +3849,25 @@ mod tests {
             .iter()
             .map(|event| match event.as_data() {
                 data!(SyntaxTextStructureEvent::ContainerOpen { opener, depth }) => {
-                    StructureMark::Open {
+                    new!(StructureMark::Open {
                         opener: *opener,
                         depth: *depth,
-                    }
+                    })
                 }
                 data!(SyntaxTextStructureEvent::ContainerClose {
                     closer,
                     depth,
                     matched,
-                }) => StructureMark::Close {
+                }) => new!(StructureMark::Close {
                     closer: *closer,
                     depth: *depth,
                     matched: *matched,
-                },
+                }),
                 data!(SyntaxTextStructureEvent::Boundary { kind, depth }) => {
-                    StructureMark::Boundary {
+                    new!(StructureMark::Boundary {
                         kind: *kind,
                         depth: *depth,
-                    }
+                    })
                 }
             })
             .collect()
