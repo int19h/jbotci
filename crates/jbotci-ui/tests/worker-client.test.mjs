@@ -10,6 +10,7 @@
 // flag rather than off `ok: false`.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 globalThis.location = { href: "https://example.invalid/app/" };
@@ -228,4 +229,268 @@ test("a worker that fails initialization rejects its request without being reuse
   worker.emit({ id: requestIdOf(worker), ok: false, error: "module load failed" });
 
   await assert.rejects(pending, /module load failed/);
+});
+
+const embeddingWorkerUrl = new URL("../assets/embedding-worker.js", import.meta.url);
+const embeddingWorkerSource = (await readFile(embeddingWorkerUrl, "utf8")).replaceAll(
+  "import.meta.url",
+  JSON.stringify(embeddingWorkerUrl.href),
+);
+const embeddingClientSpec = {
+  modelKey: "test",
+  label: "Test",
+  dimensions: 2,
+  maxSequenceLength: 8,
+  outputPooling: "mean",
+  minFreeBytesByDtype: {},
+  modelSizeEstimates: {},
+  preferredRuntime: { dtype: "q4", device: "wasm" },
+  wasmRuntime: { runtime: "onnx", version: "1", dtype: "q4", device: "wasm" },
+};
+const embeddingCorpusJson = JSON.stringify({
+  modelKey: "test",
+  modelRevision: "rev",
+  inputFormatVersion: "fmt",
+  inputHash: "hash",
+  dictionaryHash: "dictionary",
+  cllHash: "cll",
+  dictionary: [],
+  cll: [],
+});
+const embeddingModes = [];
+const embeddingWorkers = [];
+
+function embeddingHarness(mode) {
+  const context = `
+configureWorkerContext = async () => {
+  modelCatalog = { defaultDesktopModelKey: "test", models: { test: ${JSON.stringify(embeddingClientSpec)} } };
+  selectedModelKey = "test";
+  activeModelKey = "test";
+  mainModuleUrl = "https://fixture.invalid/missing-app.js";
+  activeRuntimeMode = "wasm";
+};
+resolveActiveModel = async () => {
+  activeRuntimeMode = "wasm";
+};
+putMeta = async () => {};
+getMeta = async () => null;
+installPackForSetup = async () => ({ installed: true });
+`;
+  const readyModel = `
+ensureModel = async () => {
+  modelRuntime = {
+    modelKey: "test",
+    runtime: "onnx",
+    version: "1",
+    dtype: "q4",
+    device: "wasm",
+  };
+  return { embedTexts: async () => [] };
+};
+`;
+  if (mode === "fatal") {
+    return context;
+  }
+  if (mode === "success") {
+    return `${context}\n${readyModel}`;
+  }
+  return `${context}
+let ordinaryStarts = 0;
+ensureModel = async () => {
+  ordinaryStarts += 1;
+  if (ordinaryStarts === 1) {
+    throw new Error("offline");
+  }
+  modelRuntime = {
+    modelKey: "test",
+    runtime: "onnx",
+    version: "1",
+    dtype: "q4",
+    device: "wasm",
+  };
+  return { embedTexts: async () => [] };
+};
+`;
+}
+
+class EmbeddingModuleWorker {
+  constructor(url) {
+    this.url = String(url);
+    this.posted = [];
+    this.sent = [];
+    this.terminated = false;
+    this.loadFailed = false;
+    this.onmessage = null;
+    const mode = embeddingModes.shift();
+    assert.ok(mode, "an embedding worker mode is queued");
+    this.mode = mode;
+    embeddingWorkers.push(this);
+    const bridgeId = `embeddingBridge${embeddingWorkers.length}${Math.random().toString(16).slice(2)}`;
+    globalThis[bridgeId] = (message) => {
+      this.sent.push(message);
+      if (this.terminated) {
+        return;
+      }
+      this.onmessage?.({ data: message });
+    };
+    const moduleText = `const self = { postMessage(message) { globalThis[${JSON.stringify(bridgeId)}](message); }, location: { href: "https://fixture.invalid/embedding-worker.js" } };
+${embeddingWorkerSource}
+${embeddingHarness(mode)}
+export function deliver(message) { return self.onmessage({ data: message }); }
+// ${bridgeId}
+`;
+    const moduleUrl = `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`;
+    // Keep the loaded module. A delivery promise resolves to undefined, so the
+    // next message must not treat that result as the module.
+    this.module = null;
+    this.chain = import(moduleUrl).then((mod) => {
+      this.module = mod;
+    });
+    this.chain.catch(() => {});
+  }
+
+  postMessage(message) {
+    this.posted.push(message);
+    this.chain = this.chain.then(() => {
+      if (this.module === null) {
+        throw new Error("embedding worker module did not load");
+      }
+      return this.module.deliver(message);
+    }).catch((error) => {
+      if (this.terminated || this.loadFailed || this.module !== null) {
+        return;
+      }
+      this.loadFailed = true;
+      this.onmessage?.({
+        data: {
+          kind: "ready",
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    });
+  }
+
+  terminate() {
+    this.terminated = true;
+  }
+}
+
+function embeddingClient() {
+  return createWorkerClient({
+    label: "embedding",
+    defaultWorkerUrl: () => new URL("https://example.invalid/app/embedding-worker.js"),
+    minIdleWorkers: 0,
+    maxIdleWorkers: 1,
+    warmMessage: () => ({
+      kind: "warm",
+      mainModuleUrl: "https://fixture.invalid/missing-app.js",
+    }),
+    requestMessage: ({ id, payload }) => ({
+      kind: "request",
+      id,
+      type: "setup",
+      payload,
+    }),
+  });
+}
+
+function embeddingSetupPayload(allowBrowserLocalBuild) {
+  return {
+    corpusJson: embeddingCorpusJson,
+    allowBrowserLocalBuild,
+    remoteBaseUrl: "https://fixture.invalid",
+  };
+}
+
+function useEmbeddingWorkers() {
+  const previousWorker = globalThis.Worker;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const hadEventTarget = typeof globalThis.addEventListener === "function";
+  const listeners = new Map();
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { storage: {} },
+  });
+  if (!hadEventTarget) {
+    // The real app-module loader registers an unhandled-rejection listener
+    // before it imports the module. Node has no listener list on globalThis.
+    globalThis.addEventListener = (type, listener) => {
+      const list = listeners.get(type) ?? new Set();
+      list.add(listener);
+      listeners.set(type, list);
+    };
+    globalThis.removeEventListener = (type, listener) => {
+      listeners.get(type)?.delete(listener);
+    };
+  }
+  globalThis.Worker = EmbeddingModuleWorker;
+  embeddingModes.length = 0;
+  embeddingWorkers.length = 0;
+  return () => {
+    globalThis.Worker = previousWorker;
+    if (previousNavigator) {
+      Object.defineProperty(globalThis, "navigator", previousNavigator);
+    } else {
+      delete globalThis.navigator;
+    }
+    if (!hadEventTarget) {
+      delete globalThis.addEventListener;
+      delete globalThis.removeEventListener;
+    }
+  };
+}
+
+test("a failed embedding module retires its worker and the next setup uses a fresh one", async () => {
+  const restore = useEmbeddingWorkers();
+  try {
+    for (const allowBrowserLocalBuild of [true, false]) {
+      embeddingModes.length = 0;
+      embeddingWorkers.length = 0;
+      embeddingModes.push("fatal", "success");
+      const client = embeddingClient();
+      const first = client.request("embedding-setup", embeddingSetupPayload(allowBrowserLocalBuild));
+      await assert.rejects(first);
+      assert.equal(embeddingWorkers.length, 1);
+      const failed = embeddingWorkers[0];
+      assert.equal(failed.mode, "fatal");
+      assert.equal(failed.terminated, true, "the failed module retires its worker");
+      assert.equal(failed.posted.filter((message) => message.kind !== "warm").length, 1);
+      assert.equal(failed.sent.some((message) => message.fatal === true), true);
+      const second = client.request("embedding-setup", embeddingSetupPayload(true));
+      const value = await second;
+      assert.ok(value);
+      assert.equal(embeddingWorkers.length, 2);
+      assert.notEqual(embeddingWorkers[1], failed, "the next request uses a fresh worker");
+      assert.equal(embeddingWorkers[1].terminated, false);
+      assert.equal(embeddingWorkers[1].mode, "success");
+      client.terminateAllWorkers();
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("an ordinary embedding model failure keeps the worker", async () => {
+  const restore = useEmbeddingWorkers();
+  try {
+    embeddingModes.push("ordinary");
+    const client = embeddingClient();
+    const first = client.request("embedding-setup", embeddingSetupPayload(true));
+    await assert.rejects(first, /offline/);
+    assert.equal(embeddingWorkers.length, 1);
+    const worker = embeddingWorkers[0];
+    assert.equal(worker.terminated, false, "an ordinary model failure keeps the worker");
+    assert.equal(worker.sent.some((message) => message.fatal === true), false);
+    assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 1);
+    const second = client.request("embedding-setup", embeddingSetupPayload(true));
+    const value = await second;
+    assert.ok(value);
+    assert.equal(embeddingWorkers.length, 1);
+    assert.equal(embeddingWorkers[0], worker);
+    assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 2);
+    client.terminateAllWorkers();
+  } finally {
+    restore();
+  }
 });

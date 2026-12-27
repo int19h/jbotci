@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 
 globalThis.self = globalThis;
 
@@ -173,5 +174,144 @@ test("empty filtered results carry one unfiltered probe for the notice", () => {
   assert.equal(empty.message, "No matches found.");
   for (const json of ['{}', '{"eligible":[-1],"withoutVoteFilter":[-1]}', '{"eligible":[1],"withoutVoteFilter":[]}']) {
     assert.throws(() => parseEntryEligibility(json));
+  }
+});
+
+const attemptWorkerUrl = new URL("../assets/embedding-worker.js", import.meta.url);
+const attemptWorkerSource = (await readFile(attemptWorkerUrl, "utf8")).replaceAll(
+  "import.meta.url",
+  JSON.stringify(attemptWorkerUrl.href),
+);
+
+const attemptHarness = `
+const modelGates = [];
+let modelStarts = 0;
+loadTokenizerAndModel = () => {
+  modelStarts += 1;
+  let settle;
+  const promise = new Promise((resolve, reject) => {
+    settle = { resolve, reject };
+  });
+  modelGates.push(settle);
+  return promise;
+};
+const dbGates = [];
+let dbStarts = 0;
+globalThis.indexedDB = {
+  open() {
+    dbStarts += 1;
+    const request = {};
+    dbGates.push(request);
+    return request;
+  },
+};
+export function modelStartCount() { return modelStarts; }
+export function rejectModel(index, error) { modelGates[index].reject(error); }
+export function resolveModel(index, value) { modelGates[index].resolve(value); }
+export function loadSharedModel() { return ensureModel(false); }
+export function resetModelAttempt() {
+  modelLoadPromise = null;
+  modelRuntime = null;
+}
+export function setPartialRuntime(value) { modelRuntime = value; }
+export function readRuntime() { return modelRuntime; }
+export function dbStartCount() { return dbStarts; }
+export function failDb(index, error) {
+  dbGates[index].error = error;
+  dbGates[index].onerror();
+}
+export function succeedDb(index, value) {
+  dbGates[index].result = value;
+  dbGates[index].onsuccess();
+}
+export function openSharedDb() { return openDb(); }
+`;
+
+async function loadAttemptWorker() {
+  const previousIndexedDb = globalThis.indexedDB;
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(
+    `const self = { postMessage() {}, location: { href: "https://fixture.invalid/embedding-worker.js" } };\n${attemptWorkerSource}\n${attemptHarness}\n// worker ${Math.random()}`,
+  ).toString("base64")}`;
+  const worker = await import(moduleUrl);
+  return {
+    worker,
+    restore() {
+      if (previousIndexedDb === undefined) {
+        delete globalThis.indexedDB;
+      } else {
+        globalThis.indexedDB = previousIndexedDb;
+      }
+    },
+  };
+}
+
+test("a rejected model load and database open can run again", async () => {
+  const { worker, restore } = await loadAttemptWorker();
+  try {
+    const offline = new Error("offline");
+    const first = worker.loadSharedModel();
+    const second = worker.loadSharedModel();
+    worker.rejectModel(0, offline);
+    await assert.rejects(first, (error) => error === offline);
+    await assert.rejects(second, (error) => error === offline);
+
+    const ready = { id: "R" };
+    const third = worker.loadSharedModel();
+    const fourth = worker.loadSharedModel();
+    worker.resolveModel(1, ready);
+    assert.equal(await third, ready);
+    assert.equal(await fourth, ready);
+    assert.equal(worker.modelStartCount(), 2);
+
+    const dbOffline = new Error("offline");
+    const firstDb = worker.openSharedDb();
+    const secondDb = worker.openSharedDb();
+    worker.failDb(0, dbOffline);
+    await assert.rejects(firstDb, (error) => error === dbOffline);
+    await assert.rejects(secondDb, (error) => error === dbOffline);
+    const database = { id: "R" };
+    const thirdDb = worker.openSharedDb();
+    const fourthDb = worker.openSharedDb();
+    worker.succeedDb(1, database);
+    assert.equal(await thirdDb, database);
+    assert.equal(await fourthDb, database);
+    assert.equal(worker.dbStartCount(), 2);
+  } finally {
+    restore();
+  }
+});
+
+test("a failed model load drops runtime recorded by that attempt", async () => {
+  const { worker, restore } = await loadAttemptWorker();
+  try {
+    const load = worker.loadSharedModel();
+    worker.setPartialRuntime({ partial: true });
+    const offline = new Error("offline");
+    worker.rejectModel(0, offline);
+    await assert.rejects(load, (error) => error === offline);
+    assert.equal(worker.readRuntime(), null);
+  } finally {
+    restore();
+  }
+});
+
+test("a late rejection does not drop the attempt that replaced it", async () => {
+  const { worker, restore } = await loadAttemptWorker();
+  try {
+    const first = worker.loadSharedModel();
+    worker.resetModelAttempt();
+    const second = worker.loadSharedModel();
+    worker.setPartialRuntime({ kept: true });
+    const offline = new Error("offline");
+    worker.rejectModel(0, offline);
+    await assert.rejects(first, (error) => error === offline);
+    assert.equal(worker.readRuntime()?.kept, true);
+    const ready = { id: "B" };
+    worker.resolveModel(1, ready);
+    assert.equal(await second, ready);
+    assert.equal(await worker.loadSharedModel(), ready);
+    assert.equal(worker.modelStartCount(), 2);
+  } finally {
+    restore();
   }
 });
