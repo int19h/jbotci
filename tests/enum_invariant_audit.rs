@@ -3950,6 +3950,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "native embedding search command validity is enforced by worker-handle preconditions before sending",
     ),
     (
+        "crates/jbotci-ui/src/layout.rs:SemanticUpdatePlan::NoSetup",
+        "Either value of loading_model is a valid plan. The flag only selects the loading notice.",
+    ),
+    (
         "crates/jbotci-ui/src/lib.rs:AsyncTaskKind::Cukta",
         "activity task kind is a unit discriminant with no payload to constrain",
     ),

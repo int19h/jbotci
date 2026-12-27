@@ -249,53 +249,50 @@ function request(channel, type, payload = {}) {
   return client.request(channel, { type, payload: requestPayload });
 }
 
-export async function jbotciEmbeddingStatus(corpusIdentityJson, corpusJson) {
-  const statusJson = await request(CHANNEL_STATUS, "status", {
+export async function jbotciEmbeddingWebGpuAvailable() {
+  if (!navigator.gpu?.requestAdapter) {
+    return false;
+  }
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    return adapter !== null && adapter.features?.has?.("shader-f16") === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export async function jbotciEmbeddingStatus(corpusIdentityJson) {
+  return request(CHANNEL_STATUS, "status", {
     corpusIdentityJson,
     setupActive: client.hasPending(CHANNEL_SETUP),
   });
-  let status;
-  try {
-    status = JSON.parse(statusJson);
-  } catch (_) {
-    return statusJson;
-  }
-  const automaticSetupPayload = embeddingAutomaticSetupPayload(
-    status,
-    corpusJson,
-    client.hasPending(CHANNEL_SETUP),
-  );
-  if (automaticSetupPayload !== null) {
-    logInfo("updating stale downloaded embedding pack", {
-      modelKey: activeModelKey(),
-      packId: status.packId || null,
-    });
-    return request(CHANNEL_SETUP, "setup", automaticSetupPayload);
-  }
-  return statusJson;
 }
 
-function embeddingStatusShouldAutoUpdate(status) {
-  return status?.status === "needs-update" && status?.source === "remote";
+export function jbotciEmbeddingSetup(
+  corpusJson,
+  remoteBaseUrl = configuredRemoteBaseUrl,
+  allowBrowserLocalBuild = true,
+) {
+  return request(CHANNEL_SETUP, "setup", {
+    corpusJson,
+    remoteBaseUrl,
+    allowBrowserLocalBuild: allowBrowserLocalBuild !== false,
+  });
 }
 
-function embeddingAutomaticSetupPayload(status, corpusJson, setupPending) {
-  if (!embeddingStatusShouldAutoUpdate(status) || setupPending) {
-    return null;
-  }
-  return {
+export function jbotciEmbeddingAutomaticSetup(
+  corpusJson,
+  remoteBaseUrl = configuredRemoteBaseUrl,
+) {
+  return request(CHANNEL_SETUP, "setup", {
     corpusJson,
-    remoteBaseUrl: configuredRemoteBaseUrl,
+    remoteBaseUrl,
     allowBrowserLocalBuild: false,
-  };
+  });
 }
 
-export function jbotciEmbeddingSetup(corpusJson, remoteBaseUrl = configuredRemoteBaseUrl) {
-  return request(CHANNEL_SETUP, "setup", { corpusJson, remoteBaseUrl });
-}
-
-export function jbotciEmbeddingRemove() {
-  return request(CHANNEL_REMOVE, "remove");
+export function jbotciEmbeddingRemove(corpusIdentityJson) {
+  return request(CHANNEL_REMOVE, "remove", { corpusIdentityJson });
 }
 
 export function jbotciEmbeddingSearch(
@@ -327,8 +324,3 @@ function requireCatalog() {
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
-
-export {
-  embeddingAutomaticSetupPayload,
-  embeddingStatusShouldAutoUpdate,
-};

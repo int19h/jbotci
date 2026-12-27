@@ -94,7 +94,11 @@ self.onmessage = async (event) => {
         payload?.allowBrowserLocalBuild !== false,
       );
     } else if (type === "remove") {
-      value = await removeSelectedModel();
+      if (selectedModelKey && activeModelKey && selectedModelKey !== activeModelKey) {
+        value = await status(payload?.corpusIdentityJson, false);
+      } else {
+        value = await removeSelectedModel();
+      }
     } else if (type === "search") {
       value = await search(
         payload?.corpusIdentityJson,
@@ -491,7 +495,8 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   const spec = activeModelSpec();
   const meta = activeStatusMeta(await getModelMeta("status"));
   const pack = activeModelPack(await getModelMeta("pack"));
-  const corpusIdentity = pack === null
+  // A missing identity must not throw. Removal uses that call when it keeps the pack.
+  const corpusIdentity = pack === null || corpusIdentityJson == null
     ? null
     : normalizeCorpusIdentity(corpusIdentityJson);
   const compatibilityIssue = pack === null
@@ -648,6 +653,10 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
     return {
       hits: [],
       message: "Download model and embeddings to use semantic search",
+      error: {
+        code: "embedding-pack-absent",
+        message: "Download model and embeddings to use semantic search",
+      },
     };
   }
   const corpusIdentity = normalizeCorpusIdentity(corpusIdentityJson);

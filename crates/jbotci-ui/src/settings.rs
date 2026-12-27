@@ -22,7 +22,7 @@ pub(super) fn settings_page_view(
     dialect_settings: Signal<DialectSettings>,
     selected_dialect: Signal<String>,
     embedding_settings: Signal<EmbeddingSettingsState>,
-    activity: Signal<AsyncActivityState>,
+    embedding_action: Callback<EmbeddingSettingsAction>,
 ) -> PageFindView {
     let current = *settings.read();
     let dialects = dialect_settings.read().clone();
@@ -31,7 +31,7 @@ pub(super) fn settings_page_view(
     freeze_page_find_view(page_find_wrap(
         page_find_seq(vec![
             settings_header_view(),
-            embedding_settings_view(embedding_settings, &embedding, activity),
+            embedding_settings_view(&embedding, embedding_action),
             parsing_settings_view(settings, current),
             output_settings_view(settings, current),
             dialect_settings_view(
@@ -610,13 +610,11 @@ pub(super) fn settings_dialect_validation_view(validation: Option<String>) -> Pa
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn embedding_settings_view(
-    embedding_settings: Signal<EmbeddingSettingsState>,
     state: &EmbeddingSettingsState,
-    activity: Signal<AsyncActivityState>,
+    embedding_action: Callback<EmbeddingSettingsAction>,
 ) -> PageFindNode {
-    let busy = state.busy;
+    let locked = state.is_busy() || state.webgpu_available.is_none();
     let webgpu_unavailable = state.webgpu_available == Some(false);
-    let selected_model_key = state.selected_model_key.clone();
     let kv = |label: &'static str, value: &str| {
         page_find_seq(vec![
             page_find_wrap(page_find_text(label), |children| {
@@ -642,16 +640,25 @@ pub(super) fn embedding_settings_view(
                         select {
                             class: "settings-select",
                             value: "{select_key}",
-                            disabled: busy,
+                            disabled: locked,
                             onchange: move |event| {
-                                select_embedding_model(embedding_settings, activity, event.value());
+                                let key = event.value();
+                                if !key.is_empty() {
+                                    embedding_action
+                                        .call(new!(EmbeddingSettingsAction::Select(key)));
+                                }
                             },
                             for option in embedding_model_options().iter() {
                                 {
                                     let disabled = webgpu_unavailable && option.key != F2LLM_80M_MODEL_KEY;
+                                    // The select value property does not stick when the
+                                    // options are created in the same render. The selected
+                                    // option is what the browser shows.
+                                    let selected = option.key == select_key;
                                     rsx! {
                                         option {
                                             value: "{option.key}",
+                                            selected,
                                             disabled,
                                             "{option.label}"
                                         }
@@ -681,32 +688,20 @@ pub(super) fn embedding_settings_view(
                 settings_action_button_view(
                     "Download",
                     "settings-action-button",
-                    busy,
-                    move || {
-                        start_embedding_setup(
-                            embedding_settings,
-                            activity,
-                            "Downloading model and preparing the embedding index.",
-                        )
-                    },
+                    locked,
+                    move || embedding_action.call(new!(EmbeddingSettingsAction::Download)),
                 ),
-                settings_action_button_view("Update", "settings-action-button", busy, move || {
-                    start_embedding_setup(
-                        embedding_settings,
-                        activity,
-                        "Checking for a compatible vector pack.",
-                    )
-                }),
+                settings_action_button_view(
+                    "Update",
+                    "settings-action-button",
+                    locked,
+                    move || embedding_action.call(new!(EmbeddingSettingsAction::Update)),
+                ),
                 settings_action_button_view(
                     "Remove",
                     "settings-action-button danger",
-                    busy,
-                    move || {
-                        let mut embedding_settings = embedding_settings;
-                        let mut next = embedding_settings.read().clone();
-                        next.remove_confirmation_open = true;
-                        embedding_settings.set(next);
-                    },
+                    locked,
+                    move || embedding_action.call(new!(EmbeddingSettingsAction::OpenRemove)),
                 ),
             ]),
             |children| rsx! { div { class: "settings-actions", {children} } },
@@ -714,10 +709,9 @@ pub(super) fn embedding_settings_view(
     ];
     if state.remove_confirmation_open {
         children.push(embedding_remove_confirmation_view(
-            embedding_settings,
-            activity,
+            embedding_action,
+            locked,
             &state.selected_model_label,
-            selected_model_key,
         ));
     }
     page_find_wrap(page_find_seq(children), |children| {
@@ -728,10 +722,9 @@ pub(super) fn embedding_settings_view(
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn embedding_remove_confirmation_view(
-    embedding_settings: Signal<EmbeddingSettingsState>,
-    activity: Signal<AsyncActivityState>,
+    embedding_action: Callback<EmbeddingSettingsAction>,
+    locked: bool,
     selected_model_label: &str,
-    selected_model_key: String,
 ) -> PageFindNode {
     page_find_wrap(
         page_find_seq(vec![
@@ -750,25 +743,14 @@ pub(super) fn embedding_remove_confirmation_view(
                     settings_action_button_view(
                         "Cancel",
                         "settings-action-button",
-                        false,
-                        move || {
-                            let mut embedding_settings = embedding_settings;
-                            let mut next = embedding_settings.read().clone();
-                            next.remove_confirmation_open = false;
-                            embedding_settings.set(next);
-                        },
+                        locked,
+                        move || embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     ),
                     settings_action_button_view(
                         "Remove",
                         "settings-action-button danger",
-                        false,
-                        move || {
-                            remove_selected_embedding_model(
-                                embedding_settings,
-                                activity,
-                                &selected_model_key,
-                            )
-                        },
+                        locked,
+                        move || embedding_action.call(new!(EmbeddingSettingsAction::ConfirmRemove)),
                     ),
                 ]),
                 |children| rsx! { div { class: "settings-actions", {children} } },
@@ -810,35 +792,99 @@ pub(super) fn settings_action_button_view(
     })
 }
 
+/// Run one settings control in the shell that created this callback.
+///
+/// Discovery has no model yet, so every control waits.
+/// Removal reserves its run at the click.
+/// The worker then deletes the active model or returns that model's status.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dispatch_embedding_settings_action(
+    mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
+    activity: Signal<AsyncActivityState>,
+    action: EmbeddingSettingsAction,
+) {
+    if embedding_settings.peek().webgpu_available.is_none() {
+        return;
+    }
+    match action.as_data() {
+        data!(EmbeddingSettingsAction::Select(key)) => {
+            select_embedding_model(embedding_settings, embedding_runs, activity, key.clone());
+        }
+        data!(EmbeddingSettingsAction::Download) => start_embedding_setup(
+            embedding_settings,
+            embedding_runs,
+            activity,
+            "Downloading model and preparing the embedding index.",
+        ),
+        data!(EmbeddingSettingsAction::Update) => start_embedding_setup(
+            embedding_settings,
+            embedding_runs,
+            activity,
+            "Checking for a compatible vector pack.",
+        ),
+        data!(EmbeddingSettingsAction::OpenRemove) => {
+            embedding_settings.with_mut(|state| {
+                if state.webgpu_available.is_none() || state.is_busy() {
+                    return;
+                }
+                state.remove_confirmation_open = true;
+            });
+        }
+        data!(EmbeddingSettingsAction::CancelRemove) => {
+            embedding_settings.with_mut(|state| {
+                if state.webgpu_available.is_none() {
+                    return;
+                }
+                state.remove_confirmation_open = false;
+            });
+        }
+        data!(EmbeddingSettingsAction::ConfirmRemove) => {
+            let key = embedding_settings.peek().selected_model_key.clone();
+            remove_selected_embedding_model(embedding_settings, embedding_runs, activity, &key);
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn select_embedding_model(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     next_key: String,
 ) {
     if !is_supported_embedding_model_key(&next_key) {
         return;
     }
+    let runs = embedding_runs.peek().clone();
+    let Some(token) = embedding_settings.with_mut(|state| {
+        if state.is_busy() {
+            return None;
+        }
+        state.corpora.clear();
+        state.selected_model_key = next_key.clone();
+        state.selected_model_label = embedding_model_label(&next_key).to_owned();
+        state.effective_model_key = next_key.clone();
+        state.status = "unknown".to_owned();
+        state.detail = "Checking embedding storage.".to_owned();
+        state.model_size = "unknown".to_owned();
+        state.index_size = "unknown".to_owned();
+        state.progress_kind = None;
+        state.progress_label = None;
+        state.progress_loaded = None;
+        state.progress_total = None;
+        state.progress_percent = None;
+        state.remove_confirmation_open = false;
+        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Refresh)
+    }) else {
+        return;
+    };
     save_embedding_model_key(&next_key);
     configure_embedding_model_key(&next_key);
-    let mut next = embedding_settings.read().clone();
-    next.selected_model_key = next_key.clone();
-    next.selected_model_label = embedding_model_label(&next_key).to_owned();
-    next.effective_model_key = next_key;
-    next.status = "unknown".to_owned();
-    next.detail = "Checking embedding storage.".to_owned();
-    next.model_size = "unknown".to_owned();
-    next.index_size = "unknown".to_owned();
-    next.progress_kind = None;
-    next.progress_label = None;
-    next.progress_loaded = None;
-    next.progress_total = None;
-    next.progress_percent = None;
-    next.remove_confirmation_open = false;
-    embedding_settings.set(next);
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        refresh_embedding_settings(embedding_settings).await;
+        refresh_embedding_settings(embedding_settings, runs, token, activity).await;
     });
 }
 
@@ -846,23 +892,31 @@ pub(super) fn select_embedding_model(
 #[ensures(true)]
 pub(super) fn start_embedding_setup(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     detail: &str,
 ) {
-    let mut next = embedding_settings.read().clone();
-    next.busy = true;
-    next.detail = detail.to_owned();
-    next.progress_kind = Some("setup".to_owned());
-    next.progress_label = Some("Embedding setup".to_owned());
-    next.progress_loaded = None;
-    next.progress_total = None;
-    next.progress_percent = None;
-    embedding_settings.set(next);
+    let runs = embedding_runs.peek().clone();
+    let Some(token) = embedding_settings.with_mut(|state| {
+        if state.is_busy() {
+            return None;
+        }
+        state.detail = detail.to_owned();
+        state.progress_kind = Some("setup".to_owned());
+        state.progress_label = Some("Embedding setup".to_owned());
+        state.progress_loaded = None;
+        state.progress_total = None;
+        state.progress_percent = None;
+        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::ManualSetup)
+    }) else {
+        return;
+    };
+    let runs_for_poll = runs.clone();
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        poll_embedding_settings_while_busy(embedding_settings).await;
+        poll_embedding_settings_while_busy(embedding_settings, runs_for_poll, token).await;
     });
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        setup_embeddings(embedding_settings).await;
+        setup_embeddings(embedding_settings, runs, token, true).await;
     });
 }
 
@@ -870,29 +924,36 @@ pub(super) fn start_embedding_setup(
 #[ensures(true)]
 pub(super) fn remove_selected_embedding_model(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     selected_model_key: &str,
 ) {
-    configure_embedding_model_key(selected_model_key);
-    let mut next = embedding_settings.read().clone();
-    next.busy = true;
-    next.remove_confirmation_open = false;
-    next.detail = "Removing selected embedding model and index.".to_owned();
-    next.progress_kind = None;
-    next.progress_label = None;
-    next.progress_loaded = None;
-    next.progress_total = None;
-    next.progress_percent = None;
-    embedding_settings.set(next);
+    let runs = embedding_runs.peek().clone();
+    let key = selected_model_key.to_owned();
+    let Some(token) = embedding_settings.with_mut(|state| {
+        if state.is_busy() || !state.remove_confirmation_open || state.selected_model_key != key {
+            return None;
+        }
+        state.detail = "Removing selected embedding model and index.".to_owned();
+        state.progress_kind = None;
+        state.progress_label = None;
+        state.progress_loaded = None;
+        state.progress_total = None;
+        state.progress_percent = None;
+        state.remove_confirmation_open = false;
+        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Remove)
+    }) else {
+        return;
+    };
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        remove_embeddings(embedding_settings).await;
+        remove_embeddings(embedding_settings, runs, token).await;
     });
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn embedding_progress_view(state: &EmbeddingSettingsState) -> PageFindNode {
-    if !state.busy && state.progress_percent.is_none() {
+    if !state.is_busy() && state.progress_percent.is_none() {
         return page_find_empty();
     }
     let label = embedding_progress_display_label(state);

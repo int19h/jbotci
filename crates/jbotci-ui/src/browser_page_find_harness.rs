@@ -248,6 +248,7 @@ fn use_host_route_page_signals() -> RoutePageSignals {
         settings_dialect_selection: use_signal(String::new),
         embedding_settings: use_signal(EmbeddingSettingsState::default),
         activity: use_signal(AsyncActivityState::default),
+        embedding_action: use_callback(|_action: EmbeddingSettingsAction| {}),
         input_text: use_signal(String::new),
         dialect: use_signal(String::new),
         gentufa_dialect_picker_open: use_signal(|| false),

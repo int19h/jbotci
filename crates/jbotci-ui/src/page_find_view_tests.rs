@@ -194,13 +194,13 @@ fn settings_view_case(
         let requested = requested_dialect.clone();
         let selected_dialect = use_signal(move || requested.clone());
         let embedding_settings = use_signal(|| embedding.clone());
-        let activity = use_signal(AsyncActivityState::default);
+        let embedding_action = use_callback(|_action: EmbeddingSettingsAction| {});
         settings_page_view(
             settings,
             dialect_settings,
             selected_dialect,
             embedding_settings,
-            activity,
+            embedding_action,
         )
     })
 }
@@ -351,7 +351,8 @@ fn settings_find_indexes_static_text_without_editable_values() {
 fn settings_marks_follow_the_index_in_document_order() {
     let embedding = EmbeddingSettingsState {
         remove_confirmation_open: true,
-        busy: true,
+        generation: 1,
+        phase: EmbeddingSettingsPhase::ManualSetup,
         progress_percent: Some(40),
         ..EmbeddingSettingsState::default()
     };
@@ -612,6 +613,35 @@ fn composition_find_view(orthography: GentufaOrthography) -> PageFindView {
             .map(|card| vlacku_card_view(card, signals, "", orthography)),
     );
     freeze_page_find_view(page_find_seq(children))
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn semantic_update_message_renders_as_one_sentence() {
+    // An empty query draws the sentence with no match marks. A query that
+    // is part of the sentence would split the text, so a raw search of the
+    // HTML would miss it.
+    for (class_name, message) in [
+        ("dictionary-empty", SEMANTIC_UPDATE_RUNNING_MESSAGE),
+        (
+            "dictionary-empty cll-search-message",
+            SEMANTIC_UPDATE_CHECKING_MESSAGE,
+        ),
+    ] {
+        let texts = page_find_view_leaf_texts(|| {
+            freeze_page_find_view(semantic_search_message_view(class_name, message))
+        });
+        assert_eq!(texts, vec![message.to_owned()]);
+        let (html, count) = render_page_find_view_case("", || {
+            freeze_page_find_view(semantic_search_message_view(class_name, message))
+        });
+        assert_eq!(count, 0, "{html}");
+        assert!(html.contains(message), "{html}");
+        assert!(html.contains(&format!("class=\"{class_name}\"")), "{html}");
+        assert!(!html.contains("href="), "{html}");
+        assert!(!html.contains(SEMANTIC_SEARCH_SETUP_MESSAGE), "{html}");
+    }
 }
 
 #[test]
