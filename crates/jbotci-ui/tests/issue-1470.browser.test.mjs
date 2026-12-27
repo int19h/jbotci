@@ -118,6 +118,40 @@ async function pickerNames(page) {
   return page.locator(".gentufa-dialect-picker-row span").allInnerTexts();
 }
 
+async function reopenSavedDialects(page, rows) {
+  const settings = new URL("/settings", baseUrl).href;
+  if (new URL(page.url()).pathname !== "/settings") {
+    await page.goto(settings);
+  }
+  await page.reload();
+  await customRows(page).nth(0).waitFor({ timeout: 120000 });
+  assert.equal(await customRows(page).count(), rows.length);
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const label = row.name.trim() === "" ? "(unnamed)" : row.name.trim();
+    await customRows(page).nth(index).click();
+    await page.waitForFunction(
+      ({ name, definition }) => {
+        const nameInput = document.querySelector('input[aria-label="Dialect name"]');
+        const definitionInput = document.querySelector('textarea[aria-label="Dialect definition"]');
+        return nameInput
+          && nameInput.readOnly === false
+          && nameInput.value === name
+          && definitionInput
+          && definitionInput.value === definition;
+      },
+      { name: row.name, definition: row.definition },
+    );
+    assert.equal(await customRows(page).nth(index).innerText(), label);
+    assert.equal(await customRows(page).nth(index).getAttribute("aria-pressed"), "true");
+    const toggle = page.locator("label.settings-dialect-gentufa-toggle input");
+    if (await toggle.isEnabled()) {
+      assert.equal(await toggle.isChecked(), row.show !== false);
+    }
+  }
+  assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(rows)));
+}
+
 test("a dialect rename stays on one row until Enter or blur", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
@@ -146,10 +180,12 @@ test("a dialect rename stays on one row until Enter or blur", { skip: !baseUrl }
     await name.press("Tab");
     assert.equal(await name.inputValue(), "custom-1");
     assert.equal(await writeCount(page), 0);
-    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects([
+    const kept = [
       { name: "custom-1", definition: "(cbm)" },
       { name: "custom-2", definition: "(custom-1)" },
-    ])));
+    ];
+    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(page, kept);
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -172,17 +208,12 @@ test("Enter trims one dialect name and rewrites only its references", { skip: !b
     await name.press("Tab");
     assert.equal(await writeCount(page), 1);
     assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "true");
-    const saved = await savedDialects(page);
-    assert.deepEqual(saved, JSON.parse(storedDialects([
+    const kept = [
       { name: "personal", definition: "(cbm)" },
       { name: "custom-2", definition: "(personal)" },
-    ])));
-    await page.reload();
-    await page.waitForFunction(
-      () => document.querySelector('input[aria-label="Dialect name"]')?.value === "personal",
-    );
-    assert.deepEqual(await savedDialects(page), saved);
-    assert.equal(await definitionField(page).inputValue(), "(cbm)");
+    ];
+    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(page, kept);
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -207,10 +238,12 @@ test("an unchanged trim does not rewrite an empty dialect list", { skip: !baseUr
       () => document.querySelector('input[aria-label="Dialect name"]').value === "x",
     );
     assert.equal(await writeCount(page), 1);
-    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects([
+    const kept = [
       { name: "x", definition: "(cbm)" },
       { name: "custom-2", definition: "()" },
-    ])));
+    ];
+    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(page, kept);
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -238,10 +271,12 @@ test("an invalid dialect name stays in the field and is not saved", { skip: !bas
         assert.equal(await name.inputValue(), typed);
         assert.equal(await page.locator(".settings-dialect-validation").innerText(), message);
         assert.equal(await writeCount(page), 0);
-        assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects([
+        const kept = [
           { name: "custom-1", definition: "(cbm)" },
           { name: "custom-2", definition: "(custom-1)" },
-        ])));
+        ];
+        assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(kept)));
+        await reopenSavedDialects(page, kept);
         assertNoTraps(traps);
       } finally {
         await context.close();
@@ -274,6 +309,10 @@ test("an unusable dialect name is rejected and a slash name stays out of the pic
     const names = await pickerNames(page);
     assert.equal(names.includes("A/b"), false);
     assert.equal(names.includes("cbm"), true);
+    await reopenSavedDialects(page, [
+      { name: "A/b", definition: "(cbm)" },
+      { name: "custom-2", definition: "(A/b)" },
+    ]);
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -294,10 +333,12 @@ test("Tab and Add apply a valid dialect draft, and Add reuses the freed name", {
       () => document.querySelector('input[aria-label="Dialect name"]').value === "personal",
     );
     assert.equal(await writeCount(page), 1);
-    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects([
+    const kept = [
       { name: "personal", definition: "(cbm)" },
       { name: "custom-2", definition: "(personal)" },
-    ])));
+    ];
+    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(page, kept);
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -313,11 +354,13 @@ test("Tab and Add apply a valid dialect draft, and Add reuses the freed name", {
     );
     assert.equal(await definitionField(added.page).inputValue(), "()");
     assert.equal(await customRows(added.page).nth(2).getAttribute("aria-pressed"), "true");
-    assert.deepEqual(await savedDialects(added.page), JSON.parse(storedDialects([
+    const kept = [
       { name: "personal", definition: "(cbm)" },
       { name: "custom-2", definition: "(personal)" },
       { name: "custom-1", definition: "()" },
-    ])));
+    ];
+    assert.deepEqual(await savedDialects(added.page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(added.page, kept);
     assertNoTraps(added.traps);
   } finally {
     await added.context.close();
@@ -342,6 +385,10 @@ test("a duplicate dialect draft is discarded before another row or Add", { skip:
     assert.equal(await writeCount(page), 0);
     assert.equal(await definitionField(page).inputValue(), "(custom-1)");
     assert.deepEqual(await savedDialects(page), original);
+    await reopenSavedDialects(page, [
+      { name: "custom-1", definition: "(cbm)" },
+      { name: "custom-2", definition: "(custom-1)" },
+    ]);
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -356,11 +403,13 @@ test("a duplicate dialect draft is discarded before another row or Add", { skip:
       () => document.querySelector('input[aria-label="Dialect name"]').value === "custom-3",
     );
     assert.equal(await definitionField(added.page).inputValue(), "()");
-    assert.deepEqual(await savedDialects(added.page), JSON.parse(storedDialects([
+    const kept = [
       { name: "custom-1", definition: "(cbm)" },
       { name: "custom-2", definition: "(custom-1)" },
       { name: "custom-3", definition: "()" },
-    ])));
+    ];
+    assert.deepEqual(await savedDialects(added.page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(added.page, kept);
     assertNoTraps(added.traps);
   } finally {
     await added.context.close();
@@ -386,6 +435,9 @@ test("Delete discards a dialect draft and removes only that row", { skip: !baseU
         assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "true");
         assert.equal(await customRows(page).count(), 1);
         assert.deepEqual(await savedDialects(page), remaining);
+        await reopenSavedDialects(page, [
+          { name: "custom-2", definition: "(custom-1)" },
+        ]);
         assertNoTraps(traps);
       } finally {
         await context.close();
@@ -436,20 +488,17 @@ test("duplicate dialect rows are edited by position", { skip: !baseUrl }, async 
       () => document.querySelector('textarea[aria-label="Dialect definition"]').value === "(cbm)",
     );
     assert.equal(await nameField(page).inputValue(), "a");
-    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects([
+    const kept = [
       { name: "a", definition: "(cbm)" },
       { name: "b", definition: "(a)" },
-    ])));
+    ];
+    assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(kept)));
+    await reopenSavedDialects(page, kept);
     assertNoTraps(traps);
   } finally {
     await context.close();
   }
 
-  const repairSeed = storedDialects([
-    { name: "a", definition: "(cbm)" },
-    { name: "a", definition: "(case-insensitive)" },
-    { name: "b", definition: "(cbm)" },
-  ]);
   for (const [index, typed, expected] of [
       [0, "x", [
         { name: "x", definition: "(cbm)" },
@@ -482,21 +531,61 @@ test("duplicate dialect rows are edited by position", { skip: !baseUrl }, async 
           typed,
         );
         assert.deepEqual(await savedDialects(opened.page), JSON.parse(storedDialects(expected)));
+        await reopenSavedDialects(opened.page, expected);
         assertNoTraps(opened.traps);
       } finally {
         await opened.context.close();
       }
     }
-    for (const typed of ["", "cbm"]) {
-      const opened = await openApp(browser, "/settings", repairSeed);
+    for (const brokenName of ["", "cbm"]) {
+      const seedRows = [
+        { name: brokenName, definition: "(cbm)" },
+        { name: "a", definition: "(case-insensitive)" },
+        { name: "b", definition: "(cbm)" },
+      ];
+      const opened = await openApp(browser, "/settings", storedDialects(seedRows));
       try {
-        const name = nameField(opened.page);
+        const page = opened.page;
+        await customRows(page).nth(2).waitFor();
+        assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "true");
+        if (brokenName === "") {
+          assert.equal(await customRows(page).nth(0).innerText(), "(unnamed)");
+        }
+        const name = nameField(page);
         await name.waitFor();
-        await name.fill(typed);
-        await name.press("Enter");
-        await name.press("Tab");
-        assert.equal(await name.inputValue(), typed);
-        assert.deepEqual(await savedDialects(opened.page), JSON.parse(repairSeed));
+        assert.equal(await name.getAttribute("readonly"), null);
+        assert.equal(await name.inputValue(), brokenName);
+        assert.equal(await definitionField(page).inputValue(), "(cbm)");
+        assert.equal(await page.locator('textarea[aria-label="Builtin dialect definition"]').count(), 0);
+        assert.equal(await page.locator('button[aria-label="Delete custom dialect"]').count(), 1);
+        await customRows(page).nth(2).click();
+        await page.waitForFunction(
+          () => document.querySelector('input[aria-label="Dialect name"]')?.value === "b"
+            && document.querySelector('textarea[aria-label="Dialect definition"]')?.value === "(cbm)",
+        );
+        await customRows(page).nth(0).click();
+        await page.waitForFunction(
+          (brokenName) => document.querySelector('input[aria-label="Dialect name"]')?.value === brokenName
+            && document.querySelector('input[aria-label="Dialect name"]')?.readOnly === false,
+          brokenName,
+        );
+        await nameField(page).fill("x");
+        await nameField(page).press("Enter");
+        await page.waitForFunction(
+          () => document.querySelector('input[aria-label="Dialect name"]')?.value === "x",
+        );
+        await customRows(page).nth(2).click();
+        await page.waitForFunction(
+          () => document.querySelector('input[aria-label="Dialect name"]')?.value === "b"
+            && document.querySelector('textarea[aria-label="Dialect definition"]')?.value === "(cbm)",
+        );
+        const expected = [
+          { name: "x", definition: "(cbm)" },
+          { name: "a", definition: "(case-insensitive)" },
+          { name: "b", definition: "(cbm)" },
+        ];
+        assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(expected)));
+        await reopenSavedDialects(page, expected);
         assertNoTraps(opened.traps);
       } finally {
         await opened.context.close();

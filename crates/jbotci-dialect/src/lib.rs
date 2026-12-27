@@ -1844,19 +1844,24 @@ mod tests {
         assert_eq!(shadowed[1].definition, "(case-insensitive)");
         assert_eq!(shadowed[2].definition, "(a)");
 
-        let mut repair = vec![
-            sample_dialect("a", "(cbm)"),
-            sample_dialect("a", "(case-insensitive)"),
-            sample_dialect("b", "(cbm)"),
-        ];
-        let before = repair.clone();
-        let required = rename_custom_dialect(&mut repair, 0, "").expect_err("empty name");
-        assert_eq!(required.message(), "Dialect name is required.");
-        assert_eq!(repair, before);
-        let builtin = rename_custom_dialect(&mut repair, 0, "cbm").expect_err("builtin name");
-        assert_eq!(builtin.message(), "Builtin dialect names are read-only.");
-        assert_eq!(repair, before);
-        assert_eq!(repair[2].definition, "(cbm)");
+        for broken_name in ["", "cbm"] {
+            let mut repair = vec![
+                sample_dialect(broken_name, "(cbm)"),
+                sample_dialect("a", "(case-insensitive)"),
+                sample_dialect("b", "(cbm)"),
+            ];
+            assert_eq!(
+                rename_custom_dialect(&mut repair, 0, "x"),
+                Ok(true),
+                "{broken_name}"
+            );
+            assert_eq!(repair[0].name, "x", "{broken_name}");
+            assert_eq!(repair[0].definition, "(cbm)", "{broken_name}");
+            assert_eq!(repair[1].name, "a", "{broken_name}");
+            assert_eq!(repair[1].definition, "(case-insensitive)", "{broken_name}");
+            assert_eq!(repair[2].name, "b", "{broken_name}");
+            assert_eq!(repair[2].definition, "(cbm)", "{broken_name}");
+        }
 
         let shape = "Use one name without spaces or parentheses. Do not start with + or -.";
         for name in ["my dialect", "a(b)", "+", "-x", "+CBM"] {
