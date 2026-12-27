@@ -3510,10 +3510,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The decision shares one cell with the search and its probe. That cell holds the leader flag and the plan.",
     ),
     (
-        "crates/jbotci-ui/src/layout.rs:SemanticUpdateShared",
-        "The shared cell holds a leader flag, an optional plan, and the waiters. Any combination is a valid wait state.",
-    ),
-    (
         "crates/jbotci-ui/src/layout.rs:ReferenceBottoms",
         "reference bottoms are transient browser DOM measurements checked by reference height sizer tests",
     ),
@@ -3554,20 +3550,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding model options are fixed presentation rows projected from the embedding model catalog",
     ),
     (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunFinish",
-        "The finish record holds the generation, the phase that owned the run, and the corpus states. The ledger checks the generation before it stores the record.",
-    ),
-    (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunInner",
-        "The inner record holds finished runs, superseded generations, and waiters. The ledger trims those lists. Any combination is a valid record.",
-    ),
-    (
         "crates/jbotci-ui/src/lib.rs:EmbeddingRunLedger",
         "The ledger is a shared pointer to the inner record. Every clone shares that record. The pointer has no further constraint.",
-    ),
-    (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunToken",
-        "The token holds the generation and the phase that a reply must match. The code that starts a run checks both.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingSettingsState",

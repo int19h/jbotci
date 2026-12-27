@@ -574,8 +574,24 @@ pub(super) fn AppShell() -> Element {
         );
         configure_embedding_remote_base_url(web_embeddings_base_url());
         configure_embedding_model_catalog();
-        configure_embedding_model_key(&embedding_settings.read().selected_model_key);
         configure_compute_worker_url(&format!("{COMPUTE_WORKER_JS}"));
+    });
+    // Learn WebGPU once, before the first search or settings refresh.
+    // Missing WebGPU selects the small model. That discovery starts no worker.
+    use_effect(move || {
+        let mut embedding_settings = embedding_settings;
+        spawn(async move {
+            let available = embedding_webgpu_available().await;
+            embedding_settings.with_mut(|state| record_embedding_webgpu(state, available));
+        });
+    });
+    let embedding_webgpu_known =
+        use_memo(move || embedding_settings.read().webgpu_available.is_some());
+    use_effect(move || {
+        if !*embedding_webgpu_known.read() {
+            return;
+        }
+        configure_embedding_model_key(&embedding_settings.peek().selected_model_key);
     });
     use_effect(move || {
         let active = activity.read().is_active();
@@ -604,7 +620,7 @@ pub(super) fn AppShell() -> Element {
         delay_task.set(Some(task));
     });
     use_effect(move || {
-        if *route.read() != AppRoute::Settings {
+        if !*embedding_webgpu_known.read() || *route.read() != AppRoute::Settings {
             return;
         }
         let mut embedding_settings = embedding_settings;
@@ -619,11 +635,11 @@ pub(super) fn AppShell() -> Element {
             return;
         };
         spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-            refresh_embedding_settings(embedding_settings, runs, token).await;
+            refresh_embedding_settings(embedding_settings, runs, token, activity).await;
         });
     });
-    // The search follows the model the worker is using. Fallback to the
-    // small model changes only the selected key, so that search stays.
+    // The search follows the model the worker is using. WebGPU discovery
+    // writes that key before the first search, so the search does not restart.
     let embedding_model_key =
         use_memo(move || embedding_settings.read().effective_model_key.clone());
     let gentufa_base_path = base_path.clone();
@@ -711,6 +727,9 @@ pub(super) fn AppShell() -> Element {
         );
     }));
     use_effect(move || {
+        if !*embedding_webgpu_known.read() {
+            return;
+        }
         let _selected_model = embedding_model_key.read().clone();
         let state = vlacku_committed_state.read().clone();
         let mut result_signal = vlacku_semantic_result;
@@ -890,6 +909,9 @@ pub(super) fn AppShell() -> Element {
         );
     });
     use_effect(move || {
+        if !*embedding_webgpu_known.read() {
+            return;
+        }
         let _selected_model = embedding_model_key.read().clone();
         let mut result_signal = cukta_semantic_result;
         let state = cukta_committed_state.read().clone();

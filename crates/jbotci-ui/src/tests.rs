@@ -2528,10 +2528,10 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
         corpora: state.corpora.clone(),
         ..EmbeddingSettingsState::default()
     };
-    let failed_token = EmbeddingRunToken {
+    let failed_token = new!(EmbeddingRunToken {
         generation: 3,
         phase: EmbeddingSettingsPhase::ManualSetup,
-    };
+    });
     assert!(accept_embedding_error(
         &mut failed,
         failed_token,
@@ -2568,10 +2568,10 @@ fn embedding_status_json_does_not_save_the_webgpu_fallback() {
         phase: EmbeddingSettingsPhase::Refresh,
         ..state
     };
-    let token = EmbeddingRunToken {
+    let token = new!(EmbeddingRunToken {
         generation: 4,
         phase: EmbeddingSettingsPhase::Refresh,
-    };
+    });
     assert!(accept_embedding_final(
         &mut owned, token, &json, None, false
     ));
@@ -2593,14 +2593,14 @@ fn embedding_run_wait_prefers_a_remembered_finish() {
     let generation = 7;
     assert!(poll_embedding_run(&runs, generation).is_none());
     runs.note_superseded(generation);
-    runs.note_finished(EmbeddingRunFinish {
+    runs.note_finished(new!(EmbeddingRunFinish {
         generation,
         phase: EmbeddingSettingsPhase::AutomaticSetup,
         corpora: std::collections::BTreeMap::from([(
             EMBEDDING_CORPUS_VLACKU.to_owned(),
             EmbeddingCorpusState::VerifiedCurrent,
         )]),
-    });
+    }));
     match poll_embedding_run(&runs, generation) {
         Some(EmbeddingRunWait::Finished(finish)) => {
             assert_eq!(finish.phase, EmbeddingSettingsPhase::AutomaticSetup);
@@ -6543,6 +6543,7 @@ fn embedding_auto_update_is_only_a_remote_needs_update() {
     let status = &EMBEDDINGS_JS[start..end];
     assert!(!status.contains("CHANNEL_SETUP, \"setup\""));
     assert!(!status.contains("embeddingAutomaticSetupPayload"));
+    assert!(!status.contains("corpusJson"));
     assert!(EMBEDDINGS_JS.contains("export function jbotciEmbeddingAutomaticSetup"));
     assert!(EMBEDDINGS_JS.contains("allowBrowserLocalBuild: false"));
     assert!(!EMBEDDINGS_JS.contains("embeddingStatusShouldAutoUpdate"));
@@ -6597,10 +6598,10 @@ fn embedding_partial_success_uses_one_ready_sentence() {
         )]),
         ..EmbeddingSettingsState::default()
     };
-    let token = EmbeddingRunToken {
+    let token = new!(EmbeddingRunToken {
         generation: 5,
         phase: EmbeddingSettingsPhase::ManualSetup,
-    };
+    });
     let detail = embedding_manual_failure_detail(&split.corpora, error);
     assert!(accept_embedding_final(
         &mut state,

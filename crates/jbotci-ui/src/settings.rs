@@ -856,7 +856,6 @@ pub(super) fn select_embedding_model(
         state.progress_loaded = None;
         state.progress_total = None;
         state.progress_percent = None;
-        state.webgpu_available = None;
         state.remove_confirmation_open = false;
         begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Refresh)
     }) else {
@@ -865,7 +864,7 @@ pub(super) fn select_embedding_model(
     save_embedding_model_key(&next_key);
     configure_embedding_model_key(&next_key);
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        refresh_embedding_settings(embedding_settings, runs, token).await;
+        refresh_embedding_settings(embedding_settings, runs, token, activity).await;
     });
 }
 

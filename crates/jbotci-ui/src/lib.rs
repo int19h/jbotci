@@ -670,7 +670,9 @@ impl EmbeddingSettingsPhase {
 }
 
 /// The generation and phase a reply must match.
-#[invariant(true)]
+///
+/// Idle is not a run, and generation 0 is the state before the first run.
+#[invariant(*generation > 0 && *phase != EmbeddingSettingsPhase::Idle)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EmbeddingRunToken {
     generation: u64,
@@ -709,7 +711,7 @@ impl EmbeddingSettingsState {
 
 /// A finished embedding run. The phase is the phase that owned the run,
 /// not the idle phase left after acceptance.
-#[invariant(true)]
+#[invariant(*generation > 0 && *phase != EmbeddingSettingsPhase::Idle)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EmbeddingRunFinish {
     generation: u64,
@@ -724,7 +726,10 @@ enum EmbeddingRunWait {
     Superseded,
 }
 
-#[invariant(true)]
+#[invariant(
+    finished.len() <= EMBEDDING_RUN_FINISH_LIMIT && superseded.len() <= EMBEDDING_RUN_SUPERSEDE_LIMIT
+)]
+#[derive(Clone)]
 struct EmbeddingRunInner {
     finished: std::collections::VecDeque<EmbeddingRunFinish>,
     superseded: Vec<u64>,
@@ -745,11 +750,11 @@ impl Default for EmbeddingRunLedger {
     #[ensures(ret.finish_of(1).is_none())]
     fn default() -> Self {
         Self {
-            inner: std::rc::Rc::new(std::cell::RefCell::new(EmbeddingRunInner {
+            inner: std::rc::Rc::new(std::cell::RefCell::new(new!(EmbeddingRunInner {
                 finished: std::collections::VecDeque::new(),
                 superseded: Vec::new(),
                 waiters: Vec::new(),
-            })),
+            }))),
         }
     }
 }
@@ -778,17 +783,20 @@ impl EmbeddingRunLedger {
     fn note_finished(&self, finish: EmbeddingRunFinish) {
         let waiters = {
             let mut inner = self.inner.borrow_mut();
-            if !inner
+            let mut data = inner.clone().into_data();
+            if !data
                 .finished
                 .iter()
                 .any(|existing| existing.generation == finish.generation)
             {
-                inner.finished.push_back(finish.clone());
-                while inner.finished.len() > EMBEDDING_RUN_FINISH_LIMIT {
-                    inner.finished.pop_front();
+                data.finished.push_back(finish.clone());
+                while data.finished.len() > EMBEDDING_RUN_FINISH_LIMIT {
+                    data.finished.pop_front();
                 }
             }
-            std::mem::take(&mut inner.waiters)
+            let waiters = std::mem::take(&mut data.waiters);
+            *inner = EmbeddingRunInner::from_data(data);
+            waiters
         };
         for waker in waiters {
             waker.wake();
@@ -800,13 +808,16 @@ impl EmbeddingRunLedger {
     fn note_superseded(&self, generation: u64) {
         let waiters = {
             let mut inner = self.inner.borrow_mut();
-            if !inner.superseded.contains(&generation) {
-                inner.superseded.push(generation);
-                while inner.superseded.len() > EMBEDDING_RUN_SUPERSEDE_LIMIT {
-                    inner.superseded.remove(0);
+            let mut data = inner.clone().into_data();
+            if !data.superseded.contains(&generation) {
+                data.superseded.push(generation);
+                while data.superseded.len() > EMBEDDING_RUN_SUPERSEDE_LIMIT {
+                    data.superseded.remove(0);
                 }
             }
-            std::mem::take(&mut inner.waiters)
+            let waiters = std::mem::take(&mut data.waiters);
+            *inner = EmbeddingRunInner::from_data(data);
+            waiters
         };
         for waker in waiters {
             waker.wake();
@@ -830,7 +841,9 @@ impl EmbeddingRunLedger {
             if inner.superseded.contains(&generation) {
                 return std::task::Poll::Ready(EmbeddingRunWait::Superseded);
             }
-            inner.waiters.push(context.waker().clone());
+            let mut data = inner.clone().into_data();
+            data.waiters.push(context.waker().clone());
+            *inner = EmbeddingRunInner::from_data(data);
             if let Some(finish) = inner
                 .finished
                 .iter()
@@ -879,7 +892,7 @@ fn begin_embedding_run(
     if previous > 0 {
         runs.note_superseded(previous);
     }
-    Some(EmbeddingRunToken { generation, phase })
+    Some(new!(EmbeddingRunToken { generation, phase }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
