@@ -9586,6 +9586,64 @@ prefix "x": []
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn restored_cmavo_cards_use_the_new_class_when_the_card_is_missing() {
+        let dictionary = synthetic_dictionary(&[]);
+        let options = VlackuSearchOptions::default();
+        for (query, expected) in [
+            ("bi'e", "BIhE"),
+            ("bo", "BO"),
+            ("boi", "BOI"),
+            ("cei", "CEI"),
+            ("da'o", "DAhO"),
+            ("doi", "DOI"),
+            ("do'u", "DOhU"),
+            ("fe'e", "FEhE"),
+            ("fe'u", "FEhU"),
+            ("fi'o", "FIhO"),
+            ("foi", "FOI"),
+            ("fu'e", "FUhE"),
+            ("fu'o", "FUhO"),
+            ("ge'u", "GEhU"),
+            ("jai", "JAI"),
+            ("ke", "KE"),
+            ("ke'e", "KEhE"),
+            ("kei", "KEI"),
+            ("ki", "KI"),
+            ("ku'e", "KUhE"),
+            ("ku'o", "KUhO"),
+            ("lu'u", "LUhU"),
+            ("ma'o", "MAhO"),
+            ("me", "ME"),
+            ("me'u", "MEhU"),
+            ("mo'e", "MOhE"),
+            ("na'u", "NAhU"),
+            ("ni'e", "NIhE"),
+            ("nu'a", "NUhA"),
+            ("nu'i", "NUhI"),
+            ("nu'u", "NUhU"),
+            ("pe'o", "PEhO"),
+            ("ra'o", "RAhO"),
+            ("se'u", "SEhU"),
+            ("tei", "TEI"),
+            ("te'u", "TEhU"),
+            ("tu'u", "TUhU"),
+            ("vu'o", "VUhO"),
+            ("zi'e", "ZIhE"),
+        ] {
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
+            assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
+            let [card] = result.cards.as_slice() else {
+                panic!("expected one synthetic card for {query}");
+            };
+            assert!(!card.known, "{query}");
+            assert_eq!(card.word_type.as_deref(), Some("cmavo"), "{query}");
+            assert_eq!(card.selmaho.as_deref(), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn dictionary_absent_card_after_a_stream_modifier_has_no_word_class() {
         let dictionary = synthetic_dictionary(&[]);
         let options = VlackuSearchOptions::default();

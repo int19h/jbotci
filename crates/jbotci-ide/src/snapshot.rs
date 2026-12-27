@@ -536,6 +536,57 @@ mod tests {
                 .all(|kind| covered.contains(kind)),
             "fixtures must exercise every advertised token kind: {covered:?}",
         );
+
+        // One token for each restored cmavo, in the color for its class.
+        let restored = [
+            ("bi'e", SemanticTokenKind::Cmavo),
+            ("bo", SemanticTokenKind::Cmavo),
+            ("boi", SemanticTokenKind::Terminator),
+            ("cei", SemanticTokenKind::Cmavo),
+            ("da'o", SemanticTokenKind::Attitudinal),
+            ("doi", SemanticTokenKind::Cmavo),
+            ("do'u", SemanticTokenKind::Terminator),
+            ("fe'e", SemanticTokenKind::TenseModal),
+            ("fe'u", SemanticTokenKind::Terminator),
+            ("fi'o", SemanticTokenKind::TenseModal),
+            ("foi", SemanticTokenKind::Letteral),
+            ("fu'e", SemanticTokenKind::Attitudinal),
+            ("fu'o", SemanticTokenKind::Attitudinal),
+            ("ge'u", SemanticTokenKind::Terminator),
+            ("jai", SemanticTokenKind::Cmavo),
+            ("ke", SemanticTokenKind::Cmavo),
+            ("ke'e", SemanticTokenKind::Terminator),
+            ("kei", SemanticTokenKind::Terminator),
+            ("ki", SemanticTokenKind::TenseModal),
+            ("ku'e", SemanticTokenKind::Terminator),
+            ("ku'o", SemanticTokenKind::Terminator),
+            ("lu'u", SemanticTokenKind::Terminator),
+            ("ma'o", SemanticTokenKind::Cmavo),
+            ("me", SemanticTokenKind::SelbriWord),
+            ("me'u", SemanticTokenKind::Terminator),
+            ("mo'e", SemanticTokenKind::Cmavo),
+            ("na'u", SemanticTokenKind::Cmavo),
+            ("ni'e", SemanticTokenKind::Cmavo),
+            ("nu'a", SemanticTokenKind::SelbriWord),
+            ("nu'i", SemanticTokenKind::Cmavo),
+            ("nu'u", SemanticTokenKind::Terminator),
+            ("pe'o", SemanticTokenKind::Cmavo),
+            ("ra'o", SemanticTokenKind::Cmavo),
+            ("se'u", SemanticTokenKind::Terminator),
+            ("tei", SemanticTokenKind::Letteral),
+            ("te'u", SemanticTokenKind::Terminator),
+            ("tu'u", SemanticTokenKind::Terminator),
+            ("vu'o", SemanticTokenKind::Cmavo),
+            ("zi'e", SemanticTokenKind::Connective),
+        ];
+        for (source, kind) in restored {
+            let snapshot = DocumentSnapshot::new(source.to_owned(), 1);
+            let actual = snapshot
+                .semantic_tokens()
+                .map(|token| token.kind)
+                .collect::<Vec<_>>();
+            assert_eq!(actual, vec![kind], "{source}");
+        }
     }
 
     #[test]

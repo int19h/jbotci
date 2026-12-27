@@ -9435,7 +9435,7 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();
     while let Some(word) = iter.next() {
-        if modifier_word(&word).is_some_and(is_indicator_word) {
+        if modifier_word(&word).is_some_and(crate::is_indicator_word) {
             let indicator = modifier_word_with_bahe(&word);
             let nai = if iter
                 .peek()
@@ -9452,7 +9452,7 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
                     && out
                         .last()
                         .and_then(modifier_word)
-                        .is_some_and(is_indicator_word);
+                        .is_some_and(crate::is_indicator_word);
                 if prev_is_leading_indicator_nai || !should_attach_indicator(&prev, &indicator) {
                     out.push(prev);
                     out.push(word);
@@ -9527,14 +9527,6 @@ fn token_from_modifier_parts(mut bahe: Vec<Word>, word: Word) -> Token {
             WordLike::bare(word),
         ))
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn is_indicator_word(word: &Word) -> bool {
-    word.cmavo().is_some_and(|cmavo| {
-        cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai) || cmavo == Cmavo::Y
-    })
 }
 
 #[requires(true)]

@@ -135,6 +135,66 @@ fn vlatai_json_reports_machine_readable_statuses() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn vlatai_reports_the_restored_selmaho_in_text_and_json() {
+    let cases = [
+        ("bi'e", "BIhE"),
+        ("bo", "BO"),
+        ("boi", "BOI"),
+        ("cei", "CEI"),
+        ("da'o", "DAhO"),
+        ("doi", "DOI"),
+        ("do'u", "DOhU"),
+        ("fe'e", "FEhE"),
+        ("fe'u", "FEhU"),
+        ("fi'o", "FIhO"),
+        ("foi", "FOI"),
+        ("fu'e", "FUhE"),
+        ("fu'o", "FUhO"),
+        ("ge'u", "GEhU"),
+        ("jai", "JAI"),
+        ("ke", "KE"),
+        ("ke'e", "KEhE"),
+        ("kei", "KEI"),
+        ("ki", "KI"),
+        ("ku'e", "KUhE"),
+        ("ku'o", "KUhO"),
+        ("lu'u", "LUhU"),
+        ("ma'o", "MAhO"),
+        ("me", "ME"),
+        ("me'u", "MEhU"),
+        ("mo'e", "MOhE"),
+        ("na'u", "NAhU"),
+        ("ni'e", "NIhE"),
+        ("nu'a", "NUhA"),
+        ("nu'i", "NUhI"),
+        ("nu'u", "NUhU"),
+        ("pe'o", "PEhO"),
+        ("ra'o", "RAhO"),
+        ("se'u", "SEhU"),
+        ("tei", "TEI"),
+        ("te'u", "TEhU"),
+        ("tu'u", "TUhU"),
+        ("vu'o", "VUhO"),
+        ("zi'e", "ZIhE"),
+    ];
+    for (word, selmaho) in cases {
+        let text = run_cli_capture(&["jbotci", "vlatai", word], false);
+        assert_eq!(text.status, CliStatus::Success, "{word}");
+        assert!(
+            text.stdout.contains(&format!("selma'o: {selmaho}\n")),
+            "{word}: {}",
+            text.stdout
+        );
+        let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", word], false);
+        assert_eq!(json.status, CliStatus::Success, "{word}");
+        let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+        assert_eq!(value[0]["classification"]["selmaho"], selmaho, "{word}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn vlatai_lists_possible_short_rafsi_for_gismu() {
     let run = run_cli_capture(&["jbotci", "vlatai", "sakli", "sa,kli"], false);
 

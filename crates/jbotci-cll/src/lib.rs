@@ -4079,6 +4079,75 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn section_index_classes_match_morphology_and_the_official_dictionary() {
+        use jbotci_dictionary::WordType;
+        use jbotci_morphology::{Cmavo, Selmaho};
+
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let section = cll_lookup_section(site, "section-index").expect("section should exist");
+        let mut headings = BTreeSet::new();
+        for block in &section.blocks {
+            if let CllBlock::Heading { id: Some(id), .. } = block {
+                assert!(
+                    headings.insert(id.clone()),
+                    "duplicate section-index heading {id}"
+                );
+            }
+        }
+        assert_eq!(headings.len(), 122, "section-index headings: {headings:?}");
+
+        for id in &headings {
+            let selmaho = Selmaho::from_name(id).unwrap_or_else(|| panic!("no class named {id}"));
+            let representative = id.to_ascii_lowercase().replace('h', "'");
+            let cmavo = Cmavo::from_text(&representative)
+                .unwrap_or_else(|| panic!("no cmavo {representative} for {id}"));
+            assert!(
+                selmaho.contains(cmavo),
+                "{id} does not contain {representative}"
+            );
+            assert_eq!(
+                cmavo.primary_selmaho(),
+                Some(selmaho),
+                "{representative} primary class"
+            );
+        }
+
+        let mut class_names = BTreeSet::new();
+        let mut words = BTreeSet::new();
+        for entry in jbotci_dictionary_data::english().entries() {
+            if entry.word_type != WordType::Cmavo || entry.user.username != "officialdata" {
+                continue;
+            }
+            let raw = entry
+                .selmaho
+                .unwrap_or_else(|| panic!("official cmavo {} has no class", entry.word));
+            let class = raw
+                .0
+                .split(|ch: char| ch.is_ascii_digit())
+                .next()
+                .unwrap_or_else(|| panic!("empty class for {}", entry.word));
+            assert!(!class.is_empty(), "empty class for {}", entry.word);
+            class_names.insert(class.to_owned());
+            words.insert(entry.word.to_owned());
+            let selmaho =
+                Selmaho::from_name(class).unwrap_or_else(|| panic!("no class named {class}"));
+            let cmavo = Cmavo::from_text(entry.word)
+                .unwrap_or_else(|| panic!("no cmavo {} in class {class}", entry.word));
+            assert!(selmaho.contains(cmavo), "{} is not in {class}", entry.word);
+            assert_eq!(
+                cmavo.primary_selmaho(),
+                Some(selmaho),
+                "{} primary class",
+                entry.word
+            );
+        }
+        assert_eq!(words.len(), 598, "distinct official cmavo");
+        assert_eq!(class_names, headings);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn standalone_interlinear_glosses_have_parse_links() {
         let site = embedded_cll_site().expect("embedded CLL should load");
         let section = cll_lookup_section(site, "section-index").expect("section should exist");

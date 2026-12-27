@@ -5737,7 +5737,7 @@ fn indicator_word_max_length() -> usize {
         jbotci_process_table::ProcessTable::new(|| {
             Cmavo::ALL
                 .iter()
-                .filter(|cmavo| cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai))
+                .filter(|cmavo| cmavo.indicator_selmaho().is_some())
                 .map(|cmavo| crate::canonical_text_chars(cmavo.canonical_text()).count())
                 .max()
                 .expect("the cmavo table contains indicators")
@@ -5748,8 +5748,7 @@ fn indicator_word_max_length() -> usize {
 #[requires(true)]
 #[ensures(true)]
 fn is_indicator_cmavo_text(text: &str) -> bool {
-    Cmavo::from_text(text)
-        .is_some_and(|cmavo| cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai))
+    Cmavo::from_text(text).is_some_and(|cmavo| cmavo.indicator_selmaho().is_some())
 }
 
 #[cfg(test)]
@@ -8576,6 +8575,66 @@ mod tests {
             )
             .expect("the source has valid word forms");
             assert_eq!(bare_phonemes(&words), case.expected, "{}", case.source);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn sa_erases_back_to_each_restored_empty_class() {
+        // SA selects the nearest earlier word of the same class. The result
+        // keeps `mi` and the second copy of that class word.
+        let cases = [
+            ("bi'e", Cmavo::Bihe),
+            ("bo", Cmavo::Bo),
+            ("boi", Cmavo::Boi),
+            ("cei", Cmavo::Cei),
+            ("doi", Cmavo::Doi),
+            ("do'u", Cmavo::Dohu),
+            ("fe'e", Cmavo::Fehe),
+            ("fe'u", Cmavo::Fehu),
+            ("fi'o", Cmavo::Fiho),
+            ("foi", Cmavo::Foi),
+            ("ge'u", Cmavo::Gehu),
+            ("jai", Cmavo::Jai),
+            ("ke", Cmavo::Ke),
+            ("ke'e", Cmavo::Kehe),
+            ("kei", Cmavo::Kei),
+            ("ki", Cmavo::Ki),
+            ("ku'e", Cmavo::Kuhe),
+            ("ku'o", Cmavo::Kuho),
+            ("lu'u", Cmavo::Luhu),
+            ("ma'o", Cmavo::Maho),
+            ("me", Cmavo::Me),
+            ("me'u", Cmavo::Mehu),
+            ("mo'e", Cmavo::Mohe),
+            ("na'u", Cmavo::Nahu),
+            ("ni'e", Cmavo::Nihe),
+            ("nu'a", Cmavo::Nuha),
+            ("nu'i", Cmavo::Nuhi),
+            ("nu'u", Cmavo::Nuhu),
+            ("pe'o", Cmavo::Peho),
+            ("ra'o", Cmavo::Raho),
+            ("se'u", Cmavo::Sehu),
+            ("tei", Cmavo::Tei),
+            ("te'u", Cmavo::Tehu),
+            ("tu'u", Cmavo::Tuhu),
+            ("vu'o", Cmavo::Vuho),
+            ("zi'e", Cmavo::Zihe),
+        ];
+        for (word, cmavo) in cases {
+            let source = format!("mi {word} do sa {word} ti");
+            let words = crate::segment_words_with_modifiers_with_options_and_source_id(
+                &source,
+                &MorphologyOptions::default(),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{source} should parse: {error}"));
+            let actual = words
+                .iter()
+                .map(|word| bare_word(word).and_then(Word::cmavo).expect("cmavo"))
+                .collect::<Vec<_>>();
+            assert_eq!(actual, vec![Cmavo::Mi, cmavo, Cmavo::Ti], "{source}");
         }
     }
 

@@ -207,10 +207,10 @@ pub mod generated_model {
         free_modifier: FreeModifierSyntax;
     }
 
-    /// A UI/CAI indicator together with its optional attached NAI word.
+    /// An indicator together with its optional attached NAI word.
     rule "leading indicator" leading_indicator -> struct {
-        /// The UI or CAI indicator word.
-        field indicator <- choice((selmaho(Ui), selmaho(Cai)));
+        /// A UI or CAI member, or the indicator cmavo da'o, fu'e, or fu'o.
+        field indicator <- choice((selmaho(Ui), selmaho(Cai), cmavo(Daho), cmavo(Fuhe), cmavo(Fuho)));
         /// The optional NAI word attached to the indicator.
         field nai <- opt(cmavo(Nai));
     }
@@ -221,7 +221,7 @@ pub mod generated_model {
         field leading_nai <- [zero_or_more cmavo(Nai)];
         /// CMEVLA words accepted before the first formal text construct.
         field leading_cmevla <- [zero_or_more text_leading_cmevla_word()];
-        /// UI/CAI indicators accepted before the first formal text construct.
+        /// Indicators accepted before the first formal text construct.
         field leading_indicators <- [zero_or_more leading_indicator()];
         /// Free modifiers accepted before the first formal text construct.
         field leading_free_modifiers <- [zero_or_more free_modifier];
