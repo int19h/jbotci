@@ -97,12 +97,12 @@ async function savedDialects(page) {
 }
 
 async function setupPair(page, peerDefinition = "(custom-1)") {
-  await page.locator('button[aria-label="Add custom dialect"]').click();
+  await page.getByRole("button", { name: "Add dialect", exact: true }).click();
   const definition = definitionField(page);
   await definition.waitFor();
   await definition.fill("(cbm)");
   await page.locator(".settings-dialect-validation.is-ok").waitFor();
-  await page.locator('button[aria-label="Add custom dialect"]').click();
+  await page.getByRole("button", { name: "Add dialect", exact: true }).click();
   await definition.fill(peerDefinition);
   await page.locator(".settings-dialect-validation.is-ok").waitFor();
   await customRows(page).nth(0).click();
@@ -213,8 +213,8 @@ async function eachWidth(run) {
 
 async function draftShortDialectName(page) {
   const longName = "my-personal-dialect-used-in-my-long-example-texts";
-  await page.locator('button[aria-label="Add custom dialect"]').click();
-  await page.locator('button[aria-label="Add custom dialect"]').click();
+  await page.getByRole("button", { name: "Add dialect", exact: true }).click();
+  await page.getByRole("button", { name: "Add dialect", exact: true }).click();
   await customRows(page).nth(0).click();
   const name = nameField(page);
   await name.waitFor();
@@ -497,7 +497,7 @@ test("Tab and Add apply a valid dialect draft, and Add reuses the freed name", {
   try {
     await setupPair(added.page);
     await nameField(added.page).fill("personal");
-    await added.page.locator('button[aria-label="Add custom dialect"]').click();
+    await added.page.getByRole("button", { name: "Add dialect", exact: true }).click();
     await added.page.waitForFunction(
       () => document.querySelector('input[aria-label="Dialect name"]').value === "custom-1",
     );
@@ -547,7 +547,7 @@ test("a duplicate dialect draft is discarded before another row or Add", { skip:
   try {
     await setupPair(added.page);
     await nameField(added.page).fill("custom-2");
-    await added.page.locator('button[aria-label="Add custom dialect"]').click();
+    await added.page.getByRole("button", { name: "Add dialect", exact: true }).click();
     await added.page.waitForFunction(
       () => document.querySelector('input[aria-label="Dialect name"]').value === "custom-3",
     );
@@ -1004,7 +1004,7 @@ test("a 110 ms press on Add appends the freed dialect name", { skip: !baseUrl },
   const { context, page, traps } = await openApp(browser, "/settings");
   try {
     await draftShortDialectName(page);
-    await pressFixed(page, page.locator('button[aria-label="Add custom dialect"]'));
+    await pressFixed(page, page.getByRole("button", { name: "Add dialect", exact: true }));
     await page.waitForFunction(
       () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-1",
       null,
@@ -1149,7 +1149,7 @@ test("a click on Add takes focus from Delete", { skip: !baseUrl }, async (t) => 
   const { context, page, traps } = await openPair(browser, 1280);
   try {
     await page.locator('button[aria-label="Delete custom dialect"]').focus();
-    await page.locator('button[aria-label="Add custom dialect"]').click();
+    await page.getByRole("button", { name: "Add dialect", exact: true }).click();
     await page.waitForFunction(
       () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-3",
     );
@@ -1290,7 +1290,7 @@ test("a 110 ms press after a long name saves short and selects the target", { sk
           } else if (target === "row") {
             await pressFixed(page, customRows(page).nth(1));
           } else {
-            await pressFixed(page, page.locator('button[aria-label="Add custom dialect"]'));
+            await pressFixed(page, page.getByRole("button", { name: "Add dialect", exact: true }));
           }
           await page.waitForFunction(
             (key) => {
@@ -1389,7 +1389,7 @@ test("a press that ends outside keeps the row, and Delete drops the draft", { sk
       const { context, page, traps } = await openPair(browser, 1280);
       try {
         await draftUnsavedName(page, "renamed");
-        await pressAndReleaseOutside(page, page.locator('button[aria-label="Add custom dialect"]'));
+        await pressAndReleaseOutside(page, page.getByRole("button", { name: "Add dialect", exact: true }));
         await page.waitForTimeout(200);
         const saved = await savedDialects(page);
         assert.equal(saved["custom-dialects"].length, 2);
@@ -1657,7 +1657,7 @@ test("undo after Add keeps every definition empty", { skip: !baseUrl }, async (t
       return field === "()" && saved["custom-dialects"][0].definition === "()";
     });
     const fields = await captureEditorFields(page);
-    await page.locator('button[aria-label="Add custom dialect"]').click();
+    await page.getByRole("button", { name: "Add dialect", exact: true }).click();
     await page.waitForFunction(() => {
       const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
       return (

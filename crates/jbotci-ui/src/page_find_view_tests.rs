@@ -420,6 +420,7 @@ fn settings_find_indexes_static_text_without_editable_values() {
         "Lojban dialects",
         "Builtins",
         "Custom",
+        "Add dialect",
         "custom-visible",
         "Show in gentufa",
         "Definition is valid.",

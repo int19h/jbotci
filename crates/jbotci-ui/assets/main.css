@@ -3128,14 +3128,15 @@ body::-webkit-scrollbar-thumb:hover,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.35rem;
   width: 100%;
   height: 2.35rem;
   padding: 0;
-  border: 1px solid var(--app-border);
+  border: 1px dashed var(--app-border);
   border-radius: 6px;
-  background: var(--app-surface-1);
+  background: transparent;
   color: var(--app-text);
-  font-family: var(--lojban-font);
+  font-family: var(--ui-font);
   font-size: 0.88rem;
   line-height: 1;
   cursor: pointer;
@@ -3146,9 +3147,9 @@ body::-webkit-scrollbar-thumb:hover,
   background: color-mix(in srgb, var(--app-accent) 8%, var(--app-surface-1));
 }
 
-.settings-dialect-add-icon {
-  display: inline-block;
-  font-size: 1.05rem;
+.settings-dialect-add .settings-dialect-button-icon {
+  width: 1.15rem;
+  height: 1.15rem;
 }
 
 .settings-field {

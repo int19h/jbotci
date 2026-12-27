@@ -333,7 +333,7 @@ const ROUTES = {
     path: "/settings",
     ready: ".settings-page",
     region: ".settings-page",
-    excluded: ["input", "textarea", "select", "option", ".settings-dialect-definition-highlight", "svg", "button.theme-btn", ".settings-dialect-add"],
+    excluded: ["input", "textarea", "select", "option", ".settings-dialect-definition-highlight", "svg", "button.theme-btn"],
     runs: [],
     negatives: [
       { text: "F2LLM v2 160M", within: ".settings-page option" },

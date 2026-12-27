@@ -285,18 +285,20 @@ pub(super) fn dialect_settings_view(
             )
         })
         .collect::<Vec<_>>();
-    custom_items.push(page_find_excluded(PageFindExclusion::Icon, move || {
-        rsx! {
-            button {
-                class: "settings-dialect-add",
-                r#type: "button",
-                aria_label: "Add custom dialect",
-                title: "Add custom dialect",
-                onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
-                span { class: "settings-dialect-add-icon", "⨁" }
+    custom_items.push(page_find_wrap(
+        page_find_text("Add dialect"),
+        move |children| {
+            rsx! {
+                button {
+                    class: "settings-dialect-add",
+                    r#type: "button",
+                    onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
+                    { render_add_icon() }
+                    {children}
+                }
             }
-        }
-    }));
+        },
+    ));
     let editor = match resolved.as_data() {
         data!(DialectEditorSelection::Builtin { name }) => match find_builtin_dialect(name) {
             Some(builtin) => {
@@ -1091,6 +1093,22 @@ pub(super) fn settings_dialect_gentufa_toggle_title(dialect_name: &str) -> &'sta
         "Show this dialect as a checkbox in the Gentufa dialect picker."
     } else {
         "Slash-named dialects can be typed in formulas, but they do not appear as Gentufa checkbox options."
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn render_add_icon() -> Element {
+    rsx! {
+        svg {
+            class: "settings-dialect-button-icon",
+            "viewBox": "0 0 24 24",
+            "aria-hidden": "true",
+            path {
+                d: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
+                fill: "currentColor",
+            }
+        }
     }
 }
 
