@@ -322,6 +322,15 @@ pub(super) fn dialect_settings_view(
             )
         }
     };
+    // A new key builds new fields, so undo history stays on one row.
+    // The count matters: deleting row 0 selects the next row at index 0.
+    // The name and the definition stay out of the key. The list stays outside it.
+    let editor_key = match resolved.as_data() {
+        data!(DialectEditorSelection::Builtin { name }) => format!("builtin:{name}"),
+        data!(DialectEditorSelection::Custom { index, .. }) => {
+            format!("custom:{}:{index}", current.custom_dialects.len())
+        }
+    };
     page_find_wrap(
         page_find_seq(vec![
             settings_section_heading_view("Lojban dialects"),
@@ -336,7 +345,7 @@ pub(super) fn dialect_settings_view(
                             rsx! { nav { class: "settings-dialect-list", aria_label: "Dialects", {children} } }
                         },
                     ),
-                    page_find_wrap(editor, |children| {
+                    page_find_wrap(page_find_keyed(editor_key, editor), |children| {
                         rsx! { div { class: "settings-dialect-editor", {children} } }
                     }),
                 ]),

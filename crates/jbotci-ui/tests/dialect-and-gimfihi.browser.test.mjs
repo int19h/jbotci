@@ -1406,3 +1406,302 @@ test("a press that ends outside keeps the row, and Delete drops the draft", { sk
     await browser.close();
   }
 });
+
+const personalThenWork = [
+  { name: "personal", definition: "(cbm)" },
+  { name: "work", definition: "()" },
+];
+
+async function openDialectRows(browser, rows) {
+  const { context, page, traps } = await openApp(browser, "/settings", storedDialects(rows));
+  await customRows(page).nth(rows.length - 1).waitFor({ timeout: 120000 });
+  await page.waitForFunction(
+    (name) => document.querySelector('input[aria-label="Dialect name"]')?.value === name,
+    rows[0].name,
+  );
+  return { context, page, traps };
+}
+
+async function selectNamedRow(page, index, name) {
+  await customRows(page).nth(index).click();
+  await page.waitForFunction(
+    (expected) => document.querySelector('input[aria-label="Dialect name"]')?.value === expected,
+    name,
+  );
+}
+
+async function typeInsideParens(page, text) {
+  const field = definitionField(page);
+  await field.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type(text, { delay: 20 });
+  await page.waitForFunction(
+    (value) => document.querySelector('textarea[aria-label="Dialect definition"]')?.value === value,
+    `(${text})`,
+  );
+}
+
+async function replaceNameByTyping(page, value) {
+  await nameField(page).click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type(value, { delay: 20 });
+  await page.waitForFunction(
+    (next) => document.querySelector('input[aria-label="Dialect name"]')?.value === next,
+    value,
+  );
+}
+
+async function undoThenTab(page) {
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(300);
+}
+
+async function captureEditorFields(page) {
+  return page.evaluateHandle(() => [
+    document.querySelector('input[aria-label="Dialect name"]'),
+    document.querySelector('textarea[aria-label="Dialect definition"]'),
+  ]);
+}
+
+async function fieldsDetached(handle) {
+  return handle.evaluate((nodes) => nodes.every((node) => node && !node.isConnected));
+}
+
+function savedNameDefinitions(saved) {
+  return saved["custom-dialects"].map((row) => [row.name, row.definition]);
+}
+
+async function editWorkDefinition(page) {
+  await selectNamedRow(page, 1, "work");
+  await typeInsideParens(page, "cbm");
+}
+
+test("undo after a click on personal keeps both definitions", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const failures = [];
+  for (const target of ["row", "definition"]) {
+    const { context, page, traps } = await openDialectRows(browser, personalThenWork);
+    try {
+      await editWorkDefinition(page);
+      const fields = await captureEditorFields(page);
+      await customRows(page).nth(0).click();
+      await page.waitForFunction(
+        () => document.querySelector('input[aria-label="Dialect name"]')?.value === "personal",
+      );
+      if (target === "definition") await definitionField(page).click();
+      await undoThenTab(page);
+      const saved = await savedDialects(page);
+      assert.deepEqual(savedNameDefinitions(saved), [
+        ["personal", "(cbm)"],
+        ["work", "(cbm)"],
+      ]);
+      assert.equal(await definitionField(page).inputValue(), "(cbm)");
+      assert.equal(await fieldsDetached(fields), true);
+      assertNoTraps(traps);
+    } catch (error) {
+      failures.push(`${target}: ${error.message}`);
+    } finally {
+      await context.close();
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("undo after Delete keeps only personal", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const failures = [];
+  for (const target of ["click", "keyboard"]) {
+    const { context, page, traps } = await openDialectRows(browser, personalThenWork);
+    try {
+      await editWorkDefinition(page);
+      const fields = await captureEditorFields(page);
+      if (target === "click") {
+        await page.locator('button[aria-label="Delete custom dialect"]').click();
+      } else {
+        await page.keyboard.press("Shift+Tab");
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+          "Delete custom dialect",
+        );
+        await page.keyboard.press("Enter");
+      }
+      await page.waitForFunction(() => {
+        const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
+        return (
+          saved["custom-dialects"].length === 1 &&
+          document.querySelector('input[aria-label="Dialect name"]')?.value === "personal"
+        );
+      });
+      await undoThenTab(page);
+      const saved = await savedDialects(page);
+      assert.deepEqual(savedNameDefinitions(saved), [["personal", "(cbm)"]]);
+      assert.equal(await definitionField(page).inputValue(), "(cbm)");
+      assert.equal(await fieldsDetached(fields), true);
+      assertNoTraps(traps);
+    } catch (error) {
+      failures.push(`${target}: ${error.message}`);
+    } finally {
+      await context.close();
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("undo after deleting the edited first row keeps personal", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const rows = [
+    { name: "work", definition: "()" },
+    { name: "personal", definition: "(cbm)" },
+  ];
+  const { context, page, traps } = await openDialectRows(browser, rows);
+  try {
+    await typeInsideParens(page, "cbm");
+    const fields = await captureEditorFields(page);
+    await page.locator('button[aria-label="Delete custom dialect"]').click();
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
+      return (
+        saved["custom-dialects"].length === 1 &&
+        document.querySelector('input[aria-label="Dialect name"]')?.value === "personal"
+      );
+    });
+    await undoThenTab(page);
+    const saved = await savedDialects(page);
+    assert.deepEqual(savedNameDefinitions(saved), [["personal", "(cbm)"]]);
+    assert.equal(await definitionField(page).inputValue(), "(cbm)");
+    assert.equal(await fieldsDetached(fields), true);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("undo after a direct Delete keeps personal", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openDialectRows(browser, personalThenWork);
+  try {
+    await selectNamedRow(page, 1, "work");
+    await replaceNameByTyping(page, "personal");
+    assert.equal(await customRows(page).nth(1).innerText(), "work");
+    const fields = await captureEditorFields(page);
+    await page.locator('button[aria-label="Delete custom dialect"]').click();
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
+      return (
+        saved["custom-dialects"].length === 1 &&
+        saved["custom-dialects"][0].name === "personal" &&
+        document.querySelector('input[aria-label="Dialect name"]')?.value === "personal"
+      );
+    });
+    await undoThenTab(page);
+    const saved = await savedDialects(page);
+    assert.deepEqual(savedNameDefinitions(saved), [["personal", "(cbm)"]]);
+    assert.equal(await nameField(page).inputValue(), "personal");
+    assert.equal(await fieldsDetached(fields), true);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("undo after a duplicate name keeps both rows", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openDialectRows(browser, personalThenWork);
+  try {
+    await selectNamedRow(page, 1, "work");
+    await replaceNameByTyping(page, "personal");
+    const fields = await captureEditorFields(page);
+    await customRows(page).nth(0).click();
+    await nameField(page).click();
+    await page.waitForFunction(
+      () => document.querySelector('input[aria-label="Dialect name"]')?.value === "personal",
+    );
+    await undoThenTab(page);
+    const saved = await savedDialects(page);
+    assert.deepEqual(savedNameDefinitions(saved), [
+      ["personal", "(cbm)"],
+      ["work", "()"],
+    ]);
+    assert.equal(await nameField(page).inputValue(), "personal");
+    assert.equal(await fieldsDetached(fields), true);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("undo after Add keeps every definition empty", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const rows = [
+    { name: "personal", definition: "()" },
+    { name: "work", definition: "()" },
+  ];
+  const { context, page, traps } = await openDialectRows(browser, rows);
+  try {
+    await typeInsideParens(page, "cbm");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("Backspace");
+    await page.waitForFunction(() => {
+      const field = document.querySelector('textarea[aria-label="Dialect definition"]')?.value;
+      const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
+      return field === "()" && saved["custom-dialects"][0].definition === "()";
+    });
+    const fields = await captureEditorFields(page);
+    await page.locator('button[aria-label="Add custom dialect"]').click();
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
+      return (
+        saved["custom-dialects"].length === 3 &&
+        document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-1"
+      );
+    });
+    await undoThenTab(page);
+    const saved = await savedDialects(page);
+    assert.deepEqual(savedNameDefinitions(saved), [
+      ["personal", "()"],
+      ["work", "()"],
+      ["custom-1", "()"],
+    ]);
+    assert.equal(await nameField(page).inputValue(), "custom-1");
+    assert.equal(await definitionField(page).inputValue(), "()");
+    assert.equal(await customRows(page).nth(2).getAttribute("aria-pressed"), "true");
+    assert.equal(await fieldsDetached(fields), true);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("undo in the same definition restores the empty parentheses", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openDialectRows(browser, personalThenWork);
+  try {
+    await selectNamedRow(page, 1, "work");
+    await typeInsideParens(page, "x");
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(() => {
+      const field = document.querySelector('textarea[aria-label="Dialect definition"]')?.value;
+      const saved = JSON.parse(localStorage.getItem("jbotci.dialect-settings.v1"));
+      return field === "()" && saved["custom-dialects"][1].definition === "()";
+    });
+    const saved = await savedDialects(page);
+    assert.deepEqual(savedNameDefinitions(saved), [
+      ["personal", "(cbm)"],
+      ["work", "()"],
+    ]);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
