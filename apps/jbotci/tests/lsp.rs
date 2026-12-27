@@ -672,11 +672,17 @@ fn pull_until_confirmed(
 #[requires(!uri.is_empty())]
 #[ensures(ret.is_null() || ret.is_object())]
 fn hover(client: &mut LspClient, uri: &str, character: u64) -> Value {
+    hover_at(client, uri, 0, character)
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_null() || ret.is_object())]
+fn hover_at(client: &mut LspClient, uri: &str, line: u64, character: u64) -> Value {
     client.request(
         "textDocument/hover",
         json!({
             "textDocument": { "uri": uri },
-            "position": { "line": 0, "character": character }
+            "position": { "line": line, "character": character }
         }),
     )
 }
@@ -711,11 +717,35 @@ fn completion(client: &mut LspClient, uri: &str, character: u64) -> Value {
 #[requires(!uri.is_empty())]
 #[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
 fn completion_until(client: &mut LspClient, uri: &str, character: u64, deadline: Instant) -> Value {
+    completion_at_until(client, uri, 0, character, deadline)
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
+fn completion_at(client: &mut LspClient, uri: &str, line: u64, character: u64) -> Value {
+    completion_at_until(
+        client,
+        uri,
+        line,
+        character,
+        Instant::now() + LSP_MESSAGE_TIMEOUT,
+    )
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
+fn completion_at_until(
+    client: &mut LspClient,
+    uri: &str,
+    line: u64,
+    character: u64,
+    deadline: Instant,
+) -> Value {
     client.request_until(
         "textDocument/completion",
         json!({
             "textDocument": { "uri": uri },
-            "position": { "line": 0, "character": character }
+            "position": { "line": line, "character": character }
         }),
         deadline,
     )
@@ -1212,6 +1242,88 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
     client.shutdown();
 }
 
+/// Shortening `klama` to `kl` must replace only those two letters.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_after_shortening_klama_replaces_only_the_typed_letters() {
+    const URI: &str = "file:///shorten-klama.jbo";
+    const OLD_TEXT: &str = "mi klama\nni'o\ndo klama .i mi cadzu\nni'o\nmi klama";
+
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", None);
+    open_document_text(&mut client, URI, 1, OLD_TEXT);
+    let initial = client.request(
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": { "uri": URI },
+            "identifier": "jbotci",
+            "previousResultId": null
+        }),
+    );
+    assert!(
+        initial["resultId"]
+            .as_str()
+            .is_some_and(|id| id.ends_with(":1:confirmed"))
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": URI, "version": 2 },
+            "contentChanges": [{
+                "range": {
+                    "start": { "line": 2, "character": 3 },
+                    "end": { "line": 2, "character": 8 }
+                },
+                "text": "kl"
+            }]
+        }),
+    );
+    let provisional = client.request(
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": { "uri": URI },
+            "identifier": "jbotci",
+            "previousResultId": initial["resultId"]
+        }),
+    );
+    assert!(
+        provisional["resultId"]
+            .as_str()
+            .is_some_and(|id| id == "1:2:2:provisional")
+    );
+    let result = completion_at(&mut client, URI, 2, 5);
+    let item = result["items"]
+        .as_array()
+        .expect("completion array")
+        .iter()
+        .find(|item| item["label"] == "klama")
+        .expect("kl extends to klama")
+        .clone();
+    assert_eq!(
+        item["textEdit"],
+        json!({
+            "range": {
+                "start": { "line": 2, "character": 3 },
+                "end": { "line": 2, "character": 5 }
+            },
+            "newText": "klama"
+        })
+    );
+    let mut line = "do kl .i mi cadzu".to_owned();
+    line.replace_range(3..5, "klama");
+    assert_eq!(line, "do klama .i mi cadzu");
+    assert!(hover_at(&mut client, URI, 2, 5).is_null());
+    let confirmed = pull_until_confirmed(
+        &mut client,
+        URI,
+        provisional["resultId"].as_str().expect("provisional id"),
+        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
+    );
+    assert_eq!(confirmed["resultId"], "1:2:2:confirmed");
+    client.shutdown();
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -1323,6 +1435,71 @@ fn completion_uses_utf8_seed_edit_ranges_and_resolves_markdown() {
 #[ensures(true)]
 fn completion_uses_utf16_seed_edit_ranges_and_resolves_markdown() {
     assert_completion_encoding("utf-16");
+}
+
+/// A line inserted above the cursor must not keep the previous line index.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_after_a_prepended_line_uses_the_new_line_index() {
+    let cases = [
+        ("utf-16", "mi klama le bar", 14_u64, 12_u64, 15_u64),
+        ("utf-8", "mí klama le bar", 15, 13, 16),
+    ];
+    for (encoding, text, cursor, start, end) in cases {
+        let uri = format!("file:///prepended-line-{encoding}.jbo");
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, encoding, None);
+        open_document_text(&mut client, &uri, 1, text);
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": &uri, "version": 2 },
+                "contentChanges": [{ "text": format!("\n{text}") }]
+            }),
+        );
+        let result = completion_at(&mut client, &uri, 1, cursor);
+        let item = result["items"]
+            .as_array()
+            .expect("completion array")
+            .iter()
+            .find(|item| item["label"] == "barda")
+            .expect("bar extends to barda")
+            .clone();
+        assert_eq!(
+            item["textEdit"],
+            json!({
+                "range": {
+                    "start": { "line": 1, "character": start },
+                    "end": { "line": 1, "character": end }
+                },
+                "newText": "barda"
+            })
+        );
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": &uri, "version": 3 },
+                "contentChanges": [{ "text": text }]
+            }),
+        );
+        let result = completion_at(&mut client, &uri, 0, cursor);
+        let item = result["items"]
+            .as_array()
+            .expect("completion array")
+            .iter()
+            .find(|item| item["label"] == "barda")
+            .expect("bar extends to barda on the restored line")
+            .clone();
+        assert_eq!(
+            item["textEdit"]["range"],
+            json!({
+                "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": end }
+            })
+        );
+        client.shutdown();
+    }
 }
 
 #[test]
