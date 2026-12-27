@@ -17,8 +17,7 @@ use std::time::{Duration, Instant};
 // is, and CI runs many tests at once on slower machines.
 const HANG_GUARD: Duration = Duration::from_secs(120);
 
-#[allow(unused_imports)]
-use bityzba::{ensures, invariant, requires};
+use bityzba::{ensures, invariant, new, requires};
 use clap::Parser;
 use jbotci_cli::{
     Cli, Command, GimfihiSourceWordKind, ToolCollisionScope, ToolGimfihiFormat, ToolGimfihiRequest,
@@ -74,7 +73,13 @@ enum InputEdit {
     Delete,
 }
 
-#[invariant(true)]
+#[invariant(
+    !self.seed.is_empty()
+        && match self.edit {
+            InputEdit::Prefix => self.scalar_index <= self.seed.chars().count(),
+            InputEdit::Delete => self.scalar_index < self.seed.chars().count(),
+        }
+)]
 #[derive(Clone, Debug)]
 struct InputCase {
     text: String,
@@ -90,11 +95,17 @@ struct HangGuard {
     input: Mutex<String>,
 }
 
-/// Time spent in each reader, including one row per input.
+/// The total time for one reader and the time of each input.
+#[invariant(true)]
+struct ReaderTiming {
+    total: Duration,
+    inputs: Vec<(String, Duration)>,
+}
+
+/// Time spent in each reader. The total sits beside the input times.
 #[invariant(true)]
 struct ReaderClock {
-    totals: BTreeMap<&'static str, Duration>,
-    inputs: BTreeMap<&'static str, Vec<(String, Duration)>>,
+    readers: BTreeMap<&'static str, ReaderTiming>,
 }
 
 thread_local! {
@@ -105,11 +116,12 @@ impl ReaderClock {
     #[requires(true)]
     #[ensures(true)]
     fn record(&mut self, reader: &'static str, input: &str, elapsed: Duration) {
-        *self.totals.entry(reader).or_insert(Duration::ZERO) += elapsed;
-        self.inputs
-            .entry(reader)
-            .or_default()
-            .push((input.to_owned(), elapsed));
+        let timing = self.readers.entry(reader).or_insert_with(|| ReaderTiming {
+            total: Duration::ZERO,
+            inputs: Vec::new(),
+        });
+        timing.total += elapsed;
+        timing.inputs.push((input.to_owned(), elapsed));
     }
 
     /// Print one total per reader. When one reader is more than half the
@@ -119,18 +131,18 @@ impl ReaderClock {
     fn report(&self) {
         let mut sum = Duration::ZERO;
         let mut most: Option<(&str, Duration)> = None;
-        for (reader, elapsed) in &self.totals {
-            sum += *elapsed;
-            println!("READER_MS reader={reader} ms={}", elapsed.as_millis());
-            if most.is_none_or(|(_, best)| *elapsed > best) {
-                most = Some((reader, *elapsed));
+        for (reader, timing) in &self.readers {
+            sum += timing.total;
+            println!("READER_MS reader={reader} ms={}", timing.total.as_millis());
+            if most.is_none_or(|(_, best)| timing.total > best) {
+                most = Some((*reader, timing.total));
             }
         }
         if let Some((reader, elapsed)) = most
             && !sum.is_zero()
             && elapsed.as_millis() * 2 > sum.as_millis()
         {
-            for (input, input_elapsed) in &self.inputs[reader] {
+            for (input, input_elapsed) in &self.readers[reader].inputs {
                 println!(
                     "READER_INPUT_MS reader={reader} x={input:?} ms={}",
                     input_elapsed.as_millis()
@@ -228,11 +240,27 @@ fn run_incomplete_input(guard: &Arc<HangGuard>) {
     let cases = input_cases();
     assert_eq!(cases.len(), 184, "the unfinished set has one fixed size");
     let mut clock = ReaderClock {
-        totals: BTreeMap::new(),
-        inputs: BTreeMap::new(),
+        readers: BTreeMap::new(),
     };
-    // These good inputs do not depend on the string under test. Build each
-    // one once. Repeating them for all 184 strings only repeats the same work.
+    let confirmed = DocumentSnapshot::new("mi klama".to_owned(), 1);
+    let mi_open = DocumentSnapshot::new("mi".to_owned(), 3);
+    for case in &cases {
+        let input = case.text.clone();
+        time_reader(&mut clock, "dialect", &input, || read_dialect(case));
+        time_reader(&mut clock, "gimfihi-spec", &input, || {
+            read_gimfihi_spec(case)
+        });
+        time_reader(&mut clock, "gimfihi-language", &input, || {
+            read_gimfihi_language(case);
+        });
+        time_reader(&mut clock, "gimfihi-web", &input, || read_gimfihi_web(case));
+        time_reader(&mut clock, "gentufa", &input, || read_gentufa(case));
+        time_reader(&mut clock, "snapshot", &input, || {
+            read_snapshot(case, &confirmed, &mi_open);
+        });
+    }
+    // Each reader runs its good input once after the 184 unfinished inputs.
+    // The snapshot reader already compares a fresh open on every input.
     time_reader(&mut clock, "dialect-good", "(+cbm)", check_dialect_good);
     time_reader(
         &mut clock,
@@ -253,23 +281,6 @@ fn run_incomplete_input(guard: &Arc<HangGuard>) {
         check_gimfihi_web_good,
     );
     time_reader(&mut clock, "gentufa-good", "mi", check_gentufa_good);
-    let confirmed = DocumentSnapshot::new("mi klama".to_owned(), 1);
-    let mi_open = DocumentSnapshot::new("mi".to_owned(), 3);
-    for case in &cases {
-        let input = case.text.clone();
-        time_reader(&mut clock, "dialect", &input, || read_dialect(case));
-        time_reader(&mut clock, "gimfihi-spec", &input, || {
-            read_gimfihi_spec(case)
-        });
-        time_reader(&mut clock, "gimfihi-language", &input, || {
-            read_gimfihi_language(case);
-        });
-        time_reader(&mut clock, "gimfihi-web", &input, || read_gimfihi_web(case));
-        time_reader(&mut clock, "gentufa", &input, || read_gentufa(case));
-        time_reader(&mut clock, "snapshot", &input, || {
-            read_snapshot(case, &confirmed, &mi_open);
-        });
-    }
     clock.report();
 }
 
@@ -290,22 +301,26 @@ fn input_cases() -> Vec<InputCase> {
         let scalars: Vec<char> = source.chars().collect();
         for kept in 0..=scalars.len() {
             let text: String = scalars[..kept].iter().collect();
-            first.entry(text.clone()).or_insert_with(|| InputCase {
-                text,
-                seed: source.clone(),
-                edit: InputEdit::Prefix,
-                scalar_index: kept,
+            first.entry(text.clone()).or_insert_with(|| {
+                new!(InputCase {
+                    text: text,
+                    seed: source.clone(),
+                    edit: InputEdit::Prefix,
+                    scalar_index: kept,
+                })
             });
         }
         for index in 0..scalars.len() {
             let mut chars = scalars.clone();
             chars.remove(index);
             let text: String = chars.into_iter().collect();
-            first.entry(text.clone()).or_insert_with(|| InputCase {
-                text,
-                seed: source.clone(),
-                edit: InputEdit::Delete,
-                scalar_index: index,
+            first.entry(text.clone()).or_insert_with(|| {
+                new!(InputCase {
+                    text: text,
+                    seed: source.clone(),
+                    edit: InputEdit::Delete,
+                    scalar_index: index,
+                })
             });
         }
     }
@@ -921,12 +936,12 @@ fn check_gimfihi_good_spec() {
 #[requires(true)]
 #[ensures(true)]
 fn check_language_good() {
-    let case = InputCase {
+    let case = new!(InputCase {
         text: "eng".to_owned(),
         seed: "eng".to_owned(),
         edit: InputEdit::Prefix,
         scalar_index: 3,
-    };
+    });
     exercise_language("eng", &case, "gimfihi-language-good");
 }
 

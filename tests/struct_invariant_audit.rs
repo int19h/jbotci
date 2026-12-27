@@ -4190,12 +4190,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the guard stores the reader name and the input of the call in progress, and any pair of strings is a valid note",
     ),
     (
-        "apps/jbotci/tests/incomplete_input.rs:InputCase",
-        "a case records text, its seed, the edit kind, and a scalar index, and any combination can be read",
+        "apps/jbotci/tests/incomplete_input.rs:ReaderClock",
+        "each reader stores its total beside its input times in one value, and any map of those records is a valid report",
     ),
     (
-        "apps/jbotci/tests/incomplete_input.rs:ReaderClock",
-        "timing totals and per-input rows are independent records, and any pair of maps is a valid report",
+        "apps/jbotci/tests/incomplete_input.rs:ReaderTiming",
+        "a total and a list of input times are one record, and any duration with any list is valid",
     ),
 ];
 

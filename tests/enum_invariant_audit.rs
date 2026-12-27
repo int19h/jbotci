@@ -4170,18 +4170,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding corpus worker request has no input payload beyond the discriminant",
     ),
     (
-        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Language",
-        "the language field is one of the three places a source row can fail",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Weight",
-        "the weight field is one of the three places a source row can fail",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Word",
-        "the word field is one of the three places a source row can fail",
-    ),
-    (
         "crates/jbotci-web-core/src/lib.rs:WebComputeRequest::GentufaBlocksPng",
         "export request is a serde protocol DTO and delegates block-layout validity to GentufaBlocksLayout",
     ),

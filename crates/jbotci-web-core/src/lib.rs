@@ -2545,9 +2545,7 @@ pub struct GimfihiWebSource {
 }
 
 /// Which field of one gimfi'i source row failed the Generate check.
-#[invariant(::Language => true)]
-#[invariant(::Weight => true)]
-#[invariant(::Word => true)]
+#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GimfihiSourceField {
     Language,

@@ -2506,6 +2506,7 @@ mod tests {
             (1000, None),
             (1995, None),
             (1995, Some(GimfihiPreset::Data1995)),
+            (1000, Some(GimfihiPreset::Data1995)),
             (0, Some(GimfihiPreset::Data1995)),
         ] {
             let source: GimfihiSourceInput = serde_json::from_str(&format!(
