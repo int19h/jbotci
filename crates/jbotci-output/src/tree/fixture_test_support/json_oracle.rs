@@ -6,7 +6,7 @@ use std::fmt;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_morphology::{Cmavo, Phonemes, TreeNode as MorphologyTreeNode};
+use jbotci_morphology::{Cmavo, TreeNode as MorphologyTreeNode};
 use jbotci_syntax::generated_model::{
     GeneratedModelConstructorShape, TextSyntax as StrictTextSyntax, recovered,
 };
@@ -19,7 +19,7 @@ use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
-use super::grammar_trace::{find_syntax_field_by_index, find_syntax_schema};
+use super::grammar_trace::{find_syntax_field_by_index, find_syntax_schema, typed_cmavo_phonemes};
 use crate::budget::{ByteLimit, OutputBudget};
 use crate::tree::{
     TreeValue, projected_generated_syntax_tree_value_with_index,
@@ -1337,9 +1337,7 @@ fn ordered_elided_cmavo_token(
     char_end: usize,
     options: JsonRenderOptions,
 ) -> OrderedJsonValue {
-    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text")
-        .render(options.phonemes);
+    let phonemes = typed_cmavo_phonemes(cmavo).render(options.phonemes);
     let cmavo_obj = OrderedJsonValue::object_val(vec![
         ("phonemes".to_owned(), OrderedJsonValue::str_val(phonemes)),
         (

@@ -3,6 +3,7 @@ use std::fmt::Write;
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
 use jbotci_diagnostics::{DiagnosticTextLink, DiagnosticTextRole, DiagnosticTextSegment};
+use jbotci_github_markdown::{GithubLinePosition, write_github_text};
 use jbotci_search::vlacku::{
     INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard, VlackuCompositionKind, VlackuCompositionPiece,
 };
@@ -33,13 +34,24 @@ pub fn render_diagnostic_text_segments_markdown_with_link_base(
     link_base: &str,
 ) -> String {
     let mut output = String::new();
+    // The rendered run is a standalone string, so its first segment may start
+    // a line wherever a caller puts it.
+    let mut position = GithubLinePosition::DOCUMENT_START;
     for segment in segments {
-        let styled = render_diagnostic_segment_role(segment.role, &segment.text);
         if let Some(link) = &segment.link {
+            // The label of a link follows its `[`, so it never starts a line.
+            let mut label_position = GithubLinePosition::AFTER_TEXT;
+            let styled =
+                render_diagnostic_segment_role(segment.role, &segment.text, &mut label_position);
             let href = diagnostic_link_href(link_base, link);
             push_markdown_link(&mut output, &styled, &href);
+            position = GithubLinePosition::AFTER_TEXT;
         } else {
-            output.push_str(&styled);
+            output.push_str(&render_diagnostic_segment_role(
+                segment.role,
+                &segment.text,
+                &mut position,
+            ));
         }
     }
     output
@@ -106,12 +118,12 @@ pub fn render_vlacku_headword_markdown(
     output.push_str(&inline_code(word));
     if let Some(word_type) = word_type {
         output.push_str(" — *");
-        output.push_str(&escape_markdown_inline(word_type));
+        push_markdown_text_mid_line(&mut output, word_type);
         output.push('*');
     }
     if let Some(selmaho) = selmaho {
         output.push_str(" · **");
-        output.push_str(&escape_markdown_inline(selmaho));
+        push_markdown_text_mid_line(&mut output, selmaho);
         output.push_str("**");
     }
     output
@@ -177,19 +189,35 @@ pub fn render_vlacku_decomposition_markdown(pieces: &[VlackuCompositionPiece]) -
     output
 }
 
+/// Renders one diagnostic segment and moves `position` past it. Only an
+/// unstyled segment can start a line: a styled one starts with its own
+/// emphasis or code marker.
 #[requires(!text.is_empty())]
 #[ensures(!ret.is_empty())]
-fn render_diagnostic_segment_role(role: DiagnosticTextRole, text: &str) -> String {
-    match role {
-        DiagnosticTextRole::SpecificWord => inline_code(text),
-        DiagnosticTextRole::Selmaho | DiagnosticTextRole::WordCategory => {
-            format!("**{}**", escape_markdown_inline(text))
+#[ensures(!matches!(role, DiagnosticTextRole::Punctuation | DiagnosticTextRole::Plain) -> *position == GithubLinePosition::AFTER_TEXT)]
+fn render_diagnostic_segment_role(
+    role: DiagnosticTextRole,
+    text: &str,
+    position: &mut GithubLinePosition,
+) -> String {
+    let mut output = String::new();
+    let (open, close) = match role {
+        DiagnosticTextRole::Punctuation | DiagnosticTextRole::Plain => {
+            push_markdown_text(&mut output, text, position);
+            return output;
         }
-        DiagnosticTextRole::Construct | DiagnosticTextRole::Keyword => {
-            format!("*{}*", escape_markdown_inline(text))
+        DiagnosticTextRole::SpecificWord => {
+            *position = GithubLinePosition::AFTER_TEXT;
+            return inline_code(text);
         }
-        DiagnosticTextRole::Punctuation | DiagnosticTextRole::Plain => escape_markdown_inline(text),
-    }
+        DiagnosticTextRole::Selmaho | DiagnosticTextRole::WordCategory => ("**", "**"),
+        DiagnosticTextRole::Construct | DiagnosticTextRole::Keyword => ("*", "*"),
+    };
+    output.push_str(open);
+    push_markdown_text_mid_line(&mut output, text);
+    output.push_str(close);
+    *position = GithubLinePosition::AFTER_TEXT;
+    output
 }
 
 #[requires(true)]
@@ -204,13 +232,16 @@ fn render_vlacku_detail_markdown(
         if line_index > 0 {
             output.push_str("\n\n");
         }
+        // Each definition line is its own paragraph, after a blank line.
+        let mut position = GithubLinePosition::DOCUMENT_START;
         let spans = indexed_place_spans_for_definition_line(line, place_map, GlyphStyle::Unicode);
         for span in spans {
             let span = span.into_data();
             if let Some(place) = span.place {
                 output.push_str(&mathematical_place_variable(place));
+                position = GithubLinePosition::AFTER_TEXT;
             } else {
-                push_vlacku_text_with_links(&mut output, &span.text, link_base);
+                push_vlacku_text_with_links(&mut output, &span.text, link_base, &mut position);
             }
         }
     }
@@ -225,19 +256,24 @@ fn mathematical_place_variable(place: usize) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-fn push_vlacku_text_with_links(output: &mut String, input: &str, link_base: &str) {
+fn push_vlacku_text_with_links(
+    output: &mut String,
+    input: &str,
+    link_base: &str,
+    position: &mut GithubLinePosition,
+) {
     let mut remaining = input;
     while !remaining.is_empty() {
         let Some(open_index) = remaining.find('$') else {
-            push_vlacku_text_links_only(output, remaining, link_base);
+            push_vlacku_text_links_only(output, remaining, link_base, position);
             break;
         };
         let after_open = &remaining[open_index + 1..];
         let Some(close_index) = after_open.find('$') else {
-            push_vlacku_text_links_only(output, remaining, link_base);
+            push_vlacku_text_links_only(output, remaining, link_base, position);
             break;
         };
-        push_vlacku_text_links_only(output, &remaining[..open_index], link_base);
+        push_vlacku_text_links_only(output, &remaining[..open_index], link_base, position);
         let source = &after_open[..close_index];
         if let Some(rendered) = unicode_math::render(source) {
             output.push_str(&rendered);
@@ -246,25 +282,31 @@ fn push_vlacku_text_with_links(output: &mut String, input: &str, link_base: &str
         } else {
             output.push_str(&inline_code(source));
         }
+        *position = GithubLinePosition::AFTER_TEXT;
         remaining = &after_open[close_index + 1..];
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn push_vlacku_text_links_only(output: &mut String, input: &str, link_base: &str) {
+fn push_vlacku_text_links_only(
+    output: &mut String,
+    input: &str,
+    link_base: &str,
+    position: &mut GithubLinePosition,
+) {
     let mut remaining = input;
     while !remaining.is_empty() {
         let Some(open_index) = remaining.find('{') else {
-            output.push_str(&escape_markdown_inline(remaining));
+            push_markdown_text(output, remaining, position);
             break;
         };
         let after_open = &remaining[open_index + 1..];
         let Some(close_index) = after_open.find('}') else {
-            output.push_str(&escape_markdown_inline(remaining));
+            push_markdown_text(output, remaining, position);
             break;
         };
-        output.push_str(&escape_markdown_inline(&remaining[..open_index]));
+        push_markdown_text(output, &remaining[..open_index], position);
         let inside = &after_open[..close_index];
         let word = inside.trim();
         if !word.is_empty() && !word.chars().any(char::is_whitespace) {
@@ -274,10 +316,13 @@ fn push_vlacku_text_links_only(output: &mut String, input: &str, link_base: &str
                 percent_encode_path_component(word),
             );
             push_markdown_link(output, &inline_code(word), &href);
+            *position = GithubLinePosition::AFTER_TEXT;
         } else {
-            output.push_str(&escape_markdown_inline(
+            push_markdown_text(
+                output,
                 &remaining[open_index..open_index + close_index + 2],
-            ));
+                position,
+            );
         }
         remaining = &after_open[close_index + 1..];
     }
@@ -369,17 +414,21 @@ fn longest_backtick_run(text: &str) -> usize {
     longest
 }
 
+/// Writes text that follows other text on its line, such as text after an
+/// emphasis marker, through [`push_markdown_text`].
 #[requires(true)]
-#[ensures(text.is_empty() -> ret.is_empty())]
-fn escape_markdown_inline(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    for character in text.chars() {
-        if matches!(character, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') {
-            output.push('\\');
-        }
-        output.push(character);
-    }
-    output
+#[ensures(text.is_empty() == (output.len() == old(output.len())))]
+fn push_markdown_text_mid_line(output: &mut String, text: &str) {
+    let mut position = GithubLinePosition::AFTER_TEXT;
+    push_markdown_text(output, text, &mut position);
+}
+
+/// Writes dictionary or diagnostic text as literal Markdown through the
+/// escaper that cukta and gentufa share, and moves `position` past it.
+#[requires(true)]
+#[ensures(text.is_empty() == (output.len() == old(output.len())))]
+fn push_markdown_text(output: &mut String, text: &str, position: &mut GithubLinePosition) {
+    write_github_text(output, text, position).expect("writing to a String cannot fail");
 }
 
 #[requires(!label.is_empty())]
@@ -461,6 +510,43 @@ mod tests {
         assert_eq!(
             render_diagnostic_text_segments_markdown(&segments),
             "[`klama`](https://jbotci.app/vlacku/klama) / [**KOhA**](https://jbotci.app/cukta/section/section-index#KOhA) / [**BRIVLA**](https://jbotci.app/cukta/section/section-morphology-brivla) / *expected* / [*sumti*](https://jbotci.app/cukta/section/section-EBNF#ebnf-rule-sumti): plain",
+        );
+    }
+
+    /// Diagnostic text goes through the escaper that cukta and gentufa share:
+    /// a list marker that starts the run, `&`, `~` and `(` are literal, and
+    /// styled text keeps its markers outside the escaped text.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn diagnostic_segments_use_the_shared_escaper() {
+        let segments = [
+            DiagnosticTextSegment::new(DiagnosticTextRole::Plain, "1. a & ~b~ (".to_owned()),
+            DiagnosticTextSegment::new(DiagnosticTextRole::Keyword, "<c>".to_owned()),
+            DiagnosticTextSegment::new(DiagnosticTextRole::Plain, ")".to_owned()),
+        ];
+        assert_eq!(
+            render_diagnostic_text_segments_markdown(&segments),
+            "1\\. a \\& \\~b\\~ \\(*\\<c\\>*\\)",
+        );
+    }
+
+    /// Each definition line starts a paragraph, so a line marker at its start
+    /// is literal. Dictionary text and the headword fields go through the
+    /// shared escaper.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_text_uses_the_shared_escaper() {
+        let definition = "1. x & {klama} (y)\n- z ~w~";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            render_vlacku_detail_markdown(definition, &place_map, DEFAULT_MARKDOWN_LINK_BASE),
+            "1\\. x \\& [`klama`](https://jbotci.app/vlacku/klama) \\(y\\)\n\n\\- z \\~w\\~",
+        );
+        assert_eq!(
+            render_vlacku_headword_markdown("blable", Some("a & b"), Some("A_B")),
+            "### `blable` — *a \\& b* · **A\\_B**",
         );
     }
 
@@ -559,8 +645,8 @@ mod tests {
                 "### `avgadro` — *fu'ivla*\n\n",
                 "𝑥₁ is Avogadro constant `N_{A}` \\[approximately equal to: ",
                 "6.02214129(27)×10²³ mol⁻¹\\], expressed in units 𝑥₂ in ",
-                "paradigm/system/metaphysics/universe 𝑥₃ (default: this, our actual, ",
-                "physical universe).\n\n",
+                "paradigm/system/metaphysics/universe 𝑥₃ \\(default: this, our actual, ",
+                "physical universe\\).\n\n",
                 "**Glosses:** ",
                 "`6.02214129(27)×10^23 mol^(−1) (approximately Avogadro constant N_A)`, ",
                 "`Avogadro constant (N_A; approximately 6.02214129(27)×10^23 mol^(−1))`, ",

@@ -1268,6 +1268,9 @@ pub(super) fn render_copy_icon() -> Element {
 export function jbotciCopyTextToClipboard(text) {
   const value = String(text ?? "");
   const fallback = () => {
+    // Selecting the text area takes the focus. It goes back afterwards, so
+    // a copy leaves the keyboard where it was, for example inside a popup.
+    const focused = document.activeElement;
     const textarea = document.createElement("textarea");
     textarea.value = value;
     textarea.setAttribute("readonly", "");
@@ -1280,6 +1283,9 @@ export function jbotciCopyTextToClipboard(text) {
       document.execCommand("copy");
     } finally {
       textarea.remove();
+      if (focused instanceof HTMLElement || focused instanceof SVGElement) {
+        focused.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -2353,7 +2359,8 @@ pub(super) fn vlacku_headword_line_view(
     orthography: GentufaOrthography,
 ) -> PageFindNode {
     let display_word =
-        display_lojban_text_if(orthography, &card.display_word, !card.invalid_lojban_word);
+        display_lojban_text_if(orthography, &card.display_word, !card.invalid_lojban_word)
+            .into_owned();
     let mut children = vec![page_find_wrap(
         vlacku_headword_action_view(card, display_word, signals, base_path),
         |children| rsx! { h2 { class: "word dictionary-headword-title", {children} } },
@@ -2687,7 +2694,7 @@ pub(super) fn vlacku_composition_piece_view(
                     signals,
                     source.entry_index,
                     &source.word,
-                    display_lojban_text(orthography, &source.word),
+                    display_lojban_text(orthography, &source.word).into_owned(),
                     vlacku_word_href(base_path, &source.word),
                     "dictionary-word-link rafsi-source-link dictionary-jvozba-add-link-hint",
                     base_path,

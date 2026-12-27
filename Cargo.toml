@@ -18,6 +18,7 @@ members = [
     "crates/jbotci-f2llm-runtime",
     "crates/jbotci-gentufa",
     "crates/jbotci-gimfihi",
+    "crates/jbotci-github-markdown",
     "crates/jbotci-hex",
     "crates/jbotci-ide",
     "crates/jbotci-interrupt",
@@ -36,6 +37,7 @@ members = [
     "crates/jbotci-tree",
     "crates/jbotci-tree-macros",
     "crates/jbotci-ui",
+    "crates/jbotci-unicode-script",
     "crates/jbotci-web-core",
     "xtask",
     "xtask-common",
@@ -60,6 +62,7 @@ default-members = [
     "crates/jbotci-f2llm-runtime",
     "crates/jbotci-gentufa",
     "crates/jbotci-gimfihi",
+    "crates/jbotci-github-markdown",
     "crates/jbotci-hex",
     "crates/jbotci-ide",
     "crates/jbotci-interrupt",
@@ -78,13 +81,14 @@ default-members = [
     "crates/jbotci-tree",
     "crates/jbotci-tree-macros",
     "crates/jbotci-ui",
+    "crates/jbotci-unicode-script",
     "crates/jbotci-web-core",
     "xtask",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -195,6 +199,7 @@ jbotci-f2llm-core = { path = "crates/jbotci-f2llm-core" }
 jbotci-f2llm-runtime = { path = "crates/jbotci-f2llm-runtime" }
 jbotci-gentufa = { path = "crates/jbotci-gentufa" }
 jbotci-gimfihi = { path = "crates/jbotci-gimfihi" }
+jbotci-github-markdown = { path = "crates/jbotci-github-markdown" }
 jbotci-hex = { path = "crates/jbotci-hex" }
 jbotci-ide = { path = "crates/jbotci-ide" }
 jbotci-interrupt = { path = "crates/jbotci-interrupt" }
@@ -213,6 +218,7 @@ jbotci-syntax-macros = { path = "crates/jbotci-syntax-macros" }
 jbotci-tree = { path = "crates/jbotci-tree" }
 jbotci-tree-macros = { path = "crates/jbotci-tree-macros" }
 jbotci-ui = { path = "crates/jbotci-ui" }
+jbotci-unicode-script = { path = "crates/jbotci-unicode-script" }
 jbotci-web-core = { path = "crates/jbotci-web-core" }
 
 [patch.crates-io]

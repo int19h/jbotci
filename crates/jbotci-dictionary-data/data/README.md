@@ -112,12 +112,13 @@ experimental rafsi `maz`, which a user-contributed definition of the official
 cmavo `ma` proposes, does not reach jbotci's `ma`. The fail-closed audit still
 reads every row, so it is deliberately stricter than the rafsi index: the
 extracted table can never claim `maz`, but gimfihi reports `maz` as free
-because no selected definition holds it. A word whose own standing is
-experimental cannot hold an official rafsi, and a form listed in both columns
-has no single standing; the import rejects both.
+because no selected definition holds it. If one row lists the same form in both
+columns, the form is official, and the entry holds it once. A word whose own
+standing is experimental cannot hold an official rafsi, so the import rejects
+such a row, also when the form is in both columns.
 Lensisku also lists a gismu's 4-letter rafsi (the gismu minus its final vowel)
 as a structured rafsi. jbotci derives that form itself, so the importer
-discards exactly the derived form.
+discards exactly the derived form, before it applies the rules for the columns.
 
 Short-rafsi availability uses the standing of each listed claim.
 An official claim takes priority over experimental claims on the same form.
@@ -142,3 +143,28 @@ We also examined all 11 new experimental gismu and 24 new experimental cmavo.
 Only `kekna`, `mevmi`, and `tombo` list structured rafsi among those new words.
 Their short forms are `fe'e`, `mev`, and `to'o`, respectively.
 Of those forms, only `to'o` conflicts with the extracted table.
+
+On 2026-12-24, we audited the 34,753-row Lensisku export dated
+2026-12-24T13:26:11Z. We removed `dolna` because definition 72693 now lists
+the experimental rafsi `dol`. We removed `tende` because definition 52737 now
+lists the experimental rafsi `te'e`. Both structured claims agree with the
+extracted claims. The remaining 28 extracted words retain 30 forms.
+
+We compared every definition row, including rows that best-definition selection drops.
+We also examined all 35 new experimental gismu and 19 new experimental cmavo.
+Only `bofcu`, `podjo`, `sa'a'a`, and `si'i'i` list short rafsi among those new words.
+Their short forms are `boc`, `pod`, `saf`, and `sif`, respectively.
+None of those forms conflicts with the extracted table.
+
+The notes of `sfopu` no longer propose `fop` and `fo'u`. No other word claims
+these forms, and the refresh protocol has no rule for a proposal that leaves
+the prose. We retained both forms.
+
+On 2026-12-26, we audited the 34,783-row Lensisku export dated
+2026-12-26T16:08:25Z. We compared every definition row with the export of
+2026-12-24. No word gained or lost a listed rafsi, and no new root appeared.
+The extracted table does not change: 28 words retain 30 forms.
+
+The export has a second definition of `canzi`, 92602, in Chinese. It has the
+same score as definition 90570, so best-definition selection keeps the older
+English definition.

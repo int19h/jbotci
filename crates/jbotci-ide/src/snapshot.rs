@@ -595,7 +595,7 @@ mod tests {
                 "---\n\n",
                 "### `sutra` — *gismu*\n\n",
                 "𝑥₁ is fast/swift/quick/hastes/rapid at doing/being/bringing about 𝑥₂ ",
-                "(event/state).\n\n",
+                "\\(event/state\\).\n\n",
                 "**Glosses:** `fast`, `quick (fast)`, `rapid`\n\n",
                 "**Rafsi:** `sut`\n\n---\n\n",
                 "### `klama` — *gismu*\n\n",
@@ -654,7 +654,7 @@ mod tests {
             "### `gleki zei py` — *ZEI compound*\n\n",
             "---\n\n",
             "### `gleki` — *gismu*\n\n",
-            "𝑥₁ is happy/merry/glad/gleeful about 𝑥₂ (event/state).\n\n",
+            "𝑥₁ is happy/merry/glad/gleeful about 𝑥₂ \\(event/state\\).\n\n",
             "**Glosses:** `happy`\n\n",
             "**Rafsi:** `gei`, `gek`\n\n",
             "---\n\n",
@@ -740,7 +740,7 @@ mod tests {
             fuhivla.markdown,
             concat!(
                 "### `djarspageti` — *fu'ivla*\n\n",
-                "𝑥₁ is a quantity of spaghetti (long, thin cylindrical pasta).\n\n",
+                "𝑥₁ is a quantity of spaghetti \\(long, thin cylindrical pasta\\).\n\n",
                 "**Glosses:** `spaghetti`",
             ),
         );
@@ -748,7 +748,7 @@ mod tests {
         let cmevla = DocumentSnapshot::new(".alis.".to_owned(), 1)
             .hover(1)
             .expect("name word has morphology hover documentation");
-        assert_eq!(cmevla.markdown, "### `alis` — *name word (cmevla)*");
+        assert_eq!(cmevla.markdown, "### `alis` — *name word \\(cmevla\\)*");
         assert_eq!((cmevla.span.char_start, cmevla.span.char_end), (1, 5));
     }
 
@@ -809,7 +809,7 @@ mod tests {
             mi.markdown,
             concat!(
                 "### `mi` — *cmavo* · **KOhA3**\n\n",
-                "pro-sumti: me/we the speaker(s)/author(s); identified by self-vocative.\n\n",
+                "pro-sumti: me/we the speaker\\(s\\)/author\\(s\\); identified by self-vocative.\n\n",
                 "**Glosses:** `me`, `I`\n\n",
                 "**Rafsi:** `mib`",
             ),

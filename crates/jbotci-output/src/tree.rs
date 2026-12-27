@@ -6,7 +6,7 @@ use std::io::Write;
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::{
-    Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, Word, WordKind, WordLike,
+    PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, Word, WordKind, WordLike,
 };
 use jbotci_semantics::references::{
     GeneratedReferenceAnalysis, GeneratedSyntaxIndex, RawSyntaxNodeId,
@@ -20,14 +20,12 @@ use jbotci_syntax::generated_model::{
     self, AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
     TextSyntax as GeneratedTextSyntax, TreeNode as GeneratedSyntaxAstTreeNode,
 };
-use jbotci_syntax::{
-    RecoveredSyntaxParse, SyntaxError, Token, WithIndicators, WithIndicatorsData,
-    elidable_terminator_for_field,
-};
+use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError, Token, WithIndicators, WithIndicatorsData};
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 
 use crate::references::ReferenceDisplayModel;
+use crate::supplied::supplied_terminator;
 use crate::{GlyphStyle, Indentation, LojbanOrthography, OutputError, TreeRenderOptions};
 use jbotci_orthography::render_latin_word_surface_for_orthography;
 
@@ -2540,7 +2538,7 @@ where
         if self.render_error.is_some() || !self.options.show_elided {
             return;
         }
-        let Some(cmavo) = elidable_terminator_for_field(field) else {
+        let Some(supplied) = supplied_terminator(field) else {
             return;
         };
         let span = if self.has_recovery_errors() {
@@ -2554,27 +2552,33 @@ where
         self.recovery_projection.separate();
         self.observe_field_child(FieldContents::TerminalWords);
         let slot = self.current_provenance_slot(true);
-        let rendered_phonemes = elided_cmavo_text(cmavo, self.options);
+        let text = supplied.text(self.options.orthography, self.options.phonemes);
         let leaf_id = if let (Some(table), Some(slot)) = (self.provenance.as_deref_mut(), slot) {
             Some(table.push_leaf(
                 slot,
                 new!(provenance::ProvenanceLeafKind::Elided {
-                    cmavo,
-                    rendered_phonemes,
+                    cmavo: supplied.cmavo,
+                    rendered_phonemes: text.clone(),
                 }),
             ))
         } else {
             None
         };
         let prov_item = self.allocate_item_for_slot(slot);
-        let value = elided_cmavo_tree_value_with_leaf(cmavo, span, self.options, leaf_id);
-        if let TreeValue::Word { phonemes, .. } = &value
-            && let Err(error) = self.leaf_budget.charge(phonemes.len())
-        {
+        if let Err(error) = self.leaf_budget.charge(text.len()) {
             self.render_error = Some(OutputError::Limit { limit: error.limit });
             return;
         }
-        self.push_value_with_item(value, prov_item);
+        self.push_value_with_item(
+            TreeValue::Word {
+                constructor: "Cmavo",
+                phonemes: text,
+                span,
+                elided: true,
+                provenance_leaf: leaf_id,
+            },
+            prov_item,
+        );
     }
 
     #[requires(true)]
@@ -2755,36 +2759,6 @@ fn split_chain_link_node_tree_value_with_provenance(
         ));
     }
     parts
-}
-
-#[requires(span.is_none_or(|(start, end)| start == end))]
-#[ensures(matches!(ret, TreeValue::Word { span: assigned, elided: true, .. } if assigned == span))]
-fn elided_cmavo_tree_value_with_leaf(
-    cmavo: Cmavo,
-    span: Option<(usize, usize)>,
-    options: TreeRenderOptions,
-    provenance_leaf: Option<provenance::ProvenanceLeafId>,
-) -> TreeValue {
-    TreeValue::Word {
-        constructor: "Cmavo",
-        phonemes: elided_cmavo_text(cmavo, options),
-        span,
-        elided: true,
-        provenance_leaf,
-    }
-}
-
-/// The leaf text of an elided cmavo, in the tree's orthography.
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn elided_cmavo_text(cmavo: Cmavo, options: TreeRenderOptions) -> String {
-    let phonemes = Phonemes::from_canonical(cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text");
-    word_leaf_in_orthography(
-        WordKind::Cmavo,
-        crate::surface::render_phonemes(&phonemes, options.view_phonemes()),
-        options.orthography,
-    )
 }
 
 /// A word leaf in `orthography`. The renderer builds every leaf in Latin first,
@@ -4773,12 +4747,12 @@ mod tests {
         assert!(
             tree.contains(concat!(
                 "    BridiTailContinuation @[19‥19) {\n",
-                "      vau: Cmavo @[19‥19) \"vau\",\n",
+                "      vau: Cmavo @[19‥19) \"vaŭ\",\n",
                 "    },",
             )),
             "{tree}",
         );
-        assert!(!tree.contains("\n    Cmavo @[19‥19) \"vau\""), "{tree}");
+        assert!(!tree.contains("\n    Cmavo @[19‥19) \"vaŭ\""), "{tree}");
     }
 
     #[test]
@@ -5442,6 +5416,7 @@ mod tests {
             ..TreeRenderOptions::default()
         };
         let cases = [
+            ("mi klama", "vau: Cmavo @[8‥8) \"vaŭ\""),
             ("lu mi klama", "lihu: Cmavo @[11‥11) \"li'u\""),
             ("tu'e mi klama", "tuhu: Cmavo @[13‥13) \"tu'u\""),
             ("tu'e", "tuhu: Cmavo @[4‥4) \"tu'u\""),

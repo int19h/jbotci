@@ -2526,6 +2526,7 @@ pub(super) fn gentufa_async_error_state(
         state: Some(state),
         source: Some(source),
         result,
+        result_serial: GentufaResultSerial::fresh(),
         meta,
         loading: false,
         error: Some(message.to_owned()),

@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use bityzba::{invariant, requires};
-use jbotci_morphology::{Cmavo, PhonemeRenderOptions, Phonemes};
-use jbotci_syntax::elidable_terminator_for_field;
+use jbotci_morphology::{PhonemeRenderOptions, Phonemes};
 use jbotci_syntax::generated_model::{
     GeneratedModelConstructorSchema, GeneratedModelConstructorShape, GeneratedModelFieldSchema,
 };
@@ -10,11 +9,12 @@ use jbotci_tree::FieldRef;
 
 use crate::JsonRenderOptions;
 use crate::json_document::{JsonDocument, JsonHandle, JsonNode};
+use crate::supplied::{SuppliedCmavo, supplied_terminator};
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy)]
 struct ElidedSpec {
-    cmavo: Cmavo,
+    supplied: &'static SuppliedCmavo,
     char_end: usize,
 }
 
@@ -478,9 +478,7 @@ fn push_elided_token(
     spec: ElidedSpec,
     options: JsonRenderOptions,
 ) -> JsonHandle {
-    let phonemes = Phonemes::from_canonical(spec.cmavo.canonical_text().to_owned())
-        .expect("cmavo canonical text is valid phoneme text")
-        .render(options.phonemes);
+    let phonemes = spec.supplied.key.phonemes.render(options.phonemes);
     let phonemes = result.push(JsonNode::String(phonemes));
     let start = result.push(JsonNode::Number(spec.char_end.into()));
     let end = result.push(JsonNode::Number(spec.char_end.into()));
@@ -507,9 +505,9 @@ fn elided_field_value(
     } else {
         FieldRef::new(Some(field.name), field.model_index, field.primary)
     };
-    let cmavo = elidable_terminator_for_field(field_ref)?;
+    let supplied = supplied_terminator(field_ref)?;
     Some(ElidedSpec {
-        cmavo,
+        supplied,
         char_end: previous_end?,
     })
 }

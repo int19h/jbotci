@@ -1,9 +1,17 @@
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires,
+};
 use roxmltree::Node;
 
 use super::{escape_html, normalized_plain_text, raw_text};
-use crate::xml_space::{is_plain_space, is_xml_space, plain_text_projection, trim_xml_space};
+use jbotci_unicode_script::{ScriptPosition, script_character};
+
+use crate::xml_space::{
+    NO_BREAK_SPACE, collapse_xml_space, is_all_xml_space, is_plain_space, is_xml_space,
+    plain_text_projection, trim_xml_space,
+};
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +20,16 @@ pub(crate) enum CllMathDisplay {
     Block,
 }
 
+/// One formula in its three forms: `text` is the linear reading, `latex` is
+/// TeX for KaTeX and MathJax, and `markup` is the MathML for the web.
+///
+/// Neither `text` nor `latex` holds an invisible operator, and `latex` holds
+/// no U+00A0. Strict KaTeX rejects both as raw characters.
 #[invariant(markup.starts_with("<math") && markup.ends_with("</math>"))]
+#[expensive_invariant(
+    !latex.contains(|character| is_invisible_operator(character) || character == NO_BREAK_SPACE)
+        && !text.contains(is_invisible_operator)
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CllMathRender {
     pub(crate) text: String,
@@ -20,25 +37,317 @@ pub(crate) struct CllMathRender {
     pub(crate) markup: String,
 }
 
-#[requires(node.is_element())]
+#[requires(node.has_tag_name("mmlmath") || node.has_tag_name("mmlinlinemath"))]
+#[expensive_requires(
+    node.descendants().filter(|mo| mo.has_tag_name("mo")).all(|mo| MoAttributes::parse(mo).is_ok()),
+    "the chapter check rejects an unknown <mo> attribute"
+)]
+#[expensive_requires(
+    node.descendants()
+        .filter(|mtext| mtext.has_tag_name("mtext"))
+        .all(|mtext| raw_text(mtext).chars().all(|character| is_xml_space(character) || is_text_mode_character(character))),
+    "the chapter check rejects an `mtext` character that TeX text mode does not carry"
+)]
 #[ensures(!ret.markup.is_empty())]
 pub(crate) fn render_math_node(node: Node<'_, '_>, display: CllMathDisplay) -> CllMathRender {
-    let text = normalized_plain_text(&raw_text(node));
+    let text = render_math_text(node);
     let latex = render_math_latex_node(node);
-    let tag_name = node.tag_name().name();
-    let markup = if tag_name == "math" {
-        render_math_element(node)
-    } else {
-        let display_attr = match display {
-            CllMathDisplay::Inline => "",
-            CllMathDisplay::Block => " display=\"block\"",
-        };
-        format!("<math{display_attr}>{}</math>", render_math_body(node))
+    let display_attr = match display {
+        CllMathDisplay::Inline => "",
+        CllMathDisplay::Block => " display=\"block\"",
     };
+    let markup = format!("<math{display_attr}>{}</math>", render_math_body(node));
     new!(CllMathRender {
         text,
         latex,
         markup,
+    })
+}
+
+/// One fragment of the linear text form, before the whole formula is
+/// normalized.
+///
+/// `atoms` counts the visible parts at the top level, capped at 2. A slot of
+/// a slash, or the base of a script, with two or more parts needs
+/// parentheses. `scripted` means a script is attached at this level, so an
+/// outer script needs parentheses to keep the two apart.
+#[invariant(self.atoms <= 2)]
+#[invariant(!self.text.is_empty() || (self.atoms == 0 && !self.scripted))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinearPiece {
+    text: String,
+    atoms: u8,
+    scripted: bool,
+}
+
+/// The linear text form of a formula, for Discord, Find and search.
+///
+/// The text keeps the characters of each token, U+00A0 included, and leaves
+/// out the invisible operators. XML whitespace between elements has no
+/// meaning in MathML and is dropped. The two-dimensional parts become text
+/// in the shared linear reading of the gentufa mekso spec:
+///
+/// - A script of unsigned decimal digits uses the Unicode script digits, as
+///   in `x₂` and `10²⁰`. Any other script is `base_(script)` or
+///   `base^(script)`, as in `x_(a,e)` and `10^(−6)`. A script that already
+///   has one pair of parentheses around it keeps that pair, as in `x_(n+1)`.
+/// - A fraction is `a/b`. A slot with two or more parts is in parentheses,
+///   as in `(2a)`.
+/// - A square root is `√(a)`, and a root with an index is `root(a, b)`.
+///
+/// An element with no form of its own reads as its children in order.
+#[requires(node.is_element())]
+#[ensures(!ret.contains(is_invisible_operator))]
+#[ensures(trim_xml_space(&ret) == ret)]
+pub(crate) fn render_math_text(node: Node<'_, '_>) -> String {
+    normalized_plain_text(&linear_piece(node).text)
+}
+
+#[requires(node.is_element())]
+#[ensures(!ret.text.contains(is_invisible_operator))]
+fn linear_piece(node: Node<'_, '_>) -> LinearPiece {
+    match node.tag_name().name() {
+        "mi" | "mn" | "mo" | "mtext" => linear_token(token_content(node)),
+        "msub" | "munder" => linear_scripted(node, ScriptForm::Sub),
+        "msup" | "mover" => linear_scripted(node, ScriptForm::Sup),
+        "msubsup" | "munderover" => linear_scripted(node, ScriptForm::SubSup),
+        "mfrac" => linear_fraction(node),
+        "msqrt" => {
+            let mut text = "√".to_owned();
+            push_parenthesized(&mut text, &linear_row(node));
+            new!(LinearPiece {
+                text,
+                atoms: 1,
+                scripted: false,
+            })
+        }
+        "mroot" => {
+            let children = math_latex_child_elements(node);
+            let mut text = "root(".to_owned();
+            text.push_str(&linear_child(&children, 0).text);
+            text.push_str(", ");
+            text.push_str(&linear_child(&children, 1).text);
+            text.push(')');
+            new!(LinearPiece {
+                text,
+                atoms: 1,
+                scripted: false,
+            })
+        }
+        "mfenced" => linear_mfenced(node),
+        "mspace" => linear_token(" ".to_owned()),
+        "indexterm" => linear_token(String::new()),
+        _ => linear_row(node),
+    }
+}
+
+/// The text of one token, or of an authored text run between elements.
+#[requires(!text.contains(is_invisible_operator))]
+#[ensures(ret.atoms == u8::from(!ret.text.is_empty()) && !ret.scripted)]
+fn linear_token(text: String) -> LinearPiece {
+    let atoms = u8::from(!text.is_empty());
+    new!(LinearPiece {
+        text,
+        atoms,
+        scripted: false,
+    })
+}
+
+/// The children of `node` in order. A text node of XML whitespace between
+/// elements is dropped. Other text is read like a token.
+#[requires(node.is_element())]
+#[ensures(true)]
+fn linear_row(node: Node<'_, '_>) -> LinearPiece {
+    let mut text = String::new();
+    let mut atoms = 0u8;
+    let mut scripted = false;
+    for child in node.children() {
+        let piece = if child.is_element() {
+            linear_piece(child)
+        } else if child.is_text() && !is_all_xml_space(child.text().unwrap_or_default()) {
+            let mut authored = child.text().unwrap_or_default().to_owned();
+            authored.retain(|character| !is_invisible_operator(character));
+            let mut content = String::with_capacity(authored.len());
+            collapse_xml_space(&authored, &mut content);
+            linear_token(content)
+        } else {
+            continue;
+        };
+        text.push_str(&piece.text);
+        atoms = cap_atoms(atoms, piece.atoms);
+        scripted = scripted || piece.scripted;
+    }
+    new!(LinearPiece {
+        text,
+        atoms,
+        scripted,
+    })
+}
+
+#[requires(true)]
+#[ensures(index < children.len() || ret.text.is_empty())]
+fn linear_child(children: &[Node<'_, '_>], index: usize) -> LinearPiece {
+    children
+        .get(index)
+        .map(|child| linear_piece(*child))
+        .unwrap_or_else(|| linear_token(String::new()))
+}
+
+/// Whether one pair of parentheses encloses all of `text`: it starts with
+/// `(`, and the parenthesis that closes that one is its last character.
+#[requires(true)]
+#[ensures(ret -> (text.starts_with('(') && text.ends_with(')')))]
+fn is_parenthesized(text: &str) -> bool {
+    if !text.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (index, character) in text.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index + 1 == text.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Appends `piece` in parentheses, unless one pair already encloses it.
+#[requires(true)]
+#[ensures(output.ends_with(&piece.text) || output.ends_with(')'))]
+fn push_parenthesized(output: &mut String, piece: &LinearPiece) {
+    if is_parenthesized(&piece.text) {
+        output.push_str(&piece.text);
+    } else {
+        output.push('(');
+        output.push_str(&piece.text);
+        output.push(')');
+    }
+}
+
+/// Appends `piece` as a slot of a slash: in parentheses when it has two or
+/// more parts. A slot with a script, such as `b²`, needs none.
+#[requires(true)]
+#[ensures(output.ends_with(&piece.text) || output.ends_with(')'))]
+fn push_slot(output: &mut String, piece: &LinearPiece) {
+    if piece.atoms > 1 {
+        push_parenthesized(output, piece);
+    } else {
+        output.push_str(&piece.text);
+    }
+}
+
+/// Appends `piece` as the base of a script: in parentheses when it has two
+/// or more parts, or when it already carries a script, so `(x²)³` does not
+/// read as `x²³`.
+#[requires(true)]
+#[ensures(output.ends_with(&piece.text) || output.ends_with(')'))]
+fn push_script_base(output: &mut String, piece: &LinearPiece) {
+    if piece.atoms > 1 || piece.scripted {
+        push_parenthesized(output, piece);
+    } else {
+        output.push_str(&piece.text);
+    }
+}
+
+/// Appends one script. Unsigned decimal digits use the Unicode script
+/// digits. Any other script is the marker `_` or `^` and the script in
+/// parentheses. An empty script appends nothing.
+#[requires(true)]
+#[ensures(output.len() >= old(output.len()))]
+fn push_script(output: &mut String, script: &LinearPiece, position: ScriptPosition) {
+    if script.text.is_empty() {
+        return;
+    }
+    if script
+        .text
+        .chars()
+        .all(|character| character.is_ascii_digit())
+    {
+        output.extend(script.text.chars().map(|digit| {
+            script_character(digit, position).expect("every decimal digit has a script form")
+        }));
+        return;
+    }
+    output.push(match position {
+        ScriptPosition::Subscript => '_',
+        ScriptPosition::Superscript => '^',
+    });
+    push_parenthesized(output, script);
+}
+
+#[requires(node.is_element())]
+#[ensures(ret.scripted == !ret.text.is_empty() && ret.atoms <= 1)]
+fn linear_scripted(node: Node<'_, '_>, form: ScriptForm) -> LinearPiece {
+    let children = math_latex_child_elements(node);
+    let base = linear_child(&children, 0);
+    let first = linear_child(&children, 1);
+    let mut text = String::new();
+    push_script_base(&mut text, &base);
+    match form {
+        ScriptForm::Sub => push_script(&mut text, &first, ScriptPosition::Subscript),
+        ScriptForm::Sup => push_script(&mut text, &first, ScriptPosition::Superscript),
+        ScriptForm::SubSup => {
+            push_script(&mut text, &first, ScriptPosition::Subscript);
+            push_script(
+                &mut text,
+                &linear_child(&children, 2),
+                ScriptPosition::Superscript,
+            );
+        }
+    }
+    let atoms = u8::from(!text.is_empty());
+    new!(LinearPiece {
+        scripted: !text.is_empty(),
+        text,
+        atoms,
+    })
+}
+
+#[requires(node.is_element())]
+#[ensures(ret.text.contains('/'))]
+fn linear_fraction(node: Node<'_, '_>) -> LinearPiece {
+    let children = math_latex_child_elements(node);
+    let mut text = String::new();
+    push_slot(&mut text, &linear_child(&children, 0));
+    text.push('/');
+    push_slot(&mut text, &linear_child(&children, 1));
+    // A slash joins two parts, so an enclosing slash or script puts the
+    // whole fraction in parentheses.
+    new!(LinearPiece {
+        text,
+        atoms: 2,
+        scripted: false,
+    })
+}
+
+/// `mfenced` with its authored open, close and separators, the same as the
+/// TeX form.
+#[requires(node.is_element())]
+#[ensures(true)]
+fn linear_mfenced(node: Node<'_, '_>) -> LinearPiece {
+    let separators = mfenced_separators(node);
+    let mut text = fence_attribute(node, "open", "(");
+    for (index, child) in math_latex_child_elements(node).into_iter().enumerate() {
+        if index > 0
+            && let Some(separator) =
+                separators.get((index - 1).min(separators.len().saturating_sub(1)))
+        {
+            text.push(*separator);
+        }
+        text.push_str(&linear_piece(child).text);
+    }
+    text.push_str(&fence_attribute(node, "close", ")"));
+    let atoms = u8::from(!text.is_empty());
+    new!(LinearPiece {
+        text,
+        atoms,
+        scripted: false,
     })
 }
 
@@ -56,21 +365,30 @@ fn render_math_body(node: Node<'_, '_>) -> String {
     }
 }
 
+/// The MathML of the children of `parent`.
+///
+/// The text of a token element stays its own text, so `<mi>x</mi>` keeps the
+/// italic of a one-letter identifier and `<mo>+</mo>` keeps the spacing of
+/// an operator. Other text is not MathML content, so it goes in an `mtext`.
 #[requires(parent.is_element())]
 #[ensures(true)]
 fn render_math_nodes(parent: Node<'_, '_>) -> String {
+    let in_token = matches!(parent.tag_name().name(), "mi" | "mn" | "mo" | "mtext");
     let mut parts = Vec::new();
     for child in parent.children() {
         if child.is_text() {
             let text = trim_xml_space(child.text().unwrap_or_default());
-            if !text.is_empty() {
+            if text.is_empty() {
+                continue;
+            }
+            if in_token {
+                parts.push(escape_html(text));
+            } else {
                 parts.push(format!("<mtext>{}</mtext>", escape_html(text)));
             }
         } else if child.is_element() {
             let child_tag = child.tag_name().name();
             match child_tag {
-                "superscript" => attach_math_script(&mut parts, "msup", render_math_script(child)),
-                "subscript" => attach_math_script(&mut parts, "msub", render_math_script(child)),
                 "indexterm" => {}
                 _ if is_math_ml_tag_name(child_tag) => parts.push(render_math_element(child)),
                 _ => {
@@ -83,26 +401,6 @@ fn render_math_nodes(parent: Node<'_, '_>) -> String {
         }
     }
     parts.concat()
-}
-
-#[requires(node.is_element())]
-#[ensures(!ret.is_empty())]
-fn render_math_script(node: Node<'_, '_>) -> String {
-    let rendered = render_math_nodes(node);
-    if rendered.is_empty() {
-        "<mtext></mtext>".to_owned()
-    } else {
-        rendered
-    }
-}
-
-#[requires(!tag_name.is_empty())]
-#[ensures(true)]
-fn attach_math_script(parts: &mut Vec<String>, tag_name: &str, script: String) {
-    let base = parts.pop().unwrap_or_else(|| "<mtext></mtext>".to_owned());
-    parts.push(format!(
-        "<{tag_name}><mrow>{base}</mrow><mrow>{script}</mrow></{tag_name}>"
-    ));
 }
 
 #[requires(node.is_element())]
@@ -306,9 +604,7 @@ fn render_math_latex_node(node: Node<'_, '_>) -> String {
 #[ensures(true)]
 fn render_piece(node: Node<'_, '_>) -> TexPiece {
     match node.tag_name().name() {
-        "superscript" => render_docbook_script(node, DocbookScript::Sup),
-        "subscript" => render_docbook_script(node, DocbookScript::Sub),
-        "math" | "mrow" | "mstyle" | "semantics" | "annotation" | "annotation-xml" | "mtd" => {
+        "mrow" | "mstyle" | "semantics" | "annotation" | "annotation-xml" | "mtd" => {
             assemble(&horizontal_items(node))
         }
         "mfrac" => render_frac(node),
@@ -321,15 +617,10 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
         "mfenced" => render_mfenced(node),
         "mtable" => render_table(node),
         "mtr" | "mlabeledtr" => render_table_row(node),
-        "mi" | "mn" | "mo" | "mtext" => {
-            let data!(LatexRun { tex, atoms }) = math_latex_text(&raw_text(node)).into_data();
-            new!(TexPiece {
-                tex,
-                height: MathHeight::Line,
-                atoms,
-                scripted: false,
-            })
-        }
+        "mi" => render_mi(node),
+        "mn" => render_mn(node),
+        "mo" => render_mo(node),
+        "mtext" => line_piece(text_mode_tex(&token_content(node))),
         "mspace" => new!(TexPiece {
             tex: " ".to_owned(),
             height: MathHeight::Line,
@@ -346,16 +637,365 @@ fn render_piece(node: Node<'_, '_>) -> TexPiece {
     }
 }
 
-/// DocBook `superscript` and `subscript` name only the script.
+/// A line-height piece from one text run.
+#[requires(true)]
+#[ensures(ret.height == MathHeight::Line && !ret.scripted)]
+fn line_piece(run: LatexRun) -> TexPiece {
+    let data!(LatexRun { tex, atoms }) = run.into_data();
+    new!(TexPiece {
+        tex,
+        height: MathHeight::Line,
+        atoms,
+        scripted: false,
+    })
+}
+
+/// The text of a token element, with the invisible operators left out and
+/// each run of XML whitespace written as one space.
 ///
-/// The base is the preceding sibling. MathML `msup` carries both, so the two
-/// shapes stay separate. A `mover` with an overbar accent (`¯`, `‾` or `ˉ`)
-/// is an overline. Other `mover` elements stay superscripts.
+/// The ends stay. An authored space at the edge of an `mo` or `mtext` word
+/// belongs to the word, as in `<mo>, then </mo>`. U+00A0 is content.
+#[requires(node.is_element())]
+#[ensures(!ret.contains(is_invisible_operator))]
+#[ensures(!ret.contains(['\t', '\n', '\r']) && !ret.contains("  "))]
+fn token_content(node: Node<'_, '_>) -> String {
+    let mut text = raw_text(node);
+    text.retain(|character| !is_invisible_operator(character));
+    let mut content = String::with_capacity(text.len());
+    collapse_xml_space(&text, &mut content);
+    content
+}
+
+/// An identifier.
+///
+/// MathML draws an `mi` of one character in italic and a longer one upright,
+/// so a name such as `tan` is `\mathrm{tan}`. A raw run of letters would
+/// read as a product of italic variables. A single letter or symbol, such as
+/// `x`, `∞` or `ℵ`, keeps the plain character.
+#[requires(node.has_tag_name("mi"))]
+#[ensures(ret.height == MathHeight::Line && !ret.scripted)]
+#[ensures(ret.tex.is_empty() || ret.atoms >= 1)]
+fn render_mi(node: Node<'_, '_>) -> TexPiece {
+    let content = token_content(node);
+    let name = trim_xml_space(&content);
+    let run = math_latex_text(name);
+    if name.chars().count() < 2 {
+        return line_piece(run);
+    }
+    let mut tex = String::new();
+    append_tex(&mut tex, "\\mathrm{");
+    append_tex(&mut tex, &run.tex);
+    tex.push('}');
+    new!(TexPiece {
+        tex,
+        height: MathHeight::Line,
+        atoms: 1,
+        scripted: false,
+    })
+}
+
+/// A number.
+///
+/// A comma between digit groups is braced. TeX gives a bare comma the space
+/// of punctuation, so `300,000` would print as `300, 000`.
+#[requires(node.has_tag_name("mn"))]
+#[ensures(ret.height == MathHeight::Line && !ret.scripted)]
+#[expensive_ensures(!ret.tex.replace("{,}", "").contains(','))]
+fn render_mn(node: Node<'_, '_>) -> TexPiece {
+    let content = token_content(node);
+    let mut tex = String::new();
+    let mut atoms = 0u8;
+    for (index, group) in content.split(',').enumerate() {
+        if index > 0 {
+            append_tex(&mut tex, "{,}");
+            atoms = cap_atoms(atoms, 1);
+        }
+        let run = math_latex_text(group);
+        append_tex(&mut tex, &run.tex);
+        atoms = cap_atoms(atoms, run.atoms);
+    }
+    new!(TexPiece {
+        tex,
+        height: MathHeight::Line,
+        atoms,
+        scripted: false,
+    })
+}
+
+/// An operator.
+///
+/// The text maps through the character table, and a word in it goes in
+/// `\text{…}` (see `operator_words_tex`). The authored attributes then set
+/// the class of the whole operator (see `MoAttributes::class`). An operator
+/// that holds only invisible operators prints nothing.
+#[requires(node.has_tag_name("mo"))]
+#[ensures(ret.height == MathHeight::Line && !ret.scripted)]
+fn render_mo(node: Node<'_, '_>) -> TexPiece {
+    let content = token_content(node);
+    let run = if content.contains(|character: char| character.is_ascii_alphabetic()) {
+        operator_words_tex(&content)
+    } else {
+        math_latex_text(&content)
+    };
+    if run.tex.is_empty() {
+        return line_piece(run);
+    }
+    let wrapper = match MoAttributes::of(node).class() {
+        OperatorClass::Default => return line_piece(run),
+        OperatorClass::Ordinary => "{",
+        OperatorClass::Binary => "\\mathbin{",
+    };
+    let mut tex = String::new();
+    append_tex(&mut tex, wrapper);
+    append_tex(&mut tex, &run.tex);
+    tex.push('}');
+    new!(TexPiece {
+        tex,
+        height: MathHeight::Line,
+        atoms: 1,
+        scripted: false,
+    })
+}
+
+/// Whether `character` can be part of a word in an operator: an ASCII
+/// letter, an ASCII apostrophe, or a space. A word keeps its apostrophes, as
+/// in `te'a`. Every such character is one that TeX text mode carries (see
+/// `is_text_mode_character`). Any other letter stays math.
+#[requires(true)]
+#[ensures(ret == (character.is_ascii_alphabetic() || matches!(character, '\'' | ' ' | NO_BREAK_SPACE)))]
+#[ensures(ret -> is_text_mode_character(character))]
+fn is_operator_word_character(character: char) -> bool {
+    character.is_ascii_alphabetic() || matches!(character, '\'' | ' ' | NO_BREAK_SPACE)
+}
+
+/// Whether TeX text mode carries `character` in strict KaTeX and in MathJax:
+/// printable ASCII, the space, and U+00A0, which is written as a space.
+/// Strict KaTeX rejects many other characters in `\text{…}`, such as `×`,
+/// `−` and `π`, so the chapter check makes any other character in an `mtext`
+/// an import error.
+#[requires(true)]
+#[ensures(ret == (character.is_ascii_graphic() || character == ' ' || character == NO_BREAK_SPACE))]
+pub(crate) fn is_text_mode_character(character: char) -> bool {
+    character.is_ascii_graphic() || character == ' ' || character == NO_BREAK_SPACE
+}
+
+/// An operator that holds words, such as `Iff ` or `, then `.
+///
+/// A word is a run of ASCII letters, apostrophes and spaces with at least
+/// one letter. It goes in `\text{…}` with its spaces, so `, then ` is
+/// `,\text{ then }`. The other characters stay math. A run of spaces with no
+/// letter is math space, which TeX drops.
+#[requires(text.contains(|character: char| character.is_ascii_alphabetic()))]
+#[ensures(ret.tex.contains("\\text{"))]
+fn operator_words_tex(text: &str) -> LatexRun {
+    let mut tex = String::new();
+    let mut atoms = 0u8;
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let in_word = is_operator_word_character(first);
+        let end = rest
+            .find(|character: char| is_operator_word_character(character) != in_word)
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        let run = if in_word && run.contains(|character: char| character.is_ascii_alphabetic()) {
+            text_mode_tex(run)
+        } else {
+            math_latex_text(run)
+        };
+        append_tex(&mut tex, &run.tex);
+        atoms = cap_atoms(atoms, run.atoms);
+        rest = tail;
+    }
+    new!(LatexRun { tex, atoms })
+}
+
+/// Words in math, in TeX text mode.
+///
+/// Each stretch of ordinary characters is `\text{…}`, so the words stay
+/// upright and keep their spaces. U+00A0 is written as U+0020 inside the
+/// braces: strict KaTeX rejects the raw character, and `~` prints a tilde in
+/// MathJax with its base package. A TeX special character closes the stretch
+/// and prints as its math escape, so `a_b` is `\text{a}\_\text{b}`. No empty
+/// `\text{}` is written.
+#[requires(text.chars().all(is_text_mode_character))]
+#[ensures(!ret.tex.contains(NO_BREAK_SPACE))]
+#[ensures(text.is_empty() == ret.tex.is_empty())]
+fn text_mode_tex(text: &str) -> LatexRun {
+    let mut tex = String::new();
+    let mut atoms = 0u8;
+    let mut stretch = String::new();
+    for character in text.chars() {
+        if let Some(command) = authored_char_tex(character).filter(|_| is_tex_special(character)) {
+            flush_text_stretch(&mut tex, &mut stretch, &mut atoms);
+            append_tex(&mut tex, command);
+            atoms = cap_atoms(atoms, 1);
+        } else if character == NO_BREAK_SPACE {
+            stretch.push(' ');
+        } else {
+            stretch.push(character);
+        }
+    }
+    flush_text_stretch(&mut tex, &mut stretch, &mut atoms);
+    new!(LatexRun { tex, atoms })
+}
+
+/// Writes a pending text stretch as `\text{…}` and empties it. An empty
+/// stretch writes nothing.
+#[requires(*atoms <= 2)]
+#[ensures(stretch.is_empty() && *atoms <= 2)]
+#[ensures(old(stretch.is_empty()) == (tex.len() == old(tex.len())))]
+fn flush_text_stretch(tex: &mut String, stretch: &mut String, atoms: &mut u8) {
+    if stretch.is_empty() {
+        return;
+    }
+    append_tex(tex, "\\text{");
+    tex.push_str(stretch);
+    tex.push('}');
+    stretch.clear();
+    *atoms = cap_atoms(*atoms, 1);
+}
+
+/// The form of an `mo`, as the author states it.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DocbookScript {
-    Sub,
-    Sup,
+enum MoForm {
+    Prefix,
+    Infix,
+}
+
+/// An authored `lspace` or `rspace` value: `0`, or `0.2222em`, the medium
+/// space that TeX puts around a binary operator.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoSpace {
+    Zero,
+    Medium,
+}
+
+/// The TeX class that an `mo` takes from its attributes.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperatorClass {
+    /// The class TeX gives the characters.
+    Default,
+    /// Braced, so the operator is an ordinary atom with no space around it.
+    Ordinary,
+    /// `\mathbin`, with the space of a binary operator.
+    Binary,
+}
+
+/// The attributes of an `mo` that the import reads.
+///
+/// The chapter check makes every other attribute and value an import error
+/// (see `MoAttributes::parse`), so a new attribute in a later edition cannot
+/// pass silently. Any combination of these values is valid.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MoAttributes {
+    form: Option<MoForm>,
+    lspace: Option<MoSpace>,
+    rspace: Option<MoSpace>,
+    stretchy: Option<bool>,
+}
+
+impl MoAttributes {
+    /// Reads the attributes of `node`, or says which attribute or value is
+    /// outside the set that the import knows: `form` is `prefix` or `infix`,
+    /// `lspace` and `rspace` are `0` or `0.2222em`, and `stretchy` is `true`
+    /// or `false`. Values are compared exactly as authored.
+    #[requires(node.has_tag_name("mo"))]
+    #[ensures(true)]
+    pub(crate) fn parse(node: Node<'_, '_>) -> Result<Self, String> {
+        let mut form = None;
+        let mut lspace = None;
+        let mut rspace = None;
+        let mut stretchy = None;
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            let unknown_value = || {
+                format!(
+                    "<mo> has {}={value:?}, which the import does not know",
+                    attribute.name()
+                )
+            };
+            if attribute.namespace().is_some() {
+                return Err(format!(
+                    "<mo> has the attribute {{{}}}{}, which the import does not know",
+                    attribute.namespace().unwrap_or_default(),
+                    attribute.name()
+                ));
+            }
+            match attribute.name() {
+                "form" => {
+                    form = Some(match value {
+                        "prefix" => MoForm::Prefix,
+                        "infix" => MoForm::Infix,
+                        _ => return Err(unknown_value()),
+                    });
+                }
+                "lspace" | "rspace" => {
+                    let space = match value {
+                        "0" => MoSpace::Zero,
+                        "0.2222em" => MoSpace::Medium,
+                        _ => return Err(unknown_value()),
+                    };
+                    if attribute.name() == "lspace" {
+                        lspace = Some(space);
+                    } else {
+                        rspace = Some(space);
+                    }
+                }
+                "stretchy" => {
+                    stretchy = Some(match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(unknown_value()),
+                    });
+                }
+                name => {
+                    return Err(format!(
+                        "<mo> has the attribute {name}, which the import does not know"
+                    ));
+                }
+            }
+        }
+        Ok(MoAttributes {
+            form,
+            lspace,
+            rspace,
+            stretchy,
+        })
+    }
+
+    /// The attributes of an `mo` that the chapter check accepted.
+    #[requires(node.has_tag_name("mo"))]
+    #[ensures(true)]
+    fn of(node: Node<'_, '_>) -> Self {
+        Self::parse(node).unwrap_or_else(|error| {
+            panic!("the chapter check rejects an unknown <mo> attribute: {error}")
+        })
+    }
+
+    /// The class of the operator.
+    ///
+    /// Zero space on both sides braces the operator, so it is ordinary and
+    /// TeX adds no space, as in `{:}` for a time `3:22:40`. Only the exact
+    /// value `0` on both sides counts. Otherwise `form="infix"` makes the
+    /// operator binary, as in `\mathbin{?}`, and `form="prefix"` braces it, so
+    /// a sign stays next to its operand. Any other value keeps the class
+    /// that TeX gives the characters.
+    #[requires(true)]
+    #[ensures((self.lspace == Some(MoSpace::Zero) && self.rspace == Some(MoSpace::Zero)) -> ret == OperatorClass::Ordinary)]
+    fn class(&self) -> OperatorClass {
+        if self.lspace == Some(MoSpace::Zero) && self.rspace == Some(MoSpace::Zero) {
+            return OperatorClass::Ordinary;
+        }
+        match self.form {
+            Some(MoForm::Infix) => OperatorClass::Binary,
+            Some(MoForm::Prefix) => OperatorClass::Ordinary,
+            None => OperatorClass::Default,
+        }
+    }
 }
 
 #[invariant(true)]
@@ -366,29 +1006,6 @@ enum ScriptForm {
     /// One layer over the deepest of the base, the subscript, and the
     /// superscript. The two scripts on one base are not two layers.
     SubSup,
-}
-
-#[requires(node.is_element())]
-#[ensures(ret.height != MathHeight::Line)]
-fn render_docbook_script(node: Node<'_, '_>, script: DocbookScript) -> TexPiece {
-    let inner = assemble(&horizontal_items(node));
-    let mut tex = String::new();
-    append_tex(
-        &mut tex,
-        match script {
-            DocbookScript::Sub => "_{",
-            DocbookScript::Sup => "^{",
-        },
-    );
-    append_tex(&mut tex, &inner.tex);
-    tex.push('}');
-    // The base is the preceding sibling. This piece is only the script.
-    new!(TexPiece {
-        tex,
-        height: inner.height.add_layer(),
-        atoms: 0,
-        scripted: true,
-    })
 }
 
 /// A script attaches to the last atom of its base.
@@ -734,14 +1351,13 @@ fn push_element_item(items: &mut Vec<HorizontalItem>, node: Node<'_, '_>) {
     items.push(new!(HorizontalItem::Piece(render_piece(node))));
 }
 
-/// A single fence character in an `mo`, unless the author turned the fence
-/// off or marked the operator as a separator.
-#[requires(node.is_element())]
+/// A single fence character in an `mo`.
+///
+/// The chapter check accepts no `fence` or `separator` attribute on an `mo`
+/// (see `MoAttributes::parse`), so every such character is a fence.
+#[requires(node.has_tag_name("mo"))]
 #[ensures(ret.as_ref().is_none_or(|item| matches!(item.as_data(), data!(HorizontalItem::Fence { .. }))))]
 fn mo_fence(node: Node<'_, '_>) -> Option<HorizontalItem> {
-    if attr_is(node, "fence", "false") || attr_is(node, "separator", "true") {
-        return None;
-    }
     let text = normalized_plain_text(&raw_text(node));
     let mut chars = text.chars();
     let ch = chars.next()?;
@@ -754,15 +1370,8 @@ fn mo_fence(node: Node<'_, '_>) -> Option<HorizontalItem> {
         side,
         // A fence stretches unless the author sets `stretchy="false"`.
         // Stretching one side alone would emit an unmatched `\left` or `\right`.
-        stretchy: !attr_is(node, "stretchy", "false"),
+        stretchy: MoAttributes::of(node).stretchy != Some(false),
     }))
-}
-
-#[requires(node.is_element() && !name.is_empty())]
-#[ensures(true)]
-fn attr_is(node: Node<'_, '_>, name: &str, expected: &str) -> bool {
-    node.attribute(name)
-        .is_some_and(|value| trim_xml_space(value) == expected)
 }
 
 #[requires(true)]
@@ -1068,8 +1677,9 @@ fn math_latex_child_elements<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a,
 /// TeX for one authored character that must not be copied unchanged.
 ///
 /// Token text, `mfenced` open, close, and separators, and a paired `mo`
-/// fence all use this table. Generated syntax does not. Matrix `&` and
-/// `\\`, and the script markers `^` and `_`, stay as written.
+/// fence all use this table, and so does a TeX special character in
+/// `\text{…}`. Generated syntax does not. Matrix `&` and `\\`, and the
+/// script markers `^` and `_`, stay as written.
 #[requires(true)]
 #[ensures(ret.is_none_or(|tex| !tex.is_empty() && tex.starts_with('\\')))]
 fn authored_char_tex(ch: char) -> Option<&'static str> {
@@ -1091,8 +1701,27 @@ fn authored_char_tex(ch: char) -> Option<&'static str> {
         '&' => Some("\\&"),
         '#' => Some("\\#"),
         '_' => Some("\\_"),
+        // A caret, a tilde and a backslash are TeX syntax: `^` starts a
+        // superscript, `~` is a tie, and `\` starts a command. The caret and
+        // the tilde take the accent on an `\enspace` base, the same shape as
+        // the macron above, so each prints its own glyph with a width.
+        '^' => Some("\\hat{\\enspace}"),
+        '~' => Some("\\tilde{\\enspace}"),
+        '\\' => Some("\\backslash"),
         _ => None,
     }
+}
+
+/// Whether `character` is TeX syntax as a raw character. Each one has an
+/// escape in `authored_char_tex`. In `\text{…}` such a character closes the
+/// text and prints as that math escape.
+#[requires(true)]
+#[ensures(ret -> authored_char_tex(character).is_some())]
+fn is_tex_special(character: char) -> bool {
+    matches!(
+        character,
+        '\\' | '{' | '}' | '$' | '%' | '&' | '#' | '_' | '^' | '~'
+    )
 }
 
 /// One authored text run after the character table.
@@ -1113,22 +1742,26 @@ struct LatexRun {
 /// commands because MathJax gives `×` and `÷` ordinary spacing. The ratio
 /// sign U+2236 stays `\mathbin{:}` because strict KaTeX rejects it and
 /// MathJax 3 draws it as text. ASCII `:` stays a colon. The literal specials
-/// `{ } $ % & # _` stay commands because the raw character is TeX syntax.
+/// `\ { } $ % & # _ ^ ~` stay commands because the raw character is TeX
+/// syntax. A raw `^` would raise the next character, as in `10 ^ 8`.
 /// A bare `√` is `\surd`. A root with a radicand is `msqrt` or `mroot`, not
 /// this function. A flat overbar (`¯`, `‾` or `ˉ`) is `\bar{\enspace}`
 /// because strict KaTeX rejects the raw characters and MathJax's base packages
 /// do not evaluate text accents. An empty base would give the bar no width.
-/// U+2062 is invisible times and contributes nothing.
+/// The four invisible operators, U+2061 function application, U+2062
+/// invisible times, U+2063 invisible separator and U+2064 invisible plus,
+/// contribute nothing: they only tell a reader how the visible parts relate,
+/// and strict KaTeX rejects them as raw characters.
 #[requires(true)]
 #[ensures(ret.atoms <= 2)]
 #[ensures(ret.tex.chars().next().is_none_or(|ch| {
-    ch != '\u{2062}' && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
+    !is_invisible_operator(ch) && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
 }))]
 #[ensures(ret.tex.chars().next_back().is_none_or(|ch| {
-    ch != '\u{2062}' && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
+    !is_invisible_operator(ch) && ch != '√' && ch != '¯' && ch != '‾' && ch != 'ˉ' && ch != '×' && ch != '÷' && ch != '∶'
 }))]
 #[expensive_ensures(
-    !ret.tex.contains('\u{2062}')
+    !ret.tex.contains(is_invisible_operator)
         && !ret.tex.contains('√')
         && !ret.tex.contains('¯')
         && !ret.tex.contains('‾')
@@ -1136,6 +1769,7 @@ struct LatexRun {
         && !ret.tex.contains('×')
         && !ret.tex.contains('÷')
         && !ret.tex.contains('∶')
+        && !ret.tex.contains(['^', '~'])
 )]
 fn math_latex_text(text: &str) -> LatexRun {
     // TeX source writes U+00A0 as an ordinary space.
@@ -1143,7 +1777,7 @@ fn math_latex_text(text: &str) -> LatexRun {
     let mut tex = String::new();
     let mut atoms = 0u8;
     for character in normalized.chars() {
-        if character == '\u{2062}' {
+        if is_invisible_operator(character) {
             continue;
         }
         if character == ' ' {
@@ -1159,6 +1793,14 @@ fn math_latex_text(text: &str) -> LatexRun {
         atoms = cap_atoms(atoms, 1);
     }
     new!(LatexRun { tex, atoms })
+}
+
+/// Whether `character` is one of the four invisible operators, U+2061 to
+/// U+2064.
+#[requires(true)]
+#[ensures(ret == ('\u{2061}'..='\u{2064}').contains(&character))]
+fn is_invisible_operator(character: char) -> bool {
+    ('\u{2061}'..='\u{2064}').contains(&character)
 }
 
 /// TeX treats `\timesx` as one control word. A following ASCII letter needs
@@ -1210,8 +1852,8 @@ mod tests {
     use roxmltree::Document;
 
     use super::{
-        Delimiter, FenceSide, HorizontalItem, HorizontalItemData, MathHeight, TexPiece,
-        render_math_latex_node,
+        CllMathDisplay, Delimiter, FenceSide, HorizontalItem, HorizontalItemData, MathHeight,
+        MoAttributes, TexPiece, render_math_latex_node, render_math_node, render_math_text,
     };
 
     #[requires(true)]
@@ -1274,10 +1916,9 @@ mod tests {
         );
         // A bare radical does not take the next element as its radicand.
         assert_eq!(
-            latex_of("<mtext>√</mtext><msqrt><mn>4</mn></msqrt>"),
+            latex_of("<mo>√</mo><msqrt><mn>4</mn></msqrt>"),
             "\\surd\\sqrt{4}"
         );
-        assert_eq!(latex_of("ℵ<subscript>0</subscript>"), "ℵ_{0}");
     }
 
     #[test]
@@ -1408,12 +2049,6 @@ mod tests {
         assert_eq!(
             latex_of("<mrow><mo>(</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mo>]</mo></mrow>"),
             "\\left(\\frac{1}{2}\\right]"
-        );
-        assert_eq!(
-            latex_of(
-                "<mrow><mo fence=\"false\">(</mo><mo>(</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mo>)</mo><mo fence=\"false\">)</mo></mrow>"
-            ),
-            "(\\left(\\frac{1}{2}\\right))"
         );
         assert_eq!(
             latex_of(
@@ -1612,7 +2247,7 @@ mod tests {
     #[ensures(true)]
     fn cardinal_symbol_stays_character() {
         assert_eq!(latex_of("ℵ"), "ℵ");
-        assert_eq!(latex_of("ℵ<subscript>0</subscript>"), "ℵ_{0}");
+        assert_eq!(latex_of("<msub><mi>ℵ</mi><mn>0</mn></msub>"), "ℵ_{0}");
     }
 
     #[test]
@@ -1647,12 +2282,15 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn variables_and_letter_runs_stay_authored() {
+    fn variables_stay_authored_and_names_are_upright() {
         assert_eq!(latex_of("<mi>a</mi>"), "a");
         assert_eq!(latex_of("<mi>Z</mi>"), "Z");
-        // A run of letters stays as written. `tan` in the book is not a name
-        // that cukta rewrites with `\mathrm`.
-        assert_eq!(latex_of("tan"), "tan");
+        // PR #1384 kept `tan` as a raw run of letters, because the book then
+        // wrote it as flat DocBook text. CLL 1.5.0 writes all math as MathML,
+        // and `<mi>tan</mi>` is a name. The owner ruled on 2026-12-23 that it
+        // follows the shared policy, where a raw run of letters reads as a
+        // product of italic variables, so the name is `\mathrm{tan}`.
+        assert_eq!(latex_of("<mi>tan</mi>"), "\\mathrm{tan}");
     }
 
     #[test]
@@ -1677,8 +2315,25 @@ mod tests {
     fn power_and_index_use_braced_scripts() {
         assert_eq!(latex_of("<msup><mi>a</mi><mn>2</mn></msup>"), "a^{2}");
         assert_eq!(latex_of("<msub><mi>a</mi><mn>2</mn></msub>"), "a_{2}");
-        assert_eq!(latex_of("x<superscript>2</superscript>"), "x^{2}");
-        assert_eq!(latex_of("x<subscript>2</subscript>"), "x_{2}");
+    }
+
+    /// The invisible operators U+2061 to U+2064 mark structure for a screen
+    /// reader and print nothing. Strict KaTeX rejects them, so the TeX
+    /// leaves them out.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invisible_operators_print_nothing() {
+        for (body, expected) in [
+            ("<mi>f</mi><mo>&#x2061;</mo><mi>x</mi>", "fx"),
+            ("3&#x2062;x", "3x"),
+            ("<mi>a</mi><mo>&#x2063;</mo><mi>b</mi>", "ab"),
+            ("<mn>2</mn><mo>&#x2064;</mo><mn>3</mn>", "23"),
+        ] {
+            let latex = latex_of(body);
+            assert_eq!(latex, expected, "{body}");
+            assert!(!latex.contains(['\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}']));
+        }
     }
 
     #[test]
@@ -1804,7 +2459,16 @@ mod tests {
             latex_of("<msup><mtable><mtr><mtd><mn>1</mn></mtd></mtr></mtable><mn>2</mn></msup>"),
             "{\\begin{matrix}1\\end{matrix}}^{2}"
         );
-        assert_eq!(latex_of("<msup><mi>tan</mi><mn>2</mn></msup>"), "{tan}^{2}");
+        // A name is one `\mathrm` atom, so the script attaches to all of it.
+        assert_eq!(
+            latex_of("<msup><mi>tan</mi><mn>2</mn></msup>"),
+            "\\mathrm{tan}^{2}"
+        );
+        // A raw run of letters is several atoms, so the base is grouped.
+        assert_eq!(
+            latex_of("<msup><mrow>ab</mrow><mn>2</mn></msup>"),
+            "{ab}^{2}"
+        );
         assert_eq!(latex_of("<msup><mn>12</mn><mn>3</mn></msup>"), "{12}^{3}");
         // One atom stays bare. A fraction and a radical are each one atom.
         assert_eq!(
@@ -1860,11 +2524,14 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn kept_words_stay_plain_text() {
-        // Cukta flattens `mtext`. It does not wrap the word in `\text`, and
-        // it does not invent `\,` or `\;` for an authored space.
-        assert_eq!(latex_of("<mtext>te'a</mtext>"), "te'a");
-        assert_eq!(latex_of("<mtext>a b</mtext>"), "a b");
+    fn kept_words_use_text() {
+        // PR #1384 flattened `mtext` to bare letters, a rule written for flat
+        // DocBook math. The owner ruled on 2026-12-23 that words in math
+        // follow the shared policy and go in `\text{…}`, so they stay upright
+        // and keep their spaces. An authored space still does not become
+        // `\,` or `\;`.
+        assert_eq!(latex_of("<mtext>te'a</mtext>"), "\\text{te'a}");
+        assert_eq!(latex_of("<mtext>a b</mtext>"), "\\text{a b}");
     }
 
     #[test]
@@ -1973,5 +2640,435 @@ mod tests {
             stretchy: true,
         });
         assert!(good_fence.is_ok());
+    }
+
+    // One test for each row of the MathML table in the CLL 1.5.0 design,
+    // "TeX writer rules for the new content".
+
+    /// `mtext` is `\text{…}`. U+00A0 is an ordinary space inside the braces,
+    /// and a TeX special character closes the text and prints as its math
+    /// escape.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn mtext_is_text_with_ordinary_spaces_and_math_escapes() {
+        assert_eq!(
+            latex_of_xml("<math><mn>10</mn><mtext>&#xA0;rats</mtext></math>"),
+            "10\\text{ rats}"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mtext>a_b</mtext></math>"),
+            "\\text{a}\\_\\text{b}"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mtext>{1} 5% $2 &amp; #3</mtext></math>"),
+            "\\{\\text{1}\\}\\text{ 5}\\%\\text{ }\\$\\text{2 }\\&\\text{ }\\#\\text{3}"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mtext>a^b~c\\d</mtext></math>"),
+            "\\text{a}\\hat{\\enspace}\\text{b}\\tilde{\\enspace}\\text{c}\\backslash\\text{d}"
+        );
+        assert_eq!(latex_of_xml("<math><mtext></mtext></math>"), "");
+    }
+
+    /// An `mi` of two or more characters is a name, which MathML draws
+    /// upright.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identifier_of_two_or_more_letters_is_upright() {
+        for (name, expected) in [
+            ("abc", "\\mathrm{abc}"),
+            ("tan", "\\mathrm{tan}"),
+            ("pi", "\\mathrm{pi}"),
+            ("sum", "\\mathrm{sum}"),
+        ] {
+            assert_eq!(
+                latex_of_xml(&format!("<math><mi>{name}</mi></math>")),
+                expected
+            );
+        }
+        assert_eq!(
+            latex_of_xml(
+                "<math><mrow><mi>tan</mi><mo>&#x2061;</mo><mrow><mo>(</mo><mi>π</mi><mo>/</mo><mn>2</mn><mo>)</mo></mrow></mrow></math>"
+            ),
+            "\\mathrm{tan}(π/2)"
+        );
+    }
+
+    /// A single letter or symbol in an `mi` keeps the plain character.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identifier_of_one_letter_or_symbol_stays() {
+        for symbol in ["x", "∞", "π", "φ", "ℵ"] {
+            assert_eq!(
+                latex_of_xml(&format!("<math><mi>{symbol}</mi></math>")),
+                symbol
+            );
+        }
+        assert_eq!(latex_of_xml("<math><mi>&#x2135;</mi></math>"), "ℵ");
+    }
+
+    /// An `mo` that holds a word splits it: punctuation stays math and the
+    /// word goes in `\text{…}` with its spaces.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn operator_with_a_word_splits_into_math_and_text() {
+        assert_eq!(
+            latex_of_xml("<math><mrow><mo>Iff </mo><mi>a</mi></mrow></math>"),
+            "\\text{Iff }a"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mrow><mn>0</mn><mo>, then </mo><mi>x</mi></mrow></math>"),
+            "0,\\text{ then }x"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mo>a, b</mo></math>"),
+            "\\text{a},\\text{ b}"
+        );
+        assert_eq!(latex_of_xml("<math><mo>te'a</mo></math>"), "\\text{te'a}");
+    }
+
+    /// The four invisible operators print nothing, also with attributes.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invisible_operator_with_attributes_prints_nothing() {
+        for code in ["2061", "2062", "2063", "2064"] {
+            assert_eq!(
+                latex_of_xml(&format!(
+                    "<math><mi>a</mi><mo form=\"infix\" lspace=\"0\" rspace=\"0\">&#x{code};</mo><mi>b</mi></math>"
+                )),
+                "ab"
+            );
+        }
+    }
+
+    /// An infix caret is a binary operator with the caret glyph. A raw `^`
+    /// would raise the next character, as in `10^8`.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn infix_caret_is_a_binary_caret() {
+        assert_eq!(
+            latex_of_xml(
+                "<math><mrow><mn>10</mn><mo form=\"infix\">^</mo><mn>8</mn></mrow></math>"
+            ),
+            "10\\mathbin{\\hat{\\enspace}}8"
+        );
+        assert_eq!(latex_of_xml("<math><mo>^</mo></math>"), "\\hat{\\enspace}");
+    }
+
+    /// An infix question mark is binary. A plain `?` has no binary spacing.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn infix_question_mark_is_binary() {
+        assert_eq!(
+            latex_of_xml(
+                "<math><mrow><mn>2</mn><mo form=\"infix\" lspace=\"0.2222em\" rspace=\"0.2222em\">?</mo><mn>2</mn></mrow></math>"
+            ),
+            "2\\mathbin{?}2"
+        );
+        assert_eq!(latex_of_xml("<math><mo>?</mo></math>"), "?");
+    }
+
+    /// A prefix sign is braced, so TeX puts no binary space before its
+    /// operand.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn prefix_sign_is_braced() {
+        assert_eq!(
+            latex_of_xml(
+                "<math><mrow><mo form=\"prefix\" lspace=\"0\" rspace=\"0\">&#x2212;</mo><mi>b</mi></mrow></math>"
+            ),
+            "{−}b"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mrow><mo form=\"prefix\">+</mo><mn>1</mn></mrow></math>"),
+            "{+}1"
+        );
+        assert_eq!(
+            latex_of_xml("<math><mrow><mn>2</mn><mo>−</mo><mn>1</mn></mrow></math>"),
+            "2−1"
+        );
+    }
+
+    /// A colon with zero space on both sides is braced and narrow.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn colon_with_zero_spaces_is_braced() {
+        assert_eq!(
+            latex_of_xml(
+                "<math><mrow><mn>3</mn><mo lspace=\"0\" rspace=\"0\">:</mo><mn>22</mn></mrow></math>"
+            ),
+            "3{:}22"
+        );
+        assert_eq!(latex_of_xml("<math><mo>:</mo></math>"), ":");
+    }
+
+    /// An ellipsis with zero space on both sides follows the same rule. The
+    /// dots are already ordinary, so the braces change no spacing.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ellipsis_with_zero_spaces_is_braced() {
+        assert_eq!(
+            latex_of_xml(
+                "<math><mrow><mn>1</mn><mo lspace=\"0\" rspace=\"0\">...</mo></mrow></math>"
+            ),
+            "1{...}"
+        );
+    }
+
+    /// A comma in a number is braced, so it gets no punctuation space.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn number_commas_are_braced() {
+        assert_eq!(
+            latex_of_xml("<math><mn>300,000,000</mn></math>"),
+            "300{,}000{,}000"
+        );
+        assert_eq!(latex_of_xml("<math><mo>,</mo></math>"), ",");
+        assert_eq!(latex_of_xml("<math><mn>1.2.3</mn></math>"), "1.2.3");
+    }
+
+    /// A script of a script is a braced script inside the outer one.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_subscript_is_braced() {
+        assert_eq!(
+            latex_of_xml("<math><msub><mi>x</mi><msub><mi>b</mi><mn>4</mn></msub></msub></math>"),
+            "x_{b_{4}}"
+        );
+    }
+
+    /// `lspace` and `rspace` count only as exactly `0` on both sides. Any
+    /// other value keeps the class of the operator, except `form="infix"`,
+    /// which is binary.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn operator_spacing_counts_only_zero_on_both_sides() {
+        for (attributes, expected) in [
+            ("lspace=\"0\"", "a:b"),
+            ("rspace=\"0\"", "a:b"),
+            ("lspace=\"0.2222em\" rspace=\"0.2222em\"", "a:b"),
+            ("lspace=\"0\" rspace=\"0.2222em\"", "a:b"),
+            ("lspace=\"0\" rspace=\"0\"", "a{:}b"),
+            ("form=\"infix\"", "a\\mathbin{:}b"),
+            ("form=\"infix\" lspace=\"0\" rspace=\"0\"", "a{:}b"),
+            ("form=\"prefix\"", "a{:}b"),
+            ("stretchy=\"false\"", "a:b"),
+        ] {
+            assert_eq!(
+                latex_of_xml(&format!(
+                    "<math><mi>a</mi><mo {attributes}>:</mo><mi>b</mi></math>"
+                )),
+                expected,
+                "{attributes}"
+            );
+        }
+    }
+
+    /// The attributes that the import knows, and an error for each other
+    /// attribute or value.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn operator_attributes_outside_the_known_set_are_errors() {
+        let parse = |xml: &str| {
+            let document = Document::parse(xml)
+                .unwrap_or_else(|error| panic!("operator fixture should parse: {error} in {xml}"));
+            MoAttributes::parse(document.root_element())
+        };
+        for known in [
+            "<mo>+</mo>",
+            "<mo form=\"prefix\" lspace=\"0\" rspace=\"0\">−</mo>",
+            "<mo form=\"infix\" lspace=\"0.2222em\" rspace=\"0.2222em\">?</mo>",
+            "<mo stretchy=\"true\">(</mo>",
+            "<mo stretchy=\"false\">)</mo>",
+        ] {
+            assert!(parse(known).is_ok(), "{known}");
+        }
+        for (unknown, message) in [
+            (
+                "<mo fence=\"false\">(</mo>",
+                "<mo> has the attribute fence, which the import does not know",
+            ),
+            (
+                "<mo separator=\"true\">,</mo>",
+                "<mo> has the attribute separator, which the import does not know",
+            ),
+            (
+                "<mo form=\"postfix\">!</mo>",
+                "<mo> has form=\"postfix\", which the import does not know",
+            ),
+            (
+                "<mo lspace=\"0em\">+</mo>",
+                "<mo> has lspace=\"0em\", which the import does not know",
+            ),
+            (
+                "<mo rspace=\" 0\">+</mo>",
+                "<mo> has rspace=\" 0\", which the import does not know",
+            ),
+            (
+                "<mo stretchy=\"yes\">(</mo>",
+                "<mo> has stretchy=\"yes\", which the import does not know",
+            ),
+            (
+                "<mo xml:lang=\"en\">+</mo>",
+                "<mo> has the attribute {http://www.w3.org/XML/1998/namespace}lang, which the import does not know",
+            ),
+        ] {
+            assert_eq!(parse(unknown), Err(message.to_owned()), "{unknown}");
+        }
+    }
+
+    /// The MathML keeps the text of each token element as its own text. An
+    /// extra `mtext` inside a token makes the browser read an identifier as
+    /// text, which moves the scripts and loses the operator spacing.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn markup_keeps_token_text_as_authored() {
+        let xml = "<mmlinlinemath><mrow><msup><mi>x</mi><mn>2</mn></msup><mo lspace=\"0\" rspace=\"0\">+</mo><mn>2</mn><mtext>&#xA0;rats</mtext><mo>&#x2062;</mo></mrow></mmlinlinemath>";
+        let document = Document::parse(xml)
+            .unwrap_or_else(|error| panic!("math fixture should parse: {error} in {xml}"));
+        assert_eq!(
+            render_math_node(document.root_element(), CllMathDisplay::Inline).markup,
+            "<math><mrow><msup><mi>x</mi><mn>2</mn></msup><mo lspace=\"0\" rspace=\"0\">+</mo><mn>2</mn><mtext>\u{a0}rats</mtext><mo>\u{2062}</mo></mrow></math>"
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn text_of_xml(xml: &str) -> String {
+        let document = Document::parse(xml)
+            .unwrap_or_else(|error| panic!("math fixture should parse: {error} in {xml}"));
+        render_math_text(document.root_element())
+    }
+
+    /// The linear text keeps U+00A0 in `mtext`, leaves out the invisible
+    /// operators, and drops the XML whitespace between elements.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_text_keeps_no_break_spaces_and_drops_invisible_operators() {
+        assert_eq!(
+            text_of_xml(
+                "<math><mrow><mn>2</mn><mtext>&#xA0;rats</mtext><mo>+</mo><mn>2</mn><mtext>&#xA0;rabbits</mtext></mrow></math>"
+            ),
+            "2\u{a0}rats+2\u{a0}rabbits"
+        );
+        assert_eq!(
+            text_of_xml(
+                "<math><mrow><mi>tan</mi><mo>&#x2061;</mo><mi>x</mi><mo>&#x2062;</mo><mi>y</mi><mo>&#x2063;</mo><mi>z</mi><mo>&#x2064;</mo><mn>1</mn></mrow></math>"
+            ),
+            "tanxyz1"
+        );
+        assert_eq!(
+            text_of_xml(
+                "<math> <mrow> <mo>Iff </mo> <mi>a</mi> <mo>&#x2062;</mo> <mi>x</mi> <mo>=</mo> <mn>0</mn> <mo>, then </mo> <mi>x</mi> </mrow> </math>"
+            ),
+            "Iff ax=0, then x"
+        );
+    }
+
+    /// A script of unsigned decimal digits uses the Unicode script digits.
+    /// Any other script is in parentheses after `_` or `^`, and an existing
+    /// pair of parentheses serves.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_text_writes_scripts_with_digits_or_parentheses() {
+        for (body, expected) in [
+            ("<msub><mi>x</mi><mn>2</mn></msub>", "x₂"),
+            ("<msub><mi>ℵ</mi><mn>0</mn></msub>", "ℵ₀"),
+            ("<msub><mn>47</mn><mn>20</mn></msub>", "47₂₀"),
+            ("<msup><mn>10</mn><mn>20</mn></msup>", "10²⁰"),
+            ("<msub><mi>x</mi><mi>n</mi></msub>", "x_(n)"),
+            (
+                "<msub><mi>x</mi><mrow><mi>a</mi><mo>,</mo><mi>e</mi></mrow></msub>",
+                "x_(a,e)",
+            ),
+            (
+                "<msub><mi>x</mi><mrow><mo>(</mo><mi>n</mi><mo>+</mo><mn>1</mn><mo>)</mo></mrow></msub>",
+                "x_(n+1)",
+            ),
+            (
+                "<msub><mi>x</mi><mrow><mo>(</mo><mi>a</mi><mo>)</mo><mo>(</mo><mi>b</mi><mo>)</mo></mrow></msub>",
+                "x_((a)(b))",
+            ),
+            (
+                "<msub><mi>x</mi><msub><mi>b</mi><mn>4</mn></msub></msub>",
+                "x_(b₄)",
+            ),
+            (
+                "<msup><mn>10</mn><mrow><mo form=\"prefix\" lspace=\"0\" rspace=\"0\">−</mo><mn>6</mn></mrow></msup>",
+                "10^(−6)",
+            ),
+            ("<msup><mi>a</mi><mi>T</mi></msup>", "a^(T)"),
+            (
+                "<msup><mn>2</mn><msub><mn>110</mn><mn>2</mn></msub></msup>",
+                "2^(110₂)",
+            ),
+            (
+                "<msup><msup><mi>x</mi><mn>2</mn></msup><mn>3</mn></msup>",
+                "(x²)³",
+            ),
+            (
+                "<msup><mrow><mi>a</mi><mi>b</mi></mrow><mn>2</mn></msup>",
+                "(ab)²",
+            ),
+            ("<msubsup><mi>x</mi><mn>1</mn><mn>2</mn></msubsup>", "x₁²"),
+        ] {
+            assert_eq!(
+                text_of_xml(&format!("<math>{body}</math>")),
+                expected,
+                "{body}"
+            );
+        }
+    }
+
+    /// A fraction is `a/b` with a compound slot in parentheses. A square root
+    /// is `√(a)` and an indexed root is `root(a, b)`.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_text_writes_fractions_and_roots_on_one_line() {
+        for (body, expected) in [
+            ("<mfrac><mn>2</mn><mn>7</mn></mfrac>", "2/7"),
+            (
+                "<mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mrow><mn>2</mn><mo>&#x2062;</mo><mi>a</mi></mrow></mfrac>",
+                "(a+b)/(2a)",
+            ),
+            (
+                "<mfrac><msup><mi>b</mi><mn>2</mn></msup><mn>2</mn></mfrac>",
+                "b²/2",
+            ),
+            (
+                "<msup><mfrac><mn>1</mn><mn>2</mn></mfrac><mn>2</mn></msup>",
+                "(1/2)²",
+            ),
+            (
+                "<msqrt><mrow><mo form=\"prefix\" lspace=\"0\" rspace=\"0\">−</mo><mn>1</mn></mrow></msqrt>",
+                "√(−1)",
+            ),
+            ("<msqrt><mn>5</mn></msqrt>", "√(5)"),
+            ("<mroot><mn>8</mn><mn>3</mn></mroot>", "root(8, 3)"),
+        ] {
+            assert_eq!(
+                text_of_xml(&format!("<math>{body}</math>")),
+                expected,
+                "{body}"
+            );
+        }
     }
 }
