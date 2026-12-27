@@ -6966,6 +6966,7 @@ pub mod generated_model {
         words: &[Token],
         options: &ParseOptions,
     ) -> GeneratedParsedTextRecognitionAttempt {
+        generated_runtime::install_start_lookup(strict_start_atoms);
         let tokens = spanned_tokens(words);
         let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
         let mut state = ParserState::new_disposable(words, options);
@@ -6975,6 +6976,8 @@ pub mod generated_model {
                 .split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
             &mut state,
         );
+        #[cfg(test)]
+        crate::grammar::failure_tests::note_bound(state.observed_failure_upper_bound());
         let finish = state.finish();
         let result = result.map(|text| GeneratedParsedText {
             text: text.into_owned(),

@@ -1,8 +1,25 @@
 //! Compare both representations on the same parser, including private warning probes.
+//!
+//! Prediction is a separate switch from the report switch. Off keeps every rule event.
+//! On is the normal parser. Audit records a rejection it does not take.
+
+use std::cell::Cell;
 
 use super::*;
-use generated::generated_model::parse_entry_recognition_attempt;
-use jbotci_morphology::segment_words_with_modifiers;
+use generated::generated_model::{parse_entry_recognition_attempt, strict_start_atoms};
+use generated_runtime::StartAtom;
+use jbotci_diagnostics::{TraceLevel, TraceOptions, TracePhase};
+use jbotci_dialect::parse_dialect_definition;
+use jbotci_morphology::{Selmaho, segment_words_with_modifiers};
+
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum PredictionMode {
+    Off,
+    #[default]
+    On,
+    Audit,
+}
 
 #[invariant(::StoreFailure(_) => true)]
 #[invariant(::ReplayFailure(_) => true)]
@@ -22,27 +39,107 @@ struct Event {
     instance: RuleInstance,
     exit: TokenLocation,
     decision: Decision,
+    would_reject: Option<bool>,
 }
 
 #[invariant(true)]
 #[derive(Default, Debug)]
 pub(super) struct Work {
     force_reports: bool,
+    prediction: PredictionMode,
     pub sites: usize,
     pub reports: usize,
     pub merges: usize,
     pub labels: usize,
+    pub rejections: usize,
+    pub rejection_stops: usize,
+    pub bound: Option<TokenLocation>,
     events: Vec<Event>,
 }
 
 thread_local! {
     static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
+    static PENDING_WOULD: Cell<Option<bool>> = const { Cell::new(None) };
+    static WOULD_STACK: RefCell<Vec<Option<bool>>> = const { RefCell::new(Vec::new()) };
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn force_reports() -> bool {
     WORK.with_borrow(|work| work.as_ref().is_some_and(|work| work.force_reports))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn prediction_mode() -> PredictionMode {
+    WORK.with_borrow(|work| {
+        work.as_ref()
+            .map(|work| work.prediction)
+            .unwrap_or(PredictionMode::On)
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn arm_would(rejects: bool) {
+    PENDING_WOULD.with(|pending| pending.set(Some(rejects)));
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn disarm_would() {
+    PENDING_WOULD.with(|pending| pending.set(None));
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn pop_unrecorded_enter() {
+    WOULD_STACK.with(|stack| {
+        stack.borrow_mut().pop();
+    });
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn note_rejection_outcome(stopped: bool) {
+    count(|work| {
+        if stopped {
+            work.rejection_stops += 1;
+        } else {
+            work.rejections += 1;
+        }
+    });
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn note_bound(bound: TokenLocation) {
+    count(|work| work.bound = Some(bound));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn reset_would_stack() {
+    PENDING_WOULD.with(|pending| pending.set(None));
+    WOULD_STACK.with(|stack| stack.borrow_mut().clear());
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn take_would(decision: &Decision) -> Option<bool> {
+    match decision {
+        Decision::Enter => {
+            let would = PENDING_WOULD.with(|pending| pending.take());
+            WOULD_STACK.with(|stack| stack.borrow_mut().push(would));
+            would
+        }
+        Decision::InProgress | Decision::ReplaySuccess | Decision::ReplayFailure(_) => {
+            PENDING_WOULD.with(|pending| pending.take())
+        }
+        Decision::StoreSuccess | Decision::StoreFailure(_) => {
+            WOULD_STACK.with(|stack| stack.borrow_mut().pop().flatten())
+        }
+    }
 }
 
 #[requires(true)]
@@ -63,11 +160,13 @@ pub(super) fn record(
     exit: TokenLocation,
     decision: Decision,
 ) {
+    let would_reject = take_would(&decision);
     count(|work| {
         work.events.push(new!(Event {
             instance: RuleInstance::new(name, start),
             exit,
             decision,
+            would_reject,
         }))
     });
 }
@@ -78,17 +177,33 @@ fn measure(
     entry: SyntaxParseEntry,
     tokens: &[Token],
     force_reports: bool,
+    prediction: PredictionMode,
 ) -> (
     generated::generated_model::GeneratedParsedTextRecognitionAttempt,
     Work,
 ) {
+    reset_would_stack();
     WORK.set(Some(Work {
         force_reports,
+        prediction,
         ..Work::default()
     }));
     let attempt = parse_entry_recognition_attempt(entry, tokens, &ParseOptions::default());
     let work = WORK.take().unwrap();
     (attempt, work)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn under_prediction<T>(mode: PredictionMode, run: impl FnOnce() -> T) -> (T, Work) {
+    reset_would_stack();
+    WORK.set(Some(Work {
+        prediction: mode,
+        ..Work::default()
+    }));
+    let value = run();
+    let work = WORK.take().unwrap();
+    (value, work)
 }
 
 #[test]
@@ -106,8 +221,9 @@ fn disposable_attempt_keeps_every_rule_decision_without_building_reports() {
         (SyntaxParseEntry::NihoParagraphs, "ni'o mi klama ku", false),
     ] {
         let tokens = syntax_tokens(&segment_words_with_modifiers(source).unwrap());
-        let (original, rich) = measure(entry, &tokens, true);
-        let (attempt, compact) = measure(entry, &tokens, false);
+        // Prediction is off, so both runs keep every rule event.
+        let (original, rich) = measure(entry, &tokens, true, PredictionMode::Off);
+        let (attempt, compact) = measure(entry, &tokens, false, PredictionMode::Off);
         assert_eq!(original.result.is_ok(), valid, "{source}");
         assert_eq!(attempt.result.is_ok(), valid, "{source}");
         if let (Ok(left), Ok(right)) = (original.result, attempt.result) {
@@ -159,4 +275,361 @@ fn site_merge_orders_by_position_then_extent() {
             );
         }
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn start_set(name: &str) -> Option<&'static [StartAtom]> {
+    strict_start_atoms(name)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn start_sets_name_only_proven_heads() {
+    let selmaho = |name: &str, selmaho: Selmaho| {
+        assert_eq!(
+            start_set(name),
+            Some(&[StartAtom::Selmaho(selmaho)] as &[_]),
+            "{name}"
+        );
+    };
+    selmaho("va_space_distance_tense", Selmaho::Va);
+    selmaho("faha_space_offset_tense", Selmaho::Faha);
+    selmaho("space_tense_with_va", Selmaho::Va);
+    selmaho("exp_na_joi_connective", Selmaho::Na);
+    selmaho("number_words", Selmaho::Pa);
+    selmaho("pu_time_offset_tense", Selmaho::Pu);
+    assert_eq!(
+        start_set("leading_indicator"),
+        Some(&[
+            StartAtom::Selmaho(Selmaho::Cai),
+            StartAtom::Selmaho(Selmaho::Ui),
+        ] as &[_])
+    );
+    for name in [
+        "text",
+        "space_tense",
+        "space_tense_with_offset",
+        "mehoi_tanru_unit",
+        "fa_chain_tagged_sumti_term",
+        "exp_sentence_trailer_tag_bo",
+        "space_then_time_caha_tense",
+        "generic_compound_quote",
+        "experimental_zohoi_compound_quote",
+    ] {
+        assert_eq!(start_set(name), None, "{name}");
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn one_token_site(start: TokenLocation, token_count: usize) -> FailureSite {
+    let extent = if start.as_index() >= token_count {
+        start
+    } else {
+        start.next(token_count)
+    };
+    FailureSite::new(start, extent)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_rejection_sites(events: &[Event], token_count: usize) {
+    for event in events {
+        if event.would_reject != Some(true) {
+            continue;
+        }
+        assert_eq!(event.exit, event.instance.start, "{}", event.instance.rule);
+        match &event.decision {
+            Decision::StoreSuccess | Decision::ReplaySuccess => {
+                panic!(
+                    "rejected a success of {} at {}",
+                    event.instance.rule,
+                    event.instance.start.as_index()
+                );
+            }
+            Decision::StoreFailure(site) | Decision::ReplayFailure(site) => {
+                let expected = one_token_site(event.instance.start, token_count);
+                assert_eq!(site.exit_location, event.instance.start);
+                assert_eq!(site.site, expected, "{}", event.instance.rule);
+                assert!(site.observed_failure_upper_bound >= site.site.extent_end);
+            }
+            Decision::Enter | Decision::InProgress => {}
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn direct_rejections(events: &[Event]) -> usize {
+    let mut skipped = Vec::new();
+    let mut count = 0usize;
+    for event in events {
+        let parent_skipped = skipped.last().copied().unwrap_or(false);
+        match &event.decision {
+            Decision::Enter => {
+                let reject = event.would_reject == Some(true);
+                if reject && !parent_skipped {
+                    count += 1;
+                }
+                skipped.push(parent_skipped || reject);
+            }
+            Decision::StoreSuccess | Decision::StoreFailure(_) => {
+                skipped.pop();
+            }
+            Decision::ReplayFailure(_) | Decision::InProgress => {
+                if event.would_reject == Some(true) && !parent_skipped {
+                    count += 1;
+                }
+            }
+            Decision::ReplaySuccess => {}
+        }
+    }
+    count
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn retained<'a>(events: &'a [Event]) -> Vec<&'a Event> {
+    let mut skipped = Vec::new();
+    let mut kept = Vec::new();
+    for event in events {
+        let parent_skipped = skipped.last().copied().unwrap_or(false);
+        match &event.decision {
+            Decision::Enter => {
+                let reject = event.would_reject == Some(true);
+                let omit = parent_skipped || reject;
+                skipped.push(omit);
+                if !omit {
+                    kept.push(event);
+                }
+            }
+            Decision::StoreSuccess | Decision::StoreFailure(_) => {
+                let omit = skipped.pop().unwrap_or(false);
+                if !omit {
+                    kept.push(event);
+                }
+            }
+            Decision::ReplaySuccess | Decision::ReplayFailure(_) | Decision::InProgress => {
+                if !(parent_skipped || event.would_reject == Some(true)) {
+                    kept.push(event);
+                }
+            }
+        }
+    }
+    kept
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn same_decision(left: &Event, right: &Event) -> bool {
+    left.instance == right.instance && left.exit == right.exit && left.decision == right.decision
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn disposable_parse_rejects_impossible_starts() {
+    for (entry, source) in [
+        (SyntaxParseEntry::Text, "mi klama"),
+        (SyntaxParseEntry::Text, "mi zu'a klama"),
+        (SyntaxParseEntry::NihoParagraphs, "ni'o mi klama"),
+    ] {
+        let words = segment_words_with_modifiers(source).unwrap();
+        let tokens = syntax_tokens(&words);
+        let (audit_attempt, audit) = measure(entry, &tokens, false, PredictionMode::Audit);
+        let (predicted, on) = measure(entry, &tokens, false, PredictionMode::On);
+        let (_, off) = measure(entry, &tokens, false, PredictionMode::Off);
+        assert_eq!(
+            audit_attempt.result.is_ok(),
+            predicted.result.is_ok(),
+            "{source}"
+        );
+        if let (Ok(left), Ok(right)) = (&audit_attempt.result, &predicted.result) {
+            assert_eq!(left.text, right.text, "{source}");
+            assert_eq!(left.warnings, right.warnings, "{source}");
+        }
+        assert_eq!(off.rejections, 0, "{source}");
+        assert!(on.rejections > 0, "{source}");
+        assert_eq!(on.rejection_stops, 0, "{source}");
+        assert_eq!(audit.rejections, 0, "{source}");
+        assert_eq!(direct_rejections(&audit.events), on.rejections, "{source}");
+        assert_rejection_sites(&audit.events, tokens.len());
+        assert_eq!(audit.bound, on.bound, "{source}");
+        assert!(audit.bound.is_some(), "{source}");
+        let kept = retained(&audit.events);
+        assert_eq!(kept.len(), on.events.len(), "{source}");
+        for (index, (left, right)) in kept.iter().zip(&on.events).enumerate() {
+            assert!(
+                same_decision(left, right),
+                "{source} at kept decision {index}: {left:?} vs {right:?}"
+            );
+        }
+        assert!(
+            WOULD_STACK.with(|stack| stack.borrow().is_empty()),
+            "{source}"
+        );
+    }
+    let words = segment_words_with_modifiers("mi zu'a klama").unwrap();
+    let tokens = syntax_tokens(&words);
+    let (_, audit) = measure(
+        SyntaxParseEntry::Text,
+        &tokens,
+        false,
+        PredictionMode::Audit,
+    );
+    assert!(audit.events.iter().any(|event| {
+        event.would_reject == Some(true)
+            && (event.instance.rule == "va_space_distance_tense"
+                || event.instance.rule == "faha_space_offset_tense")
+    }));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn options_for(dialect: Option<&str>) -> ParseOptions {
+    let mut options = ParseOptions::default();
+    if let Some(dialect) = dialect {
+        let definition = parse_dialect_definition(dialect).unwrap();
+        options = options.with_dialect_definition(&definition);
+    }
+    options
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_case(
+    source: &str,
+    dialect: Option<&str>,
+    mode: PredictionMode,
+) -> (Result<crate::SyntaxParse, crate::SyntaxError>, Work) {
+    let words = segment_words_with_modifiers(source).unwrap();
+    let options = options_for(dialect);
+    under_prediction(mode, || {
+        crate::parse_syntax_tree_with_source_and_options(&words, source, &options)
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_case(
+    source: &str,
+    dialect: Option<&str>,
+    mode: PredictionMode,
+) -> (
+    Result<crate::RecoveredSyntaxParse, crate::SyntaxError>,
+    Work,
+) {
+    let words = segment_words_with_modifiers(source).unwrap();
+    let options = options_for(dialect);
+    under_prediction(mode, || {
+        crate::parse_syntax_tree_recovered_with_source_and_options(&words, source, &options)
+    })
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn prediction_preserves_parses() {
+    let cases = [
+        ("mi va klama", None),
+        ("mi zu'a klama", None),
+        ("klama", None),
+        ("mi viska ko'oi", None),
+        ("", None),
+        ("mi klama ku", None),
+        ("mi fa klama do", None),
+        ("zo'u", None),
+        ("zo'u mi klama", None),
+        ("mi va pu klama", None),
+        ("ko'a na joi ko'e broda", Some("()")),
+        ("ko'a na joi ko'e broda", Some("(+na-joik)")),
+        ("mi panzi be ny ci mei", Some("(+split-number-lerfu)")),
+    ];
+    for (source, dialect) in cases {
+        // The plain entry builds reports. Prediction stays off there.
+        let (on_tree, on_plain) = parse_case(source, dialect, PredictionMode::On);
+        let (off_tree, off_plain) = parse_case(source, dialect, PredictionMode::Off);
+        assert_eq!(on_tree, off_tree, "{source} {dialect:?}");
+        assert_eq!(on_plain.rejections, 0, "{source}");
+        assert_eq!(off_plain.rejections, 0, "{source}");
+        // Ordinary parsing uses the disposable recognition pass, then recovery.
+        let (on_recovered, on) = recovered_case(source, dialect, PredictionMode::On);
+        let (off_recovered, off) = recovered_case(source, dialect, PredictionMode::Off);
+        assert_eq!(
+            format!("{on_recovered:?}"),
+            format!("{off_recovered:?}"),
+            "{source} {dialect:?}"
+        );
+        assert_eq!(off.rejections, 0, "{source}");
+        assert!(on.rejections > 0, "{source} {dialect:?}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn trace_and_continuation_do_not_reject() {
+    let source = "mi klama";
+    let words = segment_words_with_modifiers(source).unwrap();
+    let traced = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+        TraceLevel::Top,
+        None,
+        TracePhase::Syntax,
+        100_000,
+    ));
+    let (traced_on, traced_work) = under_prediction(PredictionMode::On, || {
+        crate::parse_syntax_tree_with_source_and_options(&words, source, &traced)
+    });
+    let (traced_off, _) = under_prediction(PredictionMode::Off, || {
+        crate::parse_syntax_tree_with_source_and_options(&words, source, &traced)
+    });
+    assert_eq!(traced_on, traced_off);
+    assert_eq!(traced_work.rejections, 0);
+    // The same words on the disposable recognition pass do reject.
+    let (_, control) = under_prediction(PredictionMode::On, || {
+        crate::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default(),
+        )
+    });
+    assert!(control.rejections > 0);
+
+    let (continuations_on, continuation_work) = under_prediction(PredictionMode::On, || {
+        crate::expected_continuations(&words, &ParseOptions::default())
+    });
+    let (continuations_off, _) = under_prediction(PredictionMode::Off, || {
+        crate::expected_continuations(&words, &ParseOptions::default())
+    });
+    assert_eq!(continuations_on, continuations_off);
+    assert_eq!(continuation_work.rejections, 0);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cancellation_during_a_rejection_is_an_interrupt() {
+    let source = "mi klama";
+    let words = segment_words_with_modifiers(source).unwrap();
+    let stage = jbotci_interrupt::CancellationStage::new("syntax.parse");
+    let flag = jbotci_interrupt::CancellationSource::new();
+    let token = flag.token();
+    let observer = jbotci_interrupt::StageObserver::begin();
+    observer.arm_after_first_clear(&flag, stage);
+    let (result, work) = under_prediction(PredictionMode::On, || {
+        crate::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &ParseOptions::default().with_cancellation(&token),
+        )
+    });
+    assert!(observer.trigger_fired());
+    assert!(matches!(result, Err(crate::SyntaxError::Interrupted)));
+    assert!(
+        work.rejection_stops > 0,
+        "the rejection poll must see the cancellation flag"
+    );
+    assert_eq!(work.rejections, 0);
 }

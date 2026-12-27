@@ -4873,6 +4873,8 @@ impl<'tokens> ParserState<'tokens> {
         // A child that stopped must not become a memo the rest of this attempt
         // can replay. The flag is monotonic, so refusing the insert is enough.
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
+            #[cfg(test)]
+            failure_tests::pop_unrecorded_enter();
             return false;
         }
         // The store tables are chosen by whether replay is blocked, for
@@ -5001,6 +5003,8 @@ impl<'tokens> ParserState<'tokens> {
             context.recovery_index,
         );
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
+            #[cfg(test)]
+            failure_tests::pop_unrecorded_enter();
             return false;
         }
         let end_location = start_location.max(error.site().extent_end);

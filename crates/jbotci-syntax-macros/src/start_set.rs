@@ -1,0 +1,358 @@
+//! First tokens a strict rule can consume, for rules whose failure is a one-token mismatch.
+//!
+//! A rule with no proven set is left out of the match. The parser then runs that rule as before.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+#[allow(unused_imports)]
+use bityzba::{ensures, invariant, requires};
+use bityzba_contract_syntax::unraw;
+use proc_macro2::{Span, TokenStream};
+use quote::{format_ident, quote};
+use syn::{Expr, ExprCall, ExprMethodCall, Ident};
+
+use super::{
+    AliasRule, ChainExpr, EnumRule, NodeRule, ParserExpr, Rule, TerminalRule, VectorExpr,
+    VectorItem, call_name, choice_alternative_exprs, path_expr_last_segment,
+};
+
+#[invariant(::Cmavo(_) => true)]
+#[invariant(::Selmaho(_) => true)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Atom {
+    Cmavo(String),
+    Selmaho(String),
+}
+
+#[invariant(::Proven(_) => true)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Head {
+    /// The rule may succeed without consuming, or a path is not proved.
+    Unknown,
+    /// Every success consumes one token in this set. Outside the set, failure is a one-token mismatch.
+    Proven(BTreeSet<Atom>),
+}
+
+#[invariant(true)]
+struct Prover<'a> {
+    rules: BTreeMap<String, &'a Rule>,
+    memo: RefCell<BTreeMap<String, Head>>,
+    stack: RefCell<Vec<String>>,
+}
+
+impl<'a> Prover<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(rules: &'a [Rule]) -> Self {
+        let rules = rules
+            .iter()
+            .map(|rule| (unraw(rule.name()).to_string(), rule))
+            .collect();
+        Self {
+            rules,
+            memo: RefCell::new(BTreeMap::new()),
+            stack: RefCell::new(Vec::new()),
+        }
+    }
+
+    #[requires(!name.is_empty())]
+    #[ensures(true)]
+    fn prove_rule(&self, name: &str) -> Head {
+        if let Some(head) = self.memo.borrow().get(name) {
+            return head.clone();
+        }
+        if self.stack.borrow().iter().any(|stacked| stacked == name) {
+            // A cycle in the head is not proved. Do not store that miss as the rule's result.
+            return Head::Unknown;
+        }
+        self.stack.borrow_mut().push(name.to_owned());
+        let head = self.prove_body(name);
+        self.stack.borrow_mut().pop();
+        self.memo.borrow_mut().insert(name.to_owned(), head.clone());
+        head
+    }
+
+    #[requires(!name.is_empty())]
+    #[ensures(true)]
+    fn prove_body(&self, name: &str) -> Head {
+        let Some(rule) = self.rules.get(name).copied() else {
+            return Head::Unknown;
+        };
+        match rule {
+            Rule::Alias(rule) => self.prove_alias(rule),
+            Rule::Terminal(rule) => self.prove_terminal(rule),
+            Rule::Struct(rule) => self.prove_struct(rule),
+            Rule::Enum(rule) => self.prove_enum(rule),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_alias(&self, rule: &AliasRule) -> Head {
+        self.prove_parser(&rule.parser)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_terminal(&self, rule: &TerminalRule) -> Head {
+        self.prove_parser(&rule.parser.parser)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_struct(&self, rule: &NodeRule) -> Head {
+        let plan = rule.field_plan();
+        let entries = plan.parser_entries();
+        match entries.first() {
+            Some(entry) => self.prove_parser(&entry.field.parser),
+            None => Head::Unknown,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_enum(&self, rule: &EnumRule) -> Head {
+        // Feature gates stay in the union. A disabled arm fails like a first-token mismatch,
+        // or the choice skips it. A token outside every arm is rejected either way.
+        let heads = rule
+            .branches
+            .iter()
+            .map(|branch| self.prove_rule(&unraw(&branch.name).to_string()))
+            .collect();
+        union(heads)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_parser(&self, expr: &ParserExpr) -> Head {
+        match expr {
+            ParserExpr::Rust(expr) => self.prove_rust(expr),
+            ParserExpr::Vector(expr) => self.prove_vector(expr),
+            ParserExpr::Chain(expr) => self.prove_chain(expr),
+            ParserExpr::Postfix {
+                receiver,
+                method,
+                args,
+            } => self.prove_postfix(receiver, method, args),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_vector(&self, expr: &VectorExpr) -> Head {
+        match expr.items.first() {
+            Some(item) => self.prove_vector_item(item),
+            None => Head::Unknown,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_vector_item(&self, item: &VectorItem) -> Head {
+        match item {
+            VectorItem::One(expr)
+            | VectorItem::Spread(expr)
+            | VectorItem::OneOrMore(expr)
+            | VectorItem::OneOrMoreSpread(expr) => self.prove_parser(expr),
+            VectorItem::ZeroOrMore(_)
+            | VectorItem::ZeroOrMoreSpread(_)
+            | VectorItem::Assert { .. } => Head::Unknown,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_chain(&self, expr: &ChainExpr) -> Head {
+        self.prove_parser(&expr.first)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_postfix(&self, receiver: &ParserExpr, method: &Ident, args: &[Expr]) -> Head {
+        match (unraw(method).to_string().as_str(), args.len()) {
+            ("preceded_by", 1) => self.prove_rust(&args[0]),
+            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => Head::Unknown,
+            (
+                "project"
+                | "elidable_terminator"
+                | "ignored"
+                | "recursive_output"
+                | "reject_output"
+                | "map_to"
+                | "ignore_then"
+                | "wf_when"
+                | "wf"
+                | "prohibited_wf",
+                _,
+            ) => self.prove_parser(receiver),
+            _ => Head::Unknown,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_rust(&self, expr: &Expr) -> Head {
+        match expr {
+            Expr::Paren(expr) => self.prove_rust(&expr.expr),
+            Expr::Group(expr) => self.prove_rust(&expr.expr),
+            Expr::Call(call) => self.prove_call(call),
+            Expr::MethodCall(method) => self.prove_method(method),
+            Expr::Path(path) => self.prove_path(path),
+            Expr::Tuple(tuple) => match tuple.elems.first() {
+                Some(first) => self.prove_rust(first),
+                None => Head::Unknown,
+            },
+            Expr::Array(array) => match array.elems.first() {
+                Some(first) => self.prove_rust(first),
+                None => Head::Unknown,
+            },
+            _ => Head::Unknown,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_path(&self, path: &syn::ExprPath) -> Head {
+        if path.qself.is_some() || path.path.segments.len() != 1 {
+            return Head::Unknown;
+        }
+        let Some(segment) = path.path.segments.first() else {
+            return Head::Unknown;
+        };
+        let name = unraw(&segment.ident).to_string();
+        if self.rules.contains_key(&name) {
+            self.prove_rule(&name)
+        } else {
+            Head::Unknown
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_call(&self, call: &ExprCall) -> Head {
+        let Some(function) = call_name(call) else {
+            return Head::Unknown;
+        };
+        if self.rules.contains_key(&function) {
+            return self.prove_rule(&function);
+        }
+        match (function.as_str(), call.args.len()) {
+            ("cmavo", 1) => atom_head(Atom::Cmavo, &call.args[0]),
+            ("selmaho", 1) => atom_head(Atom::Selmaho, &call.args[0]),
+            ("feature", 2) => self.prove_rust(&call.args[1]),
+            ("boxed" | "arc", 1) => self.prove_rust(&call.args[0]),
+            ("choice", 1) => union(
+                choice_alternative_exprs(&call.args[0])
+                    .into_iter()
+                    .map(|expr| self.prove_rust(expr))
+                    .collect(),
+            ),
+            ("choice", _) => union(call.args.iter().map(|expr| self.prove_rust(expr)).collect()),
+            _ => Head::Unknown,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_method(&self, method: &ExprMethodCall) -> Head {
+        match (
+            unraw(&method.method).to_string().as_str(),
+            method.args.len(),
+        ) {
+            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => Head::Unknown,
+            (
+                "elidable_terminator"
+                | "warn"
+                | "not_next_selmaho"
+                | "followed_by"
+                | "ignored"
+                | "recursive_output"
+                | "reject_output"
+                | "project"
+                | "map_to"
+                | "ignore_then"
+                | "wf_when"
+                | "wf"
+                | "prohibited_wf",
+                _,
+            ) => self.prove_rust(&method.receiver),
+            _ => Head::Unknown,
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(ret == Head::Unknown || matches!(ret, Head::Proven(_)))]
+fn atom_head(kind: fn(String) -> Atom, expr: &Expr) -> Head {
+    let Some(name) = path_expr_last_segment(expr) else {
+        return Head::Unknown;
+    };
+    if name.is_empty() {
+        return Head::Unknown;
+    }
+    let mut atoms = BTreeSet::new();
+    atoms.insert(kind(name));
+    Head::Proven(atoms)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn union(heads: Vec<Head>) -> Head {
+    if heads.is_empty() {
+        return Head::Unknown;
+    }
+    let mut atoms = BTreeSet::new();
+    for head in heads {
+        match head {
+            Head::Unknown => return Head::Unknown,
+            Head::Proven(set) => atoms.extend(set),
+        }
+    }
+    Head::Proven(atoms)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn atom_tokens(atom: &Atom) -> TokenStream {
+    let (kind, name) = match atom {
+        Atom::Cmavo(name) => ("Cmavo", name.as_str()),
+        Atom::Selmaho(name) => ("Selmaho", name.as_str()),
+    };
+    let kind = format_ident!("{kind}");
+    let name = Ident::new(name, Span::call_site());
+    quote!(#kind(::jbotci_morphology::#kind::#name))
+}
+
+/// The match of rule names whose strict bodies have a proved consuming head.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn expand_start_atoms(rules: &[Rule]) -> TokenStream {
+    let prover = Prover::new(rules);
+    let mut arms = Vec::new();
+    let mut names = prover.rules.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    for name in names {
+        let Head::Proven(atoms) = prover.prove_rule(&name) else {
+            continue;
+        };
+        let atoms = atoms.iter().map(atom_tokens);
+        arms.push(quote! {
+            #name => Some(&[#(generated_runtime::StartAtom::#atoms),*])
+        });
+    }
+    quote! {
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(true)]
+        pub(crate) fn strict_start_atoms(
+            name: &str,
+        ) -> Option<&'static [generated_runtime::StartAtom]> {
+            match name {
+                #(#arms,)*
+                _ => None,
+            }
+        }
+    }
+}

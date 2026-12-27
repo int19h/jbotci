@@ -548,6 +548,24 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         }
     }
 
+    /// The cmavo class of the next token, without moving the cursor or noting a read.
+    ///
+    /// `None` is end of input. `Some(None)` is a word that is not a cmavo.
+    /// `Some(Some(cmavo))` is that cmavo. The class comes from the parser cache.
+    #[requires(true)]
+    #[ensures(self.cursor.index == old(self.cursor.index))]
+    #[ensures(ret.is_none() == (self.cursor.index == TokenLocation::eof(self.input.tokens.len())))]
+    pub(crate) fn peeked_token_cmavo(&mut self) -> Option<Option<jbotci_morphology::Cmavo>> {
+        let InputRef {
+            input,
+            state,
+            cursor,
+            ..
+        } = self;
+        let token = input.tokens.get(cursor.index.as_index())?;
+        Some(state.token_cmavo(&token.inner))
+    }
+
     /// Read the next token without changing the cursor or inspector.
     #[requires(true)]
     #[ensures(ret.is_some() == (self.cursor.index < TokenLocation::eof(self.input.tokens.len())))]
