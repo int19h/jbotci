@@ -69,6 +69,15 @@ const NATIVE_PARTIAL_BUILD_FILE: &str = "native-local-build.json";
 const NATIVE_VECTOR_CHUNK_ROWS: usize = 256;
 const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 const DEFAULT_HF_ENDPOINT: &str = "https://huggingface.co";
+const INVALID_MODEL_REMEDY: &str = "Remove the invalid model file and retry.";
+
+// Tests on this thread read this endpoint.
+// Other tests keep the process value of HF_ENDPOINT.
+#[cfg(test)]
+thread_local! {
+    static TEST_MODEL_ENDPOINT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
 const DEFAULT_WEB_DTYPE: &str = "q4";
 const LLAMA_CPP_4_RUNTIME_VERSION: &str = "0.3.0";
 // Upstream version of the vendored source, recorded in llama-cpp-sys-4/README.md.
@@ -850,10 +859,7 @@ pub fn catalog_path(index_root: &Path) -> Result<PathBuf, EmbeddingError> {
 #[requires(!spec.native_hf_file.is_empty())]
 #[ensures(ret.contains(&spec.native_hf_repo))]
 pub fn model_download_url(spec: &EmbeddingModelSpec) -> String {
-    let endpoint = env::var(HF_ENDPOINT_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_HF_ENDPOINT.to_owned());
+    let endpoint = huggingface_endpoint();
     format!(
         "{}/{}/resolve/{}/{}",
         endpoint.trim_end_matches('/'),
@@ -861,6 +867,28 @@ pub fn model_download_url(spec: &EmbeddingModelSpec) -> String {
         spec.native_hf_revision,
         spec.native_hf_file
     )
+}
+
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn huggingface_endpoint() -> String {
+    #[cfg(test)]
+    if let Some(endpoint) = TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().clone()) {
+        return endpoint;
+    }
+    env::var(HF_ENDPOINT_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_HF_ENDPOINT.to_owned())
+}
+
+#[cfg(test)]
+#[requires(endpoint.as_ref().is_none_or(|value| !value.trim().is_empty()))]
+#[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().as_deref() == endpoint.as_deref()))]
+fn set_test_model_endpoint(endpoint: Option<String>) {
+    // The postcondition reads `endpoint` after this call.
+    let stored = endpoint.clone();
+    TEST_MODEL_ENDPOINT.with(|slot| *slot.borrow_mut() = stored);
 }
 
 #[requires(!path.as_os_str().is_empty())]
@@ -2010,8 +2038,19 @@ fn native_partial_shard_from_vector_shard(
     }
 }
 
+#[requires(matches!(&error, EmbeddingError::InvalidModel { .. }))]
+#[ensures(matches!(&ret, EmbeddingError::InvalidModel { message } if message.ends_with(INVALID_MODEL_REMEDY)))]
+fn with_invalid_model_remedy(error: EmbeddingError) -> EmbeddingError {
+    match error {
+        EmbeddingError::InvalidModel { message } => EmbeddingError::InvalidModel {
+            message: format!("{message} {INVALID_MODEL_REMEDY}"),
+        },
+        other => other,
+    }
+}
+
 #[requires(!path.as_os_str().is_empty())]
-#[ensures(true)]
+#[ensures((ret.is_ok() && path.is_file()) || ret.is_err())]
 pub fn ensure_model_file(
     spec: &EmbeddingModelSpec,
     path: &Path,
@@ -2022,7 +2061,7 @@ pub fn ensure_model_file(
 }
 
 #[requires(!path.as_os_str().is_empty())]
-#[ensures(true)]
+#[ensures((ret.is_ok() && path.is_file()) || ret.is_err())]
 pub fn ensure_model_file_with_progress(
     spec: &EmbeddingModelSpec,
     path: &Path,
@@ -2031,11 +2070,15 @@ pub fn ensure_model_file_with_progress(
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<(), EmbeddingError> {
     if path.is_file() && !force {
-        validate_model_file_with_progress(spec, path, skip_hash_validation, progress)?;
-        return Ok(());
+        return match validate_model_file_with_progress(spec, path, skip_hash_validation, progress) {
+            Ok(()) => Ok(()),
+            Err(error @ EmbeddingError::InvalidModel { .. }) => {
+                Err(with_invalid_model_remedy(error))
+            }
+            Err(error) => Err(error),
+        };
     }
-    download_model_file_with_progress(spec, path, progress)?;
-    validate_model_file_with_progress(spec, path, skip_hash_validation, progress)
+    download_validated_model(spec, path, skip_hash_validation, progress)
 }
 
 // The loaded backend owns the successful file-identity verdict. Queries use
@@ -2141,6 +2184,39 @@ fn stream_reader_to_file_with_progress<R: Read>(
     buffer: &mut [u8],
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<u64, EmbeddingError> {
+    let loaded = copy_reader_to_file_with_progress(
+        reader,
+        source,
+        partial_path,
+        total,
+        phase,
+        label,
+        detail,
+        buffer,
+        progress,
+    )?;
+    rename_replacing(partial_path, destination)?;
+    Ok(loaded)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[requires(!source.is_empty())]
+#[requires(!partial_path.as_os_str().is_empty())]
+#[requires(!label.is_empty())]
+#[requires(!detail.is_empty())]
+#[requires(buffer.len() == DOWNLOAD_CHUNK_BYTES)]
+#[ensures((ret.is_ok() && partial_path.is_file()) || ret.is_err())]
+fn copy_reader_to_file_with_progress<R: Read>(
+    reader: &mut R,
+    source: &str,
+    partial_path: &Path,
+    total: Option<u64>,
+    phase: SetupProgressPhase,
+    label: &str,
+    detail: &str,
+    buffer: &mut [u8],
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<u64, EmbeddingError> {
     let mut writer =
         BufWriter::new(
             File::create(partial_path).map_err(|source| EmbeddingError::Io {
@@ -2190,8 +2266,23 @@ fn stream_reader_to_file_with_progress<R: Read>(
         source,
     })?;
     drop(writer);
-    rename_replacing(partial_path, destination)?;
     Ok(loaded)
+}
+
+// One rename. Deleting the destination first removes a good model when the next rename fails.
+#[requires(!staging.as_os_str().is_empty())]
+#[requires(!destination.as_os_str().is_empty())]
+#[requires(staging != destination)]
+#[ensures((ret.is_ok() && destination.is_file() && !staging.exists()) || ret.is_err())]
+fn publish_staged_model(staging: &Path, destination: &Path) -> Result<(), EmbeddingError> {
+    fs::rename(staging, destination).map_err(|error| EmbeddingError::Io {
+        context: format!(
+            "failed to move `{}` to `{}`",
+            staging.display(),
+            destination.display()
+        ),
+        source: error,
+    })
 }
 
 #[requires(!spec.native_hf_repo.is_empty())]
@@ -2199,6 +2290,17 @@ fn stream_reader_to_file_with_progress<R: Read>(
 pub fn download_model_file_with_progress(
     spec: &EmbeddingModelSpec,
     path: &Path,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<(), EmbeddingError> {
+    download_validated_model(spec, path, false, progress)
+}
+
+#[requires(!spec.native_hf_repo.is_empty())]
+#[ensures((ret.is_ok() && path.is_file()) || ret.is_err())]
+fn download_validated_model(
+    spec: &EmbeddingModelSpec,
+    path: &Path,
+    skip_hash_validation: bool,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<(), EmbeddingError> {
     ensure_parent_dir(path)?;
@@ -2226,11 +2328,10 @@ pub fn download_model_file_with_progress(
         .and_then(|value| value.parse::<u64>().ok());
     let mut reader = response.into_body().into_reader();
     let mut download_buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
-    stream_reader_to_file_with_progress(
+    copy_reader_to_file_with_progress(
         &mut reader,
         &url,
         &partial_path,
-        path,
         total,
         SetupProgressPhase::DownloadingModel,
         "Downloading model",
@@ -2238,7 +2339,8 @@ pub fn download_model_file_with_progress(
         &mut download_buffer,
         progress,
     )?;
-    Ok(())
+    validate_model_file_with_progress(spec, &partial_path, skip_hash_validation, progress)?;
+    publish_staged_model(&partial_path, path)
 }
 
 #[requires(true)]
@@ -6996,6 +7098,269 @@ mod tests {
             std::fs::read(&partial_path).expect("partial file"),
             b"partial"
         );
+    }
+
+    const WIFI_PAGE: &[u8] = b"<html>Sign in to Wi-Fi</html>";
+
+    #[derive(Debug)]
+    #[invariant(true)]
+    struct ScriptedModelServer {
+        address: std::net::SocketAddr,
+        gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ScriptedModelServer {
+        #[requires(true)]
+        #[ensures(ret.address.port() != 0)]
+        fn start(bodies: Vec<Vec<u8>>) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind model server");
+            let address = listener.local_addr().expect("model server address");
+            let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let bodies = std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::from(bodies),
+            ));
+            let gets_for_thread = std::sync::Arc::clone(&gets);
+            let stop_for_thread = std::sync::Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                serve_scripted_model_bodies(listener, bodies, gets_for_thread, stop_for_thread);
+            });
+            Self {
+                address,
+                gets,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(ret.starts_with("http://127.0.0.1:"))]
+        fn endpoint(&self) -> String {
+            format!("http://{}", self.address)
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn get_count(&self) -> usize {
+            self.gets.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for ScriptedModelServer {
+        #[requires(true)]
+        #[ensures(self.thread.is_none())]
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.address);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    #[invariant(true)]
+    struct TestModelEndpointGuard;
+
+    impl Drop for TestModelEndpointGuard {
+        #[requires(true)]
+        #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().is_none()))]
+        fn drop(&mut self) {
+            set_test_model_endpoint(None);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn serve_scripted_model_bodies(
+        listener: std::net::TcpListener,
+        bodies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>>,
+        gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::io::{Read, Write};
+        loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut header = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                match stream.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        header.push(byte[0]);
+                        if header.ends_with(b"\r\n\r\n") || header.len() > 65_536 {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&header);
+            if text
+                .lines()
+                .next()
+                .is_some_and(|line| line.starts_with("GET "))
+            {
+                gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let body = bodies.lock().expect("scripted model bodies").pop_front();
+            let (status, payload) = match body {
+                Some(bytes) => ("200 OK", bytes),
+                None => ("500 Internal Server Error", b"no scripted body".to_vec()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(&payload);
+            let _ = stream.flush();
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(TEST_MODEL_ENDPOINT.with(|slot| slot.borrow().as_deref() == Some(server.endpoint().as_str())))]
+    fn use_model_server(server: &ScriptedModelServer) -> TestModelEndpointGuard {
+        set_test_model_endpoint(Some(server.endpoint()));
+        TestModelEndpointGuard
+    }
+
+    #[requires(true)]
+    #[ensures(ret.native_size_bytes == 3)]
+    #[ensures(ret.native_sha256 == sha256_hex_bytes(b"abc"))]
+    fn tiny_download_spec() -> EmbeddingModelSpec {
+        let mut spec = test_embedding_spec();
+        spec.native_size_bytes = 3;
+        spec.native_sha256 = sha256_hex_bytes(b"abc");
+        spec
+    }
+
+    #[requires(!failure.is_empty())]
+    #[ensures(true)]
+    fn assert_rejected_download_then_good_model(first_body: &[u8], failure: &str) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = tiny_download_spec();
+        let path = dir.path().join("model.gguf");
+        let server = ScriptedModelServer::start(vec![first_body.to_vec(), b"abc".to_vec()]);
+        let _guard = use_model_server(&server);
+        let mut progress = |_| {};
+        let error = ensure_model_file_with_progress(&spec, &path, false, false, &mut progress)
+            .expect_err("the first body is not the model");
+        let text = error.to_string();
+        assert!(
+            matches!(error, EmbeddingError::InvalidModel { .. }),
+            "{text}"
+        );
+        assert!(text.contains(failure), "{text}");
+        assert!(!text.contains(INVALID_MODEL_REMEDY), "{text}");
+        assert!(!path.exists(), "the bad download was published");
+        let sibling = sibling_path_with_suffix(&path, FileSuffix::Download).expect("sibling");
+        assert!(sibling.is_file(), "the rejected sibling is missing");
+        ensure_model_file_with_progress(&spec, &path, false, false, &mut progress)
+            .expect("the second body is the model");
+        assert_eq!(std::fs::read(&path).expect("final model"), b"abc");
+        assert!(!sibling.exists(), "the sibling remains after publication");
+        assert_eq!(server.get_count(), 2);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ensure_rejects_a_bad_download_and_fetches_the_model_again() {
+        assert_eq!(WIFI_PAGE.len(), 29);
+        assert_rejected_download_then_good_model(WIFI_PAGE, "is 29 bytes, expected 3");
+        assert_rejected_download_then_good_model(b"abd", "SHA-256");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn public_download_keeps_the_good_model_when_the_replacement_is_invalid() {
+        let spec = tiny_download_spec();
+        for body in [b"abd".as_slice(), b"ab".as_slice()] {
+            for with_progress in [false, true] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let path = dir.path().join("model.gguf");
+                std::fs::write(&path, b"abc").expect("existing model");
+                let server = ScriptedModelServer::start(vec![body.to_vec()]);
+                let _guard = use_model_server(&server);
+                let mut progress = |_| {};
+                let result = if with_progress {
+                    download_model_file_with_progress(&spec, &path, &mut progress)
+                } else {
+                    download_model_file(&spec, &path)
+                };
+                let error = result.expect_err("the replacement is not the model");
+                assert!(
+                    matches!(error, EmbeddingError::InvalidModel { .. }),
+                    "{error}"
+                );
+                assert_eq!(std::fs::read(&path).expect("final model"), b"abc");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn existing_invalid_model_keeps_the_file_and_names_the_remedy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = tiny_download_spec();
+        let path = dir.path().join("model.gguf");
+        std::fs::write(&path, b"abd").expect("existing model");
+        let server = ScriptedModelServer::start(Vec::new());
+        let _guard = use_model_server(&server);
+        let error = ensure_model_file(&spec, &path, false).expect_err("the file is not the model");
+        let text = error.to_string();
+        assert!(
+            matches!(error, EmbeddingError::InvalidModel { .. }),
+            "{text}"
+        );
+        assert!(text.contains("SHA-256"), "{text}");
+        assert!(text.contains(&path.display().to_string()), "{text}");
+        assert!(text.ends_with(INVALID_MODEL_REMEDY), "{text}");
+        assert_eq!(std::fs::read(&path).expect("unchanged model"), b"abd");
+        assert_eq!(server.get_count(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn skipped_hash_rejects_the_wrong_size_and_fetches_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = tiny_download_spec();
+        let path = dir.path().join("model.gguf");
+        let server = ScriptedModelServer::start(vec![b"ab".to_vec(), b"abd".to_vec()]);
+        let _guard = use_model_server(&server);
+        let mut progress = |_| {};
+        let error = ensure_model_file_with_progress(&spec, &path, false, true, &mut progress)
+            .expect_err("the first body has the wrong size");
+        let text = error.to_string();
+        assert!(
+            matches!(error, EmbeddingError::InvalidModel { .. }),
+            "{text}"
+        );
+        assert!(text.contains("is 2 bytes, expected 3"), "{text}");
+        assert!(!path.exists(), "the short download was published");
+        let sibling = sibling_path_with_suffix(&path, FileSuffix::Download).expect("sibling");
+        assert!(sibling.is_file(), "the rejected sibling is missing");
+        ensure_model_file_with_progress(&spec, &path, false, true, &mut progress)
+            .expect("the second body has the right size");
+        assert_eq!(std::fs::read(&path).expect("final model"), b"abd");
+        assert!(!sibling.exists(), "the sibling remains after publication");
+        assert_eq!(server.get_count(), 2);
     }
 
     #[requires(true)]
