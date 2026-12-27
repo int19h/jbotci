@@ -45,7 +45,7 @@ pub(super) fn GimfihiControlsPanel(
 ) -> Element {
     let draft_state = gimfihi_draft_state.read().clone();
     let ipa_help_open = use_signal(|| false);
-    let show_row_errors = use_signal(|| false);
+    let mut show_row_errors = use_signal(|| false);
     // Repair clears the flag, so the next edit stays quiet until Generate.
     use_effect(move || {
         if !*show_row_errors.read() {
