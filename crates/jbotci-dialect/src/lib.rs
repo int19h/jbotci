@@ -392,30 +392,63 @@ pub fn parse_dialect_selection_formula(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.message().is_empty()))]
-pub fn custom_dialect_is_valid(
+#[ensures(match &ret {
+    Ok(name) => !name.is_empty() && *name == proposed.trim(),
+    Err(error) => !error.message().is_empty(),
+})]
+#[expensive_ensures(match &ret {
+    Ok(name) => {
+        is_reference_atom(name)
+            && !is_builtin_dialect_reference(name)
+            && !existing.iter().enumerate().any(|(index, row)| {
+                exclude_index != Some(index) && row.name.trim() == *name
+            })
+    }
+    Err(_) => true,
+})]
+pub fn custom_dialect_name<'a>(
     existing: &[CustomDialect],
-    custom: &CustomDialect,
-) -> Result<(), DialectError> {
-    let stripped_name = custom.name.trim();
-    if stripped_name.is_empty() {
+    exclude_index: Option<usize>,
+    proposed: &'a str,
+) -> Result<&'a str, DialectError> {
+    let trimmed = proposed.trim();
+    if trimmed.is_empty() {
         return Err(DialectError::new("Dialect name is required.".to_owned()));
     }
-    if is_builtin_dialect_reference(stripped_name) {
+    // Shape is decided from the scanner, before a leading + or - can be read
+    // as a feature toggle. Both failures share one message.
+    if !is_reference_atom(trimmed) {
+        return Err(DialectError::new(
+            "Use one name without spaces or parentheses. Do not start with + or -.".to_owned(),
+        ));
+    }
+    if is_builtin_dialect_reference(trimmed) {
         return Err(DialectError::new(
             "Builtin dialect names are read-only.".to_owned(),
         ));
     }
-    let duplicate_count = existing
+    if existing
         .iter()
-        .filter(|other| other.name.trim() == stripped_name)
-        .count();
-    if duplicate_count > 1 {
+        .enumerate()
+        .any(|(index, row)| exclude_index != Some(index) && row.name.trim() == trimmed)
+    {
         return Err(DialectError::new(
             "Dialect names must be unique.".to_owned(),
         ));
     }
-    parse_dialect_definition_with_custom_dialects(existing, &custom.definition).map(|_| ())
+    Ok(trimmed)
+}
+
+/// `index` is the stored row. The check uses that row, not a cloned copy.
+#[requires(index < existing.len())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.message().is_empty()))]
+pub fn custom_dialect_is_valid(
+    existing: &[CustomDialect],
+    index: usize,
+) -> Result<(), DialectError> {
+    let row = &existing[index];
+    custom_dialect_name(existing, Some(index), &row.name)?;
+    parse_dialect_definition_with_custom_dialects(existing, &row.definition).map(|_| ())
 }
 
 #[requires(true)]
@@ -494,6 +527,60 @@ pub fn replace_dialect_formula_reference(
         })
         .collect::<Vec<_>>();
     render_dialect_formula_components(&components)
+}
+
+#[requires(index < rows.len())]
+#[ensures(match &ret {
+    Ok(true) => !rows[index].name.is_empty() && rows[index].name.trim() == rows[index].name,
+    Ok(false) => rows[index].name == old(rows[index].name.clone()),
+    Err(error) => !error.message().is_empty(),
+})]
+#[expensive_ensures({
+    let before = old(rows.to_vec());
+    match &ret {
+        Err(_) | Ok(false) => rows == before.as_slice(),
+        Ok(true) => {
+            let old_name = before[index].name.trim();
+            let new_name = rows[index].name.as_str();
+            let rewrite = reference_atom_owns_row(&before, index);
+            new_name != old_name
+                && rows.len() == before.len()
+                && rows
+                    .iter()
+                    .zip(before.iter())
+                    .enumerate()
+                    .all(|(row_index, (after, prior))| {
+                        after.show_in_gentufa == prior.show_in_gentufa
+                            && (row_index == index || after.name == prior.name)
+                            && after.definition
+                                == if rewrite {
+                                    splice_depth_one_reference(&prior.definition, old_name, new_name)
+                                } else {
+                                    prior.definition.clone()
+                                }
+                    })
+        }
+    }
+})]
+pub fn rename_custom_dialect(
+    rows: &mut [CustomDialect],
+    index: usize,
+    proposed: &str,
+) -> Result<bool, DialectError> {
+    let trimmed = custom_dialect_name(rows, Some(index), proposed)?;
+    if rows[index].name.trim() == trimmed {
+        return Ok(false);
+    }
+    let old_name = rows[index].name.trim().to_owned();
+    let rewrite = reference_atom_owns_row(rows, index);
+    let new_name = trimmed.to_owned();
+    if rewrite {
+        for row in rows.iter_mut() {
+            row.definition = splice_depth_one_reference(&row.definition, &old_name, &new_name);
+        }
+    }
+    rows[index].name = new_name;
+    Ok(true)
 }
 
 #[requires(true)]
@@ -1120,6 +1207,105 @@ fn is_atom_boundary(value: char) -> bool {
 }
 
 #[requires(true)]
+#[ensures(ret -> !trimmed.is_empty())]
+fn is_complete_scanner_atom(trimmed: &str) -> bool {
+    let tokens = scan_dialect_tokens(trimmed);
+    let [token] = tokens.as_slice() else {
+        return false;
+    };
+    matches!(token.kind, DialectTokenKind::Atom)
+        && token.byte_start == 0
+        && token.byte_end == trimmed.len()
+}
+
+#[requires(true)]
+#[ensures(ret -> !trimmed.is_empty() && !trimmed.starts_with('+') && !trimmed.starts_with('-'))]
+#[expensive_ensures(ret -> is_complete_scanner_atom(trimmed))]
+fn is_reference_atom(trimmed: &str) -> bool {
+    is_complete_scanner_atom(trimmed) && !trimmed.starts_with('+') && !trimmed.starts_with('-')
+}
+
+#[requires(index < rows.len())]
+#[ensures(ret -> {
+    let name = rows[index].name.trim();
+    !name.is_empty() && !name.starts_with('+') && !name.starts_with('-')
+})]
+#[expensive_ensures(ret -> {
+    let name = rows[index].name.trim();
+    is_reference_atom(name)
+        && !is_builtin_dialect_reference(name)
+        && rows.iter().position(|row| row.name.trim() == name) == Some(index)
+})]
+fn reference_atom_owns_row(rows: &[CustomDialect], index: usize) -> bool {
+    let name = rows[index].name.trim();
+    is_reference_atom(name)
+        && !is_builtin_dialect_reference(name)
+        && rows.iter().position(|row| row.name.trim() == name) == Some(index)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|spans| {
+    spans.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+        && spans.iter().all(|(start, end)| *start <= *end && *end <= source.len())
+}))]
+fn depth_one_reference_spans(source: &str, old_name: &str) -> Option<Vec<(usize, usize)>> {
+    let tokens = scan_dialect_tokens(source);
+    if tokens.is_empty()
+        || !matches!(tokens[0].kind, DialectTokenKind::OpenParen)
+        || !matches!(tokens.last()?.kind, DialectTokenKind::CloseParen)
+    {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut spans = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            DialectTokenKind::OpenParen => {
+                if depth == 0 && index != 0 {
+                    return None;
+                }
+                depth += 1;
+            }
+            DialectTokenKind::CloseParen => {
+                depth -= 1;
+                if depth < 0 || (depth == 0 && index + 1 != tokens.len()) {
+                    return None;
+                }
+            }
+            DialectTokenKind::Atom => {
+                if depth <= 0 {
+                    return None;
+                }
+                if depth == 1 && token.text == old_name {
+                    spans.push((token.byte_start, token.byte_end));
+                }
+            }
+        }
+    }
+    (depth == 0).then_some(spans)
+}
+
+#[requires(!new_name.is_empty())]
+#[ensures(ret == source || ret.contains(new_name))]
+fn splice_depth_one_reference(source: &str, old_name: &str, new_name: &str) -> String {
+    let Some(spans) = depth_one_reference_spans(source, old_name) else {
+        return source.to_owned();
+    };
+    if spans.is_empty() {
+        return source.to_owned();
+    }
+    let mut rewritten = String::with_capacity(source.len() + new_name.len());
+    let mut cursor = 0;
+    for (start, end) in spans {
+        rewritten.push_str(&source[cursor..start]);
+        rewritten.push_str(new_name);
+        cursor = end;
+    }
+    rewritten.push_str(&source[cursor..]);
+    rewritten
+}
+
+#[requires(true)]
 #[ensures(true)]
 fn is_swap_operator(op: &str) -> bool {
     matches!(op, "<->" | "↔") || op == DIALECT_SWAP_OPERATOR
@@ -1524,7 +1710,8 @@ mod tests {
             definition: "(custom-base case-insensitive)".to_owned(),
             show_in_gentufa: true,
         };
-        assert!(custom_dialect_is_valid(&[custom.clone(), referencing.clone()], &custom).is_ok());
+        let stored = [custom.clone(), referencing.clone()];
+        assert!(custom_dialect_is_valid(&stored, 0).is_ok());
         let resolved = parse_dialect_definition_with_custom_dialects(
             &[custom.clone(), referencing.clone()],
             "(custom-derived)",
@@ -1539,15 +1726,25 @@ mod tests {
             definition: "()".to_owned(),
             show_in_gentufa: true,
         };
-        assert!(custom_dialect_is_valid(&[custom.clone(), duplicate.clone()], &duplicate).is_err());
+        let duplicated = [custom.clone(), duplicate.clone()];
+        assert!(custom_dialect_is_valid(&duplicated, 1).is_err());
         let builtin_alias = CustomDialect {
             name: "cbm".to_owned(),
             definition: "()".to_owned(),
             show_in_gentufa: true,
         };
-        assert!(
-            custom_dialect_is_valid(std::slice::from_ref(&builtin_alias), &builtin_alias).is_err()
-        );
+        assert!(custom_dialect_is_valid(std::slice::from_ref(&builtin_alias), 0).is_err());
+
+        let shape = "Use one name without spaces or parentheses. Do not start with + or -.";
+        for name in ["my dialect", "a(b)", "+", "-x", "+CBM"] {
+            let custom = CustomDialect {
+                name: name.to_owned(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            };
+            let error = custom_dialect_is_valid(std::slice::from_ref(&custom), 0).expect_err(name);
+            assert_eq!(error.message(), shape, "{name}");
+        }
 
         let first_cycle = CustomDialect {
             name: "first".to_owned(),
@@ -1563,6 +1760,127 @@ mod tests {
             parse_dialect_definition_with_custom_dialects(&[first_cycle, second_cycle], "(first)")
                 .is_err()
         );
+    }
+
+    #[requires(true)]
+    #[ensures(ret.name == name && ret.definition == definition && ret.show_in_gentufa)]
+    fn sample_dialect(name: &str, definition: &str) -> CustomDialect {
+        CustomDialect {
+            name: name.to_owned(),
+            definition: definition.to_owned(),
+            show_in_gentufa: true,
+        }
+    }
+
+    /// Issue #1470: a rename splices one exact atom inside one balanced list
+    /// and leaves every other byte alone. A shadowed row, an unusable old
+    /// name, or a rejected new name does not rewrite definitions.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn renames_one_custom_dialect_without_reprinting_formulas() {
+        let peer = " (a  (a ↦ a)\n+CBM aa a) ";
+        let mut rows = vec![sample_dialect("a", "(a)"), sample_dialect("peer", peer)];
+        rows[1].show_in_gentufa = false;
+        assert_eq!(rename_custom_dialect(&mut rows, 0, "bé"), Ok(true));
+        assert_eq!(rows[0].name, "bé");
+        assert_eq!(rows[0].definition, "(bé)");
+        assert_eq!(rows[1].name, "peer");
+        assert_eq!(rows[1].definition, " (bé  (a ↦ a)\n+CBM aa bé) ");
+        assert!(rows[0].show_in_gentufa);
+        assert!(!rows[1].show_in_gentufa);
+
+        for definition in ["()", "(a", "a", "(a) (a)"] {
+            let mut untouched = vec![
+                sample_dialect("a", "(cbm)"),
+                sample_dialect("peer", definition),
+            ];
+            assert_eq!(rename_custom_dialect(&mut untouched, 0, "bé"), Ok(true));
+            assert_eq!(untouched[0].definition, "(cbm)");
+            assert_eq!(untouched[1].definition, definition);
+        }
+
+        let mut padded = vec![sample_dialect(" a ", "(cbm)")];
+        assert_eq!(rename_custom_dialect(&mut padded, 0, "a"), Ok(false));
+        assert_eq!(padded[0].name, " a ");
+        assert_eq!(rename_custom_dialect(&mut padded, 0, "  a"), Ok(false));
+        assert_eq!(padded[0].name, " a ");
+
+        let mut broken = vec![sample_dialect("a", "(")];
+        assert_eq!(rename_custom_dialect(&mut broken, 0, "b"), Ok(true));
+        assert_eq!(broken[0].name, "b");
+        assert_eq!(broken[0].definition, "(");
+
+        let mut unusable = vec![sample_dialect("+", "(+)"), sample_dialect("peer", "(+)")];
+        assert_eq!(rename_custom_dialect(&mut unusable, 0, "ok"), Ok(true));
+        assert_eq!(unusable[0].name, "ok");
+        assert_eq!(unusable[0].definition, "(+)");
+        assert_eq!(unusable[1].definition, "(+)");
+
+        let mut slash = vec![
+            sample_dialect("A/b", "(cbm)"),
+            sample_dialect("peer", "(A/b)"),
+        ];
+        assert_eq!(rename_custom_dialect(&mut slash, 0, "zee"), Ok(true));
+        assert_eq!(slash[1].definition, "(zee)");
+
+        let mut duplicates = vec![
+            sample_dialect("a", "(cbm)"),
+            sample_dialect("a", "(case-insensitive)"),
+            sample_dialect("b", "(a)"),
+        ];
+        assert_eq!(rename_custom_dialect(&mut duplicates, 0, "x"), Ok(true));
+        assert_eq!(duplicates[0].name, "x");
+        assert_eq!(duplicates[0].definition, "(cbm)");
+        assert_eq!(duplicates[1].name, "a");
+        assert_eq!(duplicates[1].definition, "(case-insensitive)");
+        assert_eq!(duplicates[2].name, "b");
+        assert_eq!(duplicates[2].definition, "(x)");
+
+        let mut shadowed = vec![
+            sample_dialect("a", "(cbm)"),
+            sample_dialect("a", "(case-insensitive)"),
+            sample_dialect("b", "(a)"),
+        ];
+        assert_eq!(rename_custom_dialect(&mut shadowed, 1, "x"), Ok(true));
+        assert_eq!(shadowed[0].name, "a");
+        assert_eq!(shadowed[0].definition, "(cbm)");
+        assert_eq!(shadowed[1].name, "x");
+        assert_eq!(shadowed[1].definition, "(case-insensitive)");
+        assert_eq!(shadowed[2].definition, "(a)");
+
+        for broken_name in ["", "cbm"] {
+            let mut repair = vec![
+                sample_dialect(broken_name, "(cbm)"),
+                sample_dialect("a", "(case-insensitive)"),
+                sample_dialect("b", "(cbm)"),
+            ];
+            assert_eq!(
+                rename_custom_dialect(&mut repair, 0, "x"),
+                Ok(true),
+                "{broken_name}"
+            );
+            assert_eq!(repair[0].name, "x", "{broken_name}");
+            assert_eq!(repair[0].definition, "(cbm)", "{broken_name}");
+            assert_eq!(repair[1].name, "a", "{broken_name}");
+            assert_eq!(repair[1].definition, "(case-insensitive)", "{broken_name}");
+            assert_eq!(repair[2].name, "b", "{broken_name}");
+            assert_eq!(repair[2].definition, "(cbm)", "{broken_name}");
+        }
+
+        let shape = "Use one name without spaces or parentheses. Do not start with + or -.";
+        for name in ["my dialect", "a(b)", "+", "-x", "+CBM"] {
+            let error = custom_dialect_name(&[], None, name).expect_err(name);
+            assert_eq!(error.message(), shape, "{name}");
+        }
+        let unique = [sample_dialect("custom-2", "()")];
+        let error = custom_dialect_name(&unique, None, " custom-2 ").expect_err("duplicate");
+        assert_eq!(error.message(), "Dialect names must be unique.");
+        assert_eq!(
+            custom_dialect_name(&unique, Some(0), " custom-2 ").expect("same row"),
+            "custom-2"
+        );
+        assert_eq!(custom_dialect_name(&[], None, "A/b").expect("slash"), "A/b");
     }
 
     /// Issues #965 and #968 deleted these names without aliases. A stored custom dialect that still uses
@@ -1607,7 +1925,7 @@ mod tests {
                 definition: definition.to_owned(),
                 show_in_gentufa: true,
             };
-            let error = custom_dialect_is_valid(std::slice::from_ref(&custom), &custom)
+            let error = custom_dialect_is_valid(std::slice::from_ref(&custom), 0)
                 .expect_err("a deleted dialect name must not resolve");
             assert_eq!(error.message(), message, "{definition}");
         }

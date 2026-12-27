@@ -259,7 +259,6 @@ test("gentufa shows an empty IPA panel for erased text and groups the survivor",
     await context.close();
   }
 });
-
 const presetGimfihiPath =
   "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
 const weightAlert = "source language `ang` needs an explicit weight without --preset";
@@ -346,7 +345,7 @@ test("gimfihi drops a row error after Back and Forward", { skip: !baseUrl }, asy
   }
 });
 
-test("gimfihi drops a row error after a candidate click", { skip: !baseUrl }, async (t) => {
+test("gimfihi keeps a row error after a candidate click", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
   const { context, page, traps, languages } = await openPresetGimfihi(browser);
@@ -358,16 +357,28 @@ test("gimfihi drops a row error after a candidate click", { skip: !baseUrl }, as
     await page.locator("button.gimfihi-delete-button").first().click();
     await rowAlerts(page).filter({ hasText: languageAlert("a b") }).waitFor();
     assert.equal(await languages.first().inputValue(), "a b");
-    await page.locator(".gimfihi-candidate-button").first().click();
-    await waitForRow(page, "cmn", "mlatu");
-    await assertQuietRow(page);
+    const candidate = page.locator(".gimfihi-candidate-button").first();
+    const word = (await candidate.innerText()).trim().toLowerCase();
+    const beforeClick = await gimfihiCount(page);
+    await candidate.click();
+    await page.waitForFunction(
+      (word) => new URL(location.href).searchParams.get("highlight") === word,
+      word,
+      { timeout: 120000 },
+    );
+    assert.equal(await languages.first().inputValue(), "a b");
+    assert.equal(await rowAlerts(page).count(), 1);
+    assert.equal((await rowAlerts(page).first().innerText()).trim(), languageAlert("a b"));
+    assert.equal(await gimfihiCount(page), beforeClick);
+    assert.equal(new URL(page.url()).searchParams.getAll("source")[0], "cmn::mlatu");
+    assert.equal(await page.locator(".gimfihi-candidate-button").first().getAttribute("aria-pressed"), "true");
     assertNoTraps(traps);
   } finally {
     await context.close();
   }
 });
 
-test("gimfihi drops a row error after Load more", { skip: !baseUrl }, async (t) => {
+test("gimfihi keeps a row error after Load more", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
   const { context, page, traps, languages } = await openPresetGimfihi(browser);
@@ -377,9 +388,23 @@ test("gimfihi drops a row error after Load more", { skip: !baseUrl }, async (t) 
     await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
     const beforeLoad = await gimfihiCount(page);
     await page.locator("button.load-more-link").click();
-    await waitForRow(page, "cmn", "mlatu");
-    await assertQuietRow(page);
-    await page.waitForFunction(() => location.href.includes("count=40"), null, { timeout: 120000 });
+    await page.waitForFunction(
+      () => {
+        const params = new URL(location.href).searchParams;
+        return params.get("count") === "40" && params.getAll("source")[0] === "cmn::mlatu";
+      },
+      null,
+      { timeout: 120000 },
+    );
+    await page.waitForFunction(
+      (before) => window.__jbotciOutgoingWorkerMessages.gimfihi === before + 1,
+      beforeLoad,
+      { timeout: 120000 },
+    );
+    await page.locator("button.gimfihi-candidate-button").nth(39).waitFor({ timeout: 120000 });
+    assert.equal(await languages.first().inputValue(), "Old English");
+    assert.equal(await rowAlerts(page).count(), 1);
+    assert.equal((await rowAlerts(page).first().innerText()).trim(), languageAlert("old english"));
     assert.equal(await gimfihiCount(page), beforeLoad + 1);
     assertNoTraps(traps);
   } finally {

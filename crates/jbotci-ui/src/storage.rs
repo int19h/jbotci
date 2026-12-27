@@ -51,17 +51,7 @@ pub(super) fn load_settings() -> UserSettings {
 pub(super) fn load_dialect_settings() -> DialectSettings {
     storage_get(DIALECT_SETTINGS_STORAGE_KEY)
         .and_then(|raw| serde_json::from_str::<DialectSettings>(&raw).ok())
-        .map(normalize_loaded_dialect_settings)
         .unwrap_or_default()
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn normalize_loaded_dialect_settings(mut settings: DialectSettings) -> DialectSettings {
-    settings
-        .custom_dialects
-        .retain(|custom| !custom.name.trim().is_empty());
-    settings
 }
 
 #[requires(true)]

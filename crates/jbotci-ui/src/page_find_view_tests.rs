@@ -184,15 +184,15 @@ pub(crate) fn gentufa_test_values(
 fn settings_view_case(
     query: &str,
     dialects: DialectSettings,
-    requested_dialect: &str,
+    selection: DialectEditorSelection,
     embedding: EmbeddingSettingsState,
 ) -> (String, usize) {
-    let requested_dialect = requested_dialect.to_owned();
+    let selection = selection.clone();
     render_page_find_view_case(query, move || {
         let settings = use_signal(UserSettings::default);
         let dialect_settings = use_signal(|| dialects.clone());
-        let requested = requested_dialect.clone();
-        let selected_dialect = use_signal(move || requested.clone());
+        let selection = selection.clone();
+        let selected_dialect = use_signal(move || selection.clone());
         let embedding_settings = use_signal(|| embedding.clone());
         let embedding_action = use_callback(|_action: EmbeddingSettingsAction| {});
         settings_page_view(
@@ -205,6 +205,18 @@ fn settings_view_case(
     })
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn default_dialect_editor() -> DialectEditorSelection {
+    initial_dialect_settings_selection(&DialectSettings::default())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn custom_dialect_editor(index: usize) -> DialectEditorSelection {
+    new!(DialectEditorSelection::Custom { index, draft: None })
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -215,7 +227,7 @@ fn settings_find_uses_the_resolved_dialect_editor() {
     let (html, count) = settings_view_case(
         "Definition is valid.",
         DialectSettings::default(),
-        "",
+        default_dialect_editor(),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 1, "{html}");
@@ -223,13 +235,13 @@ fn settings_find_uses_the_resolved_dialect_editor() {
     let (html, count) = settings_view_case(
         "Select a dialect",
         DialectSettings::default(),
-        "",
+        default_dialect_editor(),
         EmbeddingSettingsState::default(),
     );
     assert_eq!((count, page_find_mark_indexes(&html)), (0, Vec::new()));
 
-    // A stale request falls back to the first custom dialect, so the page
-    // shows that dialect's own validation message.
+    // An out-of-range custom index falls back to the first custom dialect,
+    // so the page shows that dialect's own validation message.
     let dialects = DialectSettings {
         custom_dialects: vec![CustomDialect {
             name: "broken".to_owned(),
@@ -238,14 +250,14 @@ fn settings_find_uses_the_resolved_dialect_editor() {
         }],
         hidden_builtin_gentufa_dialects: BTreeSet::new(),
     };
-    let message = custom_dialect_is_valid(&dialects.custom_dialects, &dialects.custom_dialects[0])
+    let message = custom_dialect_is_valid(&dialects.custom_dialects, 0)
         .expect_err("an unclosed formula is invalid")
         .message()
         .to_owned();
     let (html, count) = settings_view_case(
         &message,
         dialects.clone(),
-        "gone",
+        custom_dialect_editor(usize::MAX),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 1, "{html}");
@@ -253,7 +265,7 @@ fn settings_find_uses_the_resolved_dialect_editor() {
     let (_, count) = settings_view_case(
         "Definition is valid.",
         dialects,
-        "gone",
+        custom_dialect_editor(usize::MAX),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 0);
@@ -311,7 +323,12 @@ fn assert_dialect_editor_message(definition: &str, message: &str) {
         }],
         hidden_builtin_gentufa_dialects: BTreeSet::new(),
     };
-    let (html, _) = settings_view_case("", dialects, "draft", EmbeddingSettingsState::default());
+    let (html, _) = settings_view_case(
+        "",
+        dialects,
+        custom_dialect_editor(0),
+        EmbeddingSettingsState::default(),
+    );
     assert!(
         html.contains(message),
         "definition {definition:?} missing {message:?}\n{html}"
@@ -343,8 +360,12 @@ fn settings_find_counts_the_remove_dialog_before_parsing() {
         selected_model_label: "Parsing".to_owned(),
         ..EmbeddingSettingsState::default()
     };
-    let (html, count) =
-        settings_view_case("Parsing", DialectSettings::default(), "", embedding.clone());
+    let (html, count) = settings_view_case(
+        "Parsing",
+        DialectSettings::default(),
+        default_dialect_editor(),
+        embedding.clone(),
+    );
     assert_eq!(count, 2, "{html}");
     assert_eq!(page_find_mark_indexes(&html), vec![0, 1]);
     let dialog = html
@@ -363,7 +384,12 @@ fn settings_find_counts_the_remove_dialog_before_parsing() {
         remove_confirmation_open: false,
         ..embedding
     };
-    let (html, count) = settings_view_case("Parsing", DialectSettings::default(), "", closed);
+    let (html, count) = settings_view_case(
+        "Parsing",
+        DialectSettings::default(),
+        default_dialect_editor(),
+        closed,
+    );
     assert_eq!(count, 1);
     assert_marks_follow_index(&html, count);
 }
@@ -401,7 +427,7 @@ fn settings_find_indexes_static_text_without_editable_values() {
         let (html, count) = settings_view_case(
             label,
             dialect_settings.clone(),
-            "custom-visible",
+            custom_dialect_editor(0),
             EmbeddingSettingsState::default(),
         );
         assert!(count >= 1, "missing {label}");
@@ -412,7 +438,7 @@ fn settings_find_indexes_static_text_without_editable_values() {
     let (html, count) = settings_view_case(
         "()",
         dialect_settings,
-        "custom-visible",
+        custom_dialect_editor(0),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 0, "{html}");
@@ -430,8 +456,12 @@ fn settings_marks_follow_the_index_in_document_order() {
         ..EmbeddingSettingsState::default()
     };
     for query in ["e", "n", "o", "Remove", "none"] {
-        let (html, count) =
-            settings_view_case(query, DialectSettings::default(), "", embedding.clone());
+        let (html, count) = settings_view_case(
+            query,
+            DialectSettings::default(),
+            default_dialect_editor(),
+            embedding.clone(),
+        );
         assert!(count > 0, "{query}");
         assert_marks_follow_index(&html, count);
     }
@@ -446,13 +476,11 @@ fn gimfihi_view_case(
     orthography: GentufaOrthography,
 ) -> (String, usize) {
     render_page_find_view_case(query, move || {
-        let draft = use_signal(GimfihiWebState::default);
         let committed_signal = use_signal(GimfihiWebState::default);
         let result_signal = use_signal(GimfihiAsyncResultState::default);
         gimfihi_results_view(
             &committed,
             &result_state,
-            draft,
             committed_signal,
             result_signal,
             "",

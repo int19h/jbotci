@@ -380,14 +380,13 @@ fn read_dialect(case: &InputCase) {
     trace("dialect-custom", &case.text);
     let custom = parse_dialect_definition_with_custom_dialects(&[], &case.text);
     trace("dialect-draft", &case.text);
-    let draft = custom_dialect_is_valid(
-        &[],
-        &CustomDialect {
-            name: "draft".to_owned(),
-            definition: case.text.clone(),
-            show_in_gentufa: false,
-        },
-    );
+    // The checker reads one stored row. This row is the only stored dialect.
+    let stored = vec![CustomDialect {
+        name: "draft".to_owned(),
+        definition: case.text.clone(),
+        show_in_gentufa: false,
+    }];
+    let draft = custom_dialect_is_valid(&stored, 0);
     if definition.is_ok() != custom.is_ok() || definition.is_ok() != draft.is_ok() {
         panic!(
             "expected the three dialect readers to agree on {:?} actual definition {} custom {} draft {}",

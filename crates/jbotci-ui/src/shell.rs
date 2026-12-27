@@ -857,11 +857,12 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let mut page_signal = gimfihi_result;
-        page_signal.with_mut(|page| {
-            page.state = Some(state.clone());
-            page.loading = true;
-            page.error = None;
-        });
+        // A cache miss starts from an empty result for this request. The
+        // previous candidates stay out of the pending view, so their buttons
+        // cannot start another request.
+        let mut pending = gimfihi_idle_result_state(&state);
+        pending.loading = true;
+        page_signal.set(pending);
         let mut result_signal = gimfihi_result;
         let mut cache_signal = gimfihi_result_cache;
         let request = WebComputeRequest::GimfihiPage {
@@ -2162,7 +2163,7 @@ pub(super) fn topbar_settings_button_class(open: bool) -> &'static str {
 pub(super) struct RoutePageSignals {
     pub(super) settings: Signal<UserSettings>,
     pub(super) dialect_settings: Signal<DialectSettings>,
-    pub(super) settings_dialect_selection: Signal<String>,
+    pub(super) settings_dialect_selection: Signal<DialectEditorSelection>,
     pub(super) embedding_settings: Signal<EmbeddingSettingsState>,
     pub(super) activity: Signal<AsyncActivityState>,
     pub(super) embedding_action: Callback<EmbeddingSettingsAction>,
@@ -2232,7 +2233,6 @@ pub(super) fn route_find_view(
         AppRoute::Gimfihi => gimfihi_results_view(
             &pages.gimfihi_committed_state.read(),
             &pages.gimfihi_result.read(),
-            pages.gimfihi_draft_state,
             pages.gimfihi_committed_state,
             pages.gimfihi_result,
             base_path,

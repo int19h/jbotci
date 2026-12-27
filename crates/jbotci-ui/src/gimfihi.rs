@@ -245,16 +245,17 @@ pub(super) fn render_gimfihi_controls(
                     class: "btn-parse gimfihi-generate-button",
                     r#type: "button",
                     onclick: move |_| {
-                        let next = normalize_gimfihi_state(&gimfihi_draft_state.read());
+                        let normalized = normalize_gimfihi_state(&gimfihi_draft_state.read());
                         // Judge the draft before either signal write. A bad row
                         // keeps the typed draft, the last result, and the URL.
-                        if first_gimfihi_row_alert(&next).is_some() {
+                        if first_gimfihi_row_alert(&normalized).is_some() {
                             show_row_errors.set(true);
                             return;
                         }
                         show_row_errors.set(false);
-                        gimfihi_draft_state.set(next.clone());
-                        gimfihi_committed_state.set(next);
+                        let submitted = gimfihi_submission_state(&normalized);
+                        gimfihi_draft_state.set(submitted.clone());
+                        gimfihi_committed_state.set(submitted);
                     },
                     "Generate"
                 }
@@ -979,22 +980,47 @@ pub(super) fn gimfihi_state_with_shape_toggled(
     next
 }
 
+#[requires(true)]
+#[ensures(ret.count == GIMFIHI_WEB_DEFAULT_COUNT && ret.highlight.is_none())]
+#[expensive_ensures({
+    let mut expected = draft.clone();
+    expected.count = GIMFIHI_WEB_DEFAULT_COUNT;
+    expected.highlight = None;
+    ret == expected
+})]
+pub(super) fn gimfihi_submission_state(draft: &GimfihiWebState) -> GimfihiWebState {
+    let mut next = draft.clone();
+    next.count = GIMFIHI_WEB_DEFAULT_COUNT;
+    next.highlight = None;
+    next
+}
+
 #[requires(!highlight.trim().is_empty())]
 #[ensures(ret.highlight.as_ref().is_some_and(|value| value == &highlight.trim().to_ascii_lowercase()))]
+#[expensive_ensures({
+    let mut expected = state.clone();
+    expected.highlight = Some(highlight.trim().to_ascii_lowercase());
+    ret == expected
+})]
 pub(super) fn gimfihi_state_with_highlight(
     state: &GimfihiWebState,
     highlight: &str,
 ) -> GimfihiWebState {
     let mut next = state.clone();
-    next.highlight = Some(highlight.trim().to_owned());
-    normalize_gimfihi_state(&next)
+    next.highlight = Some(highlight.trim().to_ascii_lowercase());
+    next
 }
 
 #[requires(true)]
-#[ensures(ret.count >= 1 && ret.count <= GIMFIHI_MAX_COUNT)]
+#[ensures(ret.count == state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT))]
+#[expensive_ensures({
+    let mut expected = state.clone();
+    expected.count = state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
+    ret == expected
+})]
 pub(super) fn gimfihi_load_more_state(state: &GimfihiWebState) -> GimfihiWebState {
     let mut next = state.clone();
-    next.count = next.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
+    next.count = state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
     next
 }
 
@@ -1129,14 +1155,15 @@ pub(super) fn trim_gimfihi_float(value: &str) -> String {
 pub(super) fn gimfihi_results_view(
     committed_state: &GimfihiWebState,
     result_state: &GimfihiAsyncResultState,
-    gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
     orthography: GentufaOrthography,
 ) -> PageFindView {
-    let result_current = result_state.state.as_ref() == Some(committed_state);
-    let result = if result_current {
+    // Only a finished result for this request can offer a candidate or Load more.
+    let finished_match =
+        result_state.state.as_ref() == Some(committed_state) && !result_state.loading;
+    let result = if finished_match {
         result_state.result.clone()
     } else {
         gimfihi_empty_result(committed_state)
@@ -1156,7 +1183,6 @@ pub(super) fn gimfihi_results_view(
     }
     children.push(gimfihi_output_view(
         &result,
-        gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_result,
         base_path,
@@ -1177,7 +1203,6 @@ pub(super) fn gimfihi_error_view(error: &str) -> PageFindNode {
 #[ensures(true)]
 pub(super) fn gimfihi_output_view(
     result: &GimfihiWebResult,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1203,7 +1228,6 @@ pub(super) fn gimfihi_output_view(
                 gimfihi_candidate_row_view(
                     candidate,
                     show_collisions,
-                    gimfihi_draft_state,
                     gimfihi_committed_state,
                     gimfihi_result,
                     base_path,
@@ -1258,7 +1282,6 @@ pub(super) fn gimfihi_output_view(
                             r#type: "button",
                             onclick: move |_| {
                                 let next = gimfihi_load_more_state(&gimfihi_committed_state.read());
-                                gimfihi_draft_state.set(next.clone());
                                 gimfihi_committed_state.set(next);
                             },
                             {children}
@@ -1278,7 +1301,6 @@ pub(super) fn gimfihi_output_view(
 pub(super) fn gimfihi_candidate_row_view(
     candidate: &GimfihiCandidate,
     show_collisions: bool,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     mut gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1313,7 +1335,6 @@ pub(super) fn gimfihi_candidate_row_view(
                             ) {
                                 gimfihi_result.set(highlighted_result);
                             }
-                            gimfihi_draft_state.set(next.clone());
                             gimfihi_committed_state.set(next);
                         },
                         {children}
