@@ -21,7 +21,9 @@ async function openPage(browser, path) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
   await context.addInitScript(() => {
     const counts = { total: 0, gentufa: 0, gimfihi: 0 };
+    const samples = [];
     window.__jbotciOutgoingWorkerMessages = counts;
+    window.__jbotciOutgoingWorkerSamples = samples;
     const OriginalWorker = window.Worker;
     window.Worker = class extends OriginalWorker {
       constructor(...args) {
@@ -30,8 +32,12 @@ async function openPage(browser, path) {
         this.postMessage = (message, ...rest) => {
           counts.total += 1;
           const json = message && message.requestJson;
-          if (typeof json === "string" && json.includes("GentufaPage")) counts.gentufa += 1;
-          if (typeof json === "string" && json.includes("GimfihiPage")) counts.gimfihi += 1;
+          // Serde writes the page tag in kebab case. The Rust names are not on the wire.
+          if (typeof json === "string" && json.includes("gentufa-page")) counts.gentufa += 1;
+          if (typeof json === "string" && json.includes("gimfihi-page")) counts.gimfihi += 1;
+          if (samples.length < 12) {
+            samples.push(typeof json === "string" ? json.slice(0, 120) : message && message.kind ? `kind:${message.kind}` : typeof message);
+          }
           return post(message, ...rest);
         };
       }
@@ -88,8 +94,11 @@ test("settings keeps an unfinished dialect edit and gentufa retries in place", {
     await page.locator("button.gentufa-dialect-label").click();
     await page.locator(".gentufa-dialect-picker").waitFor();
     assert.equal(await page.locator("button.gentufa-dialect-label").getAttribute("aria-expanded"), "true");
-    const counts = await page.evaluate(() => window.__jbotciOutgoingWorkerMessages);
-    assert.ok(counts.gentufa >= 1, JSON.stringify(counts));
+    const counts = await page.evaluate(() => ({
+      counts: window.__jbotciOutgoingWorkerMessages,
+      samples: window.__jbotciOutgoingWorkerSamples,
+    }));
+    assert.ok(counts.counts.gentufa >= 1, JSON.stringify(counts));
     assertNoTraps(traps);
   } finally {
     await context.close();
@@ -116,10 +125,16 @@ async function openFreshCustomGimfihi(browser) {
   await languages.first().waitFor({ timeout: 120000 });
   assert.equal(await languages.first().inputValue(), "eng");
   assert.equal(await words.first().inputValue(), "kat");
-  await opened.page.waitForFunction(
-    () => window.__jbotciOutgoingWorkerMessages.gimfihi >= 1,
-    { timeout: 120000 },
-  );
+  try {
+    await opened.page.waitForFunction(
+      () => window.__jbotciOutgoingWorkerMessages.gimfihi >= 1,
+      null,
+      { timeout: 120000 },
+    );
+  } catch (error) {
+    const samples = await opened.page.evaluate(() => window.__jbotciOutgoingWorkerSamples);
+    throw new Error(`${error.message} samples=${JSON.stringify(samples)}`);
+  }
   return { ...opened, languages, words };
 }
 
@@ -197,6 +212,48 @@ test("gimfihi keeps an empty word and a bad IPA preview off the worker", { skip:
     assert.equal((await alert.innerText()).trim(), schwaPreview);
     assert.equal(await gimfihiCount(page), beforeSchwa);
     assert.equal(page.url().includes("ang"), false);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gentufa shows an empty IPA panel for erased text and groups the survivor", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gentufa?text=mi+si");
+  try {
+    await page.locator("#gentufa-text-output").waitFor({ timeout: 120000 });
+    try {
+      await page.waitForFunction(
+        () => window.__jbotciOutgoingWorkerMessages.gentufa >= 1,
+        null,
+        { timeout: 120000 },
+      );
+    } catch (error) {
+      const samples = await page.evaluate(() => window.__jbotciOutgoingWorkerSamples);
+      throw new Error(`${error.message} samples=${JSON.stringify(samples)}`);
+    }
+    await page.locator("#gentufa-text-tab-ipa").click();
+    const ipa = page.locator('#gentufa-text-output[data-mode="ipa"]');
+    await ipa.waitFor();
+    const ipaText = await ipa.innerText();
+    assert.equal(ipaText.trim(), "");
+    assert.equal(ipaText.toLowerCase().includes("pronounceable"), false);
+    await page.locator("#gentufa-text").fill("mi si do");
+    const beforeParse = await page.evaluate(() => window.__jbotciOutgoingWorkerMessages.gentufa);
+    await page.locator("button.btn-parse").click();
+    await page.locator("#gentufa-text-tab-groups").click();
+    await page.locator('#gentufa-text-output[data-mode="groups"] .bracket-word-link', { hasText: "do" }).waitFor({ timeout: 120000 });
+    await page.waitForFunction(
+      (before) => window.__jbotciOutgoingWorkerMessages.gentufa > before,
+      beforeParse,
+      { timeout: 120000 },
+    );
+    assert.equal(await page.locator('meta[name="description"]').getAttribute("content"), "do");
+    assert.equal(await page.locator('meta[property="og:description"]').getAttribute("content"), "do");
+    const image = await page.locator('meta[property="og:image"]').getAttribute("content");
+    assert.ok(image && image.includes("gentufa.png"), image);
     assertNoTraps(traps);
   } finally {
     await context.close();

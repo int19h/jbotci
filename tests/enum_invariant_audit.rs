@@ -4026,6 +4026,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "web bracket fragments mirror renderer output, including empty fallback text",
     ),
     (
+        "crates/jbotci-web-core/src/lib.rs:GentufaIpaText::Absence",
+        "unit marker: absence is the null pronunciation and the variant has no fields",
+    ),
+    (
         "crates/jbotci-web-core/src/lib.rs:GentufaSyntaxStop::Failed",
         "wraps an already built gentufa error; the stop adds no further payload constraint",
     ),
