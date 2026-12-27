@@ -60,7 +60,8 @@ pub use jbotci_gimfihi::{
 };
 use jbotci_gimfihi::{
     GimfihiError, GimfihiRequest, GimfihiSourceInput, compose_gismu, default_shapes,
-    parse_collision_scope, parse_preset, parse_shape, parse_weight, preset_language_suggestions,
+    normalized_source_language, parse_collision_scope, parse_preset, parse_shape, parse_weight,
+    prepare_source_word, preset_language_suggestions, validate_source_word,
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{
@@ -2528,6 +2529,26 @@ pub struct GimfihiWebSource {
     pub word: String,
 }
 
+/// Which field of one gimfi'i source row failed the Generate check.
+#[invariant(::Language => true)]
+#[invariant(::Weight => true)]
+#[invariant(::Word => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GimfihiSourceField {
+    Language,
+    Weight,
+    Word,
+}
+
+/// The first problem in one source row. Duplicate languages and preset
+/// membership stay on the whole request.
+#[invariant(!message.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GimfihiSourceRowError {
+    pub field: GimfihiSourceField,
+    pub message: String,
+}
+
 /// Presentation-only IPA rendering state for one live gimfi'i source-word input.
 #[invariant(rendered_ipa.as_ref().is_none_or(|ipa| !ipa.trim().is_empty() && !ipa.starts_with('[') && !ipa.ends_with(']')))]
 #[invariant(error.as_ref().is_none_or(|error| !error.trim().is_empty()))]
@@ -3423,10 +3444,7 @@ fn gimfihi_request_from_web_state(state: &GimfihiWebState) -> Result<GimfihiRequ
 fn gimfihi_source_input_from_web_source(
     source: &GimfihiWebSource,
 ) -> Result<GimfihiSourceInput, String> {
-    let explicit_weight = source
-        .weight
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
+    let explicit_weight = gimfihi_web_source_weight_text(source)
         .map(parse_weight)
         .transpose()
         .map_err(|error| error.to_string())?;
@@ -3437,6 +3455,74 @@ fn gimfihi_source_input_from_web_source(
         &source.word,
         explicit_weight,
     ))
+}
+
+/// The weight text when it is not blank. Blank weights are omitted. A weight
+/// that still has surrounding spaces is left as written, so `parse_weight`
+/// sees the same text as before.
+#[requires(true)]
+#[ensures(ret.is_none_or(|value| !value.trim().is_empty()))]
+fn gimfihi_web_source_weight_text(source: &GimfihiWebSource) -> Option<&str> {
+    source
+        .weight
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Check one Generate row. Language is judged before weight, and weight before
+/// the word. Only a preset may omit the weight. IPA and word errors both use
+/// the word field; the caller shows an IPA preview once.
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.message.is_empty()))]
+pub fn check_gimfihi_source_row(
+    source: &GimfihiWebSource,
+    preset: Option<GimfihiPreset>,
+) -> Result<(), GimfihiSourceRowError> {
+    let language = match normalized_source_language(&source.language) {
+        Ok(language) => language,
+        Err(error) => {
+            return Err(gimfihi_source_row_error(
+                GimfihiSourceField::Language,
+                &error,
+            ));
+        }
+    };
+    let explicit_weight = match gimfihi_web_source_weight_text(source) {
+        Some(value) => match parse_weight(value) {
+            Ok(weight) => Some(weight),
+            Err(error) => {
+                return Err(gimfihi_source_row_error(GimfihiSourceField::Weight, &error));
+            }
+        },
+        None if preset.is_some() => None,
+        None => {
+            return Err(gimfihi_source_row_error(
+                GimfihiSourceField::Weight,
+                &GimfihiError::MissingExplicitWeight { language },
+            ));
+        }
+    };
+    let input = GimfihiSourceInput::from_fields(&language, &source.word, explicit_weight);
+    let prepared = match prepare_source_word(&input) {
+        Ok(prepared) => prepared,
+        Err(error) => return Err(gimfihi_source_row_error(GimfihiSourceField::Word, &error)),
+    };
+    if let Err(error) = validate_source_word(&prepared) {
+        return Err(gimfihi_source_row_error(GimfihiSourceField::Word, &error));
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(!ret.message.is_empty())]
+fn gimfihi_source_row_error(
+    field: GimfihiSourceField,
+    error: &GimfihiError,
+) -> GimfihiSourceRowError {
+    new!(GimfihiSourceRowError {
+        field,
+        message: error.to_string(),
+    })
 }
 
 #[requires(true)]
@@ -11936,6 +12022,68 @@ mod tests {
             result.errors,
             ["source weight must be an integer from 1 to 999, got `not-a-weight`"]
         );
+    }
+
+    /// Issue #1468: Generate checks one row before a request is sent. The
+    /// language is first, then the weight, then the word.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_row_check_names_the_first_failing_field() {
+        let row = |language: &str, weight: Option<&str>, word: &str| GimfihiWebSource {
+            language: language.to_owned(),
+            weight: weight.map(str::to_owned),
+            word: word.to_owned(),
+        };
+        let language_message = |language: &str| {
+            format!(
+                "Invalid source language {language:?}. Use a nonempty code without spaces, such as old-english."
+            )
+        };
+        let language_error =
+            check_gimfihi_source_row(&row("", Some("1"), "kat"), None).expect_err("empty language");
+        assert_eq!(language_error.field, GimfihiSourceField::Language);
+        assert_eq!(language_error.message, language_message(""));
+
+        let spaced = check_gimfihi_source_row(&row("Old English", Some("5"), "kat"), None)
+            .expect_err("spaced language");
+        assert_eq!(spaced.field, GimfihiSourceField::Language);
+        assert_eq!(spaced.message, language_message("old english"));
+
+        let before_ipa = check_gimfihi_source_row(&row("a b", Some("1"), "["), None)
+            .expect_err("language before ipa");
+        assert_eq!(before_ipa.field, GimfihiSourceField::Language);
+        assert_eq!(before_ipa.message, language_message("a b"));
+
+        let missing_weight =
+            check_gimfihi_source_row(&row("eng", None, "kat"), None).expect_err("custom weight");
+        assert_eq!(missing_weight.field, GimfihiSourceField::Weight);
+        assert!(missing_weight.message.contains("eng"), "{missing_weight:?}");
+
+        check_gimfihi_source_row(&row("eng", None, "kat"), Some(GimfihiPreset::Data1995))
+            .expect("a preset may omit the weight");
+
+        let empty_word =
+            check_gimfihi_source_row(&row("ang", Some("1"), ""), None).expect_err("empty word");
+        assert_eq!(empty_word.field, GimfihiSourceField::Word);
+        assert_eq!(
+            empty_word.message,
+            GimfihiError::InvalidSourceWord {
+                language: "ang".to_owned(),
+                word: String::new(),
+            }
+            .to_string()
+        );
+
+        let schwa =
+            check_gimfihi_source_row(&row("eng", Some("5"), "[əbaut]"), None).expect_err("schwa");
+        assert_eq!(schwa.field, GimfihiSourceField::Word);
+        assert_eq!(
+            Some(schwa.message.as_str()),
+            gimfihi_source_word_preview("[əbaut]").error.as_deref()
+        );
+
+        check_gimfihi_source_row(&row("eng", Some("5"), "kat"), None).expect("usable row");
     }
 
     #[test]

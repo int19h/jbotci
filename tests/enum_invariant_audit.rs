@@ -2482,6 +2482,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gimfihi error variant carries raw invalid source text plus a diagnostic message",
     ),
     (
+        "crates/jbotci-gimfihi/src/lib.rs:GimfihiError::InvalidSourceLanguage",
+        "the rejected code is the normalized text, including the empty code and codes that still contain spaces",
+    ),
+    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiError::InvalidSourceWord",
         "invalid source word preserves normalized invalid input, including the empty word case",
     ),
@@ -4160,6 +4164,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:WebComputeRequest::EmbeddingCorpusJson",
         "embedding corpus worker request has no input payload beyond the discriminant",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Language",
+        "the language field is one of the three places a source row can fail",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Weight",
+        "the weight field is one of the three places a source row can fail",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GimfihiSourceField::Word",
+        "the word field is one of the three places a source row can fail",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:WebComputeRequest::GentufaBlocksPng",
