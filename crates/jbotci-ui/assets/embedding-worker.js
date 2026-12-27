@@ -127,6 +127,7 @@ self.onmessage = async (event) => {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
       retryWithWasm: false,
+      ...(error?.fatal === true ? { fatal: true } : {}),
     });
   }
 };
@@ -268,14 +269,20 @@ function setMainModuleUrl(moduleUrl) {
 
 function appModuleReadyModule() {
   if (appModuleReadyModulePromise === null) {
-    appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"));
+    appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"))
+      .catch((error) => {
+        throw fatalModuleStartup(error);
+      });
   }
   return appModuleReadyModulePromise;
 }
 
 function modelCatalogModule() {
   if (modelCatalogModulePromise === null) {
-    modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"));
+    modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"))
+      .catch((error) => {
+        throw fatalModuleStartup(error);
+      });
   }
   return modelCatalogModulePromise;
 }
@@ -438,6 +445,9 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm, allowBrowserLocalBuil
       : "Using a browser-built vector pack with local query embeddings.");
     return status(corpusIdentity);
   } catch (error) {
+    if (error?.fatal === true) {
+      throw error;
+    }
     if (!allowBrowserLocalBuild && corpusIdentity !== null) {
       logWarn("automatic remote update failed; keeping stale embedding pack", {
         error: errorMessage(error),
@@ -695,7 +705,18 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
 
 async function ensureModel(forceWasm = false) {
   if (modelLoadPromise === null) {
-    modelLoadPromise = loadTokenizerAndModel(forceWasm);
+    // Clear this attempt only. A reset may already have stored the next attempt.
+    const attempt = loadTokenizerAndModel(forceWasm).then(
+      (loaded) => loaded,
+      (error) => {
+        if (modelLoadPromise === attempt) {
+          modelLoadPromise = null;
+          modelRuntime = null;
+        }
+        throw error;
+      },
+    );
+    modelLoadPromise = attempt;
   }
   return modelLoadPromise;
 }
@@ -740,7 +761,7 @@ async function loadCustomRuntime(spec, forceWasm = false) {
         progress.progress || null,
       );
   });
-  modelRuntime = {
+  const runtimeRecord = {
     modelKey: spec.modelKey,
     modelIdentity: source.identity(),
     runtime: runtime.runtime,
@@ -748,7 +769,8 @@ async function loadCustomRuntime(spec, forceWasm = false) {
     dtype: runtime.dtype,
     device: runtime.device,
   };
-  await putModelMeta("modelRuntime", modelRuntime);
+  await putModelMeta("modelRuntime", runtimeRecord);
+  modelRuntime = runtimeRecord;
   return loaded;
 }
 
@@ -779,7 +801,7 @@ async function loadOnnxWasmRuntime(spec) {
     dimensions: spec.dimensions,
     maxSequenceLength: spec.maxSequenceLength,
   });
-  modelRuntime = {
+  const runtimeRecord = {
     modelKey: spec.modelKey,
     modelIdentity,
     runtime: runtime.runtime,
@@ -787,21 +809,24 @@ async function loadOnnxWasmRuntime(spec) {
     dtype: runtime.dtype,
     device: runtime.device,
   };
-  await putModelMeta("modelRuntime", modelRuntime);
   await updateStatus(
     "loading-model",
     `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
     progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
   );
+  await putModelMeta("modelRuntime", runtimeRecord);
+  modelRuntime = runtimeRecord;
   return loaded;
 }
 
 async function f2llmRuntimeModule() {
   if (typeof mainModuleUrl !== "string" || mainModuleUrl.length === 0) {
-    throw new Error("embedding app module URL is not configured.");
+    throw fatalModuleStartup(new Error("embedding app module URL is not configured."));
   }
   if (mainModulePromise === null) {
-    mainModulePromise = loadEmbeddingAppModule(mainModuleUrl);
+    mainModulePromise = loadEmbeddingAppModule(mainModuleUrl).catch((error) => {
+      throw fatalModuleStartup(error);
+    });
   }
   return mainModulePromise;
 }
@@ -823,17 +848,33 @@ async function loadEmbeddingAppModule(moduleUrl) {
 
 async function ortModule() {
   if (ortModulePromise === null) {
-    ortModulePromise = import(ortModuleUrl).then((ort) => {
-      ort.env.wasm.wasmPaths = {
-        mjs: ortWasmMjsUrl,
-        wasm: ortWasmUrl,
-      };
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.proxy = false;
-      return ort;
-    });
+    ortModulePromise = import(ortModuleUrl)
+      .then((ort) => {
+        ort.env.wasm.wasmPaths = {
+          mjs: ortWasmMjsUrl,
+          wasm: ortWasmUrl,
+        };
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.proxy = false;
+        return ort;
+      })
+      .catch((error) => {
+        throw fatalModuleStartup(error);
+      });
   }
   return ortModulePromise;
+}
+
+// The client retires the worker when the message says fatal.
+// The loader sets that flag. The text of the error does not.
+function fatalModuleStartup(error) {
+  if (error instanceof Error) {
+    error.fatal = true;
+    return error;
+  }
+  const wrapped = new Error(errorMessage(error));
+  wrapped.fatal = true;
+  return wrapped;
 }
 
 class F2LlmOnnxWasmRuntime {
@@ -2995,7 +3036,7 @@ async function openDb() {
   if (dbPromise !== null) {
     return dbPromise;
   }
-  dbPromise = new Promise((resolve, reject) => {
+  const attempt = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -3008,7 +3049,16 @@ async function openDb() {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error("failed to open IndexedDB"));
-  });
+  }).then(
+    (db) => db,
+    (error) => {
+      if (dbPromise === attempt) {
+        dbPromise = null;
+      }
+      throw error;
+    },
+  );
+  dbPromise = attempt;
   return dbPromise;
 }
 
