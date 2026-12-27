@@ -205,7 +205,7 @@ fn cmavo_token_kind(selmaho: Option<Selmaho>) -> SemanticTokenKind {
         Some(Selmaho::Koha | Selmaho::La | Selmaho::Lahe | Selmaho::Le | Selmaho::Li) => {
             SemanticTokenKind::SumtiWord
         }
-        Some(Selmaho::Goha | Selmaho::Me | Selmaho::Moi | Selmaho::Nu) => {
+        Some(Selmaho::Goha | Selmaho::Me | Selmaho::Moi | Selmaho::Nu | Selmaho::Nuha) => {
             SemanticTokenKind::SelbriWord
         }
         Some(
@@ -220,17 +220,31 @@ fn cmavo_token_kind(selmaho: Option<Selmaho>) -> SemanticTokenKind {
             | Selmaho::Ja
             | Selmaho::Jehi
             | Selmaho::Joi
-            | Selmaho::Pehe,
+            | Selmaho::Pehe
+            | Selmaho::Zihe,
         ) => SemanticTokenKind::Connective,
         Some(
             Selmaho::Beho
+            | Selmaho::Boi
+            | Selmaho::Dohu
             | Selmaho::Faho
+            | Selmaho::Fehu
+            | Selmaho::Gehu
+            | Selmaho::Kehe
+            | Selmaho::Kei
             | Selmaho::Ku
             | Selmaho::Kuhau
+            | Selmaho::Kuhe
+            | Selmaho::Kuho
             | Selmaho::Kuhoi
             | Selmaho::Loho
+            | Selmaho::Luhu
+            | Selmaho::Mehu
+            | Selmaho::Nuhu
             | Selmaho::Sehu
+            | Selmaho::Tehu
             | Selmaho::Toi
+            | Selmaho::Tuhu
             | Selmaho::Vau
             | Selmaho::Veho,
         ) => SemanticTokenKind::Terminator,
@@ -247,15 +261,26 @@ fn cmavo_token_kind(selmaho: Option<Selmaho>) -> SemanticTokenKind {
             | Selmaho::Zoi,
         ) => SemanticTokenKind::QuotationMarker,
         Some(Selmaho::Pa) => SemanticTokenKind::Number,
-        Some(Selmaho::Bu | Selmaho::By | Selmaho::Lau) => SemanticTokenKind::Letteral,
-        Some(Selmaho::Cai | Selmaho::Daho | Selmaho::Ui | Selmaho::Ui3a | Selmaho::Y) => {
-            SemanticTokenKind::Attitudinal
+        Some(Selmaho::Bu | Selmaho::By | Selmaho::Foi | Selmaho::Lau | Selmaho::Tei) => {
+            SemanticTokenKind::Letteral
         }
+        Some(
+            Selmaho::Cai
+            | Selmaho::Daho
+            | Selmaho::Fuhe
+            | Selmaho::Fuho
+            | Selmaho::Ui
+            | Selmaho::Ui3a
+            | Selmaho::Y,
+        ) => SemanticTokenKind::Attitudinal,
         Some(
             Selmaho::Bai
             | Selmaho::Caha
             | Selmaho::Cuhe
             | Selmaho::Faha
+            | Selmaho::Fehe
+            | Selmaho::Fiho
+            | Selmaho::Ki
             | Selmaho::Mohi
             | Selmaho::Pu
             | Selmaho::Roi
@@ -271,6 +296,9 @@ fn cmavo_token_kind(selmaho: Option<Selmaho>) -> SemanticTokenKind {
             Selmaho::Bahe
             | Selmaho::Be
             | Selmaho::Bei
+            | Selmaho::Bihe
+            | Selmaho::Bo
+            | Selmaho::Cei
             | Selmaho::Co
             | Selmaho::Coi
             | Selmaho::Cu
@@ -281,15 +309,22 @@ fn cmavo_token_kind(selmaho: Option<Selmaho>) -> SemanticTokenKind {
             | Selmaho::I
             | Selmaho::Jai
             | Selmaho::Johi
+            | Selmaho::Ke
             | Selmaho::Lohoi
+            | Selmaho::Maho
             | Selmaho::Mai
             | Selmaho::Mohe
             | Selmaho::Na
             | Selmaho::Nahe
+            | Selmaho::Nahu
             | Selmaho::Nai
+            | Selmaho::Nihe
             | Selmaho::Niho
             | Selmaho::Nohoi
             | Selmaho::Noi
+            | Selmaho::Nuhi
+            | Selmaho::Peho
+            | Selmaho::Raho
             | Selmaho::Sa
             | Selmaho::Se
             | Selmaho::Sei
@@ -299,6 +334,7 @@ fn cmavo_token_kind(selmaho: Option<Selmaho>) -> SemanticTokenKind {
             | Selmaho::To
             | Selmaho::Tuhe
             | Selmaho::Vei
+            | Selmaho::Vuho
             | Selmaho::Vuhu
             | Selmaho::Xi
             | Selmaho::Zei

@@ -287,10 +287,8 @@ fn indicator_cmavo_context(indicator: &Word) -> Option<ExperimentalCmavoContext>
     let cmavo = indicator.cmavo()?;
     if cmavo.is_selmaho(Selmaho::Noi) {
         Some(ExperimentalCmavoContext::Selmaho(Selmaho::Noi))
-    } else if cmavo.is_selmaho(Selmaho::Ui) {
-        Some(ExperimentalCmavoContext::Selmaho(Selmaho::Ui))
-    } else if cmavo.is_selmaho(Selmaho::Cai) {
-        Some(ExperimentalCmavoContext::Selmaho(Selmaho::Cai))
+    } else if let Some(selmaho) = cmavo.indicator_selmaho() {
+        Some(ExperimentalCmavoContext::Selmaho(selmaho))
     } else if cmavo == Cmavo::Y {
         Some(ExperimentalCmavoContext::Selmaho(Selmaho::Y))
     } else {
@@ -438,6 +436,7 @@ fn is_general_experimental_cmavo_for_context(
                 | Cmavo::Juhoi
                 | Cmavo::Kohoi
                 | Cmavo::Oiha
+                | Cmavo::Sehau
                 | Cmavo::Seihi
                 | Cmavo::Sihau
                 | Cmavo::Sohei

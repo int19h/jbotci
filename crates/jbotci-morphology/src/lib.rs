@@ -7505,6 +7505,63 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn restored_cmavo_belong_to_exactly_one_class() {
+        let cases = [
+            (Cmavo::Bihe, "BIhE"),
+            (Cmavo::Bo, "BO"),
+            (Cmavo::Boi, "BOI"),
+            (Cmavo::Cei, "CEI"),
+            (Cmavo::Daho, "DAhO"),
+            (Cmavo::Doi, "DOI"),
+            (Cmavo::Dohu, "DOhU"),
+            (Cmavo::Fehe, "FEhE"),
+            (Cmavo::Fehu, "FEhU"),
+            (Cmavo::Fiho, "FIhO"),
+            (Cmavo::Foi, "FOI"),
+            (Cmavo::Fuhe, "FUhE"),
+            (Cmavo::Fuho, "FUhO"),
+            (Cmavo::Gehu, "GEhU"),
+            (Cmavo::Jai, "JAI"),
+            (Cmavo::Ke, "KE"),
+            (Cmavo::Kehe, "KEhE"),
+            (Cmavo::Kei, "KEI"),
+            (Cmavo::Ki, "KI"),
+            (Cmavo::Kuhe, "KUhE"),
+            (Cmavo::Kuho, "KUhO"),
+            (Cmavo::Luhu, "LUhU"),
+            (Cmavo::Maho, "MAhO"),
+            (Cmavo::Me, "ME"),
+            (Cmavo::Mehu, "MEhU"),
+            (Cmavo::Mohe, "MOhE"),
+            (Cmavo::Nahu, "NAhU"),
+            (Cmavo::Nihe, "NIhE"),
+            (Cmavo::Nuha, "NUhA"),
+            (Cmavo::Nuhi, "NUhI"),
+            (Cmavo::Nuhu, "NUhU"),
+            (Cmavo::Peho, "PEhO"),
+            (Cmavo::Raho, "RAhO"),
+            (Cmavo::Sehu, "SEhU"),
+            (Cmavo::Tei, "TEI"),
+            (Cmavo::Tehu, "TEhU"),
+            (Cmavo::Tuhu, "TUhU"),
+            (Cmavo::Vuho, "VUhO"),
+            (Cmavo::Zihe, "ZIhE"),
+        ];
+        for (cmavo, name) in cases {
+            let membership = Selmaho::ALL
+                .iter()
+                .copied()
+                .filter(|selmaho| selmaho.contains(cmavo))
+                .map(Selmaho::name)
+                .collect::<Vec<_>>();
+            assert_eq!(membership, vec![name], "{}", cmavo.canonical_text());
+            assert_eq!(cmavo.primary_selmaho().map(Selmaho::name), Some(name));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn typed_cmavo_checks_are_only_for_bare_cmavo_words() {
         let cmavo = test_word(WordKind::Cmavo, "zo", 0);
         let quoted = test_word(WordKind::Cmavo, "coi", 3);

@@ -9516,7 +9516,7 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();
     while let Some(word) = iter.next() {
-        if modifier_word(&word).is_some_and(is_indicator_word) {
+        if modifier_word(&word).is_some_and(crate::is_indicator_word) {
             let indicator = modifier_word_with_bahe(&word);
             let nai = if iter
                 .peek()
@@ -9533,7 +9533,7 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
                     && out
                         .last()
                         .and_then(modifier_word)
-                        .is_some_and(is_indicator_word);
+                        .is_some_and(crate::is_indicator_word);
                 if prev_is_leading_indicator_nai || !should_attach_indicator(&prev, &indicator) {
                     out.push(prev);
                     out.push(word);
@@ -9608,14 +9608,6 @@ fn token_from_modifier_parts(mut bahe: Vec<Word>, word: Word) -> Token {
             WordLike::bare(word),
         ))
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn is_indicator_word(word: &Word) -> bool {
-    word.cmavo().is_some_and(|cmavo| {
-        cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai) || cmavo == Cmavo::Y
-    })
 }
 
 #[requires(true)]
@@ -14992,6 +14984,39 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn standard_indicator_controls_keep_attachment_and_reject_other_daho() {
+        run_on_normal_stack(|| {
+            for source in [
+                "fu'e .ui mi klama fu'o",
+                "mi da'o klama",
+                "mi fu'e nai klama",
+            ] {
+                let parsed = parse_source(source, &ParseOptions::default());
+                assert!(
+                    parsed.warnings.is_empty(),
+                    "{source}: {:?}",
+                    parsed.warnings
+                );
+            }
+            for source in ["mi dai'o klama", "mi do'ai klama"] {
+                let words = segment_words_with_modifiers(source).expect("valid morphology");
+                let error = crate::parse_syntax_tree_with_options(&words, &ParseOptions::default())
+                    .expect_err("other DAhO members are not indicators");
+                let diagnostic = error.to_diagnostic(None, source);
+                assert_eq!(diagnostic.code, "syntax.unexpected-cmavo", "{source}");
+                let column = jbotci_source::IndexedSource::borrowed(source)
+                    .lf_location(jbotci_source::ScalarOffset(
+                        diagnostic.primary_label().span.char_start,
+                    ))
+                    .column;
+                assert_eq!(column, 4, "{source}");
+            }
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn text_envelope_excludes_leading_cehe_and_keeps_gek_guard() {
         run_on_normal_stack(|| {
             for source in [
@@ -15330,6 +15355,92 @@ mod tests {
             assert_eq!(warning_span(warning), [3, 8]);
             assert!(warning.anchor.is_cmavo(Cmavo::Lihoi));
         });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_experimental_ui_warning_stays_on_xoho() {
+        run_on_normal_stack(|| {
+            let source = "mi fu'e .xo'o klama";
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            let tokens = syntax_tokens(&words);
+            let parsed = crate::parse_syntax_tree_with_options(&words, &ParseOptions::default())
+                .expect("valid syntax");
+            assert_eq!(parsed.warnings.len(), 1, "{:?}", parsed.warnings);
+            let warning = &parsed.warnings[0];
+            assert_eq!(warning.kind.code(), "syntax.warning.experimental-cmavo");
+            assert!(warning.anchor.is_cmavo(Cmavo::Xoho));
+            let display = crate::syntax_warning_display("input", source, &tokens, warning)
+                .expect("warning display");
+            assert_eq!(display.column, 10);
+            assert_eq!(display.experimental_cmavo.as_deref(), Some("xo'o"));
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn sehau_parses_as_an_experimental_ui_attitudinal() {
+        run_on_normal_stack(|| {
+            // `se'au` is UI only. The dictionary also records a VUhU sense, and the
+            // parser leaves that sense unused.
+            let cases = [
+                ("mi klama se'au", [9, 14], "kláma"),
+                ("se'au mi klama", [0, 5], "LeadingIndicator"),
+                ("mi se'au klama", [3, 8], "kláma"),
+                ("se'aunai", [0, 5], "naĭ"),
+                ("mi klama zo'o se'au", [14, 19], "zo'o"),
+            ];
+            for (source, span, shape) in cases {
+                let parsed = parse_source(source, &ParseOptions::default());
+                let warning = sehau_experimental_warning(&parsed);
+                assert_eq!(warning_span(warning), span, "{source}");
+                assert!(warning.anchor.is_cmavo(Cmavo::Sehau), "{source}");
+                assert_eq!(
+                    parsed
+                        .warnings
+                        .iter()
+                        .filter(|warning| warning.kind == ExperimentalConstruct::ExperimentalCmavo)
+                        .count(),
+                    1,
+                    "{source}"
+                );
+                let raw = format!("{:?}", parsed.parse_tree);
+                assert!(raw.contains("se'aŭ"), "{source}: {raw}");
+                assert!(raw.contains(shape), "{source}: {raw}");
+                assert!(
+                    !raw.contains("PrimitiveMeksoOperator"),
+                    "{source} is not a mex operator: {raw}"
+                );
+            }
+
+            let number = parse_source("li pa se'au re", &ParseOptions::default());
+            let warning = sehau_experimental_warning(&number);
+            assert_eq!(warning_span(warning), [6, 11]);
+            assert!(warning.anchor.is_cmavo(Cmavo::Sehau));
+            let raw = format!("{:?}", number.parse_tree);
+            assert!(raw.contains("NumberWords"), "{raw}");
+            assert!(raw.contains("se'aŭ"), "{raw}");
+            assert!(
+                !raw.contains("PrimitiveMeksoOperator"),
+                "se'au does not join pa and re as an operator: {raw}"
+            );
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn sehau_experimental_warning(parsed: &SyntaxParse) -> &SyntaxWarning {
+        assert!(!has_warning_kind(
+            parsed,
+            ExperimentalConstruct::ExperimentalDictionaryUiIndicator
+        ));
+        parsed
+            .warnings
+            .iter()
+            .find(|warning| warning.kind == ExperimentalConstruct::ExperimentalCmavo)
+            .expect("experimental cmavo warning")
     }
 
     #[test]
