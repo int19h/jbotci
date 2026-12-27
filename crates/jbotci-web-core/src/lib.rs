@@ -6166,12 +6166,31 @@ pub fn vlacku_web_url(base_path: &str, state: &VlackuWebState) -> String {
 
 #[requires(true)]
 #[ensures(ret.starts_with(base_path) || base_path.is_empty())]
+#[ensures({
+    let query = ret.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let mut preset_pairs = query.split('&').filter(|pair| pair.starts_with("preset="));
+    let first = preset_pairs.next();
+    let spelling_matches = match state.preset {
+        Some(preset) => first.is_some_and(|pair| {
+            pair.strip_prefix("preset=")
+                .is_some_and(|value| value == preset.as_str())
+        }),
+        None => first == Some("preset="),
+    };
+    spelling_matches && preset_pairs.next().is_none() && query.starts_with("preset=")
+})]
 pub fn gimfihi_web_url(base_path: &str, state: &GimfihiWebState) -> String {
     let prefix = base_path.trim_end_matches('/');
     let mut pairs = Vec::new();
-    if let Some(preset) = &state.preset {
-        pairs.push(("preset".to_owned(), preset.as_str().to_owned()));
-    }
+    // An omitted preset is the 1995 default. An empty preset pair is the
+    // custom choice, so every link carries exactly one leading preset pair.
+    pairs.push((
+        "preset".to_owned(),
+        state
+            .preset
+            .map(|preset| preset.as_str().to_owned())
+            .unwrap_or_default(),
+    ));
     if state.scorer != GimfihiScorer::Classic {
         pairs.push(("scorer".to_owned(), state.scorer.as_str().to_owned()));
     }
@@ -11963,6 +11982,49 @@ mod tests {
         let reparsed = parse_gimfihi_web_route("/gimfihi", query);
         assert_eq!(reparsed.scorer, GimfihiScorer::Phonetic);
         assert_eq!(gimfihi_web_url("", &reparsed), gimfihi_web_url("", &state));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_route_keeps_custom_preset_distinct_from_the_default() {
+        match parse_web_route("/gimfihi", "") {
+            WebRoute::Gimfihi(state) => {
+                assert_eq!(state.preset, Some(GimfihiPreset::Data1995));
+            }
+            other => panic!("expected the gimfi'i route, got {other:?}"),
+        }
+        match parse_web_route("/gimfihi", "preset=") {
+            WebRoute::Gimfihi(state) => assert_eq!(state.preset, None),
+            other => panic!("expected the gimfi'i route, got {other:?}"),
+        }
+
+        let presets = all_presets()
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::once(None));
+        for preset in presets {
+            let state = normalize_gimfihi_state(&GimfihiWebState {
+                preset,
+                ..GimfihiWebState::default()
+            });
+            let url = gimfihi_web_url("/jbotci", &state);
+            assert!(url.starts_with("/jbotci/gimfihi?preset="), "{url}");
+            let query = url.split_once('?').map(|(_, query)| query).expect("query");
+            let preset_pairs = query
+                .split('&')
+                .filter(|pair| pair.starts_with("preset="))
+                .collect::<Vec<_>>();
+            assert_eq!(preset_pairs.len(), 1, "{url}");
+            let expected = match preset {
+                Some(preset) => format!("preset={}", preset.as_str()),
+                None => "preset=".to_owned(),
+            };
+            assert_eq!(preset_pairs[0], expected, "{url}");
+            let reparsed = parse_gimfihi_web_route("/gimfihi", query);
+            assert_eq!(reparsed, state, "{url}");
+        }
     }
 
     #[test]

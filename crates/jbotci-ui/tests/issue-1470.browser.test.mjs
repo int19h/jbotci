@@ -503,3 +503,61 @@ test("duplicate dialect rows are edited by position", { skip: !baseUrl }, async 
       }
     }
 });
+
+async function assertCustomGimfihiResult(page) {
+  const prefix = "/gimfihi?preset=&source=cmn%3A500%3Amlatu&source=hin%3A500%3Agato&";
+  await page.waitForFunction(
+    (prefix) => (location.pathname + location.search).startsWith(prefix),
+    prefix,
+    { timeout: 120000 },
+  );
+  await page.locator("button.gimfihi-candidate-button").nth(19).waitFor({ timeout: 120000 });
+  assert.equal(await page.locator(".gimfihi-preset-row select").inputValue(), "");
+  assert.equal(await page.locator("tr.gimfihi-source-row").count(), 2);
+  assert.equal(await page.locator("input.gimfihi-lang-input").nth(0).inputValue(), "cmn");
+  assert.equal(await page.locator("input.gimfihi-weight-number").nth(0).inputValue(), "500");
+  assert.equal(await page.locator("input.gimfihi-word-input").nth(0).inputValue(), "mlatu");
+  assert.equal(await page.locator("input.gimfihi-lang-input").nth(1).inputValue(), "hin");
+  assert.equal(await page.locator("input.gimfihi-weight-number").nth(1).inputValue(), "500");
+  assert.equal(await page.locator("input.gimfihi-word-input").nth(1).inputValue(), "gato");
+  assert.equal(await page.locator("button.gimfihi-candidate-button").count(), 20);
+  assert.equal(await page.locator(".spa-error").count(), 0);
+}
+
+test("a custom gimfihi link stays custom after reload", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, "/gimfihi?preset=1995");
+  try {
+    const preset = page.locator(".gimfihi-preset-row select");
+    await preset.waitFor({ timeout: 120000 });
+    await preset.selectOption("");
+    await page.waitForFunction(() => document.querySelector(".gimfihi-preset-row select").value === "");
+    for (let step = 0; step < 4; step += 1) {
+      const rows = page.locator("tr.gimfihi-source-row");
+      const count = await rows.count();
+      await rows.nth(count - 1).locator("button.gimfihi-delete-button").click();
+      await page.waitForFunction(
+        (expected) => document.querySelectorAll("tr.gimfihi-source-row").length === expected,
+        count - 1,
+      );
+    }
+    const first = page.locator("tr.gimfihi-source-row").nth(0);
+    const second = page.locator("tr.gimfihi-source-row").nth(1);
+    await first.locator("input.gimfihi-word-input").fill("mlatu");
+    const firstWeight = first.locator("input.gimfihi-weight-number");
+    await firstWeight.fill("500");
+    await firstWeight.press("Tab");
+    await second.locator("input.gimfihi-word-input").fill("gato");
+    const secondWeight = second.locator("input.gimfihi-weight-number");
+    await secondWeight.fill("500");
+    await secondWeight.press("Tab");
+    await page.locator("button.gimfihi-generate-button").click();
+    await assertCustomGimfihiResult(page);
+    await page.reload();
+    await assertCustomGimfihiResult(page);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
