@@ -357,7 +357,7 @@ selectedModelKey = "test";
 activeModelKey = "test";
 activeRuntimeMode = "wasm";
 let creates = 0;
-let releases = 0;
+let releasedIds = [];
 let stage = "status";
 updateStatus = async () => {
   if (stage === "status" && creates > 0) {
@@ -381,16 +381,21 @@ ortModule = async () => ({
   InferenceSession: {
     async create() {
       creates += 1;
+      const id = creates;
       return {
+        id,
         async release() {
-          releases += 1;
+          releasedIds.push(id);
         },
       };
     },
   },
 });
 export function publicationCounts() {
-  return { creates, releases };
+  return { creates, releases: releasedIds.length };
+}
+export function releasedHandleIds() {
+  return releasedIds.slice();
 }
 export async function publishWaiters() {
   const left = ensureModel(false);
@@ -410,16 +415,22 @@ export async function publishWaiters() {
   assert.equal(first.same, true);
   assert.deepEqual(first.messages, ["quota", "quota"]);
   assert.deepEqual(first.fatals, [false, false]);
+  assert.deepEqual(worker.releasedHandleIds(), [1]);
   const second = await worker.publishWaiters();
   assert.deepEqual(second.statuses, ["rejected", "rejected"]);
   assert.equal(second.same, true);
   assert.deepEqual(second.messages, ["quota", "quota"]);
   assert.deepEqual(second.fatals, [false, false]);
+  assert.deepEqual(worker.releasedHandleIds(), [1, 2]);
   const third = await worker.publishWaiters();
   assert.deepEqual(third.statuses, ["fulfilled", "fulfilled"]);
   assert.equal(third.value === null, false);
+  assert.equal(third.value.session.id, 3);
+  assert.deepEqual(worker.releasedHandleIds(), [1, 2]);
   const reused = await worker.publishWaiters();
   assert.equal(reused.value, third.value);
+  assert.equal(reused.value.session.id, 3);
+  assert.deepEqual(worker.releasedHandleIds(), [1, 2]);
   assert.deepEqual(worker.publicationCounts(), { creates: 3, releases: 2 });
 });
 
@@ -476,11 +487,13 @@ selectedModelKey = "test";
 activeModelKey = "test";
 activeRuntimeMode = "webgpu";
 let creates = 0;
-let releases = 0;
+let releasedIds = [];
+let failures = 0;
 hasUsableWebGpu = async () => true;
 updateStatus = async () => {};
 putModelMeta = async (kind) => {
-  if (kind === "modelRuntime") {
+  if (kind === "modelRuntime" && failures < 2) {
+    failures += 1;
     throw new Error("quota");
   }
 };
@@ -493,15 +506,20 @@ modelArtifactSource = () => ({
 f2llmRuntimeModule = async () => ({
   async jbotciF2LlmWebGpuRuntimeLoad() {
     creates += 1;
+    const id = creates;
     return {
+      id,
       free() {
-        releases += 1;
+        releasedIds.push(id);
       },
     };
   },
 });
 export function webGpuCounts() {
-  return { creates, releases };
+  return { creates, releases: releasedIds.length };
+}
+export function releasedHandleIds() {
+  return releasedIds.slice();
 }
 export async function webGpuWaiters() {
   const left = ensureModel(false);
@@ -512,15 +530,31 @@ export async function webGpuWaiters() {
     messages: settled.map((entry) => entry.reason?.message || null),
     fatals: settled.map((entry) => entry.reason?.fatal === true),
     same: settled[0].reason === settled[1].reason,
+    value: settled[0].value || null,
   };
 }
 `));
-  const failed = await worker.webGpuWaiters();
-  assert.deepEqual(failed.statuses, ["rejected", "rejected"]);
-  assert.equal(failed.same, true);
-  assert.deepEqual(failed.messages, ["quota", "quota"]);
-  assert.deepEqual(failed.fatals, [false, false]);
-  assert.deepEqual(worker.webGpuCounts(), { creates: 1, releases: 1 });
+  const first = await worker.webGpuWaiters();
+  assert.deepEqual(first.statuses, ["rejected", "rejected"]);
+  assert.equal(first.same, true);
+  assert.deepEqual(first.messages, ["quota", "quota"]);
+  assert.deepEqual(first.fatals, [false, false]);
+  assert.deepEqual(worker.releasedHandleIds(), [1]);
+  const second = await worker.webGpuWaiters();
+  assert.deepEqual(second.statuses, ["rejected", "rejected"]);
+  assert.equal(second.same, true);
+  assert.deepEqual(second.messages, ["quota", "quota"]);
+  assert.deepEqual(second.fatals, [false, false]);
+  assert.deepEqual(worker.releasedHandleIds(), [1, 2]);
+  const third = await worker.webGpuWaiters();
+  assert.deepEqual(third.statuses, ["fulfilled", "fulfilled"]);
+  assert.equal(third.value.id, 3);
+  assert.deepEqual(worker.releasedHandleIds(), [1, 2]);
+  const reused = await worker.webGpuWaiters();
+  assert.equal(reused.value, third.value);
+  assert.equal(reused.value.id, 3);
+  assert.deepEqual(worker.releasedHandleIds(), [1, 2]);
+  assert.deepEqual(worker.webGpuCounts(), { creates: 3, releases: 2 });
 });
 
 test("the tokenizer digest is checked once", async () => {
