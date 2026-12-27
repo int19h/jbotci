@@ -292,11 +292,6 @@ pub(super) fn dialect_settings_view(
                 r#type: "button",
                 aria_label: "Add custom dialect",
                 title: "Add custom dialect",
-                // Keep focus in the name field. A blur renames the row
-                // and moves this button before the pointer comes up.
-                onmousedown: move |event| {
-                    event.prevent_default();
-                },
                 onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
                 span { class: "settings-dialect-add-icon", "⨁" }
             }
@@ -377,18 +372,16 @@ pub(super) fn settings_dialect_list_item_view(
     selected_dialect: Signal<DialectEditorSelection>,
     target: DialectEditorSelection,
 ) -> PageFindNode {
+    let title = label.clone();
     page_find_wrap(page_find_text(label), move |children| {
         let target = target.clone();
+        let title = title.clone();
         rsx! {
             button {
                 class: "{class_name}",
                 r#type: "button",
+                title: "{title}",
                 aria_pressed: pressed_attr(selected),
-                // Keep focus in the name field. A blur renames the row
-                // and moves this button before the pointer comes up.
-                onmousedown: move |event| {
-                    event.prevent_default();
-                },
                 onclick: move |_| {
                     select_dialect_editor(dialect_settings, selected_dialect, target.clone())
                 },
@@ -605,8 +598,8 @@ pub(super) fn custom_dialect_editor_view(
                                     r#type: "button",
                                     aria_label: "Delete custom dialect",
                                     title: "Delete custom dialect",
-                                    // Keep focus in the name field. A blur would apply a valid
-                                    // draft before this click, and Delete must discard it.
+                                    // Keep focus in the name field. A blur applies a valid
+                                    // draft before this click. Delete discards that draft.
                                     onmousedown: move |event| {
                                         event.prevent_default();
                                     },

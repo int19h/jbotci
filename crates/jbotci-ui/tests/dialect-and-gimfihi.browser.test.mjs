@@ -119,19 +119,96 @@ async function pickerNames(page) {
   return page.locator(".gentufa-dialect-picker-row span").allInnerTexts();
 }
 
-async function pressFixed(page, locator) {
+async function aim(page, locator, xRatio, yRatio) {
   await locator.scrollIntoViewIfNeeded();
   const box = await locator.boundingBox();
   assert.ok(box);
-  const x = Math.round(box.x + box.width / 2);
-  const y = Math.round(box.y + box.height / 2);
+  const x = Math.round(box.x + box.width * xRatio);
+  const y = Math.round(box.y + box.height * yRatio);
   const viewport = page.viewportSize();
   assert.ok(viewport);
   assert.ok(x >= 0 && y >= 0 && x < viewport.width && y < viewport.height);
+  return { x, y };
+}
+
+async function pressFixed(page, locator) {
+  const { x, y } = await aim(page, locator, 0.5, 0.5);
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.waitForTimeout(110);
   await page.mouse.up();
+}
+
+async function pressNearStart(page, locator) {
+  const { x, y } = await aim(page, locator, 0.08, 0.12);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(110);
+  await page.mouse.up();
+}
+
+async function pressAndReleaseOutside(page, locator) {
+  const { x, y } = await aim(page, locator, 0.5, 0.5);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(110);
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+}
+
+function pairSeed() {
+  return storedDialects([
+    { name: "custom-1", definition: "()" },
+    { name: "custom-2", definition: "()" },
+  ]);
+}
+
+const round1LongName = "my-personal-dialect-used-in-my-long-example-texts";
+
+async function openPair(browser, width) {
+  const { context, page, traps } = await openApp(browser, "/settings", pairSeed());
+  await page.setViewportSize({ width, height: 1000 });
+  await customRows(page).nth(1).waitFor({ timeout: 120000 });
+  await page.waitForFunction(
+    () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-1",
+  );
+  return { context, page, traps };
+}
+
+function builtinRows(page) {
+  return page
+    .locator(".settings-dialect-list-group")
+    .filter({ has: page.locator(".settings-dialect-list-heading", { hasText: "Builtins" }) })
+    .locator("button.settings-dialect-list-item");
+}
+
+async function focusedCustomIndex(page) {
+  return page.evaluate(() => {
+    const group = [...document.querySelectorAll(".settings-dialect-list-group")].find(
+      (item) => item.querySelector(".settings-dialect-list-heading")?.textContent?.trim() === "Custom",
+    );
+    const buttons = [...(group?.querySelectorAll("button.settings-dialect-list-item") ?? [])];
+    return buttons.indexOf(document.activeElement);
+  });
+}
+
+async function draftUnsavedName(page, value) {
+  const name = nameField(page);
+  await name.click();
+  await name.fill(value);
+  assert.equal(await customRows(page).nth(0).innerText(), "custom-1");
+}
+
+async function eachWidth(run) {
+  const failures = [];
+  for (const width of [1280, 720]) {
+    try {
+      await run(width);
+    } catch (error) {
+      failures.push(`${width}px: ${error.message}`);
+    }
+  }
+  assert.deepEqual(failures, []);
 }
 
 async function draftShortDialectName(page) {
@@ -980,6 +1057,10 @@ test("a pending gimfihi generation hides the previous candidates", { skip: !base
       window.__gimfihiRelease = null;
       if (release) release();
     });
+    await page.locator(".gimfihi-status", { hasText: "Loading gismu candidates." }).waitFor({
+      state: "hidden",
+      timeout: 120000,
+    });
     await page.waitForFunction(() => {
       const url = new URL(location.href);
       const sources = url.searchParams.getAll("source");
@@ -1031,5 +1112,297 @@ test("the gentufa picker follows the first duplicate name", { skip: !baseUrl }, 
     assertNoTraps(traps);
   } finally {
     await context.close();
+  }
+});
+
+test("a click on row 2 takes focus from Delete", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPair(browser, 1280);
+  try {
+    await nameField(page).click();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+      "Delete custom dialect",
+    );
+    await customRows(page).nth(1).click();
+    assert.equal(await focusedCustomIndex(page), 1);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    const saved = await savedDialects(page);
+    assert.deepEqual(
+      saved["custom-dialects"].map((row) => row.name),
+      ["custom-1", "custom-2"],
+    );
+    assert.equal(await customRows(page).count(), 2);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a click on Add takes focus from Delete", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPair(browser, 1280);
+  try {
+    await page.locator('button[aria-label="Delete custom dialect"]').focus();
+    await page.locator('button[aria-label="Add custom dialect"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-3",
+    );
+    assert.notEqual(
+      await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+      "Delete custom dialect",
+    );
+    const saved = await savedDialects(page);
+    assert.equal(saved["custom-dialects"].length, 3);
+    assert.equal(saved["custom-dialects"][2].name, "custom-3");
+    assert.equal(saved["custom-dialects"][2].definition, "()");
+    assert.equal(await customRows(page).nth(2).getAttribute("aria-pressed"), "true");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a 110 ms press on Show in gentufa saves the draft and turns that row off", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const cases = [
+    ["my-personal-dialect", "box"],
+    [round1LongName, "label"],
+  ];
+  try {
+    await eachWidth(async (width) => {
+      for (const [draft, target] of cases) {
+        const { context, page, traps } = await openPair(browser, width);
+        try {
+          await draftUnsavedName(page, draft);
+          if (target === "box") {
+            await pressFixed(page, page.locator("label.settings-dialect-gentufa-toggle input"));
+          } else {
+            await pressFixed(
+              page,
+              page.locator("label.settings-dialect-gentufa-toggle span", { hasText: "Show in gentufa" }),
+            );
+          }
+          await page.waitForFunction(
+            ({ key, draft }) => {
+              const saved = JSON.parse(localStorage.getItem(key));
+              const rows = saved["custom-dialects"];
+              return rows[0].name === draft
+                && rows[0]["show-in-gentufa"] === false
+                && rows[1].name === "custom-2"
+                && rows[1]["show-in-gentufa"] === true;
+            },
+            { key: storageKey, draft },
+            { timeout: 3000 },
+          );
+          assert.equal(await nameField(page).inputValue(), draft);
+          assert.equal(await customRows(page).nth(0).innerText(), draft);
+          assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "true");
+          await page.reload();
+          await customRows(page).nth(0).waitFor({ timeout: 120000 });
+          const saved = await savedDialects(page);
+          assert.equal(saved["custom-dialects"][0].name, draft);
+          assert.equal(saved["custom-dialects"][0]["show-in-gentufa"], false);
+          assert.equal(saved["custom-dialects"][1]["show-in-gentufa"], true);
+          assert.equal(
+            await page.locator("label.settings-dialect-gentufa-toggle input").isChecked(),
+            false,
+          );
+          assertNoTraps(traps);
+        } finally {
+          await context.close();
+        }
+      }
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a 110 ms press at the start of the definition edits that field", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  try {
+    await eachWidth(async (width) => {
+      const { context, page, traps } = await openPair(browser, width);
+      try {
+        await draftUnsavedName(page, round1LongName);
+        await pressNearStart(page, definitionField(page));
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+          "Dialect definition",
+        );
+        await page.keyboard.press("Home");
+        await page.keyboard.type("x");
+        await page.waitForFunction(
+          ({ key, name }) => {
+            const saved = JSON.parse(localStorage.getItem(key));
+            const rows = saved["custom-dialects"];
+            return rows[0].name === name
+              && rows[0].definition === "x()"
+              && rows[1].name === "custom-2"
+              && rows[1].definition === "()";
+          },
+          { key: storageKey, name: round1LongName },
+          { timeout: 3000 },
+        );
+        assertNoTraps(traps);
+      } finally {
+        await context.close();
+      }
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a 110 ms press after a long name saves short and selects the target", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  try {
+    await eachWidth(async (width) => {
+      for (const target of ["builtin", "row", "add"]) {
+        const { context, page, traps } = await openPair(browser, width);
+        try {
+          const name = nameField(page);
+          await name.fill(round1LongName);
+          await name.press("Enter");
+          await page.waitForFunction(
+            (longName) => {
+              const group = [...document.querySelectorAll(".settings-dialect-list-group")].find(
+                (item) => item.querySelector(".settings-dialect-list-heading")?.textContent?.trim() === "Custom",
+              );
+              return group?.querySelector("button.settings-dialect-list-item")?.textContent === longName;
+            },
+            round1LongName,
+          );
+          await name.fill("short");
+          assert.equal(await customRows(page).nth(0).innerText(), round1LongName);
+          await armWrites(page);
+          if (target === "builtin") {
+            await pressFixed(page, builtinRows(page).nth(0));
+          } else if (target === "row") {
+            await pressFixed(page, customRows(page).nth(1));
+          } else {
+            await pressFixed(page, page.locator('button[aria-label="Add custom dialect"]'));
+          }
+          await page.waitForFunction(
+            (key) => {
+              const saved = JSON.parse(localStorage.getItem(key));
+              return saved["custom-dialects"][0].name === "short";
+            },
+            storageKey,
+            { timeout: 3000 },
+          );
+          const saved = await savedDialects(page);
+          assert.equal(saved["custom-dialects"][0].name, "short");
+          assert.equal(saved["custom-dialects"][0].definition, "()");
+          if (target === "builtin") {
+            assert.equal(await writeCount(page), 1);
+            assert.equal(saved["custom-dialects"].length, 2);
+            assert.equal(await nameField(page).inputValue(), "cbm");
+            assert.equal(await builtinRows(page).nth(0).getAttribute("aria-pressed"), "true");
+            assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "false");
+          } else if (target === "row") {
+            assert.equal(await writeCount(page), 1);
+            assert.equal(saved["custom-dialects"].length, 2);
+            assert.equal(await nameField(page).inputValue(), "custom-2");
+            assert.equal(await customRows(page).nth(1).getAttribute("aria-pressed"), "true");
+          } else {
+            assert.equal(await writeCount(page), 2);
+            assert.equal(saved["custom-dialects"].length, 3);
+            assert.equal(saved["custom-dialects"][2].name, "custom-1");
+            assert.equal(saved["custom-dialects"][2].definition, "()");
+            assert.equal(await nameField(page).inputValue(), "custom-1");
+            assert.equal(await customRows(page).nth(2).getAttribute("aria-pressed"), "true");
+          }
+          assertNoTraps(traps);
+        } finally {
+          await context.close();
+        }
+      }
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a press that ends outside keeps the row, and Delete drops the draft", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const results = [];
+  async function runStep(step) {
+    try {
+      await step();
+      results.push("pass");
+    } catch (error) {
+      results.push(error.message);
+    }
+  }
+  try {
+    await runStep(async () => {
+      const { context, page, traps } = await openPair(browser, 1280);
+      try {
+        await draftUnsavedName(page, "renamed");
+        await pressFixed(page, page.locator('button[aria-label="Delete custom dialect"]'));
+        await page.waitForFunction(
+          () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-2",
+          null,
+          { timeout: 3000 },
+        );
+        const saved = await savedDialects(page);
+        assert.deepEqual(
+          saved["custom-dialects"].map((row) => [row.name, row.definition]),
+          [["custom-2", "()"]],
+        );
+        assert.equal(await customRows(page).count(), 1);
+        assertNoTraps(traps);
+      } finally {
+        await context.close();
+      }
+    });
+    await runStep(async () => {
+      const { context, page, traps } = await openPair(browser, 1280);
+      try {
+        await draftUnsavedName(page, "renamed");
+        await pressAndReleaseOutside(page, customRows(page).nth(1));
+        await page.waitForTimeout(200);
+        const saved = await savedDialects(page);
+        assert.equal(saved["custom-dialects"].length, 2);
+        assert.equal(saved["custom-dialects"][0].name, "renamed");
+        assert.equal(saved["custom-dialects"][1].name, "custom-2");
+        assert.equal(await nameField(page).inputValue(), "renamed");
+        assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "true");
+        assert.equal(await customRows(page).nth(1).getAttribute("aria-pressed"), "false");
+        assertNoTraps(traps);
+      } finally {
+        await context.close();
+      }
+    });
+    await runStep(async () => {
+      const { context, page, traps } = await openPair(browser, 1280);
+      try {
+        await draftUnsavedName(page, "renamed");
+        await pressAndReleaseOutside(page, page.locator('button[aria-label="Add custom dialect"]'));
+        await page.waitForTimeout(200);
+        const saved = await savedDialects(page);
+        assert.equal(saved["custom-dialects"].length, 2);
+        assert.equal(saved["custom-dialects"][0].name, "renamed");
+        assert.equal(await nameField(page).inputValue(), "renamed");
+        assert.equal(await customRows(page).nth(0).getAttribute("aria-pressed"), "true");
+        assertNoTraps(traps);
+      } finally {
+        await context.close();
+      }
+    });
+    assert.deepEqual(results, ["pass", "pass", "pass"]);
+  } finally {
+    await browser.close();
   }
 });

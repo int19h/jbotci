@@ -3054,7 +3054,8 @@ body::-webkit-scrollbar-thumb:hover,
 
 .settings-dialect-grid {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  /* The column width comes from free space in the grid. A new name must not move the editor. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 1rem;
   align-items: stretch;
 }
@@ -3067,7 +3068,7 @@ body::-webkit-scrollbar-thumb:hover,
 .settings-dialect-list {
   display: grid;
   gap: 0.65rem;
-  width: max-content;
+  width: 100%;
   max-width: 100%;
   align-self: start;
 }
@@ -3101,9 +3102,12 @@ body::-webkit-scrollbar-thumb:hover,
   font: inherit;
   font-family: var(--lojban-font);
   font-size: 0.88rem;
+  line-height: 1.3;
   text-align: left;
   cursor: pointer;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-dialect-list-item:hover {
