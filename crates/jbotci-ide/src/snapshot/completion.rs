@@ -12,9 +12,10 @@ use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, 
 use jbotci_dictionary::{Dictionary, LookupKey, LookupPrefix, WordType, normalize_lookup_query};
 use jbotci_morphology::{
     Cmavo, MorphologyContextKind, MorphologyError, MorphologyErrorKind,
-    NodeRef as MorphologyNodeRef, Selmaho, TreeNode as MorphologyTreeNode, ValsiCategory,
-    ValsiClassification, Word, WordKind, WordLike, WordLikeData, analyze_valsi, awaits_next_unit,
-    is_separator_character, is_word_forming_character, segment_words_with_modifiers_recovered,
+    NodeRef as MorphologyNodeRef, Selmaho, TreeNode as MorphologyTreeNode, ValsiAnalysisStatus,
+    ValsiCategory, ValsiClassification, ValsiUnit, ValsiUnitData, Word, WordKind, WordLike,
+    WordLikeData, analyze_valsi, awaits_next_unit, is_separator_character,
+    is_word_forming_character, segment_words_with_modifiers_recovered,
 };
 use jbotci_output::render_vlacku_cards_markdown;
 use jbotci_search::vlacku::dictionary_entry_card;
@@ -238,9 +239,11 @@ struct CompletionRunUnit {
 /// The separator-bounded source run that an edit can touch.
 ///
 /// A comma is not a break, so it stays inside the run with the words around it.
+/// `lexical` is true after a successful lexical read. A failed read leaves `units` empty.
 #[invariant(byte_start <= byte_end && char_start <= char_end)]
-#[invariant(units.windows(2).all(|pair| pair[0].byte_end <= pair[1].byte_start))]
-#[invariant(self.units.iter().all(|unit| {
+#[invariant(self.lexical || self.units.is_empty())]
+#[expensive_invariant(units.windows(2).all(|pair| pair[0].byte_end <= pair[1].byte_start))]
+#[expensive_invariant(self.units.iter().all(|unit| {
     self.byte_start <= unit.byte_start
         && unit.byte_end <= self.byte_end
         && self.char_start <= unit.char_start
@@ -252,6 +255,7 @@ struct CompletionRun {
     byte_end: usize,
     char_start: usize,
     char_end: usize,
+    lexical: bool,
     units: Vec<CompletionRunUnit>,
 }
 
@@ -386,6 +390,127 @@ impl<'tree> TreeVisitor<'tree> for CompletionWordCollector {
             char_end: span.char_end,
         }));
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn append_word_unit(word: &Word, units: &mut Vec<CompletionRunUnit>) {
+    let span = word.span();
+    units.push(new!(CompletionRunUnit {
+        canonical: word.canonical_phonemes(),
+        byte_start: span.byte_start,
+        byte_end: span.byte_end,
+        char_start: span.char_start,
+        char_end: span.char_end,
+    }));
+}
+
+/// A Y letter word is the letter `y` and the cmavo `bu`.
+/// The join compares those two spans.
+#[requires(true)]
+#[ensures(units.len() >= old(units.len()))]
+fn append_flattened_unit(unit: &ValsiUnit, units: &mut Vec<CompletionRunUnit>) {
+    match unit.as_data() {
+        data!(ValsiUnit::PlainWord(word)) => append_word_unit(word, units),
+        data!(ValsiUnit::Hesitation { phonemes, span }) => {
+            units.push(new!(CompletionRunUnit {
+                canonical: phonemes.as_str().to_owned(),
+                byte_start: span.byte_start,
+                byte_end: span.byte_end,
+                char_start: span.char_start,
+                char_end: span.char_end,
+            }));
+        }
+        data!(ValsiUnit::YLetterWord { word, .. }) => {
+            let data!(WordLike::LerfuWord { base, bu }) = word.as_data() else {
+                unreachable!("a Y letter word carries a lerfu word");
+            };
+            let y = base.bare_word().expect("a Y letter word has a bare base");
+            append_word_unit(y, units);
+            append_word_unit(&bu, units);
+        }
+    }
+}
+
+/// Read one slice before word operations.
+/// `None` means the read failed. An empty list is a successful read with no words.
+#[requires(true)]
+#[ensures(true)]
+fn lexical_completion_units(slice: &str) -> Option<Vec<CompletionRunUnit>> {
+    let analysis = analyze_valsi(slice);
+    match analysis.result.status {
+        ValsiAnalysisStatus::Invalid | ValsiAnalysisStatus::Interrupted => None,
+        ValsiAnalysisStatus::Valid => {
+            let unit = analysis
+                .result
+                .word
+                .as_ref()
+                .expect("a valid analysis has one unit");
+            let mut units = Vec::new();
+            append_flattened_unit(unit, &mut units);
+            Some(units)
+        }
+        ValsiAnalysisStatus::NotSingleWord => {
+            let mut units = Vec::new();
+            for unit in &analysis.result.words {
+                append_flattened_unit(unit, &mut units);
+            }
+            Some(units)
+        }
+    }
+}
+
+/// The label is one lexical unit that covers the whole label.
+/// A Y letter word then splits into `y` and `bu`.
+#[requires(!label.is_empty())]
+#[ensures(true)]
+fn label_completion_units(label: &str) -> Option<Vec<CompletionRunUnit>> {
+    let analysis = analyze_valsi(label);
+    if !analysis.result.is_valid() {
+        return None;
+    }
+    let unit = analysis
+        .result
+        .word
+        .as_ref()
+        .expect("a valid analysis has one unit");
+    let span = unit.span();
+    if span.byte_start != 0
+        || span.byte_end != label.len()
+        || span.char_start != 0
+        || span.char_end != label.chars().count()
+    {
+        return None;
+    }
+    let mut units = Vec::new();
+    append_flattened_unit(unit, &mut units);
+    if units.is_empty() {
+        return None;
+    }
+    Some(units)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn offset_run_unit(
+    unit: &CompletionRunUnit,
+    byte_delta: isize,
+    char_delta: isize,
+) -> Option<CompletionRunUnit> {
+    let byte_start = usize::try_from(unit.byte_start as isize + byte_delta).ok()?;
+    let byte_end = usize::try_from(unit.byte_end as isize + byte_delta).ok()?;
+    let char_start = usize::try_from(unit.char_start as isize + char_delta).ok()?;
+    let char_end = usize::try_from(unit.char_end as isize + char_delta).ok()?;
+    if byte_start >= byte_end || char_start >= char_end {
+        return None;
+    }
+    Some(new!(CompletionRunUnit {
+        canonical: unit.canonical.clone(),
+        byte_start,
+        byte_end,
+        char_start,
+        char_end,
+    }))
 }
 
 impl DocumentSnapshot {
@@ -565,55 +690,6 @@ impl DocumentSnapshot {
         )
     }
 
-    #[requires(cursor_byte <= self.text.len())]
-    #[requires(cursor_char <= self.line_index.char_len())]
-    #[ensures(ret.byte_end == cursor_byte && ret.char_end == cursor_char)]
-    fn completion_seed_span(&self, cursor_byte: usize, cursor_char: usize) -> SourceSpan {
-        let prefix = &self.text[..cursor_byte];
-        let mut byte_start = cursor_byte;
-        for (byte_offset, value) in prefix.char_indices().rev() {
-            if !is_word_forming_character(value) {
-                break;
-            }
-            byte_start = byte_offset;
-        }
-        let seed_char_len = self.text[byte_start..cursor_byte].chars().count();
-        SourceSpan::new(
-            None,
-            byte_start,
-            cursor_byte,
-            cursor_char - seed_char_len,
-            cursor_char,
-        )
-        .expect("the trailing seed is an ordered source slice")
-    }
-
-    #[requires(seed_span.byte_end <= self.text.len())]
-    #[requires(seed_span.char_end <= self.line_index.char_len())]
-    #[ensures(ret.byte_start == seed_span.byte_start)]
-    #[ensures(ret.char_start == seed_span.char_start)]
-    #[ensures(ret.byte_end >= seed_span.byte_end)]
-    #[ensures(ret.char_end >= seed_span.char_end)]
-    fn completion_replacement_span(&self, seed_span: &SourceSpan) -> SourceSpan {
-        let mut byte_end = seed_span.byte_end;
-        let mut char_end = seed_span.char_end;
-        for value in self.text[seed_span.byte_end..].chars() {
-            if !is_word_forming_character(value) {
-                break;
-            }
-            byte_end += value.len_utf8();
-            char_end += 1;
-        }
-        SourceSpan::new(
-            None,
-            seed_span.byte_start,
-            byte_end,
-            seed_span.char_start,
-            char_end,
-        )
-        .expect("the current word is an ordered source slice")
-    }
-
     #[requires(byte_start <= byte_end && byte_end <= self.text.len())]
     #[requires(char_start <= char_end && char_end <= self.line_index.char_len())]
     #[ensures(ret.byte_start == byte_start && ret.byte_end == byte_end)]
@@ -672,7 +748,8 @@ impl DocumentSnapshot {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|unit| unit.byte_start < unit.byte_end))]
+    #[ensures(true)]
+    #[expensive_ensures(ret.iter().all(|unit| unit.byte_start < unit.byte_end))]
     fn collect_completion_words(&self) -> Vec<CompletionRunUnit> {
         let mut collector = CompletionWordCollector { words: Vec::new() };
         for word_like in &self.words.words {
@@ -682,7 +759,8 @@ impl DocumentSnapshot {
     }
 
     #[requires(!words.is_empty())]
-    #[ensures(words.iter().any(|word| word.byte_start == ret.byte_start && word.byte_end == ret.byte_end))]
+    #[ensures(true)]
+    #[expensive_ensures(words.iter().any(|word| word.byte_start == ret.byte_start && word.byte_end == ret.byte_end))]
     fn narrowest_word<'a>(words: &[&'a CompletionRunUnit]) -> &'a CompletionRunUnit {
         words
             .iter()
@@ -778,16 +856,48 @@ impl DocumentSnapshot {
     #[requires(cursor.char <= self.line_index.char_len())]
     #[ensures(ret.as_ref().is_none_or(|cut| cut.prefix_byte_end == cursor.byte))]
     fn shorthand_extend_cut(&self, cursor: TextOffsets) -> Option<CompletionCut> {
-        let seed_span = self.completion_seed_span(cursor.byte, cursor.char);
-        let seed = &self.text[seed_span.byte_start..seed_span.byte_end];
-        if !seed.chars().next_back().is_some_and(awaits_next_unit) {
+        // The mark starts this spelling.
+        // The recovered region ends on that spelling.
+        // A later word in the region stays outside the edit.
+        let (mark_at, mark) = self.text[..cursor.byte].char_indices().next_back()?;
+        if !awaits_next_unit(mark) {
             return None;
         }
-        if LookupPrefix::from_typed(seed).is_err() {
-            return None;
+        let mark_char = cursor.char - 1;
+        for (error, region) in self.words.errors.iter().zip(&self.words.error_regions) {
+            let MorphologyError::Invalid {
+                char_start,
+                char_end,
+                ..
+            } = error
+            else {
+                continue;
+            };
+            if *char_start != mark_char || *char_end != region.char_end {
+                continue;
+            }
+            if region.byte_start != mark_at || cursor.byte > region.byte_end {
+                continue;
+            }
+            if cursor.char > *char_end {
+                continue;
+            }
+            let spelling = &self.text[region.byte_start..region.byte_end];
+            let prefix = &self.text[region.byte_start..cursor.byte];
+            if spelling.chars().any(is_separator_character)
+                || LookupPrefix::from_typed(prefix).is_err()
+            {
+                continue;
+            }
+            let span = self.completion_span(
+                region.byte_start,
+                region.byte_end,
+                region.char_start,
+                region.char_end,
+            );
+            return Some(self.extend_cut(span, cursor));
         }
-        let span = self.completion_replacement_span(&seed_span);
-        Some(self.extend_cut(span, cursor))
+        None
     }
 
     #[requires(cursor.byte <= self.text.len())]
@@ -925,16 +1035,26 @@ impl DocumentSnapshot {
             + self.text[replacement_span.byte_end..byte_end]
                 .chars()
                 .count();
-        let units = self
-            .collect_completion_words()
-            .into_iter()
-            .filter(|unit| byte_start <= unit.byte_start && unit.byte_end <= byte_end)
-            .collect();
+        let slice = &self.text[byte_start..byte_end];
+        let (lexical, units) = match lexical_completion_units(slice) {
+            Some(units) => (
+                true,
+                units
+                    .into_iter()
+                    .map(|unit| {
+                        offset_run_unit(&unit, byte_start as isize, char_start as isize)
+                            .expect("a lexical unit stays inside the run")
+                    })
+                    .collect(),
+            ),
+            None => (false, Vec::new()),
+        };
         new!(CompletionRun {
             byte_start,
             byte_end,
             char_start,
             char_end,
+            lexical,
             units,
         })
     }
@@ -1135,81 +1255,62 @@ impl DocumentSnapshot {
         replacement_span: &SourceSpan,
         run: &CompletionRun,
     ) -> bool {
-        if !analyze_valsi(label).result.is_valid() {
+        if !run.lexical {
             return false;
         }
+        let Some(label_units) = label_completion_units(label) else {
+            return false;
+        };
         let left = &self.text[run.byte_start..replacement_span.byte_start];
         let right = &self.text[replacement_span.byte_end..run.byte_end];
         let mut updated = String::with_capacity(left.len() + label.len() + right.len());
         updated.push_str(left);
         updated.push_str(label);
         updated.push_str(right);
-        let label_byte_start = left.len();
-        let label_byte_end = label_byte_start + label.len();
-        let label_char_start = left.chars().count();
-        let label_char_end = label_char_start + label.chars().count();
-        let mut new_words = CompletionWordCollector { words: Vec::new() };
-        let segmentation = segment_words_with_modifiers_recovered(&updated);
-        for word_like in &segmentation.words {
-            word_like.visit_in_order(&mut new_words);
-        }
+        let Some(updated_units) = lexical_completion_units(&updated) else {
+            return false;
+        };
+        let label_byte_start = left.len() as isize;
+        let label_char_start = left.chars().count() as isize;
         let replaced_bytes = replacement_span.byte_end - replacement_span.byte_start;
         let replaced_chars = replacement_span.char_end - replacement_span.char_start;
         let delta_bytes = label.len() as isize - replaced_bytes as isize;
-        let delta_chars = (label_char_end - label_char_start) as isize - replaced_chars as isize;
+        let delta_chars = label.chars().count() as isize - replaced_chars as isize;
+        let run_byte = run.byte_start as isize;
+        let run_char = run.char_start as isize;
         let mut expected = Vec::new();
         for unit in &run.units {
             if unit.byte_end <= replacement_span.byte_start {
-                expected.push((
-                    Some(unit.canonical.clone()),
-                    unit.byte_start - run.byte_start,
-                    unit.byte_end - run.byte_start,
-                    unit.char_start - run.char_start,
-                    unit.char_end - run.char_start,
-                ));
+                let Some(shifted) = offset_run_unit(unit, -run_byte, -run_char) else {
+                    return false;
+                };
+                expected.push(shifted);
             }
         }
-        expected.push((
-            None,
-            label_byte_start,
-            label_byte_end,
-            label_char_start,
-            label_char_end,
-        ));
+        for unit in &label_units {
+            let Some(shifted) = offset_run_unit(unit, label_byte_start, label_char_start) else {
+                return false;
+            };
+            expected.push(shifted);
+        }
         for unit in &run.units {
             if unit.byte_start >= replacement_span.byte_end {
-                let byte_start = (unit.byte_start - run.byte_start) as isize + delta_bytes;
-                let byte_end = (unit.byte_end - run.byte_start) as isize + delta_bytes;
-                let char_start = (unit.char_start - run.char_start) as isize + delta_chars;
-                let char_end = (unit.char_end - run.char_start) as isize + delta_chars;
-                if byte_start < 0
-                    || byte_end < byte_start
-                    || char_start < 0
-                    || char_end < char_start
-                {
+                let Some(shifted) =
+                    offset_run_unit(unit, -run_byte + delta_bytes, -run_char + delta_chars)
+                else {
                     return false;
-                }
-                expected.push((
-                    Some(unit.canonical.clone()),
-                    byte_start as usize,
-                    byte_end as usize,
-                    char_start as usize,
-                    char_end as usize,
-                ));
+                };
+                expected.push(shifted);
             }
         }
-        if new_words.words.len() != expected.len() {
-            return false;
-        }
-        new_words.words.iter().zip(expected).all(
-            |(word, (canonical, byte_start, byte_end, char_start, char_end))| {
-                word.byte_start == byte_start
-                    && word.byte_end == byte_end
-                    && word.char_start == char_start
-                    && word.char_end == char_end
-                    && canonical.is_none_or(|expected| word.canonical == expected)
-            },
-        )
+        updated_units.len() == expected.len()
+            && updated_units.iter().zip(expected).all(|(word, expected)| {
+                word.canonical == expected.canonical
+                    && word.byte_start == expected.byte_start
+                    && word.byte_end == expected.byte_end
+                    && word.char_start == expected.char_start
+                    && word.char_end == expected.char_end
+            })
     }
 }
 
@@ -1783,7 +1884,6 @@ mod tests {
 
     use jbotci_morphology::TreeNode;
     use jbotci_syntax::{ContinuationTestClock, ParserWork, ParserWorkBudget, ParserWorkRun};
-    use jbotci_tree::TreeVisitor;
 
     use super::*;
 
@@ -2740,47 +2840,24 @@ mod tests {
         char_end: usize,
     }
 
-    #[invariant(true)]
-    struct LeafSpanCollector {
-        spans: Vec<(usize, usize, usize, usize)>,
-    }
-
-    impl<'tree> TreeVisitor<'tree> for LeafSpanCollector {
-        type Node = jbotci_morphology::NodeRef<'tree>;
-        type Atom = jbotci_morphology::AtomRef<'tree>;
-
-        #[requires(true)]
-        #[ensures(self.spans.len() >= old(self.spans.len()))]
-        fn enter_node(&mut self, node: Self::Node) {
-            let word = match node {
-                jbotci_morphology::NodeRef::WordCmavo(word)
-                | jbotci_morphology::NodeRef::WordGismu(word)
-                | jbotci_morphology::NodeRef::WordLujvo(word)
-                | jbotci_morphology::NodeRef::WordFuhivla(word)
-                | jbotci_morphology::NodeRef::WordCmevla(word) => word,
-                _ => return,
-            };
-            let span = word.span();
-            self.spans.push((
-                span.byte_start,
-                span.byte_end,
-                span.char_start,
-                span.char_end,
-            ));
-        }
-    }
-
     #[requires(true)]
     #[ensures(ret.iter().all(|word| word.text.len() == word.byte_end - word.byte_start))]
     fn leaf_words(snapshot: &DocumentSnapshot) -> Vec<LeafWord> {
-        let mut collector = LeafSpanCollector { spans: Vec::new() };
+        let mut collector = CompletionWordCollector { words: Vec::new() };
         for word_like in &snapshot.words.words {
             word_like.visit_in_order(&mut collector);
         }
         collector
-            .spans
+            .words
             .into_iter()
-            .map(|(byte_start, byte_end, char_start, char_end)| {
+            .map(|unit| {
+                let data!(CompletionRunUnit {
+                    byte_start,
+                    byte_end,
+                    char_start,
+                    char_end,
+                    ..
+                }) = unit.into_data();
                 new!(LeafWord {
                     text: snapshot.text[byte_start..byte_end].to_owned(),
                     byte_start,
@@ -2951,6 +3028,22 @@ mod tests {
         let timed_ba_items = result_items(&timed_ba);
         assert_shared_span("mib^ado", timed_ba_items, 2, 4, 2, 4);
         assert!(timed_ba_items.iter().any(|item| item.label == "ba"));
+        let timed_words = words_after_label("mikl^ama", timed_items, "klama");
+        assert_eq!(
+            timed_words
+                .iter()
+                .map(|word| (word.text.as_str(), word.byte_start, word.byte_end))
+                .collect::<Vec<_>>(),
+            vec![("mi", 0, 2), ("klama", 2, 7)]
+        );
+        let timed_ba_words = words_after_label("mib^ado", timed_ba_items, "ba");
+        assert_eq!(
+            timed_ba_words
+                .iter()
+                .map(|word| (word.text.as_str(), word.byte_start, word.byte_end))
+                .collect::<Vec<_>>(),
+            vec![("mi", 0, 2), ("ba", 2, 4), ("do", 4, 6)]
+        );
     }
 
     #[test]
@@ -3010,6 +3103,14 @@ mod tests {
         };
         assert_shared_span("mi kla^", items, 3, 6, 3, 6);
         assert!(items.iter().any(|item| item.label == "klama"));
+        let kla_words = words_after_label("mi kla^", items, "klama");
+        assert_eq!(
+            kla_words
+                .iter()
+                .map(|word| (word.text.as_str(), word.byte_start, word.byte_end))
+                .collect::<Vec<_>>(),
+            vec![("mi", 0, 2), ("klama", 3, 8)]
+        );
 
         let gaurki = result_at("mi gaurki'^", None);
         let data!(CompletionResult::Complete { items }) = gaurki.as_data() else {
@@ -3017,6 +3118,14 @@ mod tests {
         };
         assert_shared_span("mi gaurki'^", items, 3, 10, 3, 10);
         assert!(items.iter().any(|item| item.label == "gaurki'u"));
+        let gaurki_words = words_after_label("mi gaurki'^", items, "gaurki'u");
+        assert_eq!(
+            gaurki_words
+                .iter()
+                .map(|word| (word.text.as_str(), word.byte_start, word.byte_end))
+                .collect::<Vec<_>>(),
+            vec![("mi", 0, 2), ("gaurki'u", 3, 11)]
+        );
 
         assert_complete_empty("mi klam^a@@@do");
     }
@@ -3080,6 +3189,12 @@ mod tests {
                     data!(CompletionProvenance::UnfilteredQuote)
                 )
         }));
+        let words = words_after_label("zo ^", items, "ku");
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "ku" && word.byte_start == 3 && word.byte_end == 5)
+        );
     }
 
     #[test]
@@ -3097,8 +3212,79 @@ mod tests {
             "zoi gy. kl^ama .gy. bu",
             "zoi gy. kl^ama .gy. zei broda",
             "zoi gy. kl^ama .gy. si",
+            "zoi gy. ^ .gy. si",
         ] {
             assert_complete_empty(source);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_round2_shorthand_keeps_klama() {
+        for source in [
+            "\u{ed8b}|klama",
+            "mi\u{ed8b}|klama",
+            "\u{ed8b}|\u{eda2}klama",
+        ] {
+            let items = completions_at_marker(source);
+            let marker = source.find('|').expect("the source has one cursor");
+            let text = source.replacen('|', "", 1);
+            let klama = text.find("klama").expect("klama follows the cursor");
+            assert!(marker <= klama, "{source}");
+            for item in &items {
+                assert!(
+                    item.replacement_span.byte_end <= klama,
+                    "{source} erases klama with {}",
+                    item.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_round2_join_keeps_zei_bu_and_quotes() {
+        // After `mi`, the grammar does not expect `zei` or `bu`.
+        // Inside `lo'u`, the query offers every cmavo.
+        // The join keeps that cmavo and the following `do`.
+        let zei = result_at("lo'u z^eido le'u", None);
+        let zei_items = result_items(&zei);
+        assert!(zei_items.iter().any(|item| item.label == "zei"));
+        let zei_words = words_after_label("lo'u z^eido le'u", zei_items, "zei");
+        assert!(zei_words.iter().any(|word| word.text == "do"));
+
+        let bu = result_at("lo'u b^udo le'u", None);
+        let bu_items = result_items(&bu);
+        assert!(bu_items.iter().any(|item| item.label == "bu"));
+        let bu_words = words_after_label("lo'u b^udo le'u", bu_items, "bu");
+        assert!(bu_words.iter().any(|word| word.text == "do"));
+
+        // On `mi z^eido` the grammar offers `zoi`.
+        // The edit replaces `zei` only, so `do` stays in the source.
+        let zoi = result_at("mi z^eido", None);
+        let zoi_items = result_items(&zoi);
+        let zoi_item = zoi_items
+            .iter()
+            .find(|item| item.label == "zoi")
+            .expect("zoi is offered");
+        assert_eq!(
+            (
+                zoi_item.replacement_span.byte_start,
+                zoi_item.replacement_span.byte_end
+            ),
+            (3, 6)
+        );
+
+        let quoted = result_at("^mido", None);
+        let quoted_items = result_items(&quoted);
+        for label in ["zoi", "la'o", "zo'oi", "lo'u"] {
+            let item = quoted_items
+                .iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("{label} is missing"));
+            assert!(item.replacement_span.byte_end <= 2, "{label} erases do");
         }
     }
 
@@ -3254,6 +3440,7 @@ mod tests {
             byte_end: replacement_span.byte_end,
             char_start: replacement_span.char_start,
             char_end: replacement_span.char_end,
+            lexical: true,
             units: Vec::new(),
         });
         let context = new!(CompletionContext {
@@ -3291,13 +3478,20 @@ mod tests {
         }
 
         let mid_word_cursor = phrase_start + "mukti l".len();
-        let seed_span = snapshot.completion_seed_span(mid_word_cursor, mid_word_cursor);
-        let replacement_span = snapshot.completion_replacement_span(&seed_span);
+        let replacement_span = SourceSpan::new(
+            None,
+            mid_word_cursor - 1,
+            mid_word_cursor + 1,
+            mid_word_cursor - 1,
+            mid_word_cursor + 1,
+        )
+        .expect("lo is an ordered span");
         let run = new!(CompletionRun {
             byte_start: replacement_span.byte_start,
             byte_end: replacement_span.byte_end,
             char_start: replacement_span.char_start,
             char_end: replacement_span.char_end,
+            lexical: true,
             units: Vec::new(),
         });
         let context = new!(CompletionContext {

@@ -1682,10 +1682,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "private TreeVisitor accumulator whose non-empty word set is enforced by enter_node and document_cmevla",
     ),
     (
-        "crates/jbotci-ide/src/snapshot/completion.rs:LeafSpanCollector",
-        "the test visitor appends raw source spans, and the test checks those spans after the visit",
-    ),
-    (
         "crates/jbotci-ide/src/snapshot/completion/tree_context.rs:NodeFrame",
         "private mutable traversal frame; node balance and constructor validity are enforced by TreeContextCollector enter and exit contracts",
     ),
