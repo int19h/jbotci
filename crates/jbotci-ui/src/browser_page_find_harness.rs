@@ -296,6 +296,7 @@ fn use_host_route_page_signals() -> RoutePageSignals {
         gimfihi_committed_state: use_signal(GimfihiWebState::default),
         gimfihi_result: use_signal(GimfihiAsyncResultState::default),
         gimfihi_source_word_memory: use_signal(BTreeMap::new),
+        gimfihi_show_row_errors: use_signal(|| false),
     }
 }
 

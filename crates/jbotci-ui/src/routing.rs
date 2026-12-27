@@ -462,6 +462,7 @@ pub(super) fn apply_web_route_to_client_state(
     mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     mut gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    mut gimfihi_show_row_errors: Signal<bool>,
     mut input_text: Signal<String>,
     mut parsed_text: Signal<String>,
     mut parsed_text_explicit: Signal<bool>,
@@ -476,6 +477,12 @@ pub(super) fn apply_web_route_to_client_state(
     set_app_route_if_changed(&mut route, action.app_route);
     if !action.hydrate_route_bound_state {
         return;
+    }
+    // Close row errors on every external hydration. Back can replace the
+    // draft with the same submitted value, and that write does not notify
+    // a watcher of the submitted state. A local route write returned above.
+    if *gimfihi_show_row_errors.peek() {
+        gimfihi_show_row_errors.set(false);
     }
     clear_route_bound_input_timers();
     match web_route {
