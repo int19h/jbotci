@@ -1484,6 +1484,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await page.getByRole("dialog", { name: "Remove embedding model" })
         .getByRole("button", { name: "Remove", exact: true }).click();
       const remove = await waitCall(page, { type: "remove", timeout: SHORT });
+      assert.equal(remove.modelKey, MODEL_330);
       const beforeRemove = await page.evaluate(({ start, end }) => {
         return window.__emb.calls.slice(start, end).map((call) => call.type);
       }, { start: entry.index + 1, end: remove.index });
@@ -1511,6 +1512,225 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.equal(options.find((option) => option.value === MODEL_80).disabled, false);
       assert.equal((await counts(page)).status, 1);
       assert.equal((await counts(page)).remove, 1);
+      await page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("heading", { name: "Remove F2LLM v2 80M" }).waitFor();
+      await page.getByRole("dialog", { name: "Remove embedding model" })
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      const second = await waitCall(page, { type: "remove", after: remove.index + 1, timeout: SHORT });
+      assert.equal(second.modelKey, MODEL_80);
+      const between = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: remove.index + 1, end: second.index });
+      assert.deepEqual(between, []);
+      await release(page, second.index, {
+        value: statusValue("not-installed", "removed", "absent", "absent", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("removed", { exact: true }).waitFor();
+      const removed = await readSettings(page);
+      assert.equal(removed.status, "not-installed");
+      assert.equal(removed.detail, "removed");
+      assert.equal(removed.selectValue, MODEL_80);
+      assert.equal(removed.stored, MODEL_80);
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      assert.equal((await counts(page)).status, 1);
+      assert.equal((await counts(page)).remove, 2);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a status fallback sends the named 80M model", async () => {
+    const { context, page, errors, entry } = await openSettings(browser, {
+      modelKey: MODEL_330,
+      holdEntry: true,
+    });
+    try {
+      assert.equal(entry.modelKey, MODEL_330);
+      await release(page, entry.index, {
+        value: statusValue("ready", "fallback status", "verified-current", "verified-current", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_330,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("fallback status", { exact: true }).waitFor();
+      const named = await readSettings(page);
+      assert.equal(named.selectValue, MODEL_80);
+      assert.equal(named.stored, MODEL_80);
+      await page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("heading", { name: "Remove F2LLM v2 80M" }).waitFor();
+      await page.getByRole("dialog", { name: "Remove embedding model" })
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      const remove = await waitCall(page, { type: "remove", after: entry.index + 1, timeout: SHORT });
+      assert.equal(remove.modelKey, MODEL_80);
+      const beforeRemove = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: entry.index + 1, end: remove.index });
+      assert.deepEqual(beforeRemove, []);
+      await release(page, remove.index, {
+        value: statusValue("not-installed", "removed", "absent", "absent", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("removed", { exact: true }).waitFor();
+      assert.equal((await counts(page)).status, 1);
+      assert.equal((await counts(page)).remove, 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a 160M status fallback sends the named 80M model", async () => {
+    const { context, page, errors, entry } = await openSettings(browser, {
+      modelKey: MODEL_160,
+      holdEntry: true,
+    });
+    try {
+      assert.equal(entry.modelKey, MODEL_160);
+      await release(page, entry.index, {
+        value: statusValue("ready", "fallback status", "verified-current", "verified-current", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_160,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("fallback status", { exact: true }).waitFor();
+      const named = await readSettings(page);
+      assert.equal(named.selectValue, MODEL_80);
+      assert.equal(named.stored, MODEL_80);
+      await page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("heading", { name: "Remove F2LLM v2 80M" }).waitFor();
+      await page.getByRole("dialog", { name: "Remove embedding model" })
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      const remove = await waitCall(page, { type: "remove", after: entry.index + 1, timeout: SHORT });
+      assert.equal(remove.modelKey, MODEL_80);
+      const beforeRemove = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: entry.index + 1, end: remove.index });
+      assert.deepEqual(beforeRemove, []);
+      await release(page, remove.index, {
+        value: statusValue("not-installed", "removed", "absent", "absent", {
+          webGpuAvailable: true,
+          selectedModelKey: MODEL_80,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("removed", { exact: true }).waitFor();
+      const done = await readSettings(page);
+      assert.equal(done.selectValue, MODEL_80);
+      assert.equal(done.stored, MODEL_80);
+      assert.equal((await counts(page)).status, 1);
+      assert.equal((await counts(page)).remove, 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a setup fallback sends the named 80M model", async () => {
+    const { context, page, errors } = await openSettings(browser, { modelKey: MODEL_330 });
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup", timeout: SHORT });
+      assert.equal(setup.modelKey, MODEL_330);
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_330,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      const named = await readSettings(page);
+      assert.equal(named.selectValue, MODEL_80);
+      assert.equal(named.stored, MODEL_80);
+      await page.waitForTimeout(500);
+      const mark = await page.evaluate(() => window.__emb.calls.length);
+      await page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("heading", { name: "Remove F2LLM v2 80M" }).waitFor();
+      await page.getByRole("dialog", { name: "Remove embedding model" })
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      const remove = await waitCall(page, { type: "remove", after: mark, timeout: SHORT });
+      assert.equal(remove.modelKey, MODEL_80);
+      const beforeRemove = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: mark, end: remove.index });
+      assert.deepEqual(beforeRemove, []);
+      await release(page, remove.index, {
+        value: statusValue("not-installed", "removed", "absent", "absent", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+          effectiveModelKey: MODEL_80,
+        }),
+      });
+      await page.getByText("removed", { exact: true }).waitFor();
+      assert.equal((await counts(page)).remove, 1);
+      assert.equal((await counts(page)).setup, 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a removal confirmed during refresh finishes after Back", async () => {
+    const { context, page, errors } = await openApp(browser, DICTIONARY_PATH, MODEL_330);
+    try {
+      await waitCall(page, { type: "search", timeout: SHORT });
+      await leaveForSettings(page);
+      const refresh = await waitCall(page, { type: "status", timeout: SHORT });
+      assert.equal(refresh.modelKey, MODEL_330);
+      await page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("heading", { name: "Remove F2LLM v2 330M" }).waitFor();
+      await page.getByRole("dialog", { name: "Remove embedding model" })
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      const remove = await waitCall(page, { type: "remove", after: refresh.index + 1, timeout: SHORT });
+      assert.equal(remove.modelKey, MODEL_330);
+      const beforeRemove = await page.evaluate(({ start, end }) => {
+        return window.__emb.calls.slice(start, end).map((call) => call.type);
+      }, { start: refresh.index + 1, end: remove.index });
+      assert.deepEqual(beforeRemove, []);
+      await goBackToSearch(page, "Dictionary query");
+      await release(page, refresh.index, {
+        value: statusValue("needs-update", "packs are old", "stale", "stale", {
+          webGpuAvailable: true,
+          selectedModelKey: MODEL_330,
+        }),
+      });
+      await release(page, remove.index, {
+        value: statusValue("not-installed", "removed", "absent", "absent", {
+          webGpuAvailable: true,
+          selectedModelKey: MODEL_330,
+        }),
+      });
+      await page.waitForTimeout(400);
+      assert.equal((await counts(page)).setup, 0);
+      const beforeReturn = await page.evaluate(() => window.__emb.calls.length);
+      await leaveForSettings(page);
+      const again = await waitCall(page, { type: "status", after: beforeReturn, timeout: SHORT });
+      const shown = await readSettings(page);
+      assertControls(shown, true);
+      await release(page, again.index, {
+        value: statusValue("not-installed", "after removal", "absent", "absent", {
+          webGpuAvailable: true,
+          selectedModelKey: MODEL_330,
+        }),
+      });
+      await page.getByText("after removal", { exact: true }).waitFor();
+      assert.equal((await counts(page)).remove, 1);
+      assert.equal((await counts(page)).setup, 0);
       assert.deepEqual(errors, []);
     } finally {
       await context.close();

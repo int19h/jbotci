@@ -2998,8 +2998,9 @@ pub(super) async fn embedding_setup_json(
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn embedding_remove_json(model_key: &str) -> Result<String, String> {
-    let _ = model_key;
     let corpus = browser_embedding_corpus().await?;
+    // The dialog named this key. Bind it before the request.
+    configure_embedding_model_key(model_key);
     promise_to_string(js_embedding_remove(&corpus.identity_json)).await
 }
 
@@ -4560,11 +4561,7 @@ async fn probe_semantic_update(
         return;
     }
     if !decision.try_lead() {
-        // The leader already published this plan. A second publish
-        // puts the updating sentence back after the search clears it.
-        if !cancelled.get() {
-            decision.wait().await;
-        }
+        // The leader published the plan. This probe discards that result.
         return;
     }
     if !semantic_wait_still_loading(&surface) {
