@@ -1601,6 +1601,117 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn indicator_group_controls_keep_current_bracket_text() {
+        for (source, expected) in [
+            ("fu'eui", "(fu'e .ŭi)"),
+            ("fu'oui", "(fu'o .ŭi)"),
+            ("da'oui", "(da'o .ŭi)"),
+        ] {
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            assert_eq!(
+                pretty_morphology_brackets_with_options(
+                    &words,
+                    source,
+                    BracketRenderOptions::default(),
+                )
+                .expect("morphology brackets"),
+                expected,
+                "{source}"
+            );
+        }
+
+        for (source, expected) in [
+            ("fu'e .ui mi klama fu'o", "([fu'e .ŭi] [mi {kláma fu'o}])"),
+            ("mi da'o klama", "([mi da'o] kláma)"),
+            ("mi fu'e nai klama", "([mi fu'e naĭ] kláma)"),
+        ] {
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            let parsed = parse_syntax_tree(&words).expect("valid syntax");
+            assert!(parsed.warnings.is_empty(), "{source}");
+            assert_eq!(
+                pretty_brackets_with_options(
+                    parsed.parse_tree.as_ref(),
+                    source,
+                    BracketRenderOptions::default(),
+                )
+                .expect("syntax brackets"),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn restored_sa_rows_render_the_specified_brackets() {
+        let morphology = [
+            (
+                "mi viska le ke cmalu sa ke barda gerku",
+                "(mi víska le ke bárda gérku)",
+            ),
+            ("mi ke do ke ta sa sa ke ti", "(mi ke ti)"),
+            ("mi da'oi do sa doi ti", "(mi doĭ ti)"),
+            ("mi dai'o do sa da'o ti", "(mi da'o ti)"),
+            ("mi klama .ui sa da'o .oi do", "(da'o .oĭ do)"),
+            ("mi klama .ui sa fu'e .oi do", "(fu'e .oĭ do)"),
+            ("mi klama .ui sa fu'o .oi do", "(fu'o .oĭ do)"),
+            ("mi fu'e do sa .ui ti", "(.ŭi ti)"),
+            ("mi fu'e do sa fu'o ti", "(fu'o ti)"),
+        ];
+        for (source, expected) in morphology {
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            assert_eq!(
+                pretty_morphology_brackets_with_options(
+                    &words,
+                    source,
+                    BracketRenderOptions::default(),
+                )
+                .expect("morphology brackets"),
+                expected,
+                "{source}"
+            );
+        }
+
+        let syntax = [
+            (
+                "ta cmalu nixli bo ckule sa bo zdani",
+                "(ta [cmálu {níxli (bo zdáni)}])",
+            ),
+            (
+                "mi klama fi'o kanla sa fi'o pilno fe'u do",
+                "(mi [kláma {(fi'o pílno fe'u) do}])",
+            ),
+        ];
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("jbotci-output-sa-brackets".to_owned())
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    for (source, expected) in syntax {
+                        let words = segment_words_with_modifiers(source).expect("valid morphology");
+                        let parsed = parse_syntax_tree(&words).expect("valid syntax");
+                        assert_eq!(
+                            pretty_brackets_with_options(
+                                parsed.parse_tree.as_ref(),
+                                source,
+                                BracketRenderOptions::default(),
+                            )
+                            .expect("syntax brackets"),
+                            expected,
+                            "{source}"
+                        );
+                    }
+                })
+                .expect("spawn syntax bracket thread")
+                .join()
+                .expect("syntax bracket thread panicked");
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn generated_model_tree_renders_leading_i_statement_marker() {
         let source = "i mi klama";
         let words = segment_words_with_modifiers(source).expect("valid morphology");
