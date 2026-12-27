@@ -453,3 +453,184 @@ test("gimfihi moves an open weight error to the added row", { skip: !baseUrl }, 
     await context.close();
   }
 });
+
+const presetWords = ["mlatu", "gato", "kat", "gato", "kot", "kat"];
+const partialPresetPath =
+  "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::&source=eng::&source=spa::&source=rus::&source=ara::";
+
+async function assertQuietLanguages(page) {
+  assert.equal(await rowAlerts(page).count(), 0);
+  const invalid = await page.locator("input.gimfihi-lang-input").evaluateAll((inputs) =>
+    inputs.map((input) => input.getAttribute("aria-invalid")),
+  );
+  assert.deepEqual(invalid, invalid.map(() => "false"));
+}
+
+test("gimfihi closes row errors after Back to the blank page", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const opened = await openPage(browser, "/gimfihi");
+  const { context, page, traps } = opened;
+  const languages = page.locator("input.gimfihi-lang-input");
+  const words = page.locator("input.gimfihi-word-input");
+  try {
+    await languages.first().waitFor({ timeout: 120000 });
+    assert.equal(await languages.count(), 6);
+    assert.equal(await words.first().inputValue(), "");
+    for (let index = 0; index < presetWords.length; index += 1) {
+      await words.nth(index).fill(presetWords[index]);
+    }
+    await page.locator("button.gimfihi-generate-button").click();
+    await page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 180000 });
+    await languages.first().fill("Old English");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
+    await page.goBack();
+    await page.waitForFunction(
+      () => {
+        const wordInputs = [...document.querySelectorAll("input.gimfihi-word-input")];
+        const langInputs = [...document.querySelectorAll("input.gimfihi-lang-input")];
+        return (
+          wordInputs.length === 6 &&
+          wordInputs.every((input) => input.value === "") &&
+          langInputs[0] &&
+          langInputs[0].value === "cmn" &&
+          langInputs[1] &&
+          langInputs[1].value === "hin"
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    await assertQuietLanguages(page);
+    await words.first().fill("gerku");
+    await page.waitForFunction(
+      () => {
+        const word = document.querySelector("input.gimfihi-word-input");
+        const lang = document.querySelector("input.gimfihi-lang-input");
+        const alerts = document.querySelectorAll("div.gimfihi-source-error[role=alert]");
+        return word && word.value === "gerku" && alerts.length === 0 && lang.getAttribute("aria-invalid") === "false";
+      },
+      null,
+      { timeout: 30000 },
+    );
+    await page.goForward();
+    await waitForRow(page, "cmn", "mlatu");
+    await assertQuietLanguages(page);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi closes row errors after Back to a partial preset", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const opened = await openPage(browser, partialPresetPath);
+  const { context, page, traps } = opened;
+  const languages = page.locator("input.gimfihi-lang-input");
+  const words = page.locator("input.gimfihi-word-input");
+  try {
+    await languages.first().waitFor({ timeout: 120000 });
+    assert.equal(await languages.nth(1).inputValue(), "hin");
+    assert.equal(await words.first().inputValue(), "mlatu");
+    assert.equal(await words.nth(1).inputValue(), "");
+    for (let index = 1; index < presetWords.length; index += 1) {
+      await words.nth(index).fill(presetWords[index]);
+    }
+    await page.locator("button.gimfihi-generate-button").click();
+    await page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 180000 });
+    await languages.first().fill("Old English");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
+    await page.goBack();
+    await page.waitForFunction(
+      () => {
+        const wordInputs = [...document.querySelectorAll("input.gimfihi-word-input")];
+        const langInputs = [...document.querySelectorAll("input.gimfihi-lang-input")];
+        return (
+          langInputs[0] &&
+          langInputs[0].value === "cmn" &&
+          wordInputs[0] &&
+          wordInputs[0].value === "mlatu" &&
+          langInputs[1] &&
+          langInputs[1].value === "hin" &&
+          wordInputs[1] &&
+          wordInputs[1].value === ""
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    await assertQuietLanguages(page);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi closes row errors after Back from a refused Generate with no prior result", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const opened = await openPage(browser, "/gimfihi");
+  const { context, page, traps } = opened;
+  const languages = page.locator("input.gimfihi-lang-input");
+  const words = page.locator("input.gimfihi-word-input");
+  try {
+    await languages.first().waitFor({ timeout: 120000 });
+    await page.waitForFunction(
+      () => location.href.includes("preset=1995") && location.href.includes("source="),
+      null,
+      { timeout: 30000 },
+    );
+    assert.equal(await languages.count(), 6);
+    assert.equal(await languages.first().inputValue(), "cmn");
+    assert.equal(await words.first().inputValue(), "");
+    await languages.first().fill("Old English");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
+    await page.goBack();
+    await page.waitForFunction(
+      () => {
+        const wordInputs = [...document.querySelectorAll("input.gimfihi-word-input")];
+        const langInputs = [...document.querySelectorAll("input.gimfihi-lang-input")];
+        return (
+          wordInputs.length === 6 &&
+          wordInputs.every((input) => input.value === "") &&
+          langInputs[0] &&
+          langInputs[0].value === "cmn" &&
+          langInputs[1] &&
+          langInputs[1].value === "hin"
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    await assertQuietLanguages(page);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi keeps the empty cmn word alert after Generate on an unedited blank page", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const opened = await openPage(browser, "/gimfihi");
+  const { context, page, traps } = opened;
+  const languages = page.locator("input.gimfihi-lang-input");
+  const words = page.locator("input.gimfihi-word-input");
+  try {
+    await languages.first().waitFor({ timeout: 120000 });
+    assert.equal(await languages.count(), 6);
+    assert.equal(await languages.first().inputValue(), "cmn");
+    assert.equal(await words.first().inputValue(), "");
+    await page.locator("button.gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: emptyCmnWordAlert }).waitFor();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal((await rowAlerts(page).innerText()).trim(), emptyCmnWordAlert);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});

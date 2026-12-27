@@ -17,6 +17,7 @@ pub(super) fn GimfihiPage(
     gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    gimfihi_show_row_errors: Signal<bool>,
     find: PageFindPresentation,
 ) -> Element {
     rsx! {
@@ -27,6 +28,7 @@ pub(super) fn GimfihiPage(
                     gimfihi_draft_state,
                     gimfihi_committed_state,
                     gimfihi_source_word_memory,
+                    gimfihi_show_row_errors,
                 }
                 { render_page_find_presentation(&find) }
             }
@@ -42,18 +44,18 @@ pub(super) fn GimfihiControlsPanel(
     gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    mut gimfihi_show_row_errors: Signal<bool>,
 ) -> Element {
     let draft_state = gimfihi_draft_state.read().clone();
     let ipa_help_open = use_signal(|| false);
-    let mut show_row_errors = use_signal(|| false);
     // Repair clears the flag, so the next edit stays quiet until Generate.
     use_effect(move || {
-        if !*show_row_errors.read() {
+        if !*gimfihi_show_row_errors.read() {
             return;
         }
         let normalized = normalize_gimfihi_state(&gimfihi_draft_state.read());
         if first_gimfihi_row_alert(&normalized).is_none() {
-            show_row_errors.set(false);
+            gimfihi_show_row_errors.set(false);
         }
     });
     render_gimfihi_controls(
@@ -61,7 +63,7 @@ pub(super) fn GimfihiControlsPanel(
         gimfihi_committed_state,
         gimfihi_source_word_memory,
         ipa_help_open,
-        show_row_errors,
+        gimfihi_show_row_errors,
         &draft_state,
     )
 }
