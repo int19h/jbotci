@@ -9558,7 +9558,7 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();
     while let Some(word) = iter.next() {
-        if modifier_word(&word).is_some_and(is_indicator_word) {
+        if modifier_word(&word).is_some_and(crate::is_indicator_word) {
             let indicator = modifier_word_with_bahe(&word);
             let nai = if iter
                 .peek()
@@ -9575,7 +9575,7 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
                     && out
                         .last()
                         .and_then(modifier_word)
-                        .is_some_and(is_indicator_word);
+                        .is_some_and(crate::is_indicator_word);
                 if prev_is_leading_indicator_nai || !should_attach_indicator(&prev, &indicator) {
                     out.push(prev);
                     out.push(word);
@@ -9650,14 +9650,6 @@ fn token_from_modifier_parts(mut bahe: Vec<Word>, word: Word) -> Token {
             WordLike::bare(word),
         ))
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn is_indicator_word(word: &Word) -> bool {
-    word.cmavo().is_some_and(|cmavo| {
-        cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai) || cmavo == Cmavo::Y
-    })
 }
 
 #[requires(true)]
@@ -15062,6 +15054,39 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn standard_indicator_controls_keep_attachment_and_reject_other_daho() {
+        run_on_normal_stack(|| {
+            for source in [
+                "fu'e .ui mi klama fu'o",
+                "mi da'o klama",
+                "mi fu'e nai klama",
+            ] {
+                let parsed = parse_source(source, &ParseOptions::default());
+                assert!(
+                    parsed.warnings.is_empty(),
+                    "{source}: {:?}",
+                    parsed.warnings
+                );
+            }
+            for source in ["mi dai'o klama", "mi do'ai klama"] {
+                let words = segment_words_with_modifiers(source).expect("valid morphology");
+                let error = crate::parse_syntax_tree_with_options(&words, &ParseOptions::default())
+                    .expect_err("other DAhO members are not indicators");
+                let diagnostic = error.to_diagnostic(None, source);
+                assert_eq!(diagnostic.code, "syntax.unexpected-cmavo", "{source}");
+                let column = jbotci_source::IndexedSource::borrowed(source)
+                    .lf_location(jbotci_source::ScalarOffset(
+                        diagnostic.primary_label().span.char_start,
+                    ))
+                    .column;
+                assert_eq!(column, 4, "{source}");
+            }
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn text_envelope_excludes_leading_cehe_and_keeps_gek_guard() {
         run_on_normal_stack(|| {
             for source in [
@@ -15399,6 +15424,27 @@ mod tests {
             assert_eq!(warning.anchor_index, 0);
             assert_eq!(warning_span(warning), [3, 8]);
             assert!(warning.anchor.is_cmavo(Cmavo::Lihoi));
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_experimental_ui_warning_stays_on_xoho() {
+        run_on_normal_stack(|| {
+            let source = "mi fu'e .xo'o klama";
+            let words = segment_words_with_modifiers(source).expect("valid morphology");
+            let tokens = syntax_tokens(&words);
+            let parsed = crate::parse_syntax_tree_with_options(&words, &ParseOptions::default())
+                .expect("valid syntax");
+            assert_eq!(parsed.warnings.len(), 1, "{:?}", parsed.warnings);
+            let warning = &parsed.warnings[0];
+            assert_eq!(warning.kind.code(), "syntax.warning.experimental-cmavo");
+            assert!(warning.anchor.is_cmavo(Cmavo::Xoho));
+            let display = crate::syntax_warning_display("input", source, &tokens, warning)
+                .expect("warning display");
+            assert_eq!(display.column, 10);
+            assert_eq!(display.experimental_cmavo.as_deref(), Some("xo'o"));
         });
     }
 

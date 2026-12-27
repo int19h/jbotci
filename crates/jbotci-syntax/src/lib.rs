@@ -816,9 +816,8 @@ fn syntax_recovery_parse_conserves_word_spans(
 #[requires(true)]
 #[ensures(true)]
 fn is_indicator_word(word: &Word) -> bool {
-    word.cmavo().is_some_and(|cmavo| {
-        cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai) || cmavo == Cmavo::Y
-    })
+    word.cmavo()
+        .is_some_and(|cmavo| cmavo.indicator_selmaho().is_some() || cmavo == Cmavo::Y)
 }
 
 #[invariant(true)]
