@@ -1803,8 +1803,14 @@ pub(super) fn gentufa_picker_dialect_names(settings: &DialectSettings) -> Vec<St
             names.push(name.to_owned());
         }
     }
+    // The first stored row owns its trimmed name. A later copy cannot
+    // take its place in the picker, even when the first row is hidden.
+    let mut reserved = BTreeSet::new();
     for custom in &settings.custom_dialects {
         let name = custom.name.trim();
+        if !reserved.insert(name.to_owned()) {
+            continue;
+        }
         // A slash stays out of the picker, and so does a name that cannot be
         // stored: an empty name, a shape the scanner rejects, or a built-in.
         if custom.show_in_gentufa

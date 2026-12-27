@@ -1,7 +1,7 @@
 // Serve a debug web build and set JBOTCI_TEST_URL to its address.
 // Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its module path.
 // Set JBOTCI_TEST_BROWSER and JBOTCI_TEST_EXECUTABLE for the browser under test.
-// These rows are the settings and gimfi'i cases for issue #1470.
+// These rows cover dialect settings and gimfi'i.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -31,8 +31,9 @@ function storedDialects(rows) {
   });
 }
 
-async function openApp(browser, path, seed) {
+async function openApp(browser, path, seed, prepare) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+  if (prepare) await prepare(context);
   await context.addInitScript(
     ({ storageKey, seed }) => {
       if (seed && localStorage.getItem(storageKey) == null) localStorage.setItem(storageKey, seed);
@@ -116,6 +117,77 @@ async function pickerNames(page) {
   await page.locator("button.gentufa-dialect-label").click({ timeout: 120000 });
   await page.locator(".gentufa-dialect-picker").waitFor();
   return page.locator(".gentufa-dialect-picker-row span").allInnerTexts();
+}
+
+async function pressFixed(page, locator) {
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  assert.ok(box);
+  const x = Math.round(box.x + box.width / 2);
+  const y = Math.round(box.y + box.height / 2);
+  const viewport = page.viewportSize();
+  assert.ok(viewport);
+  assert.ok(x >= 0 && y >= 0 && x < viewport.width && y < viewport.height);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(110);
+  await page.mouse.up();
+}
+
+async function draftShortDialectName(page) {
+  const longName = "my-personal-dialect-used-in-my-long-example-texts";
+  await page.locator('button[aria-label="Add custom dialect"]').click();
+  await page.locator('button[aria-label="Add custom dialect"]').click();
+  await customRows(page).nth(0).click();
+  const name = nameField(page);
+  await name.waitFor();
+  await name.fill(longName);
+  await name.press("Enter");
+  await page.waitForFunction(
+    (longName) => {
+      const group = [...document.querySelectorAll(".settings-dialect-list-group")].find(
+        (item) => item.querySelector(".settings-dialect-list-heading")?.textContent?.trim() === "Custom",
+      );
+      return group?.querySelector("button.settings-dialect-list-item")?.textContent === longName;
+    },
+    longName,
+  );
+  await name.fill("short");
+  assert.equal(await customRows(page).nth(0).innerText(), longName);
+}
+
+async function pickerNameCount(context, traps, name) {
+  const page = await context.newPage();
+  watchPage(page, traps);
+  try {
+    await page.goto(new URL("/gentufa?text=mi", baseUrl).href);
+    await page.locator("button.gentufa-dialect-label").click({ timeout: 120000 });
+    await page.locator(".gentufa-dialect-picker").waitFor();
+    const names = await page.locator(".gentufa-dialect-picker-row span").allInnerTexts();
+    return names.filter((item) => item === name).length;
+  } finally {
+    await page.close();
+  }
+}
+
+function holdGimfihiDispatch(context) {
+  return context.addInitScript(() => {
+    const send = Worker.prototype.postMessage;
+    window.__gimfihiSent = [];
+    window.__gimfihiHold = false;
+    window.__gimfihiRelease = null;
+    Worker.prototype.postMessage = function (message, ...args) {
+      const requestJson = message && message.requestJson;
+      if (typeof requestJson === "string" && requestJson.includes("gimfihi-page")) {
+        window.__gimfihiSent.push(JSON.parse(requestJson).state);
+        if (window.__gimfihiHold) {
+          window.__gimfihiRelease = () => send.call(this, message, ...args);
+          return;
+        }
+      }
+      return send.call(this, message, ...args);
+    };
+  });
 }
 
 async function reopenSavedDialects(page, rows) {
@@ -819,6 +891,143 @@ test("generate from a forty row gimfihi link resets count and highlight", { skip
       noShapes: false,
     });
     assert.equal(await page.locator(".spa-error").count(), 0);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a 110 ms press on the next dialect row selects that row", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, "/settings");
+  try {
+    await draftShortDialectName(page);
+    await pressFixed(page, customRows(page).nth(1));
+    await page.waitForFunction(
+      () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-2",
+      null,
+      { timeout: 3000 },
+    );
+    assert.equal(await customRows(page).nth(0).innerText(), "short");
+    assert.equal(await customRows(page).nth(1).getAttribute("aria-pressed"), "true");
+    assert.equal(await customRows(page).count(), 2);
+    const saved = await savedDialects(page);
+    assert.equal(saved["custom-dialects"][0].name, "short");
+    assert.equal(saved["custom-dialects"][1].name, "custom-2");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a 110 ms press on Add appends the freed dialect name", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, "/settings");
+  try {
+    await draftShortDialectName(page);
+    await pressFixed(page, page.locator('button[aria-label="Add custom dialect"]'));
+    await page.waitForFunction(
+      () => document.querySelector('input[aria-label="Dialect name"]')?.value === "custom-1",
+      null,
+      { timeout: 3000 },
+    );
+    assert.equal(await customRows(page).count(), 3);
+    assert.equal(await customRows(page).nth(0).innerText(), "short");
+    assert.equal(await customRows(page).nth(2).innerText(), "custom-1");
+    assert.equal(await customRows(page).nth(2).getAttribute("aria-pressed"), "true");
+    assert.equal(await definitionField(page).inputValue(), "()");
+    const saved = await savedDialects(page);
+    assert.equal(saved["custom-dialects"][0].name, "short");
+    assert.equal(saved["custom-dialects"][2].name, "custom-1");
+    assert.equal(saved["custom-dialects"][2].definition, "()");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a pending gimfihi generation hides the previous candidates", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(
+    browser,
+    "/gimfihi?preset=&source=cmn:500:mlatu&source=hin:500:gato",
+    null,
+    holdGimfihiDispatch,
+  );
+  try {
+    await page.locator("button.gimfihi-candidate-button").first().waitFor({ timeout: 120000 });
+    const before = await page.evaluate(() => window.__gimfihiSent.length);
+    await page.evaluate(() => {
+      window.__gimfihiHold = true;
+    });
+    await page.locator("input.gimfihi-word-input").nth(1).fill("mlatu");
+    await page.locator("button.gimfihi-generate-button").click();
+    await page.locator(".gimfihi-status", { hasText: "Loading gismu candidates." }).waitFor({ timeout: 10000 });
+    assert.equal(await page.locator("button.gimfihi-candidate-button").count(), 0);
+    assert.equal(await page.locator("button.load-more-link").count(), 0);
+    await page.waitForFunction((start) => window.__gimfihiSent.length === start + 1, before, { timeout: 10000 });
+    const sent = await page.evaluate(() => window.__gimfihiSent.at(-1));
+    assert.equal(sent.count, 20);
+    assert.equal(sent.highlight ?? null, null);
+    assert.equal(sent.sources[0].word, "mlatu");
+    assert.equal(sent.sources[1].word, "mlatu");
+    await page.evaluate(() => {
+      const release = window.__gimfihiRelease;
+      window.__gimfihiHold = false;
+      window.__gimfihiRelease = null;
+      if (release) release();
+    });
+    await page.waitForFunction(() => {
+      const url = new URL(location.href);
+      const sources = url.searchParams.getAll("source");
+      return url.searchParams.get("count") === "20"
+        && !url.searchParams.has("highlight")
+        && sources.length === 2
+        && sources.every((source) => source.endsWith(":mlatu"));
+    }, null, { timeout: 120000 });
+    assert.equal(await page.locator(".spa-error").count(), 0);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the gentufa picker follows the first duplicate name", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const seed = storedDialects([
+    { name: "a", definition: "(cbm)" },
+    { name: "a", definition: "(case-insensitive)" },
+  ]);
+  const { context, page, traps } = await openApp(browser, "/settings", seed);
+  try {
+    await customRows(page).nth(1).waitFor();
+    const toggle = () => page.locator("label.settings-dialect-gentufa-toggle input");
+    await toggle().click();
+    await page.waitForFunction((key) => {
+      const saved = JSON.parse(localStorage.getItem(key));
+      return saved["custom-dialects"][0]["show-in-gentufa"] === false
+        && saved["custom-dialects"][1]["show-in-gentufa"] === true;
+    }, storageKey);
+    assert.equal(await pickerNameCount(context, traps, "a"), 0);
+    await toggle().click();
+    await customRows(page).nth(1).click();
+    await page.waitForFunction(() => {
+      const group = [...document.querySelectorAll(".settings-dialect-list-group")].find(
+        (item) => item.querySelector(".settings-dialect-list-heading")?.textContent?.trim() === "Custom",
+      );
+      return group?.querySelectorAll("button.settings-dialect-list-item")[1]?.getAttribute("aria-pressed") === "true";
+    });
+    await toggle().click();
+    await page.waitForFunction((key) => {
+      const saved = JSON.parse(localStorage.getItem(key));
+      return saved["custom-dialects"][0]["show-in-gentufa"] === true
+        && saved["custom-dialects"][1]["show-in-gentufa"] === false;
+    }, storageKey);
+    assert.equal(await pickerNameCount(context, traps, "a"), 1);
     assertNoTraps(traps);
   } finally {
     await context.close();

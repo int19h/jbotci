@@ -805,11 +805,12 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let mut page_signal = gimfihi_result;
-        page_signal.with_mut(|page| {
-            page.state = Some(state.clone());
-            page.loading = true;
-            page.error = None;
-        });
+        // A cache miss starts from an empty result for this request. The
+        // previous candidates stay out of the pending view, so their buttons
+        // cannot start another request.
+        let mut pending = gimfihi_idle_result_state(&state);
+        pending.loading = true;
+        page_signal.set(pending);
         let mut result_signal = gimfihi_result;
         let mut cache_signal = gimfihi_result_cache;
         let request = WebComputeRequest::GimfihiPage {

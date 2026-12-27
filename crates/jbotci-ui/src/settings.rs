@@ -271,7 +271,7 @@ pub(super) fn dialect_settings_view(
                     ("is-selected", selected),
                     (
                         "is-invalid",
-                        custom_dialect_is_valid(&current.custom_dialects, custom).is_err(),
+                        custom_dialect_is_valid(&current.custom_dialects, index).is_err(),
                     ),
                 ],
             );
@@ -292,6 +292,11 @@ pub(super) fn dialect_settings_view(
                 r#type: "button",
                 aria_label: "Add custom dialect",
                 title: "Add custom dialect",
+                // Keep focus in the name field. A blur renames the row
+                // and moves this button before the pointer comes up.
+                onmousedown: move |event| {
+                    event.prevent_default();
+                },
                 onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
                 span { class: "settings-dialect-add-icon", "⨁" }
             }
@@ -379,6 +384,11 @@ pub(super) fn settings_dialect_list_item_view(
                 class: "{class_name}",
                 r#type: "button",
                 aria_pressed: pressed_attr(selected),
+                // Keep focus in the name field. A blur renames the row
+                // and moves this button before the pointer comes up.
+                onmousedown: move |event| {
+                    event.prevent_default();
+                },
                 onclick: move |_| {
                     select_dialect_editor(dialect_settings, selected_dialect, target.clone())
                 },
@@ -1230,18 +1240,11 @@ fn settle_dialect_name_draft(
         return;
     }
     match rename_custom_dialect(&mut next.custom_dialects, index, &draft) {
-        Ok(true) => {
-            set_dialect_settings(dialect_settings, next);
-            selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
-        }
-        Ok(false) => {
-            selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
-        }
-        Err(_) if discard_invalid => {
-            selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
-        }
-        Err(_) => {}
+        Err(_) if !discard_invalid => return,
+        Ok(true) => set_dialect_settings(dialect_settings, next),
+        Ok(false) | Err(_) => {}
     }
+    selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
 }
 
 #[requires(true)]

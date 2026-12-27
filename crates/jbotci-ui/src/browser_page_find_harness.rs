@@ -208,7 +208,7 @@ pub fn invalid_card_message() -> String {
 #[wasm_bindgen]
 pub fn stale_dialect_message() -> String {
     let dialects = broken_dialect_settings();
-    custom_dialect_is_valid(&dialects.custom_dialects, &dialects.custom_dialects[0])
+    custom_dialect_is_valid(&dialects.custom_dialects, 0)
         .expect_err("an unclosed formula is invalid")
         .message()
         .to_owned()

@@ -250,7 +250,7 @@ fn settings_find_uses_the_resolved_dialect_editor() {
         }],
         hidden_builtin_gentufa_dialects: BTreeSet::new(),
     };
-    let message = custom_dialect_is_valid(&dialects.custom_dialects, &dialects.custom_dialects[0])
+    let message = custom_dialect_is_valid(&dialects.custom_dialects, 0)
         .expect_err("an unclosed formula is invalid")
         .message()
         .to_owned();

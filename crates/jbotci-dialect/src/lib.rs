@@ -393,16 +393,18 @@ pub fn parse_dialect_selection_formula(
 
 #[requires(true)]
 #[ensures(match &ret {
+    Ok(name) => !name.is_empty() && *name == proposed.trim(),
+    Err(error) => !error.message().is_empty(),
+})]
+#[expensive_ensures(match &ret {
     Ok(name) => {
-        !name.is_empty()
-            && *name == proposed.trim()
-            && is_reference_atom(name)
+        is_reference_atom(name)
             && !is_builtin_dialect_reference(name)
             && !existing.iter().enumerate().any(|(index, row)| {
                 exclude_index != Some(index) && row.name.trim() == *name
             })
     }
-    Err(error) => !error.message().is_empty(),
+    Err(_) => true,
 })]
 pub fn custom_dialect_name<'a>(
     existing: &[CustomDialect],
@@ -415,7 +417,7 @@ pub fn custom_dialect_name<'a>(
     }
     // Shape is decided from the scanner, before a leading + or - can be read
     // as a feature toggle. Both failures share one message.
-    if !is_complete_scanner_atom(trimmed) || trimmed.starts_with('+') || trimmed.starts_with('-') {
+    if !is_reference_atom(trimmed) {
         return Err(DialectError::new(
             "Use one name without spaces or parentheses. Do not start with + or -.".to_owned(),
         ));
@@ -437,15 +439,16 @@ pub fn custom_dialect_name<'a>(
     Ok(trimmed)
 }
 
-#[requires(true)]
+/// `index` is the stored row. The check uses that row, not a cloned copy.
+#[requires(index < existing.len())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.message().is_empty()))]
 pub fn custom_dialect_is_valid(
     existing: &[CustomDialect],
-    custom: &CustomDialect,
+    index: usize,
 ) -> Result<(), DialectError> {
-    let exclude_index = existing.iter().position(|row| std::ptr::eq(row, custom));
-    custom_dialect_name(existing, exclude_index, &custom.name)?;
-    parse_dialect_definition_with_custom_dialects(existing, &custom.definition).map(|_| ())
+    let row = &existing[index];
+    custom_dialect_name(existing, Some(index), &row.name)?;
+    parse_dialect_definition_with_custom_dialects(existing, &row.definition).map(|_| ())
 }
 
 #[requires(true)]
@@ -1216,13 +1219,18 @@ fn is_complete_scanner_atom(trimmed: &str) -> bool {
 }
 
 #[requires(true)]
-#[ensures(ret -> is_complete_scanner_atom(trimmed))]
+#[ensures(ret -> !trimmed.is_empty() && !trimmed.starts_with('+') && !trimmed.starts_with('-'))]
+#[expensive_ensures(ret -> is_complete_scanner_atom(trimmed))]
 fn is_reference_atom(trimmed: &str) -> bool {
     is_complete_scanner_atom(trimmed) && !trimmed.starts_with('+') && !trimmed.starts_with('-')
 }
 
 #[requires(index < rows.len())]
 #[ensures(ret -> {
+    let name = rows[index].name.trim();
+    !name.is_empty() && !name.starts_with('+') && !name.starts_with('-')
+})]
+#[expensive_ensures(ret -> {
     let name = rows[index].name.trim();
     is_reference_atom(name)
         && !is_builtin_dialect_reference(name)
@@ -1703,7 +1711,7 @@ mod tests {
             show_in_gentufa: true,
         };
         let stored = [custom.clone(), referencing.clone()];
-        assert!(custom_dialect_is_valid(&stored, &stored[0]).is_ok());
+        assert!(custom_dialect_is_valid(&stored, 0).is_ok());
         let resolved = parse_dialect_definition_with_custom_dialects(
             &[custom.clone(), referencing.clone()],
             "(custom-derived)",
@@ -1719,15 +1727,13 @@ mod tests {
             show_in_gentufa: true,
         };
         let duplicated = [custom.clone(), duplicate.clone()];
-        assert!(custom_dialect_is_valid(&duplicated, &duplicated[1]).is_err());
+        assert!(custom_dialect_is_valid(&duplicated, 1).is_err());
         let builtin_alias = CustomDialect {
             name: "cbm".to_owned(),
             definition: "()".to_owned(),
             show_in_gentufa: true,
         };
-        assert!(
-            custom_dialect_is_valid(std::slice::from_ref(&builtin_alias), &builtin_alias).is_err()
-        );
+        assert!(custom_dialect_is_valid(std::slice::from_ref(&builtin_alias), 0).is_err());
 
         let shape = "Use one name without spaces or parentheses. Do not start with + or -.";
         for name in ["my dialect", "a(b)", "+", "-x", "+CBM"] {
@@ -1736,8 +1742,7 @@ mod tests {
                 definition: "()".to_owned(),
                 show_in_gentufa: true,
             };
-            let error =
-                custom_dialect_is_valid(std::slice::from_ref(&custom), &custom).expect_err(name);
+            let error = custom_dialect_is_valid(std::slice::from_ref(&custom), 0).expect_err(name);
             assert_eq!(error.message(), shape, "{name}");
         }
 
@@ -1920,7 +1925,7 @@ mod tests {
                 definition: definition.to_owned(),
                 show_in_gentufa: true,
             };
-            let error = custom_dialect_is_valid(std::slice::from_ref(&custom), &custom)
+            let error = custom_dialect_is_valid(std::slice::from_ref(&custom), 0)
                 .expect_err("a deleted dialect name must not resolve");
             assert_eq!(error.message(), message, "{definition}");
         }

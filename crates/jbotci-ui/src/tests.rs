@@ -60,6 +60,31 @@ fn gentufa_picker_omits_unusable_names_and_builtin_aliases() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_picker_reserves_the_first_duplicate_name() {
+    let pair = |first_visible: bool, second_visible: bool| DialectSettings {
+        custom_dialects: vec![
+            CustomDialect {
+                name: "a".to_owned(),
+                definition: "(cbm)".to_owned(),
+                show_in_gentufa: first_visible,
+            },
+            CustomDialect {
+                name: "a".to_owned(),
+                definition: "(case-insensitive)".to_owned(),
+                show_in_gentufa: second_visible,
+            },
+        ],
+        hidden_builtin_gentufa_dialects: BTreeSet::new(),
+    };
+    let hidden_first = gentufa_picker_dialect_names(&pair(false, true));
+    assert_eq!(hidden_first.iter().filter(|name| *name == "a").count(), 0);
+    let visible_first = gentufa_picker_dialect_names(&pair(true, false));
+    assert_eq!(visible_first.iter().filter(|name| *name == "a").count(), 1);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn compounds_display_state_round_trips_disabled_and_explicit_empty_routes() {
     assert!(GentufaDisplayState::default().show_compounds);
     let current = parse_test_route("", "/gentufa?text=");
@@ -494,7 +519,8 @@ fn gimfihi_submission_resets_count_and_highlight() {
     draft.highlight = Some("glato".to_owned());
     draft.sources[0].word = "  Cukta ".to_owned();
 
-    let next = gimfihi_submission_state(&draft);
+    let normalized = normalize_gimfihi_state(&draft);
+    let next = gimfihi_submission_state(&normalized);
 
     assert_eq!(next.count, GIMFIHI_WEB_DEFAULT_COUNT);
     assert!(next.highlight.is_none());
