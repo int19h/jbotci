@@ -9,10 +9,6 @@ const {
   searchPackCompatibilityError,
   statusDisplay,
 } = await import("../assets/embedding-worker.js");
-const {
-  embeddingAutomaticSetupPayload,
-  embeddingStatusShouldAutoUpdate,
-} = await import("../assets/embeddings.js");
 
 const currentIdentity = {
   inputHash: "current-aggregate-hash",
@@ -71,37 +67,6 @@ test("stale persisted corpus identity produces a typed refused-search error", ()
   assert.equal(response.error.message, response.message);
   assert.match(response.message, /open settings and click update/i);
   assert.equal(response.error.compatibilityIssue.field, "inputHash");
-});
-
-test("only stale downloaded packs are auto-updated", () => {
-  assert.equal(
-    embeddingStatusShouldAutoUpdate({ status: "needs-update", source: "remote" }),
-    true,
-  );
-  assert.equal(
-    embeddingStatusShouldAutoUpdate({ status: "needs-update", source: "browser" }),
-    false,
-  );
-  assert.equal(
-    embeddingStatusShouldAutoUpdate({ status: "ready", source: "remote" }),
-    false,
-  );
-  assert.equal(
-    embeddingAutomaticSetupPayload(
-      { status: "needs-update", source: "remote" },
-      "{\"corpus\":true}",
-      false,
-    )?.allowBrowserLocalBuild,
-    false,
-  );
-  assert.equal(
-    embeddingAutomaticSetupPayload(
-      { status: "needs-update", source: "remote" },
-      "{\"corpus\":true}",
-      true,
-    ),
-    null,
-  );
 });
 
 test("automatic remote repair never falls back to browser-local indexing", async (t) => {

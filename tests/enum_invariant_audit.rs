@@ -3930,6 +3930,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "native embedding search command validity is enforced by worker-handle preconditions before sending",
     ),
     (
+        "crates/jbotci-ui/src/layout.rs:SemanticUpdatePlan::Join",
+        "Join carries the generation of a setup that has already started. The code that builds the plan checks that generation.",
+    ),
+    (
+        "crates/jbotci-ui/src/layout.rs:SemanticUpdatePlan::NoSetup",
+        "Either value of loading_model is a valid plan. The flag only selects the loading notice.",
+    ),
+    (
+        "crates/jbotci-ui/src/layout.rs:SemanticWaitSurface::Cukta",
+        "The variant holds the CLL search signal and the search state. Those types already constrain the values.",
+    ),
+    (
+        "crates/jbotci-ui/src/layout.rs:SemanticWaitSurface::Vlacku",
+        "The variant holds the dictionary search signal and the search state. Those types already constrain the values.",
+    ),
+    (
         "crates/jbotci-ui/src/lib.rs:AsyncTaskKind::Cukta",
         "activity task kind is a unit discriminant with no payload to constrain",
     ),
@@ -3968,6 +3984,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingCorpusState::VerifiedCurrent",
         "This serialized UI state is a unit selector with no data to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunWait::Finished",
+        "The finish record is the accepted result of one run. The ledger checks the generation before it stores the record. Superseded carries no data.",
     ),
     (
         "crates/jbotci-ui/src/platform.rs:PlatformAvailability::Available",

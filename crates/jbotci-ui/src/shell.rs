@@ -213,6 +213,7 @@ pub(super) fn AppShell() -> Element {
     let settings_dialect_selection = use_signal(move || initial_settings_dialect_selection.clone());
     let gentufa_dialect_picker_open = use_signal(|| false);
     let embedding_settings = use_signal(EmbeddingSettingsState::default);
+    let embedding_runs = use_signal(EmbeddingRunLedger::default);
     let activity = use_signal(AsyncActivityState::default);
     let activity_indicator_visible = use_signal(|| false);
     let activity_indicator_delay_task = use_signal(|| None::<Task>);
@@ -371,6 +372,7 @@ pub(super) fn AppShell() -> Element {
         dialect_settings,
         settings_dialect_selection,
         embedding_settings,
+        embedding_runs,
         activity,
         input_text,
         dialect,
@@ -602,12 +604,28 @@ pub(super) fn AppShell() -> Element {
         delay_task.set(Some(task));
     });
     use_effect(move || {
-        if *route.read() == AppRoute::Settings {
-            spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-                refresh_embedding_settings(embedding_settings).await;
-            });
+        if *route.read() != AppRoute::Settings {
+            return;
         }
+        let mut embedding_settings = embedding_settings;
+        let phase = embedding_settings.peek().phase;
+        if phase.is_busy() || phase == EmbeddingSettingsPhase::Refresh {
+            return;
+        }
+        let runs = embedding_runs.peek().clone();
+        let Some(token) = embedding_settings
+            .with_mut(|state| begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Refresh))
+        else {
+            return;
+        };
+        spawn_tracked(activity, AsyncTaskKind::Settings, async move {
+            refresh_embedding_settings(embedding_settings, runs, token).await;
+        });
     });
+    // The search follows the model the worker is using. Fallback to the
+    // small model changes only the selected key, so that search stays.
+    let embedding_model_key =
+        use_memo(move || embedding_settings.read().effective_model_key.clone());
     let gentufa_base_path = base_path.clone();
     use_effect(use_reactive((&gentufa_compute_inputs,), move |(inputs,)| {
         if inputs.route != AppRoute::Gentufa {
@@ -693,6 +711,7 @@ pub(super) fn AppShell() -> Element {
         );
     }));
     use_effect(move || {
+        let _selected_model = embedding_model_key.read().clone();
         let state = vlacku_committed_state.read().clone();
         let mut result_signal = vlacku_semantic_result;
         if *route.read() != AppRoute::Vlacku
@@ -711,13 +730,20 @@ pub(super) fn AppShell() -> Element {
             loading: true,
         });
         cancel_embedding_channel(EMBEDDING_CHANNEL_VLACKU_SEMANTIC);
+        let runs = embedding_runs.peek().clone();
         spawn_latest_tracked(
             vlacku_semantic_task,
             activity,
             AsyncTaskKind::Vlacku,
             async move {
-                spawn_vlacku_semantic_loading_message(result_signal, state.clone());
-                let result = load_vlacku_semantic_result(state).await;
+                let result = load_vlacku_semantic_result(
+                    state,
+                    result_signal,
+                    embedding_settings,
+                    runs,
+                    activity,
+                )
+                .await;
                 result_signal.set(result);
             },
         );
@@ -864,6 +890,7 @@ pub(super) fn AppShell() -> Element {
         );
     });
     use_effect(move || {
+        let _selected_model = embedding_model_key.read().clone();
         let mut result_signal = cukta_semantic_result;
         let state = cukta_committed_state.read().clone();
         let search_state = match state.view {
@@ -893,13 +920,20 @@ pub(super) fn AppShell() -> Element {
             loading: true,
         });
         cancel_embedding_channel(EMBEDDING_CHANNEL_CUKTA_SEMANTIC);
+        let runs = embedding_runs.peek().clone();
         spawn_latest_tracked(
             cukta_semantic_task,
             activity,
             AsyncTaskKind::Cukta,
             async move {
-                spawn_cukta_semantic_loading_message(result_signal, search_state.clone());
-                let result = load_cukta_semantic_result(search_state).await;
+                let result = load_cukta_semantic_result(
+                    search_state,
+                    result_signal,
+                    embedding_settings,
+                    runs,
+                    activity,
+                )
+                .await;
                 result_signal.set(result);
             },
         );
@@ -2101,6 +2135,7 @@ pub(super) struct RoutePageSignals {
     pub(super) dialect_settings: Signal<DialectSettings>,
     pub(super) settings_dialect_selection: Signal<String>,
     pub(super) embedding_settings: Signal<EmbeddingSettingsState>,
+    pub(super) embedding_runs: Signal<EmbeddingRunLedger>,
     pub(super) activity: Signal<AsyncActivityState>,
     pub(super) input_text: Signal<String>,
     pub(super) dialect: Signal<String>,
@@ -2162,6 +2197,7 @@ pub(super) fn route_find_view(
             pages.dialect_settings,
             pages.settings_dialect_selection,
             pages.embedding_settings,
+            pages.embedding_runs,
             pages.activity,
         ),
         AppRoute::Gimfihi => gimfihi_results_view(

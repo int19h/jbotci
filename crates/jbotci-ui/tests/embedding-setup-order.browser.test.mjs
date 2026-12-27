@@ -1,0 +1,1006 @@
+// Serve a debug web build and set JBOTCI_TEST_URL to its address.
+// Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its module path.
+// Set JBOTCI_TEST_BROWSER and JBOTCI_TEST_EXECUTABLE for the browser under test.
+//
+// Each row holds worker replies by request id and releases them in the order
+// the case describes. A wait for the word "ready" is not the check.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const baseUrl = process.env.JBOTCI_TEST_URL;
+const origin = baseUrl ? new URL(baseUrl).origin : "";
+const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+const MODEL_330 = "f2llm-v2-330m-q4-896";
+const MODEL_160 = "f2llm-v2-160m-q4-640";
+const MODEL_80 = "f2llm-v2-80m-q4-320";
+const UPDATING = "Updating semantic search data.";
+const CHECKING = "Checking for a semantic search update.";
+const DOWNLOAD_MESSAGE = "Download model and embeddings to use semantic search";
+const DICTIONARY_READY = "Dictionary ready. The CLL pack for this version is not available.";
+const CLL_READY = "The dictionary pack for this version is not available. CLL ready.";
+const VLACKU_QUERY = "geologist";
+const CUKTA_QUERY = "announce which dialect a text is written in";
+
+function installEmbeddingHook(modelKey) {
+  if (modelKey) {
+    localStorage.setItem("jbotci.embedding-model.v1", modelKey);
+  }
+  const post = Worker.prototype.postMessage;
+  const state = { calls: [], held: [], released: [] };
+  window.__emb = state;
+  Worker.prototype.postMessage = function interceptEmbeddingWorker(msg, ...rest) {
+    const type = msg && msg.type;
+    const catalog = msg && msg.payload && msg.payload.modelCatalog;
+    if (!catalog || !["setup", "status", "search", "remove"].includes(type)) {
+      return post.call(this, msg, ...rest);
+    }
+    const payload = msg.payload;
+    state.calls.push({
+      id: msg.id,
+      type,
+      corpusId: payload.corpusId ?? null,
+      query: payload.query ?? null,
+      limit: payload.limit ?? null,
+      kindFiltersJson: payload.kindFiltersJson ?? null,
+      entryEligibilityJson: payload.entryEligibilityJson ?? null,
+      allowBrowserLocalBuild: Object.prototype.hasOwnProperty.call(payload, "allowBrowserLocalBuild")
+        ? payload.allowBrowserLocalBuild
+        : null,
+      setupActive: Object.prototype.hasOwnProperty.call(payload, "setupActive")
+        ? payload.setupActive
+        : null,
+      modelKey: payload.modelKey ?? null,
+    });
+    state.held.push(this);
+  };
+}
+
+async function launch() {
+  const require = createRequire(import.meta.url);
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  return drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+}
+
+async function openApp(browser, path, modelKey = null) {
+  const context = await browser.newContext({
+    viewport: { width: 1400, height: 900 },
+    serviceWorkers: "block",
+  });
+  await context.route("**/*", (route) => {
+    if (route.request().url().startsWith(origin)) {
+      return route.continue();
+    }
+    return route.abort();
+  });
+  await context.addInitScript(installEmbeddingHook, modelKey);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.setDefaultTimeout(60000);
+  await page.goto(new URL(path, baseUrl).href, { waitUntil: "domcontentloaded" });
+  return { context, page, errors };
+}
+
+function pack(dictionary, cll) {
+  return { "vlacku-en": dictionary, "cukta-cll": cll };
+}
+
+function staleMessage(corpusId) {
+  return `${corpusId} semantic search is unavailable. Update this corpus in Settings.`;
+}
+
+function staleValue(corpusId) {
+  const message = staleMessage(corpusId);
+  return {
+    hits: [],
+    message,
+    error: {
+      code: "embedding-index-needs-update",
+      message,
+      compatibilityIssue: "stale",
+    },
+  };
+}
+
+function hitsValue() {
+  return { hits: [{ id: 0, score: 1 }], message: null };
+}
+
+function statusValue(status, detail, dictionary, cll, extra = {}) {
+  return {
+    status,
+    detail,
+    corpora: pack(dictionary, cll),
+    source: extra.source ?? "remote",
+    webGpuAvailable: extra.webGpuAvailable,
+    selectedModelKey: extra.selectedModelKey,
+    effectiveModelKey: extra.effectiveModelKey ?? extra.selectedModelKey,
+    progress: extra.progress,
+  };
+}
+
+async function release(page, index, spec) {
+  await page.evaluate(({ index, spec }) => {
+    const call = window.__emb.calls[index];
+    const worker = window.__emb.held[index];
+    if (!call || !worker) {
+      throw new Error(`missing held reply ${index}`);
+    }
+    if (window.__emb.released[index]) {
+      throw new Error(`reply ${index} was already released`);
+    }
+    let data;
+    if (spec.error) {
+      data = { id: call.id, ok: false, error: spec.error };
+    } else {
+      const value = {
+        selectedModelKey: spec.selectedModelKey || call.modelKey,
+        effectiveModelKey: spec.effectiveModelKey || spec.selectedModelKey || call.modelKey,
+      };
+      for (const [key, item] of Object.entries(spec.value || {})) {
+        if (item !== undefined) value[key] = item;
+      }
+      data = { id: call.id, ok: true, value };
+    }
+    window.__emb.released[index] = true;
+    worker.dispatchEvent(new MessageEvent("message", { data }));
+  }, { index, spec });
+}
+
+async function waitCall(page, { type, after = 0, setupActive }) {
+  await page.waitForFunction(({ type, after, setupActive }) => {
+    return window.__emb.calls.some((call, index) => {
+      if (index < after) return false;
+      if (type && call.type !== type) return false;
+      if (setupActive !== undefined && call.setupActive !== setupActive) return false;
+      return true;
+    });
+  }, { type, after, setupActive });
+  return page.evaluate(({ type, after, setupActive }) => {
+    const index = window.__emb.calls.findIndex((call, callIndex) => {
+      if (callIndex < after) return false;
+      if (type && call.type !== type) return false;
+      if (setupActive !== undefined && call.setupActive !== setupActive) return false;
+      return true;
+    });
+    const call = window.__emb.calls[index];
+    return {
+      index,
+      type: call.type,
+      allowBrowserLocalBuild: call.allowBrowserLocalBuild,
+      setupActive: call.setupActive,
+      modelKey: call.modelKey,
+      query: call.query,
+      corpusId: call.corpusId,
+    };
+  }, { type, after, setupActive });
+}
+
+async function counts(page) {
+  return page.evaluate(() => {
+    const calls = window.__emb.calls;
+    const count = (type) => calls.filter((call) => call.type === type).length;
+    return {
+      setup: count("setup"),
+      status: count("status"),
+      search: count("search"),
+      remove: count("remove"),
+      total: calls.length,
+    };
+  });
+}
+
+async function searchIdentity(page, left, right) {
+  return page.evaluate(({ left, right }) => {
+    const a = window.__emb.calls[left];
+    const b = window.__emb.calls[right];
+    return {
+      corpusId: a.corpusId === b.corpusId,
+      query: a.query === b.query,
+      limit: a.limit === b.limit,
+      kinds: a.kindFiltersJson === b.kindFiltersJson,
+      eligibility: a.entryEligibilityJson === b.entryEligibilityJson,
+      queryText: a.query,
+      corpus: a.corpusId,
+    };
+  }, { left, right });
+}
+
+async function readSettings(page) {
+  await page.locator(".embeddings-settings").waitFor();
+  return page.evaluate(() => {
+    const root = document.querySelector(".embeddings-settings");
+    const actions = root.querySelector(".settings-actions");
+    const select = root.querySelector("select.settings-select");
+    return {
+      detail: root.querySelector("p.settings-help-text")?.textContent.trim() ?? "",
+      status: root.querySelector(".settings-kv-value")?.textContent.trim() ?? "",
+      progress: root.querySelector(".settings-progress-label")?.textContent.trim() ?? "",
+      selectValue: select?.value ?? "",
+      selectDisabled: Boolean(select?.disabled),
+      buttons: [...actions.querySelectorAll("button")].map((button) => ({
+        text: button.textContent.trim(),
+        disabled: button.disabled,
+      })),
+      stored: localStorage.getItem("jbotci.embedding-model.v1"),
+    };
+  });
+}
+
+function assertControls(snapshot, enabled) {
+  assert.deepEqual(snapshot.buttons.map((button) => button.text), ["Download", "Update", "Remove"]);
+  for (const button of snapshot.buttons) {
+    assert.equal(button.disabled, !enabled, button.text);
+  }
+  assert.equal(snapshot.selectDisabled, !enabled);
+}
+
+async function openSettings(browser, { modelKey = null, holdEntry = false } = {}) {
+  const opened = await openApp(browser, "/settings", modelKey);
+  const entry = await waitCall(opened.page, { type: "status" });
+  if (!holdEntry) {
+    await release(opened.page, entry.index, {
+      value: statusValue("not-installed", "initial status", "absent", "absent", { webGpuAvailable: true }),
+    });
+    await opened.page.getByText("initial status", { exact: true }).waitFor();
+  }
+  return { ...opened, entry };
+}
+
+async function messageState(page, className) {
+  return page.evaluate((className) => {
+    const node = document.querySelector(`p.${className.split(" ").join(".")}`);
+    return {
+      text: node?.textContent.trim() ?? "",
+      className: node?.className ?? "",
+      links: node ? node.querySelectorAll("a").length : 0,
+    };
+  }, className);
+}
+
+async function releaseUnansweredStatuses(page, value) {
+  const pending = await page.evaluate(() => {
+    return window.__emb.calls.flatMap((call, index) => {
+      if (call.type !== "status" || window.__emb.released[index]) return [];
+      return [index];
+    });
+  });
+  for (const index of pending) {
+    await release(page, index, { value });
+  }
+}
+
+async function activitySettled(page) {
+  await page.waitForFunction(() => {
+    return ![...document.querySelectorAll(".sr-only")].some((node) => node.textContent.trim() === "Working");
+  });
+}
+
+async function nextCall(page, after, timeout = 60000) {
+  try {
+    await page.waitForFunction((after) => window.__emb.calls.length > after, after, { timeout });
+  } catch (error) {
+    if (String(error).includes("Timeout")) return null;
+    throw error;
+  }
+  return page.evaluate((after) => {
+    const call = window.__emb.calls[after];
+    return { index: after, type: call.type, setupActive: call.setupActive };
+  }, after);
+}
+
+async function leaveForSettings(page) {
+  const mode = await page.evaluate(() => {
+    const existing = document.querySelector("a.app-topbar-settings-all");
+    if (existing) {
+      existing.click();
+      return "all";
+    }
+    const toggle = document.querySelector('button[aria-label="Settings"]');
+    if (toggle) {
+      toggle.click();
+      return "toggle";
+    }
+    const link = document.querySelector('a[aria-label="Settings"]');
+    if (link) {
+      link.click();
+      return "gear";
+    }
+    return "missing";
+  });
+  assert.notEqual(mode, "missing");
+  if (mode === "toggle") {
+    await page.locator("a.app-topbar-settings-all").evaluate((node) => node.click());
+  }
+  await page.locator(".embeddings-settings").waitFor();
+}
+
+async function runHeldUpdate(page, corpusId, { beatReply = false } = {}) {
+  const className = corpusId === "vlacku-en"
+    ? "dictionary-empty"
+    : "dictionary-empty cll-search-message";
+  const first = await waitCall(page, { type: "search" });
+  assert.equal(first.corpusId, corpusId);
+  if (!beatReply) {
+    await release(page, first.index, { value: staleValue(corpusId) });
+  }
+  const status = await waitCall(page, { type: "status", after: first.index + (beatReply ? 0 : 1) });
+  await page.getByText(CHECKING, { exact: true }).waitFor();
+  const checking = await messageState(page, className);
+  assert.equal(checking.text, CHECKING);
+  assert.equal(checking.links, 0);
+  await release(page, status.index, {
+    value: statusValue("needs-update", "packs are old", "stale", "stale"),
+  });
+  const setup = await waitCall(page, { type: "setup" });
+  assert.equal(setup.allowBrowserLocalBuild, false);
+  await page.getByText(UPDATING, { exact: true }).waitFor();
+  const updating = await messageState(page, className);
+  assert.equal(updating.text, UPDATING);
+  assert.equal(updating.className, className);
+  assert.equal(updating.links, 0);
+  assert.equal(await page.getByText("Update this corpus in Settings.").count(), 0);
+  assert.equal(await page.getByText(DOWNLOAD_MESSAGE).count(), 0);
+  await release(page, setup.index, {
+    value: statusValue("ready", "setup finished", "verified-current", "verified-current"),
+  });
+  if (beatReply) {
+    await release(page, first.index, { value: staleValue(corpusId) });
+  }
+  const retry = await waitCall(page, { type: "search", after: first.index + 1 });
+  const identity = await searchIdentity(page, first.index, retry.index);
+  assert.equal(identity.corpus, corpusId);
+  assert.equal(identity.queryText, corpusId === "vlacku-en" ? VLACKU_QUERY : CUKTA_QUERY);
+  assert.equal(identity.corpusId, true);
+  assert.equal(identity.query, true);
+  assert.equal(identity.limit, true);
+  assert.equal(identity.kinds, true);
+  assert.equal(identity.eligibility, true);
+  await release(page, retry.index, { value: hitsValue() });
+  const polls = await page.evaluate(() => {
+    return window.__emb.calls
+      .map((call, index) => ({ call, index }))
+      .filter((item) => item.call.type === "status" && !window.__emb.released[item.index]);
+  });
+  for (const poll of polls) {
+    await release(page, poll.index, {
+      value: statusValue("ready", "poll", "verified-current", "verified-current", {
+        progress: { kind: "setup", label: UPDATING, loaded: 1, total: 2, percent: 50 },
+      }),
+    });
+  }
+  const card = page.locator(corpusId === "vlacku-en"
+    ? ".dictionary-results .result-card"
+    : ".cll-search-result-card.result-card");
+  await card.first().waitFor();
+  assert.match(await card.first().innerText(), /100%/);
+  await activitySettled(page);
+  const seen = await counts(page);
+  assert.equal(seen.setup, 1);
+  assert.equal(seen.search, 2);
+  assert.equal(await page.getByText(UPDATING, { exact: true }).count(), 0);
+  assert.equal(await page.getByText(staleMessage(corpusId)).count(), 0);
+}
+
+test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+
+  await t.test("a late poll does not revive Download or Update", async () => {
+    const { context, page, errors } = await openSettings(browser);
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup" });
+      assert.equal(setup.allowBrowserLocalBuild, true);
+      const poll = await waitCall(page, { type: "status", setupActive: true });
+      const pending = await readSettings(page);
+      assert.equal(pending.progress, "Embedding setup");
+      assertControls(pending, false);
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current"),
+      });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      const finished = await readSettings(page);
+      assert.equal(finished.status, "ready");
+      assert.equal(finished.detail, "setup finished");
+      assertControls(finished, true);
+      const before = await counts(page);
+      await release(page, poll.index, {
+        value: statusValue("ready", "late poll", "verified-current", "verified-current", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+        }),
+      });
+      await page.waitForTimeout(900);
+      const after = await readSettings(page);
+      assert.equal(after.status, "ready");
+      assert.equal(after.detail, "setup finished");
+      assert.equal(after.selectValue, finished.selectValue);
+      assert.equal(after.stored, finished.stored);
+      assertControls(after, true);
+      const later = await counts(page);
+      assert.equal(later.status, before.status);
+      assert.equal(later.setup, before.setup);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a failed Update stays offline after its late poll", async () => {
+    const { context, page, errors } = await openSettings(browser);
+    try {
+      await page.getByRole("button", { name: "Update", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup" });
+      const poll = await waitCall(page, { type: "status", setupActive: true });
+      await release(page, setup.index, { error: "offline" });
+      const follow = await waitCall(page, { type: "status", after: poll.index + 1, setupActive: false });
+      await release(page, follow.index, {
+        value: statusValue("error", "status failed", "absent", "absent"),
+      });
+      await page.getByText("offline", { exact: true }).waitFor();
+      const failed = await readSettings(page);
+      assert.equal(failed.status, "error");
+      assert.equal(failed.detail, "offline");
+      assertControls(failed, true);
+      const before = await counts(page);
+      await release(page, poll.index, {
+        value: statusValue("ready", "late poll", "verified-current", "verified-current"),
+      });
+      await page.waitForTimeout(900);
+      const after = await readSettings(page);
+      assert.equal(after.status, "error");
+      assert.equal(after.detail, "offline");
+      assertControls(after, true);
+      const later = await counts(page);
+      assert.equal(later.status, before.status);
+      assert.equal(later.setup, before.setup);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("an old poll cannot change the model during the next Update", async () => {
+    const { context, page, errors } = await openSettings(browser);
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const first = await waitCall(page, { type: "setup" });
+      const poll = await waitCall(page, { type: "status", setupActive: true });
+      await release(page, first.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          webGpuAvailable: true,
+        }),
+      });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      const model = await readSettings(page);
+      await page.getByRole("button", { name: "Update", exact: true }).click();
+      const second = await waitCall(page, { type: "setup", after: first.index + 1 });
+      const before = await counts(page);
+      await release(page, poll.index, {
+        value: statusValue("ready", "late poll", "absent", "absent", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+        }),
+      });
+      await page.waitForTimeout(400);
+      const during = await readSettings(page);
+      assert.equal(during.selectValue, model.selectValue);
+      assert.equal(during.stored, model.stored);
+      assert.notEqual(during.selectValue, MODEL_80);
+      assertControls(during, false);
+      const mid = await counts(page);
+      assert.equal(mid.setup, before.setup);
+      await release(page, second.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          webGpuAvailable: true,
+          selectedModelKey: model.selectValue,
+        }),
+      });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      const done = await readSettings(page);
+      assert.equal(done.detail, "setup finished");
+      assert.equal(done.selectValue, model.selectValue);
+      assert.equal(done.stored, model.stored);
+      assertControls(done, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("an old poll cannot change the model during Remove", async () => {
+    const { context, page, errors } = await openSettings(browser);
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup" });
+      const poll = await waitCall(page, { type: "status", setupActive: true });
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          webGpuAvailable: true,
+        }),
+      });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      const model = await readSettings(page);
+      await page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("dialog", { name: "Remove embedding model" })
+        .getByRole("button", { name: "Remove", exact: true }).click();
+      const remove = await waitCall(page, { type: "remove" });
+      const before = await counts(page);
+      await release(page, poll.index, {
+        value: statusValue("ready", "late poll", "absent", "absent", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+        }),
+      });
+      await page.waitForTimeout(400);
+      const during = await readSettings(page);
+      assert.equal(during.selectValue, model.selectValue);
+      assert.equal(during.stored, model.stored);
+      assertControls(during, false);
+      const mid = await counts(page);
+      assert.equal(mid.setup, before.setup);
+      assert.equal(mid.remove, 1);
+      await release(page, remove.index, {
+        value: statusValue("not-installed", "removed", "absent", "absent", {
+          webGpuAvailable: true,
+          selectedModelKey: model.selectValue,
+        }),
+      });
+      await page.getByText("not-installed", { exact: true }).waitFor();
+      const done = await readSettings(page);
+      assert.equal(done.status, "not-installed");
+      assert.equal(done.selectValue, model.selectValue);
+      assertControls(done, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("selecting 160M ignores the held 330M refresh", async () => {
+    const { context, page, errors, entry } = await openSettings(browser, {
+      modelKey: MODEL_330,
+      holdEntry: true,
+    });
+    try {
+      const select = page.locator("select.settings-select");
+      await select.waitFor();
+      assert.equal(await select.inputValue(), MODEL_330);
+      assert.equal(await select.isDisabled(), false);
+      await select.selectOption(MODEL_160);
+      const next = await waitCall(page, { type: "status", after: entry.index + 1 });
+      assert.equal(next.modelKey, MODEL_160);
+      await release(page, next.index, {
+        value: statusValue("not-installed", "160 selected", "absent", "absent", {
+          webGpuAvailable: true,
+          selectedModelKey: MODEL_160,
+        }),
+      });
+      await page.getByText("160 selected", { exact: true }).waitFor();
+      await release(page, entry.index, {
+        value: statusValue("ready", "old fallback", "absent", "absent", {
+          webGpuAvailable: false,
+          selectedModelKey: MODEL_80,
+        }),
+      });
+      await page.waitForTimeout(400);
+      const done = await readSettings(page);
+      assert.equal(done.selectValue, MODEL_160);
+      assert.equal(done.stored, MODEL_160);
+      assert.equal(done.detail, "160 selected");
+      assertControls(done, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("Download stays busy when an old refresh is released", async () => {
+    const { context, page, errors, entry } = await openSettings(browser, {
+      modelKey: MODEL_330,
+      holdEntry: true,
+    });
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup" });
+      const busy = await readSettings(page);
+      assert.equal(busy.detail, "Downloading model and preparing the embedding index.");
+      assert.equal(busy.progress, "Embedding setup");
+      assert.equal(busy.selectValue, MODEL_330);
+      assertControls(busy, false);
+      await release(page, entry.index, { error: "old refresh failed" });
+      await page.waitForTimeout(400);
+      const still = await readSettings(page);
+      assert.equal(still.detail, "Downloading model and preparing the embedding index.");
+      assert.equal(still.selectValue, MODEL_330);
+      assert.equal(still.stored, MODEL_330);
+      assertControls(still, false);
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          webGpuAvailable: true,
+          selectedModelKey: MODEL_330,
+        }),
+      });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      const done = await readSettings(page);
+      assert.equal(done.detail, "setup finished");
+      assert.equal(done.selectValue, MODEL_330);
+      assert.equal(done.stored, MODEL_330);
+      assertControls(done, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("vlacku search waits for its own pack and searches again", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      await runHeldUpdate(page, "vlacku-en");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("cukta search waits for its own pack and searches again", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/cukta/search?q=${encodeURIComponent(CUKTA_QUERY)}`,
+    );
+    try {
+      await runHeldUpdate(page, "cukta-cll");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a setup that finishes before the stale vlacku reply still retries once", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      await runHeldUpdate(page, "vlacku-en", { beatReply: true });
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a setup that finishes before the stale cukta reply still retries once", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/cukta/search?q=${encodeURIComponent(CUKTA_QUERY)}`,
+    );
+    try {
+      await runHeldUpdate(page, "cukta-cll", { beatReply: true });
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("raising the vote filter retries that search once and keeps one setup", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, { value: staleValue("vlacku-en") });
+      const status = await waitCall(page, { type: "status" });
+      await release(page, status.index, {
+        value: statusValue("needs-update", "packs are old", "stale", "stale"),
+      });
+      const setup = await waitCall(page, { type: "setup" });
+      assert.equal(setup.allowBrowserLocalBuild, false);
+      await page.getByText(UPDATING, { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Require more votes" }).click();
+      // The page draws more than one stepper. Only the live one has this caption.
+      await page
+        .locator(".vote-filter")
+        .filter({ has: page.locator("#vlacku-vote-filter-caption") })
+        .locator("[aria-valuetext='at least +2 votes']")
+        .waitFor();
+      const second = await waitCall(page, { type: "search", after: first.index + 1 });
+      await release(page, second.index, { value: staleValue("vlacku-en") });
+      // The new search and the open poll both ask for status. Answer every
+      // status that is already waiting, then stop before the next poll tick,
+      // and only then finish the setup. Finishing first would let the search
+      // start another setup.
+      let cursor = second.index + 1;
+      let answered = false;
+      while (true) {
+        const next = await nextCall(page, cursor, answered ? 250 : 60000);
+        if (!next || next.type !== "status") {
+          if (!next) break;
+          throw new Error(`expected a status before the retry, saw ${next.type}`);
+        }
+        await release(page, next.index, {
+          value: statusValue("needs-update", "still old", "stale", "stale"),
+        });
+        answered = true;
+        cursor = next.index + 1;
+      }
+      assert.equal(answered, true);
+      assert.equal((await counts(page)).setup, 1);
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "stale"),
+      });
+      const retry = await waitCall(page, { type: "search", after: second.index + 1 });
+      const changed = await searchIdentity(page, second.index, retry.index);
+      assert.equal(changed.query, true);
+      assert.equal(changed.limit, true);
+      assert.equal(changed.kinds, true);
+      assert.equal(changed.eligibility, true);
+      const original = await searchIdentity(page, first.index, retry.index);
+      assert.equal(original.eligibility, false);
+      await release(page, retry.index, { value: hitsValue() });
+      await page.locator(".dictionary-results .result-card").first().waitFor();
+      await page.waitForTimeout(500);
+      const seen = await counts(page);
+      assert.equal(seen.setup, 1);
+      assert.equal(seen.search, 3);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("leaving a search does not retry it or start a second setup", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, { value: staleValue("vlacku-en") });
+      const status = await waitCall(page, { type: "status" });
+      await release(page, status.index, {
+        value: statusValue("needs-update", "packs are old", "stale", "stale"),
+      });
+      const setup = await waitCall(page, { type: "setup" });
+      await page.getByText(UPDATING, { exact: true }).waitFor();
+      const before = await counts(page);
+      await leaveForSettings(page);
+      const settings = await readSettings(page);
+      assert.equal(settings.detail, UPDATING);
+      assertControls(settings, false);
+      const stayed = await counts(page);
+      assert.equal(stayed.setup, before.setup);
+      assert.equal(stayed.search, before.search);
+      assert.equal(stayed.total >= before.total, true);
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "stale"),
+      });
+      await page.waitForTimeout(500);
+      const after = await counts(page);
+      assert.equal(after.setup, 1);
+      assert.equal(after.search, 1);
+      const done = await readSettings(page);
+      assertControls(done, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("an automatic setup that leaves the dictionary stale does not search again", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, { value: staleValue("vlacku-en") });
+      const status = await waitCall(page, { type: "status" });
+      await release(page, status.index, {
+        value: statusValue("needs-update", "packs are old", "stale", "stale"),
+      });
+      const setup = await waitCall(page, { type: "setup" });
+      assert.equal(setup.allowBrowserLocalBuild, false);
+      await release(page, setup.index, {
+        value: statusValue("needs-update", "dictionary still old", "stale", "verified-current"),
+      });
+      await page.getByText(staleMessage("vlacku-en"), { exact: true }).waitFor();
+      await releaseUnansweredStatuses(page, statusValue("needs-update", "poll", "stale", "verified-current"));
+      await page.waitForTimeout(400);
+      await activitySettled(page);
+      const seen = await counts(page);
+      assert.equal(seen.setup, 1);
+      assert.equal(seen.search, 1);
+      assert.equal(await page.locator(".dictionary-results .result-card").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a browser-local stale status does not start setup", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, { value: staleValue("vlacku-en") });
+      const status = await waitCall(page, { type: "status" });
+      await release(page, status.index, {
+        value: statusValue("needs-update", "local stale", "stale", "verified-current", {
+          source: "browser",
+        }),
+      });
+      await page.getByText(staleMessage("vlacku-en"), { exact: true }).waitFor();
+      await releaseUnansweredStatuses(page, statusValue("needs-update", "poll", "stale", "verified-current", {
+        source: "browser",
+      }));
+      await page.waitForTimeout(400);
+      await activitySettled(page);
+      const seen = await counts(page);
+      assert.equal(seen.setup, 0);
+      assert.equal(seen.search, 1);
+      assert.equal(seen.status, 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("the second stale search is final", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, { value: staleValue("vlacku-en") });
+      const status = await waitCall(page, { type: "status" });
+      await release(page, status.index, {
+        value: statusValue("needs-update", "packs are old", "stale", "stale"),
+      });
+      const setup = await waitCall(page, { type: "setup" });
+      await release(page, setup.index, {
+        value: statusValue("ready", "setup finished", "verified-current", "verified-current"),
+      });
+      const retry = await waitCall(page, { type: "search", after: first.index + 1 });
+      const identity = await searchIdentity(page, first.index, retry.index);
+      assert.equal(identity.eligibility, true);
+      assert.equal(identity.query, true);
+      await release(page, retry.index, { value: staleValue("vlacku-en") });
+      await page.getByText(staleMessage("vlacku-en"), { exact: true }).waitFor();
+      await releaseUnansweredStatuses(page, statusValue("ready", "poll", "verified-current", "verified-current"));
+      await page.waitForTimeout(400);
+      await activitySettled(page);
+      const seen = await counts(page);
+      assert.equal(seen.setup, 1);
+      assert.equal(seen.search, 2);
+      assert.equal(await page.locator(".dictionary-results .result-card").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("no pack shows the download message and does not start setup", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, {
+        value: { hits: [], message: DOWNLOAD_MESSAGE },
+      });
+      await page.getByText(DOWNLOAD_MESSAGE, { exact: false }).waitFor();
+      await page.waitForTimeout(400);
+      await activitySettled(page);
+      const seen = await counts(page);
+      assert.equal(seen.setup, 0);
+      assert.equal(seen.status, 0);
+      assert.equal(seen.search, 1);
+      const message = await messageState(page, "dictionary-empty");
+      assert.equal(message.text, DOWNLOAD_MESSAGE);
+      assert.equal(message.links, 1);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("a usable dictionary does not wait for the CLL pack", async () => {
+    const { context, page, errors } = await openApp(
+      browser,
+      `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`,
+    );
+    try {
+      const first = await waitCall(page, { type: "search" });
+      await release(page, first.index, { value: hitsValue() });
+      await page.locator(".dictionary-results .result-card").first().waitFor();
+      await page.waitForTimeout(400);
+      await activitySettled(page);
+      const seen = await counts(page);
+      assert.equal(seen.setup, 0);
+      assert.equal(seen.status, 0);
+      assert.equal(seen.search, 1);
+      assert.match(await page.locator(".dictionary-results .result-card").first().innerText(), /100%/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("manual Download and Update name the one ready pack", async () => {
+    const { context, page, errors } = await openSettings(browser);
+    try {
+      const cases = [
+        ["Download", "verified-current", "absent", DICTIONARY_READY],
+        ["Download", "verified-current", "stale", DICTIONARY_READY],
+        ["Update", "absent", "verified-current", CLL_READY],
+        ["Update", "stale", "verified-current", CLL_READY],
+      ];
+      let after = 0;
+      for (const [button, dictionary, cll, sentence] of cases) {
+        await page.getByRole("button", { name: button, exact: true }).click();
+        const setup = await waitCall(page, { type: "setup", after });
+        assert.equal(setup.allowBrowserLocalBuild, true);
+        const busy = await readSettings(page);
+        assert.equal(busy.progress, "Embedding setup");
+        assertControls(busy, false);
+        await release(page, setup.index, {
+          value: statusValue("ready", "setup finished", dictionary, cll),
+        });
+        await page.getByText(sentence, { exact: true }).waitFor();
+        const done = await readSettings(page);
+        assert.equal(done.detail, sentence);
+        assert.equal(done.detail.includes("setup finished"), false);
+        assertControls(done, true);
+        after = setup.index + 1;
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("an interrupted download keeps the dictionary sentence and the worker error", async () => {
+    const { context, page, errors } = await openSettings(browser);
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup" });
+      await release(page, setup.index, { error: "interrupted download" });
+      const follow = await waitCall(page, { type: "status", after: setup.index + 1 });
+      if (follow.setupActive === true) {
+        await release(page, follow.index, {
+          value: statusValue("downloading", "poll", "downloading", "downloading", {
+            progress: { kind: "setup", label: "Embedding setup", loaded: 1, total: 2, percent: 40 },
+          }),
+        });
+      }
+      const status = follow.setupActive === true
+        ? await waitCall(page, { type: "status", after: follow.index + 1, setupActive: false })
+        : follow;
+      await release(page, status.index, {
+        value: statusValue("error", "old detail", "verified-current", "absent"),
+      });
+      const sentence = `${DICTIONARY_READY} interrupted download`;
+      await page.getByText(sentence, { exact: true }).waitFor();
+      const done = await readSettings(page);
+      assert.equal(done.detail, sentence);
+      assertControls(done, true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+});

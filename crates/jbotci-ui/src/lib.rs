@@ -243,6 +243,17 @@ const SEMANTIC_LOADING_MESSAGE_DELAY_MS: i32 = 100;
 const SEMANTIC_SEARCH_SETUP_MESSAGE: &str = "Download model and embeddings to use semantic search";
 const SEMANTIC_SEARCH_SETUP_LINK_LABEL: &str = "Download";
 const SEMANTIC_SEARCH_SETUP_LINK_SUFFIX: &str = " model and embeddings to use semantic search";
+const SEMANTIC_UPDATE_CHECKING_MESSAGE: &str = "Checking for a semantic search update.";
+const SEMANTIC_UPDATE_RUNNING_MESSAGE: &str = "Updating semantic search data.";
+const EMBEDDING_DICTIONARY_READY_DETAIL: &str =
+    "Dictionary ready. The CLL pack for this version is not available.";
+const EMBEDDING_CLL_READY_DETAIL: &str =
+    "The dictionary pack for this version is not available. CLL ready.";
+const EMBEDDING_INDEX_NEEDS_UPDATE_CODE: &str = "embedding-index-needs-update";
+const EMBEDDING_CORPUS_VLACKU: &str = "vlacku-en";
+const EMBEDDING_CORPUS_CUKTA: &str = "cukta-cll";
+const EMBEDDING_RUN_FINISH_LIMIT: usize = 16;
+const EMBEDDING_RUN_SUPERSEDE_LIMIT: usize = 64;
 const PAGE_FIND_INPUT_ID: &str = "app-page-find-input";
 #[cfg(target_arch = "wasm32")]
 const VLACKU_JVOZBA_MIN_WIDTH_PX: f64 = 981.0;
@@ -626,6 +637,46 @@ enum EmbeddingCorpusState {
     Stale,
 }
 
+/// The operation that currently owns embedding settings.
+///
+/// Busy is manual setup, automatic setup, or removal. Refresh is not busy,
+/// so a user action can replace it. Idle is the start and the end of an
+/// accepted run.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmbeddingSettingsPhase {
+    Idle,
+    Refresh,
+    ManualSetup,
+    AutomaticSetup,
+    Remove,
+}
+
+impl EmbeddingSettingsPhase {
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::ManualSetup | Self::AutomaticSetup | Self::Remove))]
+    fn is_busy(self) -> bool {
+        matches!(
+            self,
+            Self::ManualSetup | Self::AutomaticSetup | Self::Remove
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::ManualSetup | Self::AutomaticSetup))]
+    fn is_setup(self) -> bool {
+        matches!(self, Self::ManualSetup | Self::AutomaticSetup)
+    }
+}
+
+/// The generation and phase a reply must match.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EmbeddingRunToken {
+    generation: u64,
+    phase: EmbeddingSettingsPhase,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 struct EmbeddingSettingsState {
@@ -643,8 +694,192 @@ struct EmbeddingSettingsState {
     progress_loaded: Option<u64>,
     progress_total: Option<u64>,
     progress_percent: Option<u8>,
-    busy: bool,
+    generation: u64,
+    phase: EmbeddingSettingsPhase,
     remove_confirmation_open: bool,
+}
+
+impl EmbeddingSettingsState {
+    #[requires(true)]
+    #[ensures(ret == self.phase.is_busy())]
+    fn is_busy(&self) -> bool {
+        self.phase.is_busy()
+    }
+}
+
+/// A finished embedding run. The phase is the phase that owned the run,
+/// not the idle phase left after acceptance.
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EmbeddingRunFinish {
+    generation: u64,
+    phase: EmbeddingSettingsPhase,
+    corpora: std::collections::BTreeMap<String, EmbeddingCorpusState>,
+}
+
+#[invariant(::Finished(_) => true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EmbeddingRunWait {
+    Finished(EmbeddingRunFinish),
+    Superseded,
+}
+
+#[invariant(true)]
+struct EmbeddingRunInner {
+    finished: std::collections::VecDeque<EmbeddingRunFinish>,
+    superseded: Vec<u64>,
+    waiters: Vec<std::task::Waker>,
+}
+
+/// Shared record of embedding runs. Search tasks and the settings page
+/// hold clones. The clones share one record, so a run that finishes
+/// while a search is still in flight is still visible.
+#[invariant(true)]
+#[derive(Clone)]
+struct EmbeddingRunLedger {
+    inner: std::rc::Rc<std::cell::RefCell<EmbeddingRunInner>>,
+}
+
+impl Default for EmbeddingRunLedger {
+    #[requires(true)]
+    #[ensures(ret.finish_of(1).is_none())]
+    fn default() -> Self {
+        Self {
+            inner: std::rc::Rc::new(std::cell::RefCell::new(EmbeddingRunInner {
+                finished: std::collections::VecDeque::new(),
+                superseded: Vec::new(),
+                waiters: Vec::new(),
+            })),
+        }
+    }
+}
+
+impl EmbeddingRunLedger {
+    #[requires(generation > 0)]
+    #[ensures(ret.as_ref().is_none_or(|finish| finish.generation == generation))]
+    fn finish_of(&self, generation: u64) -> Option<EmbeddingRunFinish> {
+        self.inner
+            .borrow()
+            .finished
+            .iter()
+            .find(|finish| finish.generation == generation)
+            .cloned()
+    }
+
+    #[requires(generation > 0)]
+    #[ensures(true)]
+    fn is_superseded(&self, generation: u64) -> bool {
+        self.inner.borrow().superseded.contains(&generation)
+    }
+
+    #[requires(finish.generation > 0)]
+    #[ensures(self.finish_of(finish.generation).is_some())]
+    #[ensures(self.inner.borrow().finished.len() <= EMBEDDING_RUN_FINISH_LIMIT)]
+    fn note_finished(&self, finish: EmbeddingRunFinish) {
+        let waiters = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner
+                .finished
+                .iter()
+                .any(|existing| existing.generation == finish.generation)
+            {
+                inner.finished.push_back(finish.clone());
+                while inner.finished.len() > EMBEDDING_RUN_FINISH_LIMIT {
+                    inner.finished.pop_front();
+                }
+            }
+            std::mem::take(&mut inner.waiters)
+        };
+        for waker in waiters {
+            waker.wake();
+        }
+    }
+
+    #[requires(generation > 0)]
+    #[ensures(self.is_superseded(generation) || self.inner.borrow().superseded.len() == EMBEDDING_RUN_SUPERSEDE_LIMIT)]
+    fn note_superseded(&self, generation: u64) {
+        let waiters = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.superseded.contains(&generation) {
+                inner.superseded.push(generation);
+                while inner.superseded.len() > EMBEDDING_RUN_SUPERSEDE_LIMIT {
+                    inner.superseded.remove(0);
+                }
+            }
+            std::mem::take(&mut inner.waiters)
+        };
+        for waker in waiters {
+            waker.wake();
+        }
+    }
+
+    #[requires(generation > 0)]
+    #[ensures(true)]
+    fn wait(&self, generation: u64) -> impl Future<Output = EmbeddingRunWait> + '_ {
+        let ledger = self.clone();
+        std::future::poll_fn(move |context| {
+            let mut inner = ledger.inner.borrow_mut();
+            if let Some(finish) = inner
+                .finished
+                .iter()
+                .find(|finish| finish.generation == generation)
+                .cloned()
+            {
+                return std::task::Poll::Ready(EmbeddingRunWait::Finished(finish));
+            }
+            if inner.superseded.contains(&generation) {
+                return std::task::Poll::Ready(EmbeddingRunWait::Superseded);
+            }
+            inner.waiters.push(context.waker().clone());
+            if let Some(finish) = inner
+                .finished
+                .iter()
+                .find(|finish| finish.generation == generation)
+                .cloned()
+            {
+                return std::task::Poll::Ready(EmbeddingRunWait::Finished(finish));
+            }
+            if inner.superseded.contains(&generation) {
+                return std::task::Poll::Ready(EmbeddingRunWait::Superseded);
+            }
+            std::task::Poll::Pending
+        })
+    }
+}
+
+/// Start `phase` as the owner of settings.
+///
+/// A busy phase refuses the new run and leaves the state unchanged.
+/// Any other phase is replaced. The generation advances before the
+/// caller spawns the work.
+#[requires(phase != EmbeddingSettingsPhase::Idle)]
+#[ensures(ret.is_none() -> *state == old(state.clone()))]
+#[ensures(ret.as_ref().is_none_or(|token| {
+    token.generation > 0
+        && token.phase == phase
+        && state.phase == phase
+        && state.generation == token.generation
+        && state.generation == old(state.generation).saturating_add(1).max(1)
+}))]
+fn begin_embedding_run(
+    state: &mut EmbeddingSettingsState,
+    runs: &EmbeddingRunLedger,
+    phase: EmbeddingSettingsPhase,
+) -> Option<EmbeddingRunToken> {
+    if state.phase.is_busy() {
+        return None;
+    }
+    let previous = state.generation;
+    let generation = previous.saturating_add(1).max(1);
+    state.generation = generation;
+    state.phase = phase;
+    if phase.is_busy() {
+        state.remove_confirmation_open = false;
+    }
+    if previous > 0 {
+        runs.note_superseded(previous);
+    }
+    Some(EmbeddingRunToken { generation, phase })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1074,7 +1309,9 @@ impl Default for GimfihiAsyncResultState {
 
 impl Default for EmbeddingSettingsState {
     #[requires(true)]
-    #[ensures(!ret.busy)]
+    #[ensures(!ret.is_busy())]
+    #[ensures(ret.generation == 0)]
+    #[ensures(ret.phase == EmbeddingSettingsPhase::Idle)]
     fn default() -> Self {
         let selected_model_key = load_embedding_model_key();
         let selected_model_label = embedding_model_label(&selected_model_key).to_owned();
@@ -1093,7 +1330,8 @@ impl Default for EmbeddingSettingsState {
             progress_loaded: None,
             progress_total: None,
             progress_percent: None,
-            busy: false,
+            generation: 0,
+            phase: EmbeddingSettingsPhase::Idle,
             remove_confirmation_open: false,
         }
     }

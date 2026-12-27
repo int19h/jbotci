@@ -247,6 +247,7 @@ fn use_host_route_page_signals() -> RoutePageSignals {
         dialect_settings: use_signal(DialectSettings::default),
         settings_dialect_selection: use_signal(String::new),
         embedding_settings: use_signal(EmbeddingSettingsState::default),
+        embedding_runs: use_signal(EmbeddingRunLedger::default),
         activity: use_signal(AsyncActivityState::default),
         input_text: use_signal(String::new),
         dialect: use_signal(String::new),

@@ -3498,8 +3498,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "jvozba pane metrics are direct layout measurements used to derive pane placement",
     ),
     (
+        "crates/jbotci-ui/src/layout.rs:CancelSearchProbe",
+        "The probe guard holds a cancellation flag and the probe task. Drop and cancel both set the flag. The pair has no further constraint.",
+    ),
+    (
         "crates/jbotci-ui/src/layout.rs:NativeEmbeddingSearchWorkerHandle",
         "native embedding worker handle owns channels whose lifecycle is managed by setup and shutdown code",
+    ),
+    (
+        "crates/jbotci-ui/src/layout.rs:SemanticUpdateDecision",
+        "The decision shares one cell with the search and its probe. That cell holds the leader flag and the plan.",
+    ),
+    (
+        "crates/jbotci-ui/src/layout.rs:SemanticUpdateShared",
+        "The shared cell holds a leader flag, an optional plan, and the waiters. Any combination is a valid wait state.",
     ),
     (
         "crates/jbotci-ui/src/layout.rs:ReferenceBottoms",
@@ -3540,6 +3552,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingModelOption",
         "embedding model options are fixed presentation rows projected from the embedding model catalog",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunFinish",
+        "The finish record holds the generation, the phase that owned the run, and the corpus states. The ledger checks the generation before it stores the record.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunInner",
+        "The inner record holds finished runs, superseded generations, and waiters. The ledger trims those lists. Any combination is a valid record.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunLedger",
+        "The ledger is a shared pointer to the inner record. Every clone shares that record. The pointer has no further constraint.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunToken",
+        "The token holds the generation and the phase that a reply must match. The code that starts a run checks both.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingSettingsState",
