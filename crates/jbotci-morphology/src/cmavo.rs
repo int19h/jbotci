@@ -720,7 +720,7 @@ macro_rules! cmavo_table {
         Sauha => { text: "sau'a", selmaho: [Zaho] },
         Se => { text: "se", selmaho: [Se] },
         Seha => { text: "se'a", selmaho: [Ui] },
-        Seau => { text: "se'au", selmaho: [Ui] },
+        Sehau => { text: "se'au", selmaho: [Ui] },
         Sehe => { text: "se'e", selmaho: [By] },
         Sehi => { text: "se'i", selmaho: [Ui] },
         Seho => { text: "se'o", selmaho: [Ui] },

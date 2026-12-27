@@ -8179,7 +8179,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn sa_erases_back_through_ui_for_seau() {
+    fn sa_erases_back_through_ui_for_sehau() {
         // `se'au` shares UI with `zo'o`, so SA erases from `zo'o` through `do`.
         let words = crate::segment_words_with_modifiers_with_options_and_source_id(
             "mi klama zo'o do sa se'au",

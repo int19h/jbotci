@@ -15244,7 +15244,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn seau_parses_as_an_experimental_ui_attitudinal() {
+    fn sehau_parses_as_an_experimental_ui_attitudinal() {
         run_on_normal_stack(|| {
             // `se'au` is UI only. The dictionary also records a VUhU sense, and the
             // parser leaves that sense unused.
@@ -15257,9 +15257,9 @@ mod tests {
             ];
             for (source, span, shape) in cases {
                 let parsed = parse_source(source, &ParseOptions::default());
-                let warning = seau_experimental_warning(&parsed);
+                let warning = sehau_experimental_warning(&parsed);
                 assert_eq!(warning_span(warning), span, "{source}");
-                assert!(warning.anchor.is_cmavo(Cmavo::Seau), "{source}");
+                assert!(warning.anchor.is_cmavo(Cmavo::Sehau), "{source}");
                 assert_eq!(
                     parsed
                         .warnings
@@ -15279,9 +15279,9 @@ mod tests {
             }
 
             let number = parse_source("li pa se'au re", &ParseOptions::default());
-            let warning = seau_experimental_warning(&number);
+            let warning = sehau_experimental_warning(&number);
             assert_eq!(warning_span(warning), [6, 11]);
-            assert!(warning.anchor.is_cmavo(Cmavo::Seau));
+            assert!(warning.anchor.is_cmavo(Cmavo::Sehau));
             let raw = format!("{:?}", number.parse_tree);
             assert!(raw.contains("NumberWords"), "{raw}");
             assert!(raw.contains("se'aŭ"), "{raw}");
@@ -15294,7 +15294,7 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn seau_experimental_warning(parsed: &SyntaxParse) -> &SyntaxWarning {
+    fn sehau_experimental_warning(parsed: &SyntaxParse) -> &SyntaxWarning {
         assert!(!has_warning_kind(
             parsed,
             ExperimentalConstruct::ExperimentalDictionaryUiIndicator
