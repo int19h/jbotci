@@ -63,7 +63,7 @@ test("settings keeps an unfinished dialect edit and gentufa retries in place", {
   t.after(() => browser.close());
   const { context, page, traps } = await openPage(browser, "/settings");
   try {
-    await page.locator('button[aria-label="Add custom dialect"]').click();
+    await page.getByRole("button", { name: "Add dialect", exact: true }).click();
     const definition = page.locator('textarea[aria-label="Dialect definition"]');
     await definition.waitFor();
     let typed = "";
