@@ -250,10 +250,9 @@ const EMBEDDING_DICTIONARY_READY_DETAIL: &str =
 const EMBEDDING_CLL_READY_DETAIL: &str =
     "The dictionary pack for this version is not available. CLL ready.";
 const EMBEDDING_INDEX_NEEDS_UPDATE_CODE: &str = "embedding-index-needs-update";
+const EMBEDDING_PACK_ABSENT_CODE: &str = "embedding-pack-absent";
 const EMBEDDING_CORPUS_VLACKU: &str = "vlacku-en";
 const EMBEDDING_CORPUS_CUKTA: &str = "cukta-cll";
-const EMBEDDING_RUN_FINISH_LIMIT: usize = 16;
-const EMBEDDING_RUN_SUPERSEDE_LIMIT: usize = 64;
 const PAGE_FIND_INPUT_ID: &str = "app-page-find-input";
 #[cfg(target_arch = "wasm32")]
 const VLACKU_JVOZBA_MIN_WIDTH_PX: f64 = 981.0;
@@ -669,8 +668,22 @@ impl EmbeddingSettingsPhase {
     }
 }
 
+/// One settings control. The shell runs it, so leaving the page does not cancel it.
+#[invariant(::Select(key) => !key.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EmbeddingSettingsAction {
+    Select(String),
+    Download,
+    Update,
+    OpenRemove,
+    CancelRemove,
+    ConfirmRemove,
+}
+
 /// The generation and phase a reply must match.
-#[invariant(true)]
+///
+/// Idle is not a run, and generation 0 is the state before the first run.
+#[invariant(*generation > 0 && *phase != EmbeddingSettingsPhase::Idle)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EmbeddingRunToken {
     generation: u64,
@@ -707,33 +720,36 @@ impl EmbeddingSettingsState {
     }
 }
 
-/// A finished embedding run. The phase is the phase that owned the run,
-/// not the idle phase left after acceptance.
+/// Whether the latest setup is still running or has ended.
 #[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmbeddingSetupOutcome {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+/// The one setup a search can join. It stays after the setup ends.
+#[invariant(*generation > 0 && !model_key.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct EmbeddingRunFinish {
+struct EmbeddingSetupRecord {
     generation: u64,
-    phase: EmbeddingSettingsPhase,
-    corpora: std::collections::BTreeMap<String, EmbeddingCorpusState>,
+    model_key: String,
+    vlacku_verified: bool,
+    cukta_verified: bool,
+    outcome: EmbeddingSetupOutcome,
 }
 
-#[invariant(::Finished(_) => true)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EmbeddingRunWait {
-    Finished(EmbeddingRunFinish),
-    Superseded,
-}
-
+/// The latest setup and one waiter. Refresh and removal are absent.
 #[invariant(true)]
+#[derive(Clone)]
 struct EmbeddingRunInner {
-    finished: std::collections::VecDeque<EmbeddingRunFinish>,
-    superseded: Vec<u64>,
-    waiters: Vec<std::task::Waker>,
+    latest: Option<EmbeddingSetupRecord>,
+    waiter: Option<std::task::Waker>,
 }
 
-/// Shared record of embedding runs. Search tasks and the settings page
-/// hold clones. The clones share one record, so a run that finishes
-/// while a search is still in flight is still visible.
+/// Shared setup record. Search tasks and the settings page hold clones.
+/// The clones share one record, so a setup that ends during a search is still visible.
 #[invariant(true)]
 #[derive(Clone)]
 struct EmbeddingRunLedger {
@@ -742,106 +758,160 @@ struct EmbeddingRunLedger {
 
 impl Default for EmbeddingRunLedger {
     #[requires(true)]
-    #[ensures(ret.finish_of(1).is_none())]
+    #[ensures(ret.latest().is_none())]
+    #[ensures(ret.ignored_generation() == 0)]
     fn default() -> Self {
         Self {
             inner: std::rc::Rc::new(std::cell::RefCell::new(EmbeddingRunInner {
-                finished: std::collections::VecDeque::new(),
-                superseded: Vec::new(),
-                waiters: Vec::new(),
+                latest: None,
+                waiter: None,
             })),
         }
     }
 }
 
 impl EmbeddingRunLedger {
-    #[requires(generation > 0)]
-    #[ensures(ret.as_ref().is_none_or(|finish| finish.generation == generation))]
-    fn finish_of(&self, generation: u64) -> Option<EmbeddingRunFinish> {
-        self.inner
-            .borrow()
-            .finished
-            .iter()
-            .find(|finish| finish.generation == generation)
-            .cloned()
-    }
-
-    #[requires(generation > 0)]
+    #[requires(true)]
     #[ensures(true)]
-    fn is_superseded(&self, generation: u64) -> bool {
-        self.inner.borrow().superseded.contains(&generation)
+    fn latest(&self) -> Option<EmbeddingSetupRecord> {
+        self.inner.borrow().latest.clone()
     }
 
-    #[requires(finish.generation > 0)]
-    #[ensures(self.finish_of(finish.generation).is_some())]
-    #[ensures(self.inner.borrow().finished.len() <= EMBEDDING_RUN_FINISH_LIMIT)]
-    fn note_finished(&self, finish: EmbeddingRunFinish) {
-        let waiters = {
+    /// A setup that already ended. A search that starts now does not join it.
+    #[requires(true)]
+    #[ensures(ret == 0 || self.latest().is_some_and(|record| {
+        record.generation == ret && record.outcome != EmbeddingSetupOutcome::Running
+    }))]
+    fn ignored_generation(&self) -> u64 {
+        match self.inner.borrow().latest.as_ref() {
+            Some(record) if record.outcome != EmbeddingSetupOutcome::Running => record.generation,
+            _ => 0,
+        }
+    }
+
+    /// Replace a finished setup. A running setup stays, so two setups cannot overlap.
+    #[requires(generation > 0)]
+    #[requires(!model_key.is_empty())]
+    #[ensures(!ret -> self.latest().is_some_and(|record| record.outcome == EmbeddingSetupOutcome::Running))]
+    #[ensures(ret -> self.latest().is_some_and(|record| {
+        record.generation == generation
+            && record.model_key == model_key
+            && record.outcome == EmbeddingSetupOutcome::Running
+            && !record.vlacku_verified
+            && !record.cukta_verified
+    }))]
+    fn begin_setup(&self, generation: u64, model_key: &str) -> bool {
+        let waker = {
             let mut inner = self.inner.borrow_mut();
-            if !inner
-                .finished
-                .iter()
-                .any(|existing| existing.generation == finish.generation)
+            if inner
+                .latest
+                .as_ref()
+                .is_some_and(|record| record.outcome == EmbeddingSetupOutcome::Running)
             {
-                inner.finished.push_back(finish.clone());
-                while inner.finished.len() > EMBEDDING_RUN_FINISH_LIMIT {
-                    inner.finished.pop_front();
-                }
+                None
+            } else {
+                inner.latest = Some(new!(EmbeddingSetupRecord {
+                    generation: generation,
+                    model_key: model_key.to_owned(),
+                    vlacku_verified: false,
+                    cukta_verified: false,
+                    outcome: EmbeddingSetupOutcome::Running,
+                }));
+                Some(inner.waiter.take())
             }
-            std::mem::take(&mut inner.waiters)
         };
-        for waker in waiters {
+        let Some(waker) = waker else {
+            return false;
+        };
+        if let Some(waker) = waker {
             waker.wake();
         }
+        true
     }
 
+    /// Record one verified corpus while this setup still owns the record.
     #[requires(generation > 0)]
-    #[ensures(self.is_superseded(generation) || self.inner.borrow().superseded.len() == EMBEDDING_RUN_SUPERSEDE_LIMIT)]
-    fn note_superseded(&self, generation: u64) {
-        let waiters = {
+    #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
+    #[ensures(true)]
+    fn note_verified(&self, generation: u64, corpus_id: &str) {
+        let waker = {
             let mut inner = self.inner.borrow_mut();
-            if !inner.superseded.contains(&generation) {
-                inner.superseded.push(generation);
-                while inner.superseded.len() > EMBEDDING_RUN_SUPERSEDE_LIMIT {
-                    inner.superseded.remove(0);
-                }
+            let Some(record) = inner.latest.clone() else {
+                return;
+            };
+            if record.generation != generation || record.outcome != EmbeddingSetupOutcome::Running {
+                return;
             }
-            std::mem::take(&mut inner.waiters)
+            let (vlacku_verified, cukta_verified) = match corpus_id {
+                EMBEDDING_CORPUS_VLACKU if !record.vlacku_verified => (true, record.cukta_verified),
+                EMBEDDING_CORPUS_CUKTA if !record.cukta_verified => (record.vlacku_verified, true),
+                _ => return,
+            };
+            inner.latest = Some(record.with_data(data! {
+                vlacku_verified: vlacku_verified,
+                cukta_verified: cukta_verified,
+            }));
+            inner.waiter.take()
         };
-        for waker in waiters {
+        if let Some(waker) = waker {
             waker.wake();
         }
     }
 
+    /// End the setup that owns this generation. A late reply does not replace a newer setup.
     #[requires(generation > 0)]
     #[ensures(true)]
-    fn wait(&self, generation: u64) -> impl Future<Output = EmbeddingRunWait> + '_ {
+    fn finish_setup(&self, generation: u64, vlacku: bool, cukta: bool, success: bool) {
+        let waker = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(record) = inner.latest.clone() else {
+                return;
+            };
+            if record.generation != generation || record.outcome != EmbeddingSetupOutcome::Running {
+                return;
+            }
+            let outcome = if success {
+                EmbeddingSetupOutcome::Succeeded
+            } else {
+                EmbeddingSetupOutcome::Failed
+            };
+            let vlacku_verified = record.vlacku_verified || vlacku;
+            let cukta_verified = record.cukta_verified || cukta;
+            inner.latest = Some(record.with_data(data! {
+                vlacku_verified: vlacku_verified,
+                cukta_verified: cukta_verified,
+                outcome: outcome,
+            }));
+            inner.waiter.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    #[requires(generation > 0 && !model_key.is_empty())]
+    #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
+    #[ensures(true)]
+    fn corpus_becomes_current<'a>(
+        &'a self,
+        generation: u64,
+        model_key: &'a str,
+        corpus_id: &'a str,
+    ) -> impl Future<Output = bool> + 'a {
         let ledger = self.clone();
         std::future::poll_fn(move |context| {
             let mut inner = ledger.inner.borrow_mut();
-            if let Some(finish) = inner
-                .finished
-                .iter()
-                .find(|finish| finish.generation == generation)
-                .cloned()
-            {
-                return std::task::Poll::Ready(EmbeddingRunWait::Finished(finish));
+            let Some(record) = inner.latest.as_ref() else {
+                return std::task::Poll::Ready(false);
+            };
+            let same = record.generation == generation && record.model_key == model_key;
+            let verified = (corpus_id == EMBEDDING_CORPUS_VLACKU && record.vlacku_verified)
+                || (corpus_id == EMBEDDING_CORPUS_CUKTA && record.cukta_verified);
+            let running = record.outcome == EmbeddingSetupOutcome::Running;
+            if !same || verified || !running {
+                return std::task::Poll::Ready(same && verified);
             }
-            if inner.superseded.contains(&generation) {
-                return std::task::Poll::Ready(EmbeddingRunWait::Superseded);
-            }
-            inner.waiters.push(context.waker().clone());
-            if let Some(finish) = inner
-                .finished
-                .iter()
-                .find(|finish| finish.generation == generation)
-                .cloned()
-            {
-                return std::task::Poll::Ready(EmbeddingRunWait::Finished(finish));
-            }
-            if inner.superseded.contains(&generation) {
-                return std::task::Poll::Ready(EmbeddingRunWait::Superseded);
-            }
+            inner.waiter = Some(context.waker().clone());
             std::task::Poll::Pending
         })
     }
@@ -869,17 +939,19 @@ fn begin_embedding_run(
     if state.phase.is_busy() {
         return None;
     }
-    let previous = state.generation;
-    let generation = previous.saturating_add(1).max(1);
+    let generation = state.generation.saturating_add(1).max(1);
+    if phase.is_setup()
+        && (state.effective_model_key.is_empty()
+            || !runs.begin_setup(generation, &state.effective_model_key))
+    {
+        return None;
+    }
     state.generation = generation;
     state.phase = phase;
     if phase.is_busy() {
         state.remove_confirmation_open = false;
     }
-    if previous > 0 {
-        runs.note_superseded(previous);
-    }
-    Some(EmbeddingRunToken { generation, phase })
+    Some(new!(EmbeddingRunToken { generation, phase }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

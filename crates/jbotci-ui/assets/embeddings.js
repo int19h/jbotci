@@ -249,7 +249,19 @@ function request(channel, type, payload = {}) {
   return client.request(channel, { type, payload: requestPayload });
 }
 
-export async function jbotciEmbeddingStatus(corpusIdentityJson, _corpusJson) {
+export async function jbotciEmbeddingWebGpuAvailable() {
+  if (!navigator.gpu?.requestAdapter) {
+    return false;
+  }
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    return adapter !== null && adapter.features?.has?.("shader-f16") === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export async function jbotciEmbeddingStatus(corpusIdentityJson) {
   return request(CHANNEL_STATUS, "status", {
     corpusIdentityJson,
     setupActive: client.hasPending(CHANNEL_SETUP),
@@ -279,8 +291,8 @@ export function jbotciEmbeddingAutomaticSetup(
   });
 }
 
-export function jbotciEmbeddingRemove() {
-  return request(CHANNEL_REMOVE, "remove");
+export function jbotciEmbeddingRemove(corpusIdentityJson) {
+  return request(CHANNEL_REMOVE, "remove", { corpusIdentityJson });
 }
 
 export function jbotciEmbeddingSearch(

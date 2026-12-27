@@ -6959,8 +6959,8 @@ pub mod generated_model {
         }
     }
 
-    #[bityzba::requires(true)]
-    #[bityzba::ensures(true)]
+    #[bityzba::requires(!options.trace.includes(jbotci_diagnostics::TracePhase::Syntax))]
+    #[bityzba::ensures(ret.trace.is_none())]
     pub(crate) fn parse_entry_recognition_attempt(
         entry: SyntaxParseEntry,
         words: &[Token],
@@ -6968,16 +6968,13 @@ pub mod generated_model {
     ) -> GeneratedParsedTextRecognitionAttempt {
         let tokens = spanned_tokens(words);
         let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
-        let mut state =
-            ParserState::new_with_failure_reporting(words, options, FailureReporting::Recognition);
-        let result = strict_generated_entry_parser_with_eof(entry)
-            .parse_with_state(
-                tokens
-                    .as_slice()
-                    .split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
-                &mut state,
-            )
-            .into_result();
+        let mut state = ParserState::new_disposable(words, options);
+        let result = strict_generated_entry_parser_with_eof(entry).run_with_state(
+            tokens
+                .as_slice()
+                .split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
+            &mut state,
+        );
         let finish = state.finish();
         let result = result.map(|text| GeneratedParsedText {
             text: text.into_owned(),

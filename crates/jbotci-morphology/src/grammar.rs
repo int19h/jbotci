@@ -8179,6 +8179,21 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn sa_erases_back_through_ui_for_sehau() {
+        // `se'au` shares UI with `zo'o`, so SA erases from `zo'o` through `do`.
+        let words = crate::segment_words_with_modifiers_with_options_and_source_id(
+            "mi klama zo'o do sa se'au",
+            &MorphologyOptions::default(),
+            None,
+        )
+        .expect("SA should match se'au with the earlier UI word");
+
+        assert_eq!(bare_phonemes(&words), ["mi", "kláma", "se'aŭ"]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn sa_bu_does_not_decompose_bu_word() {
         let cases = [
             ("lo broda bu mi sa bu di cu broda", 18, 20),

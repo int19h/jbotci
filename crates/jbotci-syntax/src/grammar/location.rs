@@ -94,7 +94,7 @@ impl RuleInstance {
 }
 
 #[invariant(at <= extent_end)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FailureSite {
     pub at: TokenLocation,
     pub extent_end: TokenLocation,

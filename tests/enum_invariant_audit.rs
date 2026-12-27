@@ -3414,6 +3414,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic candidates delegate validity to the private copy-on-write SyntaxParseError payload",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/failure.rs:Failure::Site",
+        "The failure site type guarantees that its extent ends at or after its position.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure.rs:StrictFailureMemo::Reports",
+        "The table holds validated report entries. ParserState owns the links between keys and entries.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure.rs:StrictFailureMemo::Sites",
+        "The table holds validated site entries. ParserState owns the links between keys and entries.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure_tests.rs:Decision::ReplayFailure",
+        "The test records a validated failure memo entry on replay.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/failure_tests.rs:Decision::StoreFailure",
+        "The test records a validated failure memo entry on store.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/generated_runtime.rs:RuleEntry::Fail",
         "a memoized rule failure delegates validity to the replayed parse error",
     ),
@@ -3934,20 +3954,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "native embedding search command validity is enforced by worker-handle preconditions before sending",
     ),
     (
-        "crates/jbotci-ui/src/layout.rs:SemanticUpdatePlan::Join",
-        "Join carries the generation of a setup that has already started. The code that builds the plan checks that generation.",
-    ),
-    (
         "crates/jbotci-ui/src/layout.rs:SemanticUpdatePlan::NoSetup",
         "Either value of loading_model is a valid plan. The flag only selects the loading notice.",
-    ),
-    (
-        "crates/jbotci-ui/src/layout.rs:SemanticWaitSurface::Cukta",
-        "The variant holds the CLL search signal and the search state. Those types already constrain the values.",
-    ),
-    (
-        "crates/jbotci-ui/src/layout.rs:SemanticWaitSurface::Vlacku",
-        "The variant holds the dictionary search signal and the search state. Those types already constrain the values.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:AsyncTaskKind::Cukta",
@@ -3988,10 +3996,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingCorpusState::VerifiedCurrent",
         "This serialized UI state is a unit selector with no data to constrain.",
-    ),
-    (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunWait::Finished",
-        "The finish record is the accepted result of one run. The ledger checks the generation before it stores the record. Superseded carries no data.",
     ),
     (
         "crates/jbotci-ui/src/platform.rs:PlatformAvailability::Available",
