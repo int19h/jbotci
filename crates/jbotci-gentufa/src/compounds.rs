@@ -1761,13 +1761,13 @@ mod tests {
                     NonZeroUsize::new(node.id.0 + 1),
                     None,
                 ),
-                source: Some(new!(ReferenceMarkerSource::DiscourseEdge {
+                sources: vec![new!(ReferenceMarkerSource::DiscourseEdge {
                     edge: node.id.0,
                     source_node: node.id.0,
                     target_node: node.id.0 + 1,
                     display_word: "shared".to_owned(),
                     lookup_word: "shared".to_owned()
-                })),
+                })],
                 tooltip: None,
             };
             markers.push(marker.clone());
@@ -1858,7 +1858,7 @@ mod tests {
                     }
                     shared_host = Some(host.block_id.clone());
                     let data!(ReferenceMarkerSource::DiscourseEdge { source_node, .. }) =
-                        marker.source.as_ref().unwrap().as_data()
+                        marker.sources[0].as_data()
                     else {
                         unreachable!()
                     };
@@ -1912,13 +1912,13 @@ mod tests {
                     NonZeroUsize::new(node.id.0 + 1),
                     None,
                 ),
-                source: Some(new!(ReferenceMarkerSource::DiscourseEdge {
+                sources: vec![new!(ReferenceMarkerSource::DiscourseEdge {
                     edge: node.id.0,
                     source_node: node.id.0,
                     target_node: node.id.0 + 1,
                     display_word: "test".to_owned(),
                     lookup_word: "test".to_owned()
-                })),
+                })],
                 tooltip: None,
             };
             if role.is_some() {

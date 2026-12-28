@@ -26,11 +26,29 @@ It also stores data for highlighting, inlays, selection ranges, and folding rang
 
 The server accepts incremental text changes and applies them as source edits.
 The server first prepares morphology and attempts an incremental diagnostic update.
-If that update produces a provisional result, the server publishes it and waits until the 200 ms debounce deadline.
+If that update produces a provisional result, the server publishes it.
 A provisional result supplies diagnostics before full syntax analysis completes.
+A feature request asks that open revision to confirm as soon as preparation and a worker permit allow.
+The request stays pending until that revision is confirmed.
+The server does not return a feature result from a provisional analysis.
+When the server reads a feature request, it stores the open revision.
+If no document is open, the result is null.
+A later open does not change that result.
+If the document changes or closes before the reply, the server returns error -32801.
+The error message is "document changed or closed".
+The server does not compute that reply again.
+If analysis fails, the server returns error -32603.
+The error message is "document analysis failed".
+If the client cancels the request, the server returns error -32800.
+The error message is "Client cancelled the request".
+A later edit cannot change a reply that the server already sent.
+Pull diagnostics still return a provisional result and then a confirmed result.
+A stored provisional result remains after a failed confirmation.
 
-The deadline starts when the server schedules the analysis.
+When the server schedules the analysis, the deadline starts.
 An initial document or a failed incremental gate proceeds directly to full syntax analysis.
+After a provisional result, the server waits until the 200 ms deadline.
+A feature request for that revision ends the wait early.
 A debounce interval delays repeated work while edits arrive.
 The server discards analysis results whose document version or generation no longer matches.
 
@@ -56,8 +74,8 @@ Unicode punctuation, symbols, emoji, and emoji components act as word separators
 
 - Period and comma.
 - ASCII digits and `$`.
-- Subscript digits U+2080–U+2089 and signs U+208A–U+208B.
-- Brackets U+2E24–U+2E25 and non-breaking hyphen U+2011.
+- Subscript digits U+2080 to U+2089 and signs U+208A to U+208B.
+- Brackets U+2E24 to U+2E25 and non-breaking hyphen U+2011.
 
 Latin apostrophe spellings have a separate reservation.
 `LATIN_APOSTROPHE_CHARACTERS` holds that set.
@@ -111,7 +129,7 @@ Do not name it by an ancestor whose earlier fields are already complete.
 This naming rule applies to both the summary and the detailed note.
 
 `syntax_expectation_summary_constructs` limits the summary to constructs relevant to the enclosing scope, free modifiers, and end of input.
-It applies this filter only when the expectation set contains a construct relevant to that scope.
+When the expectation set contains a construct relevant to that scope, it applies this filter.
 `syntax_detailed_segments` presents the full expectation set without this filter.
 The summary and the detailed note can therefore contain different numbers of alternatives.
 
@@ -126,8 +144,8 @@ The shared renderer omits layout-only labels.
 The renderer handles word groups as follows:
 
 - A dictionary-attested cmavo sequence replaces the constituent card with the longest contiguous sequence that contains the cursor.
-- A ZEI compound uses its own dictionary card when available, otherwise its component cards.
-- A lujvo uses its dictionary entry when available, otherwise its decomposition and component cards.
+- When a ZEI compound has its own dictionary card, the renderer uses that card. Otherwise it uses the component cards.
+- When a lujvo has a dictionary entry, the renderer uses that entry. Otherwise it uses the decomposition and the component cards.
 - A fu'ivla without a dictionary entry receives morphology information.
 - A cmevla receives morphology information.
 - A foreign quotation payload receives no hover card.
@@ -149,10 +167,33 @@ The parser supplies reason groups for continuations, nested constructs, and cons
 It supplies expectations for both incomplete and completed source prefixes through `expected_continuations_with_time_limit`.
 `SyntaxExpectation` groups typed tokens under `ContinueCurrent`, `StartNested`, or `EndThenStart` reasons.
 
-The cursor query offers two interpretations of the trailing word-forming text.
-It can extend that text as a prefix or continue after completed morphology words.
+The cursor query edits one morphology word, or it inserts text at a gap.
+When the cursor is inside a word, an Extend edit replaces that whole word.
+The prefix is the text from the start of the word through the cursor.
+When the cursor is on the shared boundary of two words, the query offers only the Extend edit for the left word.
+When the cursor is at the start of a separate word, a Continue edit replaces that word.
+The prefix of that edit is empty.
+
+When the cursor is at the end of a complete word and a break follows, the query keeps the Extend edit.
+The end of the text counts as a break for this choice.
+The query also offers a Continue edit that inserts one leading space, including after a digit.
+In a gap, the query inserts at the cursor.
+Completion can still replace a word that `si` erased from the parse.
+The reader checks whether the cursor is in an erased quote before it offers an edit.
 Completed-word continuations rank before prefix extensions.
-The morphology parser rejects candidates that merge with adjacent source into a different word.
+When the replacement changes the reading of a neighboring word, the query drops that candidate.
+
+The neighbor comparison includes commas and the periods in a digit sequence.
+For example, replacing the `1` in `1.2` with `pa` would remove the decimal point from the reading.
+A failed spelling is text that the reader tried as one word and rejected, such as `cmau`.
+When no recognized word is at the cursor, the query can replace a failed spelling.
+At the start of the spelling, a Continue edit replaces it.
+Inside the spelling or at its end, an Extend edit replaces it.
+At the start and inside, the spelling must fill the text between two separators, apart from commas at its edges.
+It must contain only characters that can form a word, so a digit or an emoji in that text rules out the edit.
+The diagnostic can highlight only one character of the spelling, but the edit covers all of it.
+Text joined to a failed spelling by a separator, such as `.i` in `mi klma.i`, keeps its own completions.
+When the reader cannot establish one spelling or a gap, the query offers no items.
 
 Expected cmavo and selma'o expand to their words.
 Expected brivla and selbri words expand to dictionary brivla.
@@ -161,7 +202,11 @@ Expected quotations expand to quotation-opening cmavo.
 `EndOfInput` and named expectations add no candidates.
 Expected cmevla use names from the document.
 The dictionary supplies normalized prefix ranges through its sorted word index.
-Foreign quotation payloads receive no completion, while unrestricted word quotations use an unfiltered word list.
+A foreign quotation payload receives no completion.
+The empty space in that payload and the end of the payload also receive no completion.
+A payload with a missing closer also receives no completion.
+A closer that does not repeat the opening word also receives no completion.
+An unrestricted word quotation uses an unfiltered word list.
 
 The grammar query has a one-second time limit.
 The syntax API separates complete expectations from timeout and recovery-limit errors.
@@ -175,7 +220,8 @@ The result also records the source of each candidate.
 The LSP drops results from cancelled requests.
 
 The LSP always returns a `CompletionList`.
-It sets `isIncomplete` to `true` when grammar work stops early, so clients can request completion on the next keystroke.
+When grammar work stops early, it sets `isIncomplete` to `true`.
+Clients can then request completion on the next keystroke.
 Fallback items say `morphology only: grammar completion did not finish` in their detail text.
 Complete lists set `isIncomplete` to `false`.
 
@@ -225,6 +271,8 @@ It refuses initialization that supplies both shapes.
 Structure brackets use source fragments from the recovered syntax tree.
 Selection ranges provide nested source regions for Expand and Shrink Selection.
 Folding ranges provide source regions for code folding.
+A parenthetical that opens with `to` or `to'i` folds through the matching `toi`.
+An `i` or a `ni'o` inside that pair stays inside the fold.
 
 ## Reference and place analysis
 
@@ -233,7 +281,7 @@ Its syntax index records node parents, depth, preorder, and source spans.
 Reference edges record targets and the rules that resolve them.
 Place analysis provides frames, sumti assignments, and queries such as `frames_for_node` and `first_argument_for_place`.
 
-The recovered tree renderer adds references only when `try_into_valid()` succeeds for the whole tree.
+When `try_into_valid()` succeeds for the whole tree, the recovered tree renderer adds references.
 A recovery error anywhere prevents reference and place analysis throughout the document.
 The language server provides morphology and syntax features without this analysis.
 See [#408](https://github.com/int19h/jbotci/issues/408) for work on analysis of recovered trees.
@@ -249,12 +297,12 @@ The extension adds Lojban providers to eligible Markdown documents.
 URLs, code fences, and HTML can produce diagnostics because the server analyzes them as Lojban text.
 
 The server path comes from `jbotci.serverPath` or `PATH`.
-The extension starts the server when an eligible document opens.
+When an eligible document opens, the extension starts the server.
 See [the extension README](../editors/vscode/README.md) for configuration and packaging commands.
 
 ## Tests
 
-IDE tests cover document queries, position conversion, diagnostics, completion, highlighting, inlays, and tree regions.
+IDE tests cover document queries, position conversion, diagnostics, completion, highlights, inlays, and tree regions.
 Protocol tests drive `jbotci lsp` through standard input and output.
 The tests cover initialization, document changes, requests, and response positions.
 

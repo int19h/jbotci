@@ -39,6 +39,19 @@ pub struct ReferenceName {
     pub slot: Option<ReferenceSlotName>,
 }
 
+/// How a view spells the start of a word in a reference label. The input is
+/// a prefix in the spelling of the model, with the kind of its word. Two
+/// different words can look the same in one view and not in another, so the
+/// model needs the spelling to choose the prefixes.
+pub type ReferenceStemSpelling<'a> = dyn Fn(&str, WordKind) -> String + 'a;
+
+/// The spelling of a view that prints the prefixes of the model as they are.
+#[requires(true)]
+#[ensures(ret == stem)]
+pub(crate) fn verbatim_stem(stem: &str, _kind: WordKind) -> String {
+    stem.to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[invariant(::Numbered(_) => true)]
 #[invariant(::Modal(..) => true)]
@@ -181,10 +194,8 @@ pub enum ReferenceAnnotationSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 pub struct ReferenceDisplayModel {
-    incoming_by_node: BTreeMap<RawSyntaxNodeId, BTreeSet<ReferenceName>>,
-    outgoing_by_node: BTreeMap<RawSyntaxNodeId, BTreeSet<ReferenceName>>,
-    rich_incoming_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
-    rich_outgoing_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
+    incoming_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
+    outgoing_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,8 +225,9 @@ impl ReferenceDisplayModel {
         tree: &TreeValue,
         source: &str,
         options: TreeRenderOptions,
+        stem_spelling: &ReferenceStemSpelling<'_>,
     ) -> Self {
-        Self::from_analysis_view(analysis, tree, source, options)
+        Self::from_analysis_view(analysis, tree, source, options, stem_spelling)
     }
 
     #[requires(true)]
@@ -225,43 +237,37 @@ impl ReferenceDisplayModel {
         tree: &TreeValue,
         source: &str,
         options: TreeRenderOptions,
+        stem_spelling: &ReferenceStemSpelling<'_>,
     ) -> Self
     where
         A: ReferenceAnalysisView<'tree>,
     {
         let visible_words = visible_word_texts(tree);
         let sources = reference_sources(analysis, tree);
-        let source_names = source_names(&sources, &visible_words);
+        let source_names = source_names(&sources, &visible_words, stem_spelling);
         let mut model = Self {
             incoming_by_node: BTreeMap::new(),
             outgoing_by_node: BTreeMap::new(),
-            rich_incoming_by_node: BTreeMap::new(),
-            rich_outgoing_by_node: BTreeMap::new(),
         };
         model.add_place_annotations(analysis, source, options, &source_names);
         model.add_discourse_annotations(analysis, tree, &source_names);
         model
     }
 
+    /// The names that a text view prints at `syntax_ids`. Text has no place
+    /// for the identity of a reference, so each name occurs once in each
+    /// direction. A view that can follow a reference uses
+    /// [`Self::rich_annotations_for_syntax_ids`].
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.incoming.windows(2).all(|pair| pair[0] < pair[1]))]
+    #[ensures(ret.outgoing.windows(2).all(|pair| pair[0] < pair[1]))]
     pub fn annotations_for_syntax_ids(
         &self,
         syntax_ids: &[RawSyntaxNodeId],
     ) -> ReferenceAnnotations {
-        let mut incoming = BTreeSet::new();
-        let mut outgoing = BTreeSet::new();
-        for id in syntax_ids {
-            if let Some(names) = self.incoming_by_node.get(id) {
-                incoming.extend(names.iter().cloned());
-            }
-            if let Some(names) = self.outgoing_by_node.get(id) {
-                outgoing.extend(names.iter().cloned());
-            }
-        }
         ReferenceAnnotations {
-            incoming: incoming.into_iter().collect(),
-            outgoing: outgoing.into_iter().collect(),
+            incoming: sorted_unique_names(&self.incoming_by_node, syntax_ids),
+            outgoing: sorted_unique_names(&self.outgoing_by_node, syntax_ids),
         }
     }
 
@@ -274,10 +280,10 @@ impl ReferenceDisplayModel {
         let mut incoming = Vec::new();
         let mut outgoing = Vec::new();
         for id in syntax_ids {
-            if let Some(annotations) = self.rich_incoming_by_node.get(id) {
+            if let Some(annotations) = self.incoming_by_node.get(id) {
                 extend_unique_rich_annotations(&mut incoming, annotations.iter().cloned());
             }
-            if let Some(annotations) = self.rich_outgoing_by_node.get(id) {
+            if let Some(annotations) = self.outgoing_by_node.get(id) {
                 extend_unique_rich_annotations(&mut outgoing, annotations.iter().cloned());
             }
         }
@@ -314,10 +320,6 @@ impl ReferenceDisplayModel {
             self.outgoing_by_node
                 .entry(source_node)
                 .or_default()
-                .insert(base_name.clone());
-            self.rich_outgoing_by_node
-                .entry(source_node)
-                .or_default()
                 .push(new!(RichReferenceAnnotation {
                     name: base_name.clone(),
                     source: new!(ReferenceAnnotationSource::PlaceFrame {
@@ -336,10 +338,6 @@ impl ReferenceDisplayModel {
                     analysis, assignment, source, options,
                 ));
                 self.incoming_by_node
-                    .entry(assignment.sumti.0)
-                    .or_default()
-                    .insert(place_name.clone());
-                self.rich_incoming_by_node
                     .entry(assignment.sumti.0)
                     .or_default()
                     .push(new!(RichReferenceAnnotation {
@@ -377,30 +375,30 @@ impl ReferenceDisplayModel {
             let Some(source_name) = source_names.get(&edge.source).cloned() else {
                 continue;
             };
-            let mut name = source_name.name.clone();
+            let source_name = source_name.into_data();
+            let mut name = source_name.name;
             name.slot = reference_slot_for_discourse_edge_kind(edge.kind.clone());
+            // Both ends get the same record, so each end knows the edge that
+            // joins it to the other.
+            let annotation = new!(RichReferenceAnnotation {
+                name,
+                source: new!(ReferenceAnnotationSource::DiscourseEdge {
+                    edge: edge.id,
+                    kind: edge.kind,
+                    source_node: edge.source,
+                    target_node: target,
+                    display_word: source_name.display_word,
+                    lookup_word: source_name.lookup_word,
+                }),
+            });
             self.outgoing_by_node
                 .entry(edge.source)
                 .or_default()
-                .insert(name.clone());
-            self.rich_outgoing_by_node
-                .entry(edge.source)
-                .or_default()
-                .push(new!(RichReferenceAnnotation {
-                    name: name.clone(),
-                    source: new!(ReferenceAnnotationSource::DiscourseEdge {
-                        edge: edge.id,
-                        kind: edge.kind.clone(),
-                        source_node: edge.source,
-                        target_node: target,
-                        display_word: source_name.display_word.clone(),
-                        lookup_word: source_name.lookup_word.clone(),
-                    }),
-                }));
+                .push(annotation.clone());
             self.incoming_by_node
                 .entry(target)
                 .or_default()
-                .insert(name);
+                .push(annotation);
         }
     }
 }
@@ -552,6 +550,21 @@ fn reference_slot_for_discourse_edge_kind(kind: ReferenceKind) -> Option<Referen
 }
 
 #[requires(true)]
+#[ensures(ret.windows(2).all(|pair| pair[0] < pair[1]))]
+fn sorted_unique_names(
+    annotations_by_node: &BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
+    syntax_ids: &[RawSyntaxNodeId],
+) -> Vec<ReferenceName> {
+    let names = syntax_ids
+        .iter()
+        .filter_map(|id| annotations_by_node.get(id))
+        .flatten()
+        .map(|annotation| &annotation.name)
+        .collect::<BTreeSet<_>>();
+    names.into_iter().cloned().collect()
+}
+
+#[requires(true)]
 #[ensures(target.len() >= old(target.len()))]
 fn extend_unique_rich_annotations(
     target: &mut Vec<RichReferenceAnnotation>,
@@ -565,7 +578,7 @@ fn extend_unique_rich_annotations(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.windows(2).all(|pair| pair[0].preorder < pair[1].preorder))]
 fn reference_sources<'tree, A>(analysis: &A, tree: &TreeValue) -> Vec<ReferenceSource>
 where
     A: ReferenceAnalysisView<'tree>,
@@ -617,43 +630,249 @@ where
     sources
 }
 
-#[requires(true)]
-#[ensures(true)]
+/// Name every source once. Both ends of a reference and all the rows of its
+/// card reuse that name.
+#[requires(sources.windows(2).all(|pair| pair[0].preorder < pair[1].preorder), "sources are distinct nodes in preorder")]
+#[ensures(ret.len() == sources.len())]
+#[expensive_ensures(stems_name_one_word(sources, &ret, stem_spelling))]
 fn source_names(
     sources: &[ReferenceSource],
     visible_words: &HashSet<String>,
+    stem_spelling: &ReferenceStemSpelling<'_>,
 ) -> HashMap<RawSyntaxNodeId, ReferenceSourceName> {
-    let unique_words = sources
-        .iter()
-        .map(|source| source.word.text.clone())
-        .collect::<BTreeSet<_>>();
+    let mut words = shortest_prefixes(sources, stem_spelling);
+    lengthen_equal_stems(&mut words, stem_spelling);
+    number_sources(sources, visible_words, &words)
+}
+
+/// Whether sources with the same stem in the view always have the same full
+/// spelling in the view.
+#[requires(true)]
+#[ensures(true)]
+fn stems_name_one_word(
+    sources: &[ReferenceSource],
+    names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
+    stem_spelling: &ReferenceStemSpelling<'_>,
+) -> bool {
+    let mut words = HashMap::<String, String>::new();
+    sources.iter().all(|source| {
+        let kind = source.word.kind;
+        let word = stem_spelling(&source.word.text, kind);
+        names.get(&source.node).is_some_and(|name| {
+            words
+                .entry(stem_spelling(&name.name.stem, kind))
+                .or_insert_with(|| word.clone())
+                == &word
+        })
+    })
+}
+
+/// A distinct source word and the prefix that stands for it in labels.
+#[invariant(*prefix_end > 0 && word.text.is_char_boundary(*prefix_end))]
+#[invariant(!stem.is_empty() && !full_spelling.is_empty())]
+#[derive(Debug, Clone)]
+struct AbbreviatedWord<'a> {
+    word: &'a ReferenceLabelWord,
+    prefix_end: usize,
+    /// The prefix as the view spells it.
+    stem: String,
+    /// The whole word as the view spells it.
+    full_spelling: String,
+}
+
+impl<'a> AbbreviatedWord<'a> {
+    #[requires(prefix_end > 0 && word.text.is_char_boundary(prefix_end))]
+    #[ensures(ret.prefix_end == prefix_end)]
+    fn new(
+        word: &'a ReferenceLabelWord,
+        prefix_end: usize,
+        stem_spelling: &ReferenceStemSpelling<'_>,
+    ) -> Self {
+        new!(AbbreviatedWord {
+            word,
+            prefix_end,
+            stem: stem_spelling(&word.text[..prefix_end], word.kind),
+            full_spelling: stem_spelling(&word.text, word.kind),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn prefix(&self) -> &'a str {
+        &self.word.text[..self.prefix_end]
+    }
+
+    /// The same word with the next prefix that the view spells in another way.
+    /// One more character is not always enough, because Cyrillic does not
+    /// write an apostrophe.
+    #[requires(self.stem != self.full_spelling)]
+    #[ensures(ret.prefix_end > old(self.prefix_end) && ret.stem != old(self.stem.clone()))]
+    fn lengthened(self, stem_spelling: &ReferenceStemSpelling<'_>) -> Self {
+        let word = self.word;
+        let text = &word.text;
+        let (prefix_end, stem) = text[self.prefix_end..]
+            .char_indices()
+            .map(|(offset, character)| self.prefix_end + offset + character.len_utf8())
+            .map(|end| (end, stem_spelling(&text[..end], word.kind)))
+            .find(|(_, stem)| *stem != self.stem)
+            .expect("the whole word has another spelling than its prefix");
+        self.with_data(data! {
+            prefix_end: prefix_end,
+            stem: stem,
+        })
+    }
+}
+
+/// The first prefix of each distinct source word, before the view can make
+/// two of them equal. A pro-word keeps its full form. The ordinary words with
+/// the same first letter share one width, which is the shortest width that
+/// separates them all.
+#[requires(true)]
+#[ensures(true)]
+fn shortest_prefixes<'a>(
+    sources: &'a [ReferenceSource],
+    stem_spelling: &ReferenceStemSpelling<'_>,
+) -> Vec<AbbreviatedWord<'a>> {
     let pro_words = sources
         .iter()
         .filter(|source| source.pro_cmavo)
-        .map(|source| source.word.text.clone())
+        .map(|source| source.word.text.as_str())
         .collect::<HashSet<_>>();
-    let stems = word_stems(&unique_words, &pro_words);
-    let mut sources_by_word = HashMap::<String, Vec<&ReferenceSource>>::new();
+    let ordinary_words = sources
+        .iter()
+        .map(|source| source.word.text.as_str())
+        .filter(|text| !pro_words.contains(text))
+        .collect::<BTreeSet<_>>();
+    // The words with a common prefix are adjacent in sorted order, so the
+    // longest common prefix of a group is one of two neighbors.
+    let mut widths = HashMap::<Option<char>, usize>::new();
+    let mut previous = "";
+    for text in ordinary_words {
+        let common = previous
+            .chars()
+            .zip(text.chars())
+            .take_while(|(left, right)| left == right)
+            .count();
+        let width = widths.entry(text.chars().next()).or_insert(1);
+        *width = (*width).max(common + 1);
+        previous = text;
+    }
+    sources
+        .iter()
+        .map(|source| &source.word)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|word| {
+            let text = &word.text;
+            let width = widths
+                .get(&text.chars().next())
+                .filter(|_| !pro_words.contains(text.as_str()));
+            let prefix_end = width
+                .and_then(|width| text.char_indices().nth(*width))
+                .map_or(text.len(), |(end, _)| end);
+            AbbreviatedWord::new(word, prefix_end, stem_spelling)
+        })
+        .collect()
+}
+
+/// Lengthen prefixes until no two words with different full spellings have
+/// the same stem in the view.
+///
+/// Words with the same full spelling look the same at any length, so they
+/// move as one group. When several groups have one stem, one of them can
+/// keep it: the group whose whole word is that stem, or else the group that
+/// was alone at the stem before any prefix grew. Every other group moves on.
+/// All the moves of a round use the same state, so the order of the words
+/// has no effect. A prefix only grows, so the rounds end. At full length, two
+/// groups are always apart.
+#[requires(true)]
+#[ensures(words.len() == old(words.len()))]
+#[expensive_ensures(words.iter().all(|word| words.iter().all(|other| word.stem != other.stem || word.full_spelling == other.full_spelling)))]
+fn lengthen_equal_stems(
+    words: &mut [AbbreviatedWord<'_>],
+    stem_spelling: &ReferenceStemSpelling<'_>,
+) {
+    let mut buckets = BTreeMap::<String, BTreeMap<String, Vec<usize>>>::new();
+    for (index, word) in words.iter().enumerate() {
+        buckets
+            .entry(word.stem.clone())
+            .or_default()
+            .entry(word.full_spelling.clone())
+            .or_default()
+            .push(index);
+    }
+    let first_holders = buckets
+        .iter()
+        .filter(|(_, groups)| groups.len() == 1)
+        .filter_map(|(stem, groups)| Some((stem.clone(), groups.keys().next()?.clone())))
+        .collect::<HashMap<_, _>>();
+    let mut changed_stems = buckets.keys().cloned().collect::<BTreeSet<_>>();
+    while !changed_stems.is_empty() {
+        let mut movers = Vec::new();
+        for stem in std::mem::take(&mut changed_stems) {
+            let Some(groups) = buckets.get_mut(&stem).filter(|groups| groups.len() > 1) else {
+                continue;
+            };
+            let keeper = if groups.contains_key(&stem) {
+                Some(&stem)
+            } else {
+                first_holders.get(&stem)
+            };
+            groups.retain(|full_spelling, members| {
+                let stays = Some(&*full_spelling) == keeper;
+                if !stays {
+                    movers.append(members);
+                }
+                stays
+            });
+        }
+        for index in movers {
+            words[index] = words[index].clone().lengthened(stem_spelling);
+            let word = &words[index];
+            changed_stems.insert(word.stem.clone());
+            buckets
+                .entry(word.stem.clone())
+                .or_default()
+                .entry(word.full_spelling.clone())
+                .or_default()
+                .push(index);
+        }
+    }
+}
+
+/// Number the sources that share a stem in the view, in preorder. A stem of
+/// one source has no number, unless its prefix is also a word of the text.
+#[requires(sources.iter().all(|source| words.iter().any(|word| *word.word == source.word)))]
+#[ensures(ret.len() == sources.len())]
+fn number_sources(
+    sources: &[ReferenceSource],
+    visible_words: &HashSet<String>,
+    words: &[AbbreviatedWord<'_>],
+) -> HashMap<RawSyntaxNodeId, ReferenceSourceName> {
+    let words = words
+        .iter()
+        .map(|word| (word.word, word))
+        .collect::<HashMap<_, _>>();
+    let mut sources_by_stem = BTreeMap::<&str, Vec<&ReferenceSource>>::new();
     for source in sources {
-        sources_by_word
-            .entry(source.word.text.clone())
+        sources_by_stem
+            .entry(&words[&source.word].stem)
             .or_default()
             .push(source);
     }
-    let mut names = HashMap::new();
-    for (word, word_sources) in sources_by_word {
-        let stem = stems.get(&word).cloned().unwrap_or_else(|| word.clone());
-        let needs_occurrence = word_sources.len() > 1 || visible_words.contains(&stem);
-        let mut word_sources = word_sources;
-        word_sources.sort_by_key(|source| source.preorder);
-        for (index, source) in word_sources.into_iter().enumerate() {
+    let mut names = HashMap::with_capacity(sources.len());
+    for sources in sources_by_stem.into_values() {
+        let repeated = sources.len() > 1;
+        for (index, source) in sources.into_iter().enumerate() {
+            let prefix = words[&source.word].prefix();
+            let numbered = repeated || visible_words.contains(prefix);
             names.insert(
                 source.node,
                 new!(ReferenceSourceName {
                     name: ReferenceName {
-                        stem: stem.clone(),
+                        stem: prefix.to_owned(),
                         stem_kind: source.word.kind,
-                        occurrence: needs_occurrence
+                        occurrence: numbered
                             .then(|| NonZeroUsize::new(index + 1).expect("index is one-based")),
                         slot: None,
                     },
@@ -664,58 +883,6 @@ fn source_names(
         }
     }
     names
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn word_stems(words: &BTreeSet<String>, pro_words: &HashSet<String>) -> HashMap<String, String> {
-    let mut stems = HashMap::new();
-    let mut groups = BTreeMap::<char, Vec<String>>::new();
-    for word in words {
-        if pro_words.contains(word) {
-            stems.insert(word.clone(), word.clone());
-        } else if let Some(first) = word.chars().next() {
-            groups.entry(first).or_default().push(word.clone());
-        }
-    }
-    for group in groups.values() {
-        let prefix_len = if group.len() == 1 {
-            1
-        } else {
-            group
-                .iter()
-                .map(|word| shortest_unique_prefix_len(word, group))
-                .max()
-                .unwrap_or(1)
-        };
-        for word in group {
-            stems.insert(word.clone(), prefix_chars(word, prefix_len));
-        }
-    }
-    stems
-}
-
-#[requires(!word.is_empty())]
-#[ensures(ret > 0)]
-fn shortest_unique_prefix_len(word: &str, group: &[String]) -> usize {
-    let word_len = word.chars().count();
-    for len in 1..=word_len {
-        let prefix = prefix_chars(word, len);
-        if group
-            .iter()
-            .filter(|other| other.as_str() != word)
-            .all(|other| !other.starts_with(&prefix))
-        {
-            return len;
-        }
-    }
-    word_len
-}
-
-#[requires(len > 0)]
-#[ensures(!ret.is_empty())]
-fn prefix_chars(word: &str, len: usize) -> String {
-    word.chars().take(len).collect()
 }
 
 #[requires(true)]
@@ -1296,13 +1463,14 @@ mod tests {
     use super::*;
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
+    use jbotci_orthography::render_latin_word_surface_for_orthography;
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn disambiguates_prefix_group_with_shared_length() {
         let sources = vec![source(1, "kláma", false, 1), source(2, "kárce", false, 2)];
-        let names = source_names(&sources, &HashSet::new());
+        let names = source_names(&sources, &HashSet::new(), &verbatim_stem);
         assert_eq!(names[&RawSyntaxNodeId(1)].name.stem, "kl");
         assert_eq!(names[&RawSyntaxNodeId(2)].name.stem, "ká");
         assert_eq!(names[&RawSyntaxNodeId(1)].name.occurrence, None);
@@ -1317,7 +1485,7 @@ mod tests {
             source(10, "kláma", false, 20),
             source(11, "kláma", false, 30),
         ];
-        let names = source_names(&sources, &HashSet::new());
+        let names = source_names(&sources, &HashSet::new(), &verbatim_stem);
         assert_eq!(names[&RawSyntaxNodeId(10)].name.stem, "k");
         assert_eq!(names[&RawSyntaxNodeId(10)].name.occurrence, occurrence(1));
         assert_eq!(names[&RawSyntaxNodeId(11)].name.occurrence, occurrence(2));
@@ -1329,15 +1497,206 @@ mod tests {
     fn numbers_full_pro_cmavo_stems() {
         let sources = vec![source(1, "ri", true, 1)];
         let visible_words = HashSet::from(["ri".to_owned()]);
-        let names = source_names(&sources, &visible_words);
+        let names = source_names(&sources, &visible_words, &verbatim_stem);
         assert_eq!(names[&RawSyntaxNodeId(1)].name.stem, "ri");
         assert_eq!(names[&RawSyntaxNodeId(1)].name.occurrence, occurrence(1));
+    }
+
+    /// The names of `sources` in a view with this spelling, in preorder.
+    #[requires(true)]
+    #[ensures(ret.len() == sources.len())]
+    fn labels(
+        sources: &[ReferenceSource],
+        names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
+        stem_spelling: &ReferenceStemSpelling<'_>,
+    ) -> Vec<String> {
+        sources
+            .iter()
+            .map(|source| {
+                let name = &names[&source.node].name;
+                let mut label = stem_spelling(&name.stem, name.stem_kind);
+                if let Some(occurrence) = name.occurrence {
+                    label.push_str(&occurrence.to_string());
+                }
+                label
+            })
+            .collect()
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn cyrillic_stem(stem: &str, kind: WordKind) -> String {
+        render_latin_word_surface_for_orthography(LojbanOrthography::Cyrillic, kind, stem)
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn zbalermorna_stem(stem: &str, kind: WordKind) -> String {
+        render_latin_word_surface_for_orthography(LojbanOrthography::Zbalermorna, kind, stem)
+    }
+
+    /// The labels of `sources` when the first prefixes are given instead of
+    /// computed. Only the source words themselves are visible.
+    #[requires(sources.len() == prefixes.len())]
+    #[ensures(ret.len() == sources.len())]
+    fn labels_from_prefixes(
+        sources: &[ReferenceSource],
+        prefixes: &[&str],
+        stem_spelling: &ReferenceStemSpelling<'_>,
+    ) -> Vec<String> {
+        let visible_words = sources
+            .iter()
+            .map(|source| source.word.text.clone())
+            .collect::<HashSet<_>>();
+        let words = || {
+            sources
+                .iter()
+                .zip(prefixes)
+                .map(|(source, prefix)| {
+                    assert!(source.word.text.starts_with(prefix));
+                    AbbreviatedWord::new(&source.word, prefix.len(), stem_spelling)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut forward = words();
+        lengthen_equal_stems(&mut forward, stem_spelling);
+        let mut backward = words();
+        backward.reverse();
+        lengthen_equal_stems(&mut backward, stem_spelling);
+        backward.reverse();
+        assert!(
+            forward
+                .iter()
+                .zip(&backward)
+                .all(|(left, right)| left.prefix() == right.prefix()),
+            "the order of the words changed a stem"
+        );
+        let names = number_sources(sources, &visible_words, &forward);
+        labels(sources, &names, stem_spelling)
+    }
+
+    /// Two stems are equal only if the view spells them in the same way.
+    /// Cyrillic has no apostrophe, and Zbalermorna has other vowels for names.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stems_collide_in_the_spelling_of_the_view() {
+        let sources = [
+            source_of_kind(1, "ba'i", WordKind::Cmavo),
+            source_of_kind(2, "barda", WordKind::Gismu),
+        ];
+        assert_eq!(
+            labels_from_prefixes(&sources, &["ba'", "ba"], &cyrillic_stem),
+            ["баи1", "бар"]
+        );
+        assert_eq!(
+            labels_from_prefixes(&sources, &["ba'", "ba"], &verbatim_stem),
+            ["ba'", "ba"]
+        );
+
+        let sources = [
+            source_of_kind(1, "rinka", WordKind::Gismu),
+            source_of_kind(2, "rin", WordKind::Cmevla),
+        ];
+        assert_eq!(
+            labels_from_prefixes(&sources, &["ri", "ri"], &zbalermorna_stem),
+            ["\u{ED94}\u{EDA2}", "\u{ED94}\u{EDB2}"]
+        );
+        // The same two prefixes are equal in Latin.
+        assert_eq!(
+            labels_from_prefixes(&sources, &["ri", "ri"], &verbatim_stem),
+            ["rink", "rin1"]
+        );
+    }
+
+    /// A growing stem can meet a third word. The order of the words does not
+    /// decide which of them keeps the stem.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_longer_stem_that_collides_again_has_a_fixed_winner() {
+        let name = |node, text| source_of_kind(node, text, WordKind::Cmevla);
+        let sources = [
+            name(1, "abak"),
+            name(2, "aban"),
+            name(3, "abaks"),
+            name(4, "abal"),
+        ];
+        assert_eq!(
+            labels_from_prefixes(&sources, &["aba", "aba", "abak", "abal"], &verbatim_stem),
+            ["abak1", "aban1", "abaks1", "abal1"]
+        );
+        let sources = [
+            name(1, "abakan"),
+            name(2, "aban"),
+            name(3, "abaks"),
+            name(4, "abals"),
+        ];
+        assert_eq!(
+            labels_from_prefixes(&sources, &["aba", "aba", "abak", "abal"], &verbatim_stem),
+            ["abaka", "aban1", "abak", "abal"]
+        );
+    }
+
+    /// The width of a group comes from neighbors in sorted order. A direct
+    /// comparison of all the pairs gives the same prefixes.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_widths_separate_every_pair_of_words() {
+        let texts = [
+            "barda", "ba", "bajra", "ba'i", "blanu", "klama", "kláma", "karce", "ká", "zarci",
+        ];
+        let sources = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| source(index, text, false, index))
+            .collect::<Vec<_>>();
+        for word in shortest_prefixes(&sources, &verbatim_stem) {
+            let first = word.word.text.chars().next();
+            let width = texts
+                .iter()
+                .filter(|text| text.chars().next() == first)
+                .flat_map(|left| {
+                    texts
+                        .iter()
+                        .filter(move |right| left != *right)
+                        .filter(move |right| right.chars().next() == first)
+                        .map(move |right| {
+                            left.chars()
+                                .zip(right.chars())
+                                .take_while(|(left, right)| left == right)
+                                .count()
+                        })
+                })
+                .max()
+                .unwrap_or(0)
+                + 1;
+            assert_eq!(
+                word.prefix(),
+                word.word.text.chars().take(width).collect::<String>()
+            );
+        }
     }
 
     #[requires(value > 0)]
     #[ensures(ret.is_some())]
     fn occurrence(value: usize) -> Option<NonZeroUsize> {
         NonZeroUsize::new(value)
+    }
+
+    #[requires(!word.is_empty())]
+    #[ensures(ret.word.text == word && ret.word.kind == kind)]
+    fn source_of_kind(node: usize, word: &str, kind: WordKind) -> ReferenceSource {
+        ReferenceSource {
+            node: RawSyntaxNodeId(node),
+            word: new!(ReferenceLabelWord {
+                kind,
+                text: word.to_owned(),
+            }),
+            pro_cmavo: false,
+            preorder: node,
+        }
     }
 
     #[requires(!word.is_empty())]

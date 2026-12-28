@@ -291,7 +291,7 @@ pub(crate) fn gentufa_outputs_success() -> GentufaSuccess {
         role: ReferenceMarkerRole::Reference,
         kind: ReferenceMarkerKind::Reference,
         label: ReferenceLabel::new("edgeonly", WordKind::Gismu, None, None),
-        source: None,
+        sources: Vec::new(),
         tooltip: None,
     };
     GentufaSuccess {

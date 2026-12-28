@@ -2054,7 +2054,7 @@ mod tests {
                     modal_word("be\u{301}rvi"),
                 ])),
             ),
-            source: None,
+            sources: Vec::new(),
             tooltip: None,
             }],
         });
@@ -2092,7 +2092,7 @@ mod tests {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Sumti,
             label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(2), Some(ReferenceSlotLabel::Numbered(1))),
-            source: None,
+            sources: Vec::new(),
             tooltip: None,
             }],
         });
@@ -2177,7 +2177,7 @@ mod tests {
                     modal_word("bervi"),
                 ])),
             ),
-            source: None,
+            sources: Vec::new(),
             tooltip: None,
             }],
         });
@@ -2430,7 +2430,7 @@ mod tests {
             role: ReferenceMarkerRole::Referent,
             kind: ReferenceMarkerKind::Reference,
             label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(index + 1), None),
-            source: None,
+            sources: Vec::new(),
             tooltip: None,
         }
     }

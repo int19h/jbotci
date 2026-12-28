@@ -918,8 +918,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "completion cancellation guard owns one independently valid shared token and cancels it on drop",
     ),
     (
+        "apps/jbotci/src/lsp.rs:ConfirmationVersionGuard",
+        "the guard has no fields and restores the confirmation hook version when the test ends",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:DocumentStore",
         "DocumentTable holds the epoch rule, and the permit pool has no second constraint",
+    ),
+    (
+        "apps/jbotci/src/lsp.rs:FeatureTarget",
+        "the address, the checked analysis identity, and the document version are valid in every combination",
+    ),
+    (
+        "apps/jbotci/src/lsp.rs:HeldConfirmation",
+        "the test holds one start signal and one release signal, and each channel is valid on its own",
     ),
     (
         "apps/jbotci/src/lsp.rs:InlayInitializationOptions",
@@ -1566,6 +1578,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference markers are renderer annotations derived from semantic reference analysis",
     ),
     (
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKeyParseError",
+        "The error has no data. It says only that a text is not a marker key.",
+    ),
+    (
         "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",
         "two independent facts about the text written before; a text can start a line under a line with text, or continue a line with no text yet, so every combination is valid",
     ),
@@ -1666,12 +1682,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "completion cancellation token is a shared atomic flag whose only valid state transition is enforced by cancel",
     ),
     (
-        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionDocumentWordCollector",
-        "private TreeVisitor accumulator whose word-set and current-word relationship is enforced by record and completion_document_words contracts",
+        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionDocumentWords",
+        "completion_document_words checks that names are a subset of the words",
     ),
     (
-        "crates/jbotci-ide/src/snapshot/completion.rs:DocumentCmevlaCollector",
-        "private TreeVisitor accumulator whose non-empty word set is enforced by enter_node and document_cmevla",
+        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionEvidence",
+        "the visitor adds independent evidence about the cursor, and the cut validates its own span",
+    ),
+    (
+        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionWordCollector",
+        "the visitor selects a touching word and records quote scope for one cursor",
+    ),
+    (
+        "crates/jbotci-ide/src/snapshot/completion.rs:LeafWordCollector",
+        "the test visitor collects validated word references",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion/tree_context.rs:NodeFrame",
@@ -3418,6 +3442,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "JavaScript vector-store callbacks are opaque host functions whose failures are typed at the async boundary",
     ),
     (
+        "crates/jbotci-ui/src/gentufa.rs:MeasuredReferenceMarker",
+        "The rect has its own invariant, and a marker with any key can be anywhere on the page.",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:LabelCardsText",
+        "A test page can show any text.",
+    ),
+    (
         "crates/jbotci-ui/src/gentufa.rs:DesktopReferenceMarkerMetrics",
         "desktop reference marker metrics are direct layout measurements used by overlay placement",
     ),
@@ -3599,7 +3631,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/lib.rs:HoveredReference",
-        "hovered reference state is copied from validated web-core reference markers",
+        "The key comes from a rendered reference marker, and any key can be under the pointer.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:LatestAsyncTask",

@@ -24,12 +24,15 @@ use fixture_test_support::{
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::str::FromStr;
 
 #[allow(unused_imports)]
 use bityzba::{
-    contract_trait, data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires,
+    contract_trait, data, ensures, expensive_ensures, expensive_invariant, invariant, new,
+    requires, try_new,
 };
 pub use jbotci_morphology::WordKind;
 #[cfg(test)]
@@ -67,6 +70,7 @@ use jbotci_syntax::tree::Token;
 use jbotci_syntax::{WithIndicators, WithIndicatorsData};
 use jbotci_tree::{RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 pub use render::{
     DEFAULT_GENTUFA_PNG_SCALE, EmbeddedGentufaFonts, GentufaExportError, GentufaFontData,
@@ -88,9 +92,10 @@ pub struct WebSourceRange {
 }
 
 /// A reference label. `stem` is the start of a Latin word, and `stem_kind`
-/// is the kind of that word. The stem stays Latin, because the keys that
-/// match labels to each other use it. A view writes the stem in its own
-/// orthography with [`reference_stem_display_text`].
+/// is the kind of that word. The stem is Latin in every view. A view writes
+/// it in its own orthography with [`reference_stem_display_text`]. A label is
+/// only text. Two references can have the same label, and
+/// [`ReferenceMarkerKey`] tells them apart.
 #[invariant(!stem.is_empty(), "reference labels must have a non-empty stem")]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -118,34 +123,20 @@ impl ReferenceLabel {
         })
     }
 
+    /// The label as plain Latin text, such as `k1<2>`.
     #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    pub fn base_key(&self) -> String {
-        // Reference stems are digit-free normalized word stems, so appending a
-        // decimal one-based occurrence preserves generated-label injectivity.
-        let mut key = self.stem.clone();
+    #[ensures(ret.starts_with(&self.stem))]
+    pub fn latin_text(&self) -> String {
+        let mut text = self.stem.clone();
         if let Some(occurrence) = self.occurrence {
-            key.push_str(&occurrence.to_string());
+            text.push_str(&occurrence.to_string());
         }
-        key
-    }
-
-    #[requires(true)]
-    #[ensures(ret.starts_with(&self.base_key()))]
-    pub fn full_key(&self) -> String {
-        let mut key = self.base_key();
         if let Some(slot) = &self.slot {
-            key.push('<');
-            key.push_str(&slot.text());
-            key.push('>');
+            text.push('<');
+            text.push_str(&slot.text());
+            text.push('>');
         }
-        key
-    }
-
-    #[requires(true)]
-    #[ensures(ret == (self.stem == other.stem && self.occurrence == other.occurrence))]
-    pub fn same_base(&self, other: &Self) -> bool {
-        self.stem == other.stem && self.occurrence == other.occurrence
+        text
     }
 }
 
@@ -163,8 +154,7 @@ pub enum ReferenceSlotLabel {
 }
 
 impl ReferenceSlotLabel {
-    /// The Latin slot text. The label keys use it, so it does not depend on
-    /// the orthography of a view.
+    /// The Latin slot text. It does not depend on the orthography of a view.
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub fn text(&self) -> String {
@@ -183,25 +173,38 @@ impl ReferenceSlotLabel {
 }
 
 /// The stem of `label` as a view in `orthography` shows it.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+pub fn reference_stem_display_text(
+    label: &ReferenceLabel,
+    orthography: GentufaOrthography,
+) -> String {
+    reference_stem_spelling(&label.stem, label.stem_kind, orthography)
+}
+
+/// How a diagram in `orthography` writes `stem`, the Latin start of a word of
+/// the given kind. The reference model uses the same spelling to find the
+/// stems that look the same.
 ///
 /// A Latin stem uses math italic letters and has no stress or glide marks.
 /// Another orthography has no math letters, so the stem is the plain word
 /// start in that orthography. It also has no stress mark. Glides stay,
 /// because Cyrillic and Zbalermorna write a glide as its own letter.
-#[requires(true)]
+#[requires(!stem.is_empty())]
 #[ensures(!ret.is_empty())]
-#[expensive_ensures(orthography == GentufaOrthography::Latin -> ret == math_alphanumeric_stem(&label.stem))]
-pub fn reference_stem_display_text(
-    label: &ReferenceLabel,
+#[expensive_ensures(orthography == GentufaOrthography::Latin -> ret == math_alphanumeric_stem(stem))]
+pub fn reference_stem_spelling(
+    stem: &str,
+    kind: WordKind,
     orthography: GentufaOrthography,
 ) -> String {
     if orthography == GentufaOrthography::Latin {
-        math_alphanumeric_stem(&label.stem)
+        math_alphanumeric_stem(stem)
     } else {
         render_latin_word_surface_for_orthography(
             orthography,
-            label.stem_kind,
-            &reference_label_unstressed_text(&label.stem),
+            kind,
+            &reference_label_unstressed_text(stem),
         )
     }
 }
@@ -430,6 +433,11 @@ impl ReferenceMarkerKind {
     }
 }
 
+/// One visible reference label of a box.
+///
+/// A box has one marker for each direction, source node and slot. If several
+/// records of the reference analysis have the same three, the marker carries
+/// all of them in `sources`, so the reader sees one label and no link is lost.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
@@ -437,7 +445,7 @@ pub struct ReferenceMarker<Tooltip = ()> {
     pub role: ReferenceMarkerRole,
     pub kind: ReferenceMarkerKind,
     pub label: ReferenceLabel,
-    pub source: Option<ReferenceMarkerSource>,
+    pub sources: Vec<ReferenceMarkerSource>,
     pub tooltip: Option<Tooltip>,
 }
 
@@ -468,6 +476,286 @@ pub enum ReferenceMarkerSource {
         display_word: String,
         lookup_word: String,
     },
+}
+
+impl<Tooltip> ReferenceMarker<Tooltip> {
+    /// The identity of this marker. A marker without a source has none, and
+    /// a view draws it as text that nothing can follow.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|key| key.role() == self.role && key.ends.len() == self.sources.len()))]
+    pub fn key(&self) -> Option<ReferenceMarkerKey> {
+        let ends = self
+            .sources
+            .iter()
+            .map(|source| ReferenceLinkEnd::new(self.role, source))
+            .collect::<Option<Vec<_>>>()?;
+        try_new!(ReferenceMarkerKey { ends }).ok()
+    }
+}
+
+/// The identity of a reference marker within one parse: the link ends that
+/// the marker carries.
+///
+/// The text of the label takes no part, so references with equal labels stay
+/// apart. All the markers of one source node are a family.
+#[invariant(ends.first().is_some_and(|first| ends.iter().all(|end| end.role() == first.role() && end.source_node() == first.source_node())), "a marker has at least one link end, and all its ends have one role and one source node")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReferenceMarkerKey {
+    pub ends: Vec<ReferenceLinkEnd>,
+}
+
+impl ReferenceMarkerKey {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn role(&self) -> ReferenceMarkerRole {
+        self.ends[0].role()
+    }
+
+    /// The syntax node that refers. It names the family of the marker.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn source_node(&self) -> usize {
+        self.ends[0].source_node()
+    }
+
+    /// Whether an arrow goes from this marker to `target`. Two markers have
+    /// one arrow, even if several links join them.
+    #[requires(true)]
+    #[ensures(ret -> self.role() == ReferenceMarkerRole::Reference && target.role() == ReferenceMarkerRole::Referent)]
+    #[ensures(ret -> self.source_node() == target.source_node())]
+    pub fn points_to(&self, target: &Self) -> bool {
+        self.ends
+            .iter()
+            .any(|end| target.ends.iter().any(|other| end.points_to(*other)))
+    }
+
+    /// Whether a view highlights `other` while the user points at this
+    /// marker. A source selects its family. A target selects itself and the
+    /// source that points to it.
+    #[requires(true)]
+    #[ensures(ret -> self.source_node() == other.source_node())]
+    #[ensures(self == other -> ret)]
+    pub fn selects(&self, other: &Self) -> bool {
+        match self.role() {
+            ReferenceMarkerRole::Reference => self.source_node() == other.source_node(),
+            ReferenceMarkerRole::Referent => self == other || other.points_to(self),
+        }
+    }
+}
+
+/// The form of a key in a DOM attribute. [`FromStr`] reads it back.
+impl fmt::Display for ReferenceMarkerKey {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, end) in self.ends.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str(" ")?;
+            }
+            write!(formatter, "{end}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for ReferenceMarkerKey {
+    type Err = ReferenceMarkerKeyParseError;
+
+    #[requires(true)]
+    #[ensures(ret.is_ok() -> text.contains(':'))]
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let ends = text
+            .split(' ')
+            .map(str::parse)
+            .collect::<Result<Vec<ReferenceLinkEnd>, _>>()?;
+        try_new!(ReferenceMarkerKey { ends }).map_err(|_| ReferenceMarkerKeyParseError)
+    }
+}
+
+/// One end of one link: of a place assignment to its frame, or of a discourse
+/// edge.
+///
+/// The reference analysis numbers its syntax nodes, place frames, place
+/// assignments and discourse edges, and the end holds those numbers.
+#[invariant(::Frame { .. } => true)]
+#[invariant(::Assignment { .. } => true)]
+#[invariant(::EdgeSource { .. } => true)]
+#[invariant(::EdgeTarget { .. } => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReferenceLinkEnd {
+    /// The selbri end of a place frame.
+    Frame { source_node: usize, frame: usize },
+    /// The sumti end of one place assignment of a frame.
+    Assignment {
+        source_node: usize,
+        frame: usize,
+        assignment: usize,
+    },
+    /// The end of a discourse edge that refers.
+    EdgeSource { source_node: usize, edge: usize },
+    /// The end of a discourse edge that the other end refers to.
+    EdgeTarget { source_node: usize, edge: usize },
+}
+
+impl ReferenceLinkEnd {
+    /// The end that a marker with this role has for this source. A place frame
+    /// has only an outgoing end, and a place assignment has only an incoming
+    /// end, so the other combinations have no end.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|end| end.role() == role))]
+    pub fn new(role: ReferenceMarkerRole, source: &ReferenceMarkerSource) -> Option<Self> {
+        match (role, source.as_data()) {
+            (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::PlaceFrame {
+                    frame,
+                    source_node,
+                    ..
+                }),
+            ) => Some(Self::Frame {
+                source_node: *source_node,
+                frame: *frame,
+            }),
+            (
+                ReferenceMarkerRole::Referent,
+                data!(ReferenceMarkerSource::PlaceAssignment {
+                    frame,
+                    assignment,
+                    source_node,
+                    ..
+                }),
+            ) => Some(Self::Assignment {
+                source_node: *source_node,
+                frame: *frame,
+                assignment: *assignment,
+            }),
+            (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::DiscourseEdge {
+                    edge,
+                    source_node,
+                    ..
+                }),
+            ) => Some(Self::EdgeSource {
+                source_node: *source_node,
+                edge: *edge,
+            }),
+            (
+                ReferenceMarkerRole::Referent,
+                data!(ReferenceMarkerSource::DiscourseEdge {
+                    edge,
+                    source_node,
+                    ..
+                }),
+            ) => Some(Self::EdgeTarget {
+                source_node: *source_node,
+                edge: *edge,
+            }),
+            (ReferenceMarkerRole::Referent, data!(ReferenceMarkerSource::PlaceFrame { .. }))
+            | (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::PlaceAssignment { .. }),
+            ) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub const fn role(self) -> ReferenceMarkerRole {
+        match self {
+            Self::Frame { .. } | Self::EdgeSource { .. } => ReferenceMarkerRole::Reference,
+            Self::Assignment { .. } | Self::EdgeTarget { .. } => ReferenceMarkerRole::Referent,
+        }
+    }
+
+    /// The syntax node that refers. It names the family of the end.
+    #[requires(true)]
+    #[ensures(true)]
+    pub const fn source_node(self) -> usize {
+        match self {
+            Self::Frame { source_node, .. }
+            | Self::Assignment { source_node, .. }
+            | Self::EdgeSource { source_node, .. }
+            | Self::EdgeTarget { source_node, .. } => source_node,
+        }
+    }
+
+    /// Whether this end and `target` are the two ends of one link.
+    #[requires(true)]
+    #[ensures(ret -> self.role() == ReferenceMarkerRole::Reference && target.role() == ReferenceMarkerRole::Referent)]
+    #[ensures(ret -> self.source_node() == target.source_node())]
+    pub fn points_to(self, target: Self) -> bool {
+        self.source_node() == target.source_node()
+            && match (self, target) {
+                (
+                    Self::Frame { frame, .. },
+                    Self::Assignment {
+                        frame: target_frame,
+                        ..
+                    },
+                ) => frame == target_frame,
+                (
+                    Self::EdgeSource { edge, .. },
+                    Self::EdgeTarget {
+                        edge: target_edge, ..
+                    },
+                ) => edge == target_edge,
+                _ => false,
+            }
+    }
+}
+
+/// The form of a link end in a DOM attribute. [`FromStr`] reads it back.
+impl fmt::Display for ReferenceLinkEnd {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Frame { source_node, frame } => write!(formatter, "frame:{source_node}:{frame}"),
+            Self::Assignment {
+                source_node,
+                frame,
+                assignment,
+            } => write!(formatter, "assignment:{source_node}:{frame}:{assignment}"),
+            Self::EdgeSource { source_node, edge } => {
+                write!(formatter, "edge-source:{source_node}:{edge}")
+            }
+            Self::EdgeTarget { source_node, edge } => {
+                write!(formatter, "edge-target:{source_node}:{edge}")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the text is not a reference marker key")]
+#[invariant(true)]
+pub struct ReferenceMarkerKeyParseError;
+
+impl FromStr for ReferenceLinkEnd {
+    type Err = ReferenceMarkerKeyParseError;
+
+    #[requires(true)]
+    #[ensures(ret.is_ok() -> text.contains(':'))]
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (kind, numbers) = text.split_once(':').ok_or(ReferenceMarkerKeyParseError)?;
+        let numbers = numbers
+            .split(':')
+            .map(str::parse::<usize>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ReferenceMarkerKeyParseError)?;
+        match (kind, numbers.as_slice()) {
+            ("frame", &[source_node, frame]) => Ok(Self::Frame { source_node, frame }),
+            ("assignment", &[source_node, frame, assignment]) => Ok(Self::Assignment {
+                source_node,
+                frame,
+                assignment,
+            }),
+            ("edge-source", &[source_node, edge]) => Ok(Self::EdgeSource { source_node, edge }),
+            ("edge-target", &[source_node, edge]) => Ok(Self::EdgeTarget { source_node, edge }),
+            _ => Err(ReferenceMarkerKeyParseError),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3061,7 +3349,7 @@ fn push_single_inline_leaf_block<Tooltip>(
     if !part.role.is_normal() {
         let block = synthetic_leaf_block(node, part, parent_id, col, node.depth, row_span)
             .with_data(data! {
-                ref_markers: node.ref_markers.as_finalized_slice().to_vec(),
+                ref_markers: box_reference_markers(node.ref_markers.as_finalized_slice()),
             });
         if let Some(trace_leaves) = emitted_leaf_parts {
             trace_leaves.push((block.block_id.clone(), part.id));
@@ -3249,7 +3537,7 @@ fn block_from_tree_node<Tooltip>(
         token_kind: node.token_kind,
         word_key: first_word_key,
         compound_kind: node_compound_kind(node),
-        ref_markers: node.ref_markers.as_finalized_slice().to_vec(),
+        ref_markers: box_reference_markers(node.ref_markers.as_finalized_slice()),
         span: node.span,
         node_types: node.node_types.as_finalized_slice().to_vec(),
         ancestors: node.ancestors.clone(),
@@ -3610,69 +3898,92 @@ fn color_component_to_u8(value: f64) -> u8 {
     (value * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// The markers of one syntax node: first the incoming ones, then the outgoing
+/// ones, each in the order of the reference names. Each record of the model
+/// gives one marker here. [`box_reference_markers`] joins them when the nodes
+/// of a box are known.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.iter().all(|marker| marker.key().is_some()))]
 pub fn reference_markers_for_node(
     reference_model: &ReferenceDisplayModel,
     id: RawSyntaxNodeId,
 ) -> Vec<ReferenceMarker> {
-    let mut markers = Vec::new();
-    let annotations = reference_model.annotations_for_syntax_ids(&[id]);
-    let rich_annotations = reference_model.rich_annotations_for_syntax_ids(&[id]);
-    for label in annotations.incoming {
-        let source = source_for_rich_annotation(&rich_annotations.incoming, &label);
-        let label = reference_label_from_output(&label);
-        markers.push(ReferenceMarker {
-            role: ReferenceMarkerRole::Referent,
+    let mut annotations = reference_model
+        .rich_annotations_for_syntax_ids(&[id])
+        .into_data();
+    annotations
+        .incoming
+        .sort_by(|left, right| left.name.cmp(&right.name));
+    annotations
+        .outgoing
+        .sort_by(|left, right| left.name.cmp(&right.name));
+    let marker = |role, annotation: &RichReferenceAnnotation| {
+        let label = reference_label_from_output(&annotation.name);
+        ReferenceMarker {
+            role,
             kind: reference_kind_for_label(&label),
             label,
-            source,
+            sources: vec![reference_marker_source_from_output(&annotation.source)],
             tooltip: None,
-        });
-    }
-    for label in annotations.outgoing {
-        let source = source_for_rich_annotation(&rich_annotations.outgoing, &label);
-        let label = reference_label_from_output(&label);
-        markers.push(ReferenceMarker {
-            role: ReferenceMarkerRole::Reference,
-            kind: reference_kind_for_label(&label),
-            label,
-            source,
-            tooltip: None,
-        });
-    }
-    markers
+        }
+    };
+    annotations
+        .incoming
+        .iter()
+        .map(|annotation| marker(ReferenceMarkerRole::Referent, annotation))
+        .chain(
+            annotations
+                .outgoing
+                .iter()
+                .map(|annotation| marker(ReferenceMarkerRole::Reference, annotation)),
+        )
+        .collect()
 }
 
+/// The visible markers of a box, from the markers of all its syntax nodes.
+/// The markers with the same direction, source node and slot become one, at
+/// the position of the first of them. That marker carries all their sources.
 #[requires(true)]
-#[ensures(true)]
-fn source_for_rich_annotation(
-    annotations: &[RichReferenceAnnotation],
-    label: &OutputReferenceName,
-) -> Option<ReferenceMarkerSource> {
-    annotations
-        .iter()
-        .find(|annotation| &annotation.name == label)
-        .and_then(|annotation| reference_marker_source_from_output(&annotation.source))
+#[ensures(ret.len() <= markers.len())]
+#[ensures(ret.iter().map(|marker| marker.sources.len()).sum::<usize>() == markers.iter().map(|marker| marker.sources.len()).sum::<usize>())]
+fn box_reference_markers(markers: &[ReferenceMarker]) -> Vec<ReferenceMarker> {
+    let mut visible = Vec::<ReferenceMarker>::with_capacity(markers.len());
+    let mut positions = HashMap::new();
+    for marker in markers {
+        // A marker without a source has no other marker to join.
+        let Some(key) = marker.key() else {
+            visible.push(marker.clone());
+            continue;
+        };
+        let position = *positions
+            .entry((marker.role, key.source_node(), &marker.label.slot))
+            .or_insert(visible.len());
+        if let Some(joined) = visible.get_mut(position) {
+            joined.sources.extend(marker.sources.iter().cloned());
+        } else {
+            visible.push(marker.clone());
+        }
+    }
+    visible
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn reference_marker_source_from_output(
     source: &ReferenceAnnotationSource,
-) -> Option<ReferenceMarkerSource> {
+) -> ReferenceMarkerSource {
     match source.as_data() {
         data!(ReferenceAnnotationSource::PlaceFrame {
             frame,
             source_node,
             display_word,
             lookup_word,
-        }) => Some(new!(ReferenceMarkerSource::PlaceFrame {
+        }) => new!(ReferenceMarkerSource::PlaceFrame {
             frame: frame.0,
             source_node: source_node.0,
             display_word: display_word.clone(),
             lookup_word: lookup_word.clone(),
-        })),
+        }),
         data!(ReferenceAnnotationSource::PlaceAssignment {
             frame,
             assignment,
@@ -3680,14 +3991,14 @@ fn reference_marker_source_from_output(
             target_node,
             display_word,
             lookup_word,
-        }) => Some(new!(ReferenceMarkerSource::PlaceAssignment {
+        }) => new!(ReferenceMarkerSource::PlaceAssignment {
             frame: frame.0,
             assignment: assignment.0,
             source_node: source_node.0,
             target_node: target_node.0,
             display_word: display_word.clone(),
             lookup_word: lookup_word.clone(),
-        })),
+        }),
         data!(ReferenceAnnotationSource::DiscourseEdge {
             edge,
             source_node,
@@ -3695,13 +4006,13 @@ fn reference_marker_source_from_output(
             display_word,
             lookup_word,
             ..
-        }) => Some(new!(ReferenceMarkerSource::DiscourseEdge {
+        }) => new!(ReferenceMarkerSource::DiscourseEdge {
             edge: edge.0,
             source_node: source_node.0,
             target_node: target_node.0,
             display_word: display_word.clone(),
             lookup_word: lookup_word.clone(),
-        })),
+        }),
     }
 }
 
@@ -4033,9 +4344,164 @@ mod tests {
             "\u{ed83}\u{eda6}"
         );
         assert_eq!(ReferenceSlotLabel::Fai.text(), "fai");
-        // The keys stay Latin in every orthography.
+        // The plain text stays Latin in every orthography.
         assert_eq!(modal.text(), "fi'o tavla");
-        assert_eq!(label.base_key(), "ká");
+        assert_eq!(label.latin_text(), "ká");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_marker_keys_pair_the_ends_of_one_reference() {
+        let keys = [
+            "frame:7:1",
+            "assignment:7:1:1",
+            "assignment:7:1:2",
+            "edge-source:7:1",
+            "edge-target:7:1",
+            // This source carries two links to different targets, and the
+            // last target carries two links from this source.
+            "edge-source:7:2 edge-source:7:3 edge-source:7:4",
+            "edge-target:7:2",
+            "edge-target:7:3 edge-target:7:4",
+            // Another source node uses the same frame and edge numbers here,
+            // so only the family separates these keys from the ones above.
+            "frame:8:1",
+            "edge-target:8:1",
+        ]
+        .map(|text| {
+            let key = text.parse::<ReferenceMarkerKey>().expect("a valid key");
+            assert_eq!(key.to_string(), text);
+            key
+        });
+        let indices = |selected: &dyn Fn(&ReferenceMarkerKey) -> bool| {
+            (0..keys.len())
+                .filter(|index| selected(&keys[*index]))
+                .collect::<Vec<_>>()
+        };
+        for (source, targets) in [(0, vec![1, 2]), (3, vec![4]), (5, vec![6, 7]), (8, vec![])] {
+            assert_eq!(indices(&|key| keys[source].points_to(key)), targets);
+        }
+        for (target, sources) in [
+            (1, vec![0]),
+            (4, vec![3]),
+            (6, vec![5]),
+            (7, vec![5]),
+            (9, vec![]),
+        ] {
+            assert_eq!(indices(&|key| key.points_to(&keys[target])), sources);
+        }
+        let family = (0..8).collect::<Vec<_>>();
+        for (hovered, selected) in [
+            (0, family.clone()),
+            (5, family),
+            (2, vec![0, 2]),
+            (6, vec![5, 6]),
+            (7, vec![5, 7]),
+        ] {
+            assert_eq!(indices(&|key| keys[hovered].selects(key)), selected);
+        }
+        for text in [
+            "",
+            "ri1",
+            "frame:7",
+            "frame:7:1:2",
+            "edge:7:1",
+            "frame:x:1",
+            // The ends of one marker have one role and one source node.
+            "edge-source:7:1 edge-target:7:1",
+            "edge-source:7:1 edge-source:8:1",
+        ] {
+            assert_eq!(
+                text.parse::<ReferenceMarkerKey>(),
+                Err(ReferenceMarkerKeyParseError),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_marker_without_a_matching_source_has_no_key() {
+        let source = new!(ReferenceMarkerSource::PlaceFrame {
+            frame: 1,
+            source_node: 7,
+            display_word: "kláma".to_owned(),
+            lookup_word: "klama".to_owned(),
+        });
+        let marker = |role, sources| ReferenceMarker::<()> {
+            role,
+            kind: ReferenceMarkerKind::Reference,
+            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
+            sources,
+            tooltip: None,
+        };
+        assert_eq!(
+            marker(ReferenceMarkerRole::Reference, vec![source.clone()]).key(),
+            Some("frame:7:1".parse().expect("a valid key"))
+        );
+        assert_eq!(
+            marker(ReferenceMarkerRole::Referent, vec![source]).key(),
+            None
+        );
+        assert_eq!(
+            marker(ReferenceMarkerRole::Reference, Vec::new()).key(),
+            None
+        );
+    }
+
+    /// Only the direction, the source node and the slot separate the markers
+    /// of a box. Markers of different sources stay apart, even if their
+    /// labels are equal.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_box_has_one_marker_for_each_direction_source_and_slot() {
+        let marker = |role, source_node, edge, slot: Option<u8>| ReferenceMarker::<()> {
+            role,
+            kind: ReferenceMarkerKind::Reference,
+            label: ReferenceLabel::new(
+                "ri",
+                WordKind::Cmavo,
+                NonZeroUsize::new(1),
+                slot.map(ReferenceSlotLabel::Numbered),
+            ),
+            sources: vec![new!(ReferenceMarkerSource::DiscourseEdge {
+                edge,
+                source_node,
+                target_node: 1,
+                display_word: "ri".to_owned(),
+                lookup_word: "ri".to_owned(),
+            })],
+            tooltip: None,
+        };
+        let (incoming, outgoing) = (
+            ReferenceMarkerRole::Referent,
+            ReferenceMarkerRole::Reference,
+        );
+        let visible = box_reference_markers(&[
+            marker(incoming, 7, 1, None),
+            marker(incoming, 8, 2, None),
+            marker(incoming, 7, 3, None),
+            marker(incoming, 7, 4, Some(1)),
+            marker(incoming, 7, 5, Some(2)),
+            marker(outgoing, 7, 6, None),
+            marker(incoming, 7, 7, Some(1)),
+        ]);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|marker| marker.key().expect("each marker has a source").to_string())
+                .collect::<Vec<_>>(),
+            [
+                "edge-target:7:1 edge-target:7:3",
+                "edge-target:8:2",
+                "edge-target:7:4 edge-target:7:7",
+                "edge-target:7:5",
+                "edge-source:7:6",
+            ]
+        );
     }
 
     #[test]
