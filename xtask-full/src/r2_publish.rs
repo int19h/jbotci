@@ -15,11 +15,12 @@ use sha2::{Digest, Sha256};
 use crate::R2UploadObject;
 #[cfg(test)]
 use crate::R2UploadObjectData;
-use crate::r2_skip::{LiveMetadata, local_proof_with};
+use crate::r2_skip::{LiveMetadata, StoredObject, StoredObjectData, local_proof_with};
 
 const WRANGLER_VERSION: &str = "4.149.0";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
-const ATTEMPTS: usize = 3;
+pub(super) const ATTEMPTS: usize = 3;
+pub(super) const RETRY_BACKOFF: Duration = Duration::from_secs(2);
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 #[invariant(account.len() == 32 && account.bytes().all(|byte| byte.is_ascii_hexdigit()))]
@@ -85,14 +86,9 @@ impl Verifier {
         readback: impl FnOnce(&Path, &Path) -> Result<()>,
         report: impl Fn(&VerificationFacts),
     ) -> Result<()> {
-        let temporary = Readback::new(&self.scratch)?;
-        let downloaded = temporary.path.join("object");
-        let metadata = temporary.path.join("metadata.json");
-        let result = (|| {
-            readback(&downloaded, &metadata)?;
-            let metadata = readback_metadata(&metadata, object)?;
-            verification_facts(object, expected, &downloaded, &metadata)
-        })();
+        let result = self
+            .compare_stored(object, expected, readback)
+            .and_then(|facts| facts.context("the object does not exist"));
         match result {
             Ok(facts) => {
                 report(&facts);
@@ -103,6 +99,29 @@ impl Verifier {
                 Err(error).with_context(|| {
                     format!("R2 object `{}` verification failed", object.object_key)
                 })
+            }
+        }
+    }
+
+    /// Read the stored object and compare it with the local file.
+    /// `None` means that the key does not exist.
+    #[requires(true)]
+    #[ensures(true)]
+    fn compare_stored(
+        &self,
+        object: &R2UploadObject,
+        expected: &Fingerprint,
+        readback: impl FnOnce(&Path, &Path) -> Result<()>,
+    ) -> Result<Option<VerificationFacts>> {
+        let temporary = Readback::new(&self.scratch)?;
+        let downloaded = temporary.path.join("object");
+        let metadata = temporary.path.join("metadata.json");
+        readback(&downloaded, &metadata)?;
+        match readback_receipt(&metadata, object)? {
+            ReadbackReceipt::Absent { absent } if absent == object.object_key => Ok(None),
+            ReadbackReceipt::Absent { .. } => bail!("the read-back names another object key"),
+            ReadbackReceipt::Present(metadata) => {
+                verification_facts(object, expected, &downloaded, &metadata).map(Some)
             }
         }
     }
@@ -182,19 +201,32 @@ impl Publisher {
         })
     }
 
+    /// Compare the stored object with the local file. This method makes one attempt and never writes.
+    /// An error means that the proof is incomplete.
     #[requires(!bucket.trim().is_empty())]
     #[ensures(true)]
-    pub(super) fn put(&self, bucket: &str, object: &R2UploadObject) -> Result<()> {
-        self.put_with_readback(bucket, object, |downloaded, metadata| {
+    pub(super) fn check(&self, bucket: &str, object: &R2UploadObject) -> Result<StoredObject> {
+        self.check_with_readback(object, |downloaded, metadata| {
             self.reader
                 .read_existing(bucket, object, downloaded, metadata)
         })
     }
 
-    #[requires(!bucket.trim().is_empty())]
+    #[requires(true)]
     #[ensures(true)]
-    pub(super) fn verify_existing(&self, bucket: &str, object: &R2UploadObject) -> Result<()> {
-        self.reader.verify_existing(bucket, object, |_| {})
+    fn check_with_readback(
+        &self,
+        object: &R2UploadObject,
+        readback: impl FnOnce(&Path, &Path) -> Result<()>,
+    ) -> Result<StoredObject> {
+        let expected = fingerprint(&object.local_path)?;
+        let Some(facts) = self.reader.compare_stored(object, &expected, readback)? else {
+            return Ok(new!(StoredObject::Absent));
+        };
+        Ok(match facts.difference() {
+            None => new!(StoredObject::Equal),
+            Some(difference) => new!(StoredObject::Different { difference }),
+        })
     }
 
     #[requires(!bucket.is_empty() && !prefix.is_empty())]
@@ -207,48 +239,28 @@ impl Publisher {
         self.reader.live_metadata(bucket, prefix)
     }
 
+    /// Send one write. This replaces whatever the key holds, so `r2_skip` decides when it is allowed.
     #[requires(!bucket.trim().is_empty())]
     #[ensures(true)]
-    fn put_with_readback(
-        &self,
-        bucket: &str,
-        object: &R2UploadObject,
-        mut readback: impl FnMut(&Path, &Path) -> Result<()>,
-    ) -> Result<()> {
-        let target = format!("{}/{}", bucket.trim(), object.object_key);
-        let expected = fingerprint(&object.local_path)?;
-        retry(
-            ATTEMPTS,
-            Duration::from_secs(2),
-            || {
-                self.reader.verify_with_readback(
-                    object,
-                    &expected,
-                    |downloaded, metadata| {
-                        let mut put = self.reader.node_command();
-                        put.arg(&self.reader.script)
-                            .args(["r2", "object", "put", &target, "--file"])
-                            .arg(&object.local_path)
-                            .args([
-                                "--content-type",
-                                object.content_type,
-                                "--cache-control",
-                                object.cache_control,
-                                "--remote",
-                                "--force",
-                            ]);
-                        if let Some(encoding) = object.content_encoding {
-                            put.args(["--content-encoding", encoding]);
-                        }
-                        run_bounded(&mut put, COMMAND_TIMEOUT).context("R2 upload failed")?;
-                        readback(downloaded, metadata)
-                    },
-                    |_| {},
-                )
-            },
-            std::thread::sleep,
-        )
-        .with_context(|| format!("R2 object `{target}` failed after {ATTEMPTS} attempts"))
+    pub(super) fn upload(&self, bucket: &str, object: &R2UploadObject) -> Result<()> {
+        let mut put = self.reader.node_command();
+        put.arg(&self.reader.script)
+            .args(["r2", "object", "put"])
+            .arg(format!("{}/{}", bucket.trim(), object.object_key))
+            .arg("--file")
+            .arg(&object.local_path)
+            .args([
+                "--content-type",
+                object.content_type,
+                "--cache-control",
+                object.cache_control,
+                "--remote",
+                "--force",
+            ]);
+        if let Some(encoding) = object.content_encoding {
+            put.args(["--content-encoding", encoding]);
+        }
+        run_bounded(&mut put, COMMAND_TIMEOUT).context("R2 upload failed")
     }
 }
 
@@ -295,6 +307,17 @@ struct ReadbackMetadata {
     body_encoding: Option<String>,
 }
 
+/// The two results of a complete read-back.
+/// Absence has a field of its own, so a malformed receipt cannot read as a missing object.
+#[invariant(::Absent { .. } => true)]
+#[invariant(::Present(_) => true)]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReadbackReceipt {
+    Absent { absent: String },
+    Present(ReadbackMetadata),
+}
+
 #[invariant(::Matched => true)]
 #[invariant(::Mismatched => true)]
 #[derive(Debug, Serialize)]
@@ -323,6 +346,8 @@ pub(super) struct VerificationFacts {
     stored_size: Fact,
     stored_md5: Fact,
     encoding: Fact,
+    content_type: Fact,
+    cache_control: Fact,
     body_sha256: Fact,
 }
 
@@ -340,27 +365,49 @@ impl VerificationFacts {
             encoding: Fact::Mismatched {
                 reason: "proof unavailable: read-back failed".to_owned(),
             },
+            content_type: Fact::Mismatched {
+                reason: "proof unavailable: read-back failed".to_owned(),
+            },
+            cache_control: Fact::Mismatched {
+                reason: "proof unavailable: read-back failed".to_owned(),
+            },
             body_sha256: Fact::Mismatched {
                 reason: "proof unavailable: read-back failed".to_owned(),
             },
         }
     }
 
+    /// Name every fact that does not match, or return `None` for an equal object.
     #[requires(true)]
-    #[ensures(ret.is_ok() == (matches!(&self.stored_size, Fact::Matched)
+    #[ensures(ret.is_none() == (matches!(&self.stored_size, Fact::Matched)
         && matches!(&self.stored_md5, Fact::Matched)
         && matches!(&self.encoding, Fact::Matched)
+        && matches!(&self.content_type, Fact::Matched)
+        && matches!(&self.cache_control, Fact::Matched)
         && matches!(&self.body_sha256, Fact::Matched)))]
-    fn require_match(&self, object: &R2UploadObject) -> Result<()> {
-        for (name, fact) in [
+    fn difference(&self) -> Option<String> {
+        let differences = [
             ("stored size", &self.stored_size),
             ("stored MD5", &self.stored_md5),
             ("encoding", &self.encoding),
+            ("content type", &self.content_type),
+            ("cache policy", &self.cache_control),
             ("body SHA-256", &self.body_sha256),
-        ] {
-            if let Fact::Mismatched { reason } = fact {
-                bail!("R2 object `{}`: {name}: {reason}", object.object_key);
-            }
+        ]
+        .into_iter()
+        .filter_map(|(name, fact)| match fact {
+            Fact::Matched => None,
+            Fact::Mismatched { reason } => Some(format!("{name}: {reason}")),
+        })
+        .collect::<Vec<_>>();
+        (!differences.is_empty()).then(|| differences.join("; "))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok() == self.difference().is_none())]
+    fn require_match(&self, object: &R2UploadObject) -> Result<()> {
+        if let Some(difference) = self.difference() {
+            bail!("R2 object `{}`: {difference}", object.object_key);
         }
         Ok(())
     }
@@ -408,10 +455,34 @@ fn verification_facts(
             _ => bail!("R2 returned an unexpected Content-Encoding"),
         }
     })());
+    let content_type = Fact::from_result((|| {
+        check_key()?;
+        let stored = metadata.stored.stored_content_type()?;
+        if stored != object.content_type {
+            bail!(
+                "stored Content-Type {stored:?} differs from {:?}",
+                object.content_type
+            );
+        }
+        Ok(())
+    })());
+    let cache_control = Fact::from_result((|| {
+        check_key()?;
+        let stored = metadata.stored.stored_cache_control()?;
+        if stored != object.cache_control {
+            bail!(
+                "stored Cache-Control {stored:?} differs from {:?}",
+                object.cache_control
+            );
+        }
+        Ok(())
+    })());
     Ok(VerificationFacts {
         stored_size,
         stored_md5,
         encoding,
+        content_type,
+        cache_control,
         body_sha256: Fact::from_result(compare_fingerprint(expected, &actual)),
     })
 }
@@ -430,7 +501,7 @@ fn verify_readback(
 
 #[requires(true)]
 #[ensures(true)]
-fn readback_metadata(path: &Path, object: &R2UploadObject) -> Result<ReadbackMetadata> {
+fn readback_receipt(path: &Path, object: &R2UploadObject) -> Result<ReadbackReceipt> {
     serde_json::from_slice(&fs::read(path)?).map_err(|_| {
         anyhow::anyhow!(
             "R2 object `{}` has malformed read-back metadata",
@@ -470,15 +541,15 @@ fn compare_fingerprint(expected: &Fingerprint, actual: &Fingerprint) -> Result<(
 
 #[requires(attempts > 0)]
 #[ensures(true)]
-fn retry(
+pub(super) fn retry<T>(
     mut attempts: usize,
     mut backoff: Duration,
-    mut operation: impl FnMut() -> Result<()>,
+    mut operation: impl FnMut() -> Result<T>,
     mut sleep: impl FnMut(Duration),
-) -> Result<()> {
+) -> Result<T> {
     loop {
         match operation() {
-            Ok(()) => return Ok(()),
+            Ok(value) => return Ok(value),
             Err(error) => {
                 attempts -= 1;
                 if attempts == 0 {
@@ -1944,7 +2015,16 @@ mod tests {
             scratch: temporary.path.clone(),
         }));
         for encoding in [None, Some("br")] {
-            for case in ["match", "size", "md5", "encoding", "body", "wrong-local"] {
+            for case in [
+                "match",
+                "size",
+                "md5",
+                "encoding",
+                "type",
+                "cache",
+                "body",
+                "wrong-local",
+            ] {
                 let original = temporary.path.join("source.f16");
                 let sibling = crate::brotli_sidecar_path(&original).unwrap();
                 fs::write(&original, b"validated original bytes").unwrap();
@@ -1972,6 +2052,8 @@ mod tests {
                             .remove("contentEncoding");
                     }
                     "encoding" => stored["http_metadata"]["contentEncoding"] = "br".into(),
+                    "type" => stored["http_metadata"]["contentType"] = "text/plain".into(),
+                    "cache" => stored["http_metadata"]["cacheControl"] = "no-cache".into(),
                     "body" => body[0] ^= 1,
                     "wrong-local" if encoding.is_some() => {
                         fs::write(&sibling, b"\x85\x0b\x80validated original bytes\x03").unwrap()
@@ -2009,6 +2091,8 @@ mod tests {
                     ("stored_size", case == "size"),
                     ("stored_md5", case == "md5" || case == "wrong-local"),
                     ("encoding", case == "encoding"),
+                    ("content_type", case == "type"),
+                    ("cache_control", case == "cache"),
                     ("body_sha256", case == "body" || case == "wrong-local"),
                 ] {
                     assert_eq!(
@@ -2056,7 +2140,14 @@ mod tests {
                 .is_err()
         );
         let report = report.into_inner().unwrap();
-        for field in ["stored_size", "stored_md5", "encoding", "body_sha256"] {
+        for field in [
+            "stored_size",
+            "stored_md5",
+            "encoding",
+            "content_type",
+            "cache_control",
+            "body_sha256",
+        ] {
             assert_eq!(report[field]["status"], "mismatched");
             assert!(
                 report[field]["reason"]
@@ -2100,7 +2191,7 @@ mod tests {
         let error = retry(
             3,
             Duration::ZERO,
-            || {
+            || -> Result<()> {
                 calls += 1;
                 bail!("stub permanent failure");
             },
@@ -2145,32 +2236,12 @@ mod tests {
         assert!(compare_fingerprint(&expected, &expected).is_ok());
     }
 
-    #[cfg(unix)]
-    #[test]
+    /// A publisher whose upload script is `script`, and one uncompressed object to publish.
     #[requires(true)]
     #[ensures(true)]
-    fn stub_uploader_reads_back_actual_bytes() {
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target"));
-        fs::create_dir_all(&root).unwrap();
-        let temporary = Readback::new(&root).unwrap();
-        let script = temporary.path.join("stub.cjs");
-        fs::write(
-            &script,
-            r#"
-const fs = require('node:fs');
-const path = require('node:path');
-const args = process.argv.slice(2);
-if (process.env.CLOUDFLARE_ACCOUNT_ID !== '0123456789abcdef0123456789abcdef') process.exit(9);
-if (!args.includes('--remote')) process.exit(10);
-const file = args[args.indexOf('--file') + 1];
-const remote = path.join(__dirname, 'remote');
-if (args[2] !== 'put') process.exit(11);
-fs.copyFileSync(file, remote);
-"#,
-        )
-        .unwrap();
+    fn stub_publisher(temporary: &Readback, script: &str) -> (Publisher, R2UploadObject) {
+        let path = temporary.path.join("stub.cjs");
+        fs::write(&path, script).unwrap();
         let source = temporary.path.join("source");
         fs::write(&source, b"exact upload bytes").unwrap();
         let object = R2UploadObject::from_data(data!(R2UploadObject {
@@ -2181,74 +2252,101 @@ fs.copyFileSync(file, remote);
             cache_control: "immutable",
         }));
         let reader = Verifier::from_data(data!(Verifier {
-            script: script,
+            script: path,
             account: "0123456789abcdef0123456789abcdef".to_owned(),
             scratch: temporary.path.clone(),
         }));
-        let publisher = Publisher { reader };
-        publisher
-            .put_with_readback("stub-bucket", &object, |downloaded, metadata| {
-                fs::copy(temporary.path.join("remote"), downloaded)?;
-                fs::write(metadata, serde_json::to_vec(&receipt(&object))?)?;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(
-            fs::read(temporary.path.join("remote")).unwrap(),
-            b"exact upload bytes"
-        );
+        (Publisher { reader }, object)
     }
 
     #[cfg(unix)]
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn stub_uploader_rejects_readback_mismatch_after_three_attempts() {
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target"));
-        fs::create_dir_all(&root).unwrap();
+    fn stub_upload_sends_the_exact_bytes_in_one_command() {
+        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
         let temporary = Readback::new(&root).unwrap();
-        let script = temporary.path.join("stub.cjs");
-        fs::write(
-            &script,
+        let (publisher, object) = stub_publisher(
+            &temporary,
             r#"
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
-if (args[2] !== 'put') process.exit(11);
+if (process.env.CLOUDFLARE_ACCOUNT_ID !== '0123456789abcdef0123456789abcdef') process.exit(9);
+if (!args.includes('--remote')) process.exit(10);
+if (args.slice(0, 4).join(' ') !== 'r2 object put stub-bucket/packs/test.f16') process.exit(11);
 fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
+fs.copyFileSync(args[args.indexOf('--file') + 1], path.join(__dirname, 'remote'));
 "#,
-        )
-        .unwrap();
-        let source = temporary.path.join("source");
-        fs::write(&source, b"right bytes").unwrap();
-        let object = R2UploadObject::from_data(data!(R2UploadObject {
-            local_path: source,
-            object_key: "test.f16".to_owned(),
-            content_type: "application/octet-stream",
-            content_encoding: None,
-            cache_control: "immutable",
-        }));
-        let reader = Verifier::from_data(data!(Verifier {
-            script: script,
-            account: "0123456789abcdef0123456789abcdef".to_owned(),
-            scratch: temporary.path.clone(),
-        }));
-        let publisher = Publisher { reader };
-        let error = publisher
-            .put_with_readback("stub-bucket", &object, |downloaded, metadata| {
-                fs::write(downloaded, b"wrong bytes")?;
+        );
+        publisher.upload("stub-bucket", &object).unwrap();
+        let stored = publisher
+            .check_with_readback(&object, |downloaded, metadata| {
+                fs::copy(temporary.path.join("remote"), downloaded)?;
                 fs::write(metadata, serde_json::to_vec(&receipt(&object))?)?;
                 Ok(())
             })
-            .unwrap_err();
-        assert!(format!("{error:#}").contains("SHA-256 digest differs"));
+            .unwrap();
+        assert!(matches!(stored.as_data(), data!(StoredObject::Equal)));
+        assert_eq!(
+            fs::read(temporary.path.join("remote")).unwrap(),
+            b"exact upload bytes"
+        );
         assert_eq!(
             fs::read_to_string(temporary.path.join("calls")).unwrap(),
-            "put\nput\nput\n"
+            "put\n"
         );
-        assert_eq!(fs::read_dir(&temporary.path).unwrap().count(), 3);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_check_separates_absent_different_and_unproven_objects_without_an_upload() {
+        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+        fs::create_dir_all(&root).unwrap();
+        let temporary = Readback::new(&root).unwrap();
+        let (publisher, object) = stub_publisher(&temporary, "process.exit(11);");
+        let check = |body: &[u8], receipt: serde_json::Value| {
+            publisher.check_with_readback(&object, |downloaded, metadata| {
+                fs::write(downloaded, body)?;
+                fs::write(metadata, serde_json::to_vec(&receipt)?)?;
+                Ok(())
+            })
+        };
+        // This is the receipt that `r2_readback.cjs` writes for a missing key.
+        let absent = check(b"", serde_json::json!({"absent": object.object_key})).unwrap();
+        assert!(matches!(absent.as_data(), data!(StoredObject::Absent)));
+
+        let mut other = receipt(&object);
+        other["stored"]["http_metadata"]["contentType"] = "text/plain".into();
+        other["stored"]["http_metadata"]["cacheControl"] = "no-cache".into();
+        let other = check(b"wrong upload bytes", other).unwrap();
+        let data!(StoredObject::Different { difference }) = other.as_data() else {
+            panic!("{other:?}");
+        };
+        for part in [
+            "content type: stored Content-Type \"text/plain\"",
+            "cache policy: stored Cache-Control \"no-cache\"",
+            "body SHA-256: ",
+        ] {
+            assert!(difference.contains(part), "{difference}");
+        }
+        assert!(!difference.contains("encoding"), "{difference}");
+
+        // A missing or malformed receipt never reads as a free key.
+        for malformed in [
+            serde_json::json!({}),
+            serde_json::json!({"stored": null, "body_encoding": null}),
+            serde_json::json!({"absent": null}),
+            serde_json::json!({"absent": "packs/other.f16"}),
+        ] {
+            assert!(check(b"", malformed.clone()).is_err(), "{malformed}");
+        }
+        assert!(
+            publisher
+                .check_with_readback(&object, |_, _| bail!("stub network failure"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -2313,6 +2411,19 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 wrong["stored"]["http_metadata"]["contentEncoding"] = "br".into();
             }
             cases.push(("Content-Encoding", wrong));
+            for (field, name) in [
+                ("contentType", "Content-Type"),
+                ("cacheControl", "Cache-Control"),
+            ] {
+                let mut wrong = good.clone();
+                wrong["stored"]["http_metadata"][field] = "other".into();
+                cases.push((name, wrong.clone()));
+                wrong["stored"]["http_metadata"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                cases.push((name, wrong));
+            }
             for (reason, value) in cases {
                 let metadata = serde_json::from_value(value).unwrap();
                 let error =

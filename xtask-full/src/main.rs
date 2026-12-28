@@ -2947,7 +2947,7 @@ fn publish_f2llm_webgpu_r2(args: PublishF2LlmWebgpuR2Args) -> Result<()> {
     let embedding_prefix = normalize_r2_prefix(&args.embedding_prefix)?;
     let catalog_object =
         r2_upload_object_for_key(&merged_catalog_dir, &embedding_prefix, "catalog.json")?;
-    publisher.put(&args.bucket, &catalog_object)
+    publisher.finish(&args.bucket, &catalog_object)
 }
 
 #[requires(true)]
@@ -3323,7 +3323,7 @@ fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
     jbotci_embeddings::write_native_export_catalog(&merged_catalog_dir, &merged_catalog)?;
     let prefix = normalize_r2_prefix(&args.prefix)?;
     let catalog_object = r2_upload_object_for_key(&merged_catalog_dir, &prefix, "catalog.json")?;
-    publisher.put(&args.bucket, &catalog_object)
+    publisher.finish(&args.bucket, &catalog_object)
 }
 
 #[requires(!args.bucket.trim().is_empty())]
@@ -3358,9 +3358,11 @@ fn publish_web_embeddings_r2(args: PublishWebEmbeddingsR2Args) -> Result<()> {
         &args.backend,
         outputs,
     )?;
-    let objects = r2_upload_objects(&output, &args.prefix)?;
+    let objects = r2_upload_objects_without_catalog(&output, &args.prefix)?;
     put_r2_objects(&mut publisher, &args.bucket, &args.prefix, &objects)?;
-    publisher.finish(&args.bucket)
+    let prefix = normalize_r2_prefix(&args.prefix)?;
+    let catalog_object = r2_upload_object_for_key(&output, &prefix, "catalog.json")?;
+    publisher.finish(&args.bucket, &catalog_object)
 }
 
 #[requires(matches!(subcommand, "build" | "bundle"))]
@@ -4912,20 +4914,6 @@ fn run_f2llm_vector_validator(
 
 #[requires(build_root.is_dir())]
 #[requires(!prefix.trim().is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|objects| !objects.is_empty()) || ret.is_err())]
-fn r2_upload_objects(build_root: &Path, prefix: &str) -> Result<Vec<R2UploadObject>> {
-    let prefix = normalize_r2_prefix(prefix)?;
-    let mut pack_objects = catalog_referenced_r2_object_keys(build_root)?
-        .into_iter()
-        .map(|relative_key| r2_upload_object_for_key(build_root, &prefix, &relative_key))
-        .collect::<Result<Vec<_>>>()?;
-    let catalog = r2_upload_object_for_key(build_root, &prefix, "catalog.json")?;
-    pack_objects.push(catalog);
-    Ok(pack_objects)
-}
-
-#[requires(build_root.is_dir())]
-#[requires(!prefix.trim().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|objects| !objects.iter().any(|object| object.object_key.ends_with("/catalog.json"))) || ret.is_err())]
 fn r2_upload_objects_without_catalog(
     build_root: &Path,
@@ -5024,8 +5012,8 @@ fn r2_upload_tree_objects(build_root: &Path, prefix: &str) -> Result<Vec<R2Uploa
         )?);
     }
     objects.sort_by(|left, right| {
-        let left_manifest = left.object_key.ends_with("/manifest.json");
-        let right_manifest = right.object_key.ends_with("/manifest.json");
+        let left_manifest = r2_manifest_object(&left.object_key);
+        let right_manifest = r2_manifest_object(&right.object_key);
         left_manifest
             .cmp(&right_manifest)
             .then_with(|| left.object_key.cmp(&right.object_key))
@@ -5448,11 +5436,8 @@ fn put_r2_objects(
 
 #[requires(!object_key.trim().is_empty())]
 #[ensures(true)]
-fn r2_upload_boundary_object(object_key: &str) -> bool {
-    object_key == "catalog.json"
-        || object_key.ends_with("/catalog.json")
-        || object_key == "manifest.json"
-        || object_key.ends_with("/manifest.json")
+fn r2_manifest_object(object_key: &str) -> bool {
+    object_key == "manifest.json" || object_key.ends_with("/manifest.json")
 }
 
 #[requires(true)]
@@ -18534,7 +18519,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         fs::write(root.join("stale.json"), "{}").unwrap();
         fs::write(root.join("stale.json.br"), "compressed stale").unwrap();
 
-        let objects = r2_upload_objects(&root, "/embeddings/web/v1/").unwrap();
+        let objects = r2_upload_objects_without_catalog(&root, "/embeddings/web/v1/").unwrap();
         let keys = objects
             .iter()
             .map(|object| object.object_key.as_str())
@@ -18543,12 +18528,13 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         assert!(keys.iter().all(|key| key.starts_with("embeddings/web/v1/")));
         assert!(!keys.iter().any(|key| key.ends_with(".br")));
         assert!(!keys.iter().any(|key| key.ends_with("stale.json")));
-        assert_eq!(keys.last().copied(), Some("embeddings/web/v1/catalog.json"));
+        assert!(!keys.iter().any(|key| key.ends_with("catalog.json")));
         assert!(keys.iter().any(|key| key.ends_with("/manifest.json")));
         assert!(keys.iter().any(|key| key.ends_with("/items.json")));
         assert!(keys.iter().any(|key| key.ends_with("/vectors.f32")));
 
-        let catalog = objects.last().unwrap();
+        let catalog = r2_upload_object_for_key(&root, "embeddings/web/v1", "catalog.json").unwrap();
+        assert_eq!(catalog.object_key, "embeddings/web/v1/catalog.json");
         assert_eq!(catalog.content_type, "application/json; charset=utf-8");
         assert_eq!(catalog.content_encoding, Some("br"));
         assert_eq!(catalog.cache_control, R2_CATALOG_CACHE_CONTROL);
@@ -18564,11 +18550,11 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         assert!(vectors.local_path.ends_with("vectors.f32.br"));
 
         fs::write(pack.join("vectors.f32.br"), b"truncated").unwrap();
-        assert!(r2_upload_objects(&root, "/embeddings/web/v1/").is_err());
+        assert!(r2_upload_objects_without_catalog(&root, "/embeddings/web/v1/").is_err());
         fs::write(pack.join("vectors.f32"), b"wrong").unwrap();
         jbotci_embeddings::write_brotli_sibling(&pack.join("vectors.f32")).unwrap();
         fs::write(pack.join("vectors.f32"), [0_u8, 1, 2, 3]).unwrap();
-        assert!(r2_upload_objects(&root, "/embeddings/web/v1/").is_err());
+        assert!(r2_upload_objects_without_catalog(&root, "/embeddings/web/v1/").is_err());
 
         fs::remove_dir_all(root).unwrap();
     }
