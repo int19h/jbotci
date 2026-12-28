@@ -16,11 +16,11 @@
 //! `$x_1 + x_2$` or a malformed block such as `$j=1=s_1$` — is kept whole as
 //! literal [`DefinitionPlaceSegment::Text`] and is never scanned as prose.
 //!
-//! A kept-whole block still counts for numbering exactly as the old scanner
-//! did: it contributes the first variable that scanner found (and nothing if
-//! that scanner found none), and it reserves every explicit positive `x_N`
-//! index it contains, but it supplies no secondary aliases. A whole-marker
-//! block contributes all of its IDs. The first variable of a block leads its
+//! A kept-whole block still counts for numbering. It contributes the first
+//! complete variable in it, unless the index of that variable is zero or
+//! overflows. It also reserves every explicit positive `x_N` index that it
+//! contains, but it supplies no secondary aliases. A whole-marker block
+//! contributes all of its IDs. The first variable of a block leads its
 //! displayed place; a later block led by the same ID reuses that place.
 //!
 //! The two line kinds follow different alias rules, matching jbovlaste
@@ -209,36 +209,41 @@ fn definition_place_segments_for_line(
             break;
         };
         let block_text = &after_open[..close_index];
-        if let Some((ids, suffix)) = classify_marker(block_text) {
-            // A whole-marker block resolves through its leading ID. The open
-            // final equals sign, if any, is preserved as trailing text.
+        let marker = classify_marker(block_text).and_then(|(ids, suffix)| {
+            // A whole-marker block resolves through its leading ID.
             let first_id = ids
                 .first()
                 .expect("a classified marker holds at least one atom");
-            let place = match line_kind {
-                DefinitionPlaceLineKind::Definition => place_map.definition_place_for(first_id),
-                DefinitionPlaceLineKind::Notes => place_map.place_for(first_id),
+            let segment = match line_kind {
+                DefinitionPlaceLineKind::Definition => {
+                    // An unmapped definition variable has no marker. Its block
+                    // stays verbatim below.
+                    let place = place_map.definition_place_for(first_id)?;
+                    new!(DefinitionPlaceSegment::Place(place))
+                }
+                DefinitionPlaceLineKind::Notes => match place_map.place_for(first_id) {
+                    Some(place) => new!(DefinitionPlaceSegment::Place(place)),
+                    None => {
+                        let data = first_id.clone().into_data();
+                        new!(DefinitionPlaceSegment::UnmappedVariable {
+                            letter: data.letter,
+                            index: data.index,
+                        })
+                    }
+                },
             };
-            if let Some(place) = place {
-                push_segment(&mut output, new!(DefinitionPlaceSegment::Place(place)));
-            } else if line_kind == DefinitionPlaceLineKind::Notes {
-                let data = first_id.clone().into_data();
-                push_segment(
-                    &mut output,
-                    new!(DefinitionPlaceSegment::UnmappedVariable {
-                        letter: data.letter,
-                        index: data.index,
-                    }),
-                );
-            } else {
-                push_text_segment(&mut output, format!("${block_text}$"));
-            }
-            if !suffix.is_empty() {
+            Some((segment, suffix))
+        });
+        match marker {
+            Some((segment, suffix)) => {
+                push_segment(&mut output, segment);
+                // The marker replaces only the atoms, so an open final equals
+                // sign follows it as text.
                 push_text_segment(&mut output, suffix.to_owned());
             }
-        } else {
-            // A formula or malformed block stays whole; its body is never prose.
-            push_text_segment(&mut output, format!("${block_text}$"));
+            // The whole block is literal text, and its body is never prose. It
+            // already contains any final equals sign.
+            None => push_text_segment(&mut output, format!("${block_text}$")),
         }
         remaining = &after_open[close_index + 1..];
     }
@@ -390,14 +395,14 @@ fn collect_definition_place_blocks(input: &str) -> (Vec<DefinitionPlaceBlock>, V
             blocks.push(new!(DefinitionPlaceBlock { ids }));
         } else {
             // A kept-whole block reserves every explicit positive x_N index and
-            // counts only the first variable the old scanner found, if any. It
-            // supplies no secondary aliases.
+            // counts only its first complete variable, if any. It supplies no
+            // secondary aliases.
             for index in collect_x_reservations(body) {
                 if !reserved_indices.contains(&index) {
                     reserved_indices.push(index);
                 }
             }
-            if let Some((first_id, _rest)) = find_place_var(body) {
+            if let Some(first_id) = find_first_place_id(body) {
                 blocks.push(new!(DefinitionPlaceBlock {
                     ids: vec![first_id],
                 }));
@@ -426,12 +431,12 @@ fn collect_x_reservations(body: &str) -> Vec<usize> {
         }
         // Only a whole ASCII letter run of exactly `x` supplies a reservation:
         // neither `ax_2` nor `\max_2` supplies `x_2`.
-        if letters == "x" {
-            if let Some((index, _rest)) = read_index(after_letters) {
-                if !reserved.contains(&index) {
-                    reserved.push(index);
-                }
-            }
+        if letters == "x"
+            && let Some((digits, _rest)) = read_index_digits(after_letters)
+            && let Some(index) = parse_positive_index(digits)
+            && !reserved.contains(&index)
+        {
+            reserved.push(index);
         }
         remaining = after_letters;
     }
@@ -515,60 +520,39 @@ fn build_definition_place_map(
     })
 }
 
+/// Find the first complete place ID anywhere in a kept-whole block, for
+/// numbering only. Display never uses this ID.
+///
+/// The scan moves forward over maximal `is_var_letter` runs. It skips a run
+/// without complete index syntax. If the first complete index is zero or
+/// overflows, the block has no leader, and the scan stops.
 #[requires(true)]
-#[ensures(true)]
-fn find_place_var(input: &str) -> Option<(PlaceId, &str)> {
-    if input.is_empty() || input.starts_with('$') {
-        return None;
-    }
-    if let Some((letter, rest)) = try_multi_letter_var_brace(input) {
-        let (digits, rest_digits) = span_ascii_digits(rest);
-        if !digits.is_empty() {
-            if let Some(after_close) = rest_digits.strip_prefix('}') {
-                return Some((place_id(letter, digits)?, after_close));
+#[ensures(ret.as_ref().is_none_or(|id| id.index > 0))]
+fn find_first_place_id(input: &str) -> Option<PlaceId> {
+    let mut remaining = input;
+    while !remaining.is_empty() {
+        let (letters, after_letters) = span_var_letters(remaining);
+        if letters.is_empty() {
+            let mut chars = remaining.chars();
+            chars.next();
+            remaining = chars.as_str();
+            continue;
+        }
+        match read_index_digits(after_letters) {
+            None => remaining = after_letters,
+            Some((digits, _rest)) => {
+                let index = parse_positive_index(digits)?;
+                return Some(new!(PlaceId {
+                    letter: letters.to_owned(),
+                    index,
+                }));
             }
         }
     }
-    if let Some((letter, rest)) = try_multi_letter_var(input) {
-        let (digits, rest_digits) = span_ascii_digits(rest);
-        if !digits.is_empty() {
-            return Some((place_id(letter, digits)?, rest_digits));
-        }
-    }
-    let mut chars = input.chars();
-    let character = chars.next()?;
-    let rest = chars.as_str();
-    if is_var_letter(character) {
-        if let Some(after_prefix) = rest.strip_prefix("_{") {
-            let (digits, rest_digits) = span_ascii_digits(after_prefix);
-            if !digits.is_empty() {
-                if let Some(after_close) = rest_digits.strip_prefix('}') {
-                    return Some((place_id(&character.to_string(), digits)?, after_close));
-                }
-            }
-        }
-        if let Some(after_prefix) = rest.strip_prefix('_') {
-            let (digits, rest_digits) = span_ascii_digits(after_prefix);
-            if !digits.is_empty() {
-                return Some((place_id(&character.to_string(), digits)?, rest_digits));
-            }
-        }
-    }
-    find_place_var(rest)
+    None
 }
 
-#[requires(!letter.is_empty())]
-#[requires(!digits.is_empty())]
-#[ensures(ret.as_ref().is_none_or(|place_id| place_id.letter == letter))]
-fn place_id(letter: &str, digits: &str) -> Option<PlaceId> {
-    let index = parse_positive_index(digits)?;
-    Some(new!(PlaceId {
-        letter: letter.to_owned(),
-        index,
-    }))
-}
-
-/// The shared index reader: a complete ASCII digit run decoded to a positive
+/// Decode a complete ASCII digit run from [`read_index_digits`] to a positive
 /// `usize`. Zero and overflow both yield `None` so every path agrees.
 #[requires(true)]
 #[ensures(ret.is_none_or(|index| index > 0))]
@@ -647,7 +631,8 @@ fn parse_id(input: &str) -> Option<(PlaceId, &str)> {
     if letters.is_empty() {
         return None;
     }
-    let (index, after_index) = read_index(rest)?;
+    let (digits, after_index) = read_index_digits(rest)?;
+    let index = parse_positive_index(digits)?;
     Some((
         new!(PlaceId {
             letter: letters.to_owned(),
@@ -657,12 +642,20 @@ fn parse_id(input: &str) -> Option<(PlaceId, &str)> {
     ))
 }
 
-/// Read `"_" (digits | "{" digits "}")` and return the positive index with the
-/// unconsumed remainder. Missing braces, an empty digit run, zero and overflow
-/// all reject.
+/// The shared subscript syntax reader: read `"_" (digits | "{" digits "}")` and
+/// return the digit run with the unconsumed remainder.
+///
+/// `None` means that the index syntax is not complete: the underscore, the
+/// digits or a brace is missing. The digits are not converted here, because the
+/// first-ID search must tell a malformed start, which it skips, from a zero or
+/// an overflow, which stops it. [`parse_positive_index`] converts the digits.
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|(index, rest)| *index > 0 && rest.len() < input.len()))]
-fn read_index(input: &str) -> Option<(usize, &str)> {
+#[ensures(ret.as_ref().is_none_or(|(digits, rest)| {
+    !digits.is_empty()
+        && digits.chars().all(|character| character.is_ascii_digit())
+        && rest.len() < input.len()
+}))]
+fn read_index_digits(input: &str) -> Option<(&str, &str)> {
     let rest = input.strip_prefix('_')?;
     if let Some(after_open) = rest.strip_prefix('{') {
         let (digits, after_digits) = span_ascii_digits(after_open);
@@ -670,15 +663,13 @@ fn read_index(input: &str) -> Option<(usize, &str)> {
             return None;
         }
         let after_close = after_digits.strip_prefix('}')?;
-        let index = parse_positive_index(digits)?;
-        Some((index, after_close))
+        Some((digits, after_close))
     } else {
         let (digits, after_digits) = span_ascii_digits(rest);
         if digits.is_empty() {
             return None;
         }
-        let index = parse_positive_index(digits)?;
-        Some((index, after_digits))
+        Some((digits, after_digits))
     }
 }
 
@@ -719,40 +710,6 @@ fn span_ascii_digits(input: &str) -> (&str, &str) {
     let end = input
         .char_indices()
         .find_map(|(index, character)| (!character.is_ascii_digit()).then_some(index))
-        .unwrap_or(input.len());
-    input.split_at(end)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn try_multi_letter_var_brace(input: &str) -> Option<(&str, &str)> {
-    let (letters, rest) = span_ascii_lowercase_letters(input);
-    (letters.len() >= 2 && letters.chars().all(is_var_letter))
-        .then(|| {
-            rest.strip_prefix("_{")
-                .map(|after_prefix| (letters, after_prefix))
-        })
-        .flatten()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn try_multi_letter_var(input: &str) -> Option<(&str, &str)> {
-    let (letters, rest) = span_ascii_lowercase_letters(input);
-    (letters.len() >= 2 && letters.chars().all(is_var_letter))
-        .then(|| {
-            rest.strip_prefix('_')
-                .map(|after_prefix| (letters, after_prefix))
-        })
-        .flatten()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn span_ascii_lowercase_letters(input: &str) -> (&str, &str) {
-    let end = input
-        .char_indices()
-        .find_map(|(index, character)| (!character.is_ascii_lowercase()).then_some(index))
         .unwrap_or(input.len());
     input.split_at(end)
 }
@@ -1380,6 +1337,68 @@ mod tests {
                 new!(DefinitionPlaceSegment::Place(1)),
                 new!(DefinitionPlaceSegment::Text(" ".to_owned())),
                 new!(DefinitionPlaceSegment::Place(1)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn unmapped_definition_marker_stays_verbatim_with_suffix() {
+        let definition = "Costs $5.\n$b_1 =$ buyer.";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        let line_two = "$b_1 =$ buyer.";
+        assert_eq!(
+            definition_place_segments_for_definition_line(line_two, &place_map),
+            vec![new!(DefinitionPlaceSegment::Text(
+                "$b_1 =$ buyer.".to_owned()
+            ))]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn malformed_braced_start_skips_to_next_leader() {
+        let definition = "$a_{bad} + c_2$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text("$a_{bad} + c_2$ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn overflow_index_stops_the_leader_search() {
+        let definition = "$a_{18446744073709551616} + c_2$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text(
+                    "$a_{18446744073709551616} + c_2$ ".to_owned()
+                )),
+                new!(DefinitionPlaceSegment::Place(1)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn zero_index_stops_leader_but_reservation_counts() {
+        let definition = "$a_0 + x_1$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text("$a_0 + x_1$ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2)),
             ]
         );
     }
