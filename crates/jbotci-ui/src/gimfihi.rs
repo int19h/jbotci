@@ -17,6 +17,7 @@ pub(super) fn GimfihiPage(
     gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    gimfihi_show_row_errors: Signal<bool>,
     find: PageFindPresentation,
 ) -> Element {
     rsx! {
@@ -27,6 +28,7 @@ pub(super) fn GimfihiPage(
                     gimfihi_draft_state,
                     gimfihi_committed_state,
                     gimfihi_source_word_memory,
+                    gimfihi_show_row_errors,
                 }
                 { render_page_find_presentation(&find) }
             }
@@ -42,14 +44,26 @@ pub(super) fn GimfihiControlsPanel(
     gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    mut gimfihi_show_row_errors: Signal<bool>,
 ) -> Element {
     let draft_state = gimfihi_draft_state.read().clone();
     let ipa_help_open = use_signal(|| false);
+    // Repair clears the flag, so the next edit stays quiet until Generate.
+    use_effect(move || {
+        if !*gimfihi_show_row_errors.read() {
+            return;
+        }
+        let normalized = normalize_gimfihi_state(&gimfihi_draft_state.read());
+        if first_gimfihi_row_alert(&normalized).is_none() {
+            gimfihi_show_row_errors.set(false);
+        }
+    });
     render_gimfihi_controls(
         gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_source_word_memory,
         ipa_help_open,
+        gimfihi_show_row_errors,
         &draft_state,
     )
 }
@@ -61,8 +75,14 @@ pub(super) fn render_gimfihi_controls(
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     mut gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
     ipa_help_open: Signal<bool>,
+    mut show_row_errors: Signal<bool>,
     state: &GimfihiWebState,
 ) -> Element {
+    let row_alert = if *show_row_errors.read() {
+        first_gimfihi_row_alert(&normalize_gimfihi_state(state))
+    } else {
+        None
+    };
     let current_preset = state
         .preset
         .map(|preset| preset.as_str().to_owned())
@@ -154,7 +174,7 @@ pub(super) fn render_gimfihi_controls(
                     }
                     tbody {
                         for (index, source) in state.sources.iter().enumerate() {
-                            { render_gimfihi_source_row(gimfihi_draft_state, gimfihi_source_word_memory, state, index, source) }
+                            { render_gimfihi_source_row(gimfihi_draft_state, gimfihi_source_word_memory, &row_alert, state, index, source) }
                         }
                         { render_gimfihi_add_source_row(gimfihi_draft_state) }
                     }
@@ -225,9 +245,17 @@ pub(super) fn render_gimfihi_controls(
                     class: "btn-parse gimfihi-generate-button",
                     r#type: "button",
                     onclick: move |_| {
-                        let next = normalize_gimfihi_state(&gimfihi_draft_state.read());
-                        gimfihi_draft_state.set(next.clone());
-                        gimfihi_committed_state.set(next);
+                        let normalized = normalize_gimfihi_state(&gimfihi_draft_state.read());
+                        // Judge the draft before either signal write. A bad row
+                        // keeps the typed draft, the last result, and the URL.
+                        if first_gimfihi_row_alert(&normalized).is_some() {
+                            show_row_errors.set(true);
+                            return;
+                        }
+                        show_row_errors.set(false);
+                        let submitted = gimfihi_submission_state(&normalized);
+                        gimfihi_draft_state.set(submitted.clone());
+                        gimfihi_committed_state.set(submitted);
                     },
                     "Generate"
                 }
@@ -489,11 +517,37 @@ pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'stati
     let _ = element_id;
 }
 
+/// The row Generate refused, and the field it named.
+#[invariant(!message.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GimfihiRowAlert {
+    index: usize,
+    field: GimfihiSourceField,
+    message: String,
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|alert| !alert.message.is_empty()))]
+fn first_gimfihi_row_alert(state: &GimfihiWebState) -> Option<GimfihiRowAlert> {
+    for (index, source) in state.sources.iter().enumerate() {
+        if let Err(error) = check_gimfihi_source_row(source, state.preset) {
+            let error = error.into_data();
+            return Some(new!(GimfihiRowAlert {
+                index,
+                field: error.field,
+                message: error.message,
+            }));
+        }
+    }
+    None
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_gimfihi_source_row(
     mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
+    row_alert: &Option<GimfihiRowAlert>,
     state: &GimfihiWebState,
     index: usize,
     source: &GimfihiWebSource,
@@ -505,6 +559,21 @@ pub(super) fn render_gimfihi_source_row(
     let language = source.language.clone();
     let word = source.word.clone();
     let preview = gimfihi_source_word_preview(&source.word);
+    let alert = row_alert.clone();
+    let field_message = |field: GimfihiSourceField| {
+        alert
+            .as_ref()
+            .filter(|alert| alert.index == index && alert.field == field)
+            .map(|alert| alert.message.clone())
+    };
+    let language_message = field_message(GimfihiSourceField::Language);
+    let weight_message = field_message(GimfihiSourceField::Weight);
+    let word_message = field_message(GimfihiSourceField::Word);
+    let language_invalid = if language_message.is_some() {
+        "true"
+    } else {
+        "false"
+    };
     rsx! {
         tr { class: "gimfihi-source-row",
             td { class: "gimfihi-language-column",
@@ -514,6 +583,7 @@ pub(super) fn render_gimfihi_source_row(
                     list: "gimfihi-language-options",
                     spellcheck: "false",
                     value: "{language}",
+                    aria_invalid: "{language_invalid}",
                     oninput: move |event| {
                         let next_language = event.value();
                         let current = gimfihi_draft_state.read().clone();
@@ -534,6 +604,9 @@ pub(super) fn render_gimfihi_source_row(
                         let next = gimfihi_state_with_source_language(&current, index, &next_language);
                         gimfihi_draft_state.set(next);
                     },
+                }
+                if let Some(message) = language_message {
+                    div { class: "gimfihi-source-error", role: "alert", "{message}" }
                 }
             }
             td {
@@ -561,6 +634,9 @@ pub(super) fn render_gimfihi_source_row(
                             let next = gimfihi_state_with_source_weight(&gimfihi_draft_state.read(), index, &event.value());
                             gimfihi_draft_state.set(next);
                         },
+                    }
+                    if let Some(message) = weight_message {
+                        div { class: "gimfihi-source-error", role: "alert", "{message}" }
                     }
                 }
             }
@@ -597,6 +673,8 @@ pub(super) fn render_gimfihi_source_row(
                         div { class: "gimfihi-source-error", role: "alert",
                             "{error}"
                         }
+                    } else if let Some(message) = word_message {
+                        div { class: "gimfihi-source-error", role: "alert", "{message}" }
                     }
                 }
             }
@@ -902,22 +980,47 @@ pub(super) fn gimfihi_state_with_shape_toggled(
     next
 }
 
+#[requires(true)]
+#[ensures(ret.count == GIMFIHI_WEB_DEFAULT_COUNT && ret.highlight.is_none())]
+#[expensive_ensures({
+    let mut expected = draft.clone();
+    expected.count = GIMFIHI_WEB_DEFAULT_COUNT;
+    expected.highlight = None;
+    ret == expected
+})]
+pub(super) fn gimfihi_submission_state(draft: &GimfihiWebState) -> GimfihiWebState {
+    let mut next = draft.clone();
+    next.count = GIMFIHI_WEB_DEFAULT_COUNT;
+    next.highlight = None;
+    next
+}
+
 #[requires(!highlight.trim().is_empty())]
 #[ensures(ret.highlight.as_ref().is_some_and(|value| value == &highlight.trim().to_ascii_lowercase()))]
+#[expensive_ensures({
+    let mut expected = state.clone();
+    expected.highlight = Some(highlight.trim().to_ascii_lowercase());
+    ret == expected
+})]
 pub(super) fn gimfihi_state_with_highlight(
     state: &GimfihiWebState,
     highlight: &str,
 ) -> GimfihiWebState {
     let mut next = state.clone();
-    next.highlight = Some(highlight.trim().to_owned());
-    normalize_gimfihi_state(&next)
+    next.highlight = Some(highlight.trim().to_ascii_lowercase());
+    next
 }
 
 #[requires(true)]
-#[ensures(ret.count >= 1 && ret.count <= GIMFIHI_MAX_COUNT)]
+#[ensures(ret.count == state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT))]
+#[expensive_ensures({
+    let mut expected = state.clone();
+    expected.count = state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
+    ret == expected
+})]
 pub(super) fn gimfihi_load_more_state(state: &GimfihiWebState) -> GimfihiWebState {
     let mut next = state.clone();
-    next.count = next.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
+    next.count = state.count.saturating_mul(2).clamp(1, GIMFIHI_MAX_COUNT);
     next
 }
 
@@ -1052,14 +1155,15 @@ pub(super) fn trim_gimfihi_float(value: &str) -> String {
 pub(super) fn gimfihi_results_view(
     committed_state: &GimfihiWebState,
     result_state: &GimfihiAsyncResultState,
-    gimfihi_draft_state: Signal<GimfihiWebState>,
     gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
     orthography: GentufaOrthography,
 ) -> PageFindView {
-    let result_current = result_state.state.as_ref() == Some(committed_state);
-    let result = if result_current {
+    // Only a finished result for this request can offer a candidate or Load more.
+    let finished_match =
+        result_state.state.as_ref() == Some(committed_state) && !result_state.loading;
+    let result = if finished_match {
         result_state.result.clone()
     } else {
         gimfihi_empty_result(committed_state)
@@ -1079,7 +1183,6 @@ pub(super) fn gimfihi_results_view(
     }
     children.push(gimfihi_output_view(
         &result,
-        gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_result,
         base_path,
@@ -1100,7 +1203,6 @@ pub(super) fn gimfihi_error_view(error: &str) -> PageFindNode {
 #[ensures(true)]
 pub(super) fn gimfihi_output_view(
     result: &GimfihiWebResult,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1126,7 +1228,6 @@ pub(super) fn gimfihi_output_view(
                 gimfihi_candidate_row_view(
                     candidate,
                     show_collisions,
-                    gimfihi_draft_state,
                     gimfihi_committed_state,
                     gimfihi_result,
                     base_path,
@@ -1181,7 +1282,6 @@ pub(super) fn gimfihi_output_view(
                             r#type: "button",
                             onclick: move |_| {
                                 let next = gimfihi_load_more_state(&gimfihi_committed_state.read());
-                                gimfihi_draft_state.set(next.clone());
                                 gimfihi_committed_state.set(next);
                             },
                             {children}
@@ -1201,7 +1301,6 @@ pub(super) fn gimfihi_output_view(
 pub(super) fn gimfihi_candidate_row_view(
     candidate: &GimfihiCandidate,
     show_collisions: bool,
-    mut gimfihi_draft_state: Signal<GimfihiWebState>,
     mut gimfihi_committed_state: Signal<GimfihiWebState>,
     mut gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
@@ -1236,7 +1335,6 @@ pub(super) fn gimfihi_candidate_row_view(
                             ) {
                                 gimfihi_result.set(highlighted_result);
                             }
-                            gimfihi_draft_state.set(next.clone());
                             gimfihi_committed_state.set(next);
                         },
                         {children}
@@ -1297,7 +1395,7 @@ pub(super) fn gimfihi_rafsis_view(
                     pills.push(page_find_wrap(
                         page_find_seq(vec![
                             page_find_wrap(page_find_text(rafsi.form.as_str()), |children| {
-                                rsx! { span { class: "rafsi-split-left", {children} } }
+                                rsx! { span { class: "rafsi-split-left", span { {children} } } }
                             }),
                             dictionary_word_link_view(
                                 "rafsi-split-right dictionary-tooltip-host",

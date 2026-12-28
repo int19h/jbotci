@@ -347,7 +347,7 @@ impl GimfihiSourceInput {
     /// `LANG[:WEIGHT]:WORD` CLI spec. This lets callers that already have the
     /// pieces separated (e.g. the MCP tool layer) skip the spec-string round
     /// trip while staying consistent with the parsed form.
-    #[requires(explicit_weight.is_none_or(|weight| (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight)))]
+    #[requires(explicit_weight.is_none_or(source_weight_is_in_range))]
     #[ensures(ret.explicit_weight == explicit_weight)]
     pub fn from_fields(language: &str, word: &str, explicit_weight: Option<u16>) -> Self {
         Self {
@@ -361,7 +361,7 @@ impl GimfihiSourceInput {
     /// Build a source from an IPA pronunciation, for callers (the MCP tool) that
     /// take IPA directly rather than via the `[IPA]` bracket convention. The IPA
     /// is transliterated to Lojban letters later, in [`resolve_sources`].
-    #[requires(explicit_weight.is_none_or(|weight| (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight)))]
+    #[requires(explicit_weight.is_none_or(source_weight_is_in_range))]
     #[ensures(ret.explicit_weight == explicit_weight)]
     pub fn from_ipa_fields(language: &str, ipa: &str, explicit_weight: Option<u16>) -> Self {
         Self {
@@ -627,6 +627,7 @@ struct LcsScratch {
 #[invariant(::UnknownShape { .. } => true)]
 #[invariant(::UnknownCollisionScope { .. } => true)]
 #[invariant(::InvalidSourceSpec { .. } => true)]
+#[invariant(::InvalidSourceLanguage { .. } => true)]
 #[invariant(::InvalidWeight { .. } => true)]
 #[invariant(::MissingPresetLanguage { .. } => true)]
 #[invariant(::ExtraPresetLanguage { .. } => true)]
@@ -646,6 +647,10 @@ pub enum GimfihiError {
     UnknownCollisionScope { value: String },
     #[error("invalid --source `{spec}`: {message}")]
     InvalidSourceSpec { spec: String, message: String },
+    #[error(
+        "Invalid source language {language:?}. Use a nonempty code without spaces, such as old-english."
+    )]
+    InvalidSourceLanguage { language: String },
     #[error("source weight must be an integer from 1 to 999, got `{value}`")]
     InvalidWeight { value: String },
     #[error("preset source language `{language}` is missing")]
@@ -750,19 +755,25 @@ pub fn parse_collision_scope(value: &str) -> Result<CollisionScope, GimfihiError
     }
 }
 
-#[requires(!spec.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|source| !source.language.is_empty()) || ret.is_err())]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|source| source_language_is_usable(&source.language)) || ret.is_err())]
 pub fn parse_source_spec(spec: &str) -> Result<GimfihiSourceInput, GimfihiError> {
     let parts = spec.split(':').collect::<Vec<_>>();
     match parts.as_slice() {
-        [language, word] => parsed_source_spec(spec, language, None, word),
+        [language, word] => {
+            let language = normalized_source_language(language)?;
+            Ok(parsed_source_spec(language, None, word))
+        }
         [language, weight, word] => {
+            // A missing or spaced code is reported before a bad weight, so
+            // the two failures keep the field order of the spec.
+            let language = normalized_source_language(language)?;
             let explicit_weight = if weight.is_empty() {
                 None
             } else {
                 Some(parse_weight(weight)?)
             };
-            parsed_source_spec(spec, language, explicit_weight, word)
+            Ok(parsed_source_spec(language, explicit_weight, word))
         }
         _ => Err(GimfihiError::InvalidSourceSpec {
             spec: spec.to_owned(),
@@ -771,40 +782,38 @@ pub fn parse_source_spec(spec: &str) -> Result<GimfihiSourceInput, GimfihiError>
     }
 }
 
-#[requires(!spec.is_empty())]
-#[requires(!language.is_empty() || !word.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|source| !source.language.is_empty()) || ret.is_err())]
+#[requires(source_language_is_usable(&language))]
+#[ensures(source_language_is_usable(&ret.language))]
+#[ensures(ret.explicit_weight == explicit_weight)]
+#[ensures(ret.ipa.is_none())]
 fn parsed_source_spec(
-    spec: &str,
-    language: &str,
+    language: String,
     explicit_weight: Option<u16>,
     word: &str,
-) -> Result<GimfihiSourceInput, GimfihiError> {
-    let language = normalize_language(language);
-    let word = normalize_source_word(word);
-    if language.is_empty() {
-        return Err(GimfihiError::InvalidSourceSpec {
-            spec: spec.to_owned(),
-            message: "language must be non-empty".to_owned(),
-        });
-    }
-    Ok(GimfihiSourceInput {
+) -> GimfihiSourceInput {
+    GimfihiSourceInput {
         language,
         explicit_weight,
-        word,
+        word: normalize_source_word(word),
         ipa: None,
-    })
+    }
 }
 
-#[requires(!value.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|weight| *weight >= GIMFIHI_MIN_WEIGHT && *weight <= GIMFIHI_MAX_WEIGHT) || ret.is_err())]
+#[requires(true)]
+#[ensures(ret == (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight))]
+fn source_weight_is_in_range(weight: u16) -> bool {
+    (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|weight| source_weight_is_in_range(*weight)) || ret.is_err())]
 pub fn parse_weight(value: &str) -> Result<u16, GimfihiError> {
     let Ok(weight) = value.parse::<u16>() else {
         return Err(GimfihiError::InvalidWeight {
             value: value.to_owned(),
         });
     };
-    if (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight) {
+    if source_weight_is_in_range(weight) {
         Ok(weight)
     } else {
         Err(GimfihiError::InvalidWeight {
@@ -986,8 +995,20 @@ pub fn resolve_sources(
     if sources.is_empty() {
         return Err(GimfihiError::NoSources);
     }
-    // Transliterate any `[IPA]` words to Lojban letters before validating, so
-    // every step downstream sees plain gismu-scoring letters.
+    // Language and a supplied weight come first. A row such as language
+    // `a b` with word `[` is a language error, not an IPA error.
+    for source in sources {
+        let _language = normalized_source_language(&source.language)?;
+        if let Some(weight) = source.explicit_weight
+            && !source_weight_is_in_range(weight)
+        {
+            return Err(GimfihiError::InvalidWeight {
+                value: weight.to_string(),
+            });
+        }
+    }
+    // Transliterate any `[IPA]` words to Lojban letters before the remaining
+    // checks, so every step downstream sees plain gismu-scoring letters.
     let prepared = sources
         .iter()
         .map(prepare_source_word)
@@ -1022,11 +1043,14 @@ pub fn resolve_source_word(word: &str) -> Result<ResolvedSourceWord, GimfihiErro
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|prepared| prepared.language == source.language && prepared.explicit_weight == source.explicit_weight) || ret.is_err())]
-fn prepare_source_word(source: &GimfihiSourceInput) -> Result<GimfihiSourceInput, GimfihiError> {
+#[ensures(ret.as_ref().is_ok_and(|prepared| prepared.explicit_weight == source.explicit_weight) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|prepared| prepared.language == normalize_language(&source.language)) || ret.is_err())]
+pub fn prepare_source_word(
+    source: &GimfihiSourceInput,
+) -> Result<GimfihiSourceInput, GimfihiError> {
     let data!(ResolvedSourceWord { word, ipa }) = resolve_source_word(&source.word)?.into_data();
     Ok(GimfihiSourceInput {
-        language: source.language.clone(),
+        language: normalize_language(&source.language),
         explicit_weight: source.explicit_weight,
         word,
         ipa,
@@ -1062,35 +1086,37 @@ fn extract_bracketed_ipa(word: &str) -> Result<Option<String>, GimfihiError> {
     }
 }
 
-#[requires(true)]
+#[requires(sources.iter().all(|source| source_language_is_usable(&source.language)))]
 #[ensures(true)]
 #[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_unique_languages(sources: &[GimfihiSourceInput]) -> Result<(), GimfihiError> {
     let mut seen = BTreeSet::new();
     for source in sources {
-        let language = normalize_language(&source.language);
-        if !seen.insert(language.clone()) {
-            return Err(GimfihiError::DuplicateSourceLanguage { language });
+        // The prepared row already stores the normalized code.
+        if !seen.insert(source.language.clone()) {
+            return Err(GimfihiError::DuplicateSourceLanguage {
+                language: source.language.clone(),
+            });
         }
     }
     Ok(())
 }
 
-#[requires(!source.language.is_empty() || !source.word.is_empty())]
+#[requires(source_language_is_usable(&source.language))]
 #[ensures(true)]
 #[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn validate_source_word(source: &GimfihiSourceInput) -> Result<(), GimfihiError> {
+pub fn validate_source_word(source: &GimfihiSourceInput) -> Result<(), GimfihiError> {
     let word = normalize_source_word(&source.word);
     if word.is_empty() || !word.chars().all(is_valid_source_word_char) {
         return Err(GimfihiError::InvalidSourceWord {
-            language: normalize_language(&source.language),
+            language: source.language.clone(),
             word,
         });
     }
     Ok(())
 }
 
-#[requires(true)]
+#[requires(sources.iter().all(|source| source_language_is_usable(&source.language) && source.explicit_weight.is_none_or(source_weight_is_in_range)))]
 #[ensures(ret.as_ref().is_ok_and(|sources| !sources.is_empty()) || ret.is_err())]
 fn resolve_preset_sources(
     preset: GimfihiPreset,
@@ -1098,7 +1124,7 @@ fn resolve_preset_sources(
 ) -> Result<Vec<ResolvedSource>, GimfihiError> {
     let source_by_language = sources
         .iter()
-        .map(|source| (normalize_language(&source.language), source))
+        .map(|source| (source.language.clone(), source))
         .collect::<BTreeMap<_, _>>();
     for language in source_by_language.keys() {
         if !preset
@@ -1129,13 +1155,14 @@ fn resolve_preset_sources(
 }
 
 #[requires(!sources.is_empty())]
+#[requires(sources.iter().all(|source| source_language_is_usable(&source.language) && source.explicit_weight.is_none_or(source_weight_is_in_range)))]
 #[ensures(ret.as_ref().is_ok_and(|resolved| resolved.len() == sources.len()) || ret.is_err())]
 fn resolve_custom_sources(
     sources: &[GimfihiSourceInput],
 ) -> Result<Vec<ResolvedSource>, GimfihiError> {
     let mut resolved = Vec::new();
     for source in sources {
-        let language = normalize_language(&source.language);
+        let language = source.language.clone();
         let Some(weight) = source.explicit_weight else {
             return Err(GimfihiError::MissingExplicitWeight { language });
         };
@@ -1914,9 +1941,29 @@ fn retain_top_candidate(
 }
 
 #[requires(true)]
-#[ensures(!ret.contains(char::is_whitespace))]
+#[ensures(ret.trim() == ret)]
 fn normalize_language(value: &str) -> String {
     value.trim().to_ascii_lowercase()
+}
+
+/// The normalized code, or [`GimfihiError::InvalidSourceLanguage`] when that
+/// code is empty or still contains whitespace.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|language| source_language_is_usable(language)) || ret.is_err())]
+#[ensures(ret.as_ref().err().is_none_or(|error| matches!(error, GimfihiError::InvalidSourceLanguage { language } if language.trim() == language)))]
+pub fn normalized_source_language(value: &str) -> Result<String, GimfihiError> {
+    let language = normalize_language(value);
+    if source_language_is_usable(&language) {
+        Ok(language)
+    } else {
+        Err(GimfihiError::InvalidSourceLanguage { language })
+    }
+}
+
+#[requires(true)]
+#[ensures(ret == (!language.is_empty() && !language.chars().any(char::is_whitespace)))]
+fn source_language_is_usable(language: &str) -> bool {
+    !language.is_empty() && !language.chars().any(char::is_whitespace)
 }
 
 #[requires(true)]
@@ -2398,6 +2445,141 @@ mod tests {
 
         let source = parse_source_spec("eng:160:ekspekt").expect("source");
         assert_eq!(source.explicit_weight, Some(160));
+    }
+
+    /// Issue #1468: an unfinished source code is a language error, and a
+    /// supplied weight outside 1–999 is a weight error, before IPA or presets.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn unfinished_source_rows_name_the_language_and_the_weight() {
+        let language_message = |language: &str| {
+            format!(
+                "Invalid source language {language:?}. Use a nonempty code without spaces, such as old-english."
+            )
+        };
+        let expect_language = |source: GimfihiSourceInput, language: &str| {
+            let error = resolve_sources(None, std::slice::from_ref(&source)).expect_err(language);
+            assert_eq!(
+                error,
+                GimfihiError::InvalidSourceLanguage {
+                    language: language.to_owned(),
+                }
+            );
+            assert_eq!(error.to_string(), language_message(language));
+        };
+
+        assert!(matches!(
+            parse_source_spec(""),
+            Err(GimfihiError::InvalidSourceSpec { message, .. })
+                if message == "expected LANG:WORD or LANG:WEIGHT:WORD"
+        ));
+        for spec in [":", "::", ":5:", ":5:kat"] {
+            let error = parse_source_spec(spec).expect_err(spec);
+            assert_eq!(
+                error,
+                GimfihiError::InvalidSourceLanguage {
+                    language: String::new(),
+                },
+                "{spec}"
+            );
+            assert_eq!(error.to_string(), language_message(""));
+        }
+        let spaced = parse_source_spec("Old English:5:kat").expect_err("spaced code");
+        assert_eq!(spaced.to_string(), language_message("old english"));
+
+        expect_language(raw_source("", 1, ""), "");
+        expect_language(raw_source("", 1, "kat"), "");
+        expect_language(raw_source("a b", 1, "["), "a b");
+
+        let bad_ipa = GimfihiSourceInput::from_ipa_fields("Old\tEnglish", "kæt", Some(5));
+        expect_language(bad_ipa, "old\tenglish");
+        let resolved_ipa = resolve_sources(
+            None,
+            &[GimfihiSourceInput::from_ipa_fields(" ENG ", "kæt", Some(5))],
+        )
+        .expect("spaced english resolves");
+        assert_eq!(resolved_ipa[0].language, "eng");
+        assert_eq!(resolved_ipa[0].weight, 5);
+        assert_eq!(resolved_ipa[0].word, "kat");
+
+        for (weight, preset) in [
+            (0_u16, None),
+            (1000, None),
+            (1995, None),
+            (1995, Some(GimfihiPreset::Data1995)),
+            (1000, Some(GimfihiPreset::Data1995)),
+            (0, Some(GimfihiPreset::Data1995)),
+        ] {
+            let source: GimfihiSourceInput = serde_json::from_str(&format!(
+                r#"{{"language":"eng","explicit-weight":{weight},"word":"kat"}}"#
+            ))
+            .expect("source json");
+            let error = resolve_sources(preset, &[source]).expect_err("weight");
+            assert_eq!(
+                error,
+                GimfihiError::InvalidWeight {
+                    value: weight.to_string(),
+                }
+            );
+        }
+        assert_eq!(
+            parse_weight("").expect_err("empty weight"),
+            GimfihiError::InvalidWeight {
+                value: String::new(),
+            }
+        );
+    }
+
+    /// Issue #1468: finished rows keep the previous resolution rules.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn source_row_controls_keep_known_results() {
+        let hyphenated = parse_source_spec(" Old-English :5:Kat").expect("hyphenated code");
+        let resolved = resolve_sources(None, &[hyphenated]).expect("resolved hyphenated code");
+        assert_eq!(resolved[0].language, "old-english");
+        assert_eq!(resolved[0].weight, 5);
+        assert_eq!(resolved[0].word, "kat");
+        assert_eq!(resolved[0].ipa, None);
+
+        let omitted = parse_source_spec("eng::kat").expect("omitted weight");
+        assert_eq!(omitted.explicit_weight, None);
+        assert_eq!(omitted.language, "eng");
+        assert_eq!(omitted.word, "kat");
+
+        let empty_word = parse_source_spec("eng:5:").expect("empty word still parses");
+        assert_eq!(
+            resolve_sources(None, &[empty_word]).expect_err("empty word"),
+            GimfihiError::InvalidSourceWord {
+                language: "eng".to_owned(),
+                word: String::new(),
+            }
+        );
+        assert_eq!(
+            resolve_sources(
+                None,
+                &[
+                    parse_source_spec("eng:5:kat").expect("eng"),
+                    parse_source_spec(" ENG :1:kat").expect("ENG"),
+                ]
+            )
+            .expect_err("duplicate"),
+            GimfihiError::DuplicateSourceLanguage {
+                language: "eng".to_owned(),
+            }
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(ret.explicit_weight == Some(weight))]
+    fn raw_source(language: &str, weight: u16, word: &str) -> GimfihiSourceInput {
+        GimfihiSourceInput {
+            language: language.to_owned(),
+            explicit_weight: Some(weight),
+            word: word.to_owned(),
+            ipa: None,
+        }
     }
 
     #[test]

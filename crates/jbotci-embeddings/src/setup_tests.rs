@@ -1960,6 +1960,130 @@ fn skip_validation_with_auto_compares_the_hash_before_a_local_build() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn bad_model_setup_ends_in_error_with_no_complete_phase() {
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    current_fixture(index.path(), &spec);
+    let path = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&path).unwrap();
+    fs::write(&path, b"x").unwrap();
+    let options = SetupOptions {
+        model_key: spec.model_key,
+        force: false,
+        skip_validation: false,
+        use_precomputed: UsePrecomputed::Auto,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        ..SetupOptions::default()
+    };
+    let mut phases = Vec::new();
+    let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+        phases.push(update.phase);
+    })
+    .unwrap_err();
+    assert_eq!(
+        phases
+            .iter()
+            .filter(|phase| **phase == SetupProgressPhase::Complete)
+            .count(),
+        0
+    );
+    assert!(phases.contains(&SetupProgressPhase::Error));
+    assert!(
+        matches!(error, EmbeddingError::InvalidModel { .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains(INVALID_MODEL_REMEDY), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), b"x");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn skipped_hash_reuses_a_current_pack_after_the_size_check() {
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    current_fixture(index.path(), &spec);
+    let path = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&path).unwrap();
+    File::create(&path)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    let options = SetupOptions {
+        model_key: spec.model_key,
+        force: false,
+        skip_validation: true,
+        use_precomputed: UsePrecomputed::Auto,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        ..SetupOptions::default()
+    };
+    let mut phases = Vec::new();
+    let report = native::setup_embeddings_with_progress(&options, &mut |update| {
+        phases.push(update.phase);
+    })
+    .unwrap();
+    assert_eq!(report.index_source, SetupIndexSource::Reused);
+    assert_eq!(
+        phases
+            .iter()
+            .filter(|phase| **phase == SetupProgressPhase::Complete)
+            .count(),
+        1
+    );
+    assert_eq!(phases.last(), Some(&SetupProgressPhase::Complete));
+    let validated = phases
+        .iter()
+        .position(|phase| *phase == SetupProgressPhase::ValidatingModel)
+        .expect("model validation");
+    let completed = phases
+        .iter()
+        .position(|phase| *phase == SetupProgressPhase::Complete)
+        .expect("completion");
+    assert!(validated < completed);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn explicit_index_reuse_names_the_remedy_for_a_bad_model() {
+    let source = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    current_fixture(source.path(), &spec);
+    let path = model_file_path(models.path(), &spec);
+    ensure_parent_dir(&path).unwrap();
+    fs::write(&path, b"x").unwrap();
+    let options = SetupOptions {
+        model_key: spec.model_key,
+        force: true,
+        reuse_index_dir: Some(source.path().to_owned()),
+        use_precomputed: UsePrecomputed::Never,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        ..SetupOptions::default()
+    };
+    let error = native::setup_embeddings(&options).unwrap_err();
+    assert!(
+        matches!(error, EmbeddingError::InvalidModel { .. }),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Remove the invalid model file and retry."),
+        "{error}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"x");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn explicit_setup_reuse_does_not_replace_a_rejected_destination() {
     let source = setup_test_dir();
     let index = setup_test_dir();

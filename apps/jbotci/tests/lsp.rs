@@ -669,6 +669,62 @@ fn pull_until_confirmed(
     }
 }
 
+/// Poll with no previous result id until `version` is confirmed.
+///
+/// This loop owns `deadline`.
+/// An unconfirmed report after the deadline fails here and keeps that report.
+#[requires(!uri.is_empty())]
+#[requires(version > 0)]
+#[ensures(ret.get("resultId").and_then(Value::as_str).is_some_and(|result_id| result_id_confirms_version(result_id, version)))]
+fn pull_until_version_confirmed(
+    client: &mut LspClient,
+    uri: &str,
+    version: i32,
+    deadline: Instant,
+) -> Value {
+    loop {
+        let report = client.request_until(
+            "textDocument/diagnostic",
+            json!({
+                "textDocument": { "uri": uri },
+                "identifier": "jbotci",
+                "previousResultId": null
+            }),
+            deadline,
+        );
+        if report
+            .get("resultId")
+            .and_then(Value::as_str)
+            .is_some_and(|result_id| result_id_confirms_version(result_id, version))
+        {
+            return report;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "version {version} did not confirm within the hang limit; last report: {report}"
+        );
+        let pause =
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now()));
+        thread::sleep(pause);
+        assert!(
+            Instant::now() < deadline,
+            "version {version} did not confirm within the hang limit; last report: {report}"
+        );
+    }
+}
+
+#[requires(version > 0)]
+#[ensures(ret == {
+    let mut parts = result_id.rsplit(':');
+    parts.next() == Some("confirmed")
+        && parts.next().and_then(|text| text.parse::<i32>().ok()) == Some(version)
+})]
+fn result_id_confirms_version(result_id: &str, version: i32) -> bool {
+    let mut parts = result_id.rsplit(':');
+    parts.next() == Some("confirmed")
+        && parts.next().and_then(|text| text.parse::<i32>().ok()) == Some(version)
+}
+
 #[requires(!uri.is_empty())]
 #[ensures(ret.is_null() || ret.is_object())]
 fn hover(client: &mut LspClient, uri: &str, character: u64) -> Value {
@@ -1209,6 +1265,64 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
         Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
     );
     assert_eq!(provisional["items"], confirmed["items"]);
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn empty_replacement_confirms_without_stale_tokens() {
+    const URI: &str = "file:///empty-replacement.jbo";
+
+    let mut client = LspClient::spawn();
+    initialize(&mut client, "utf-16", true);
+    open_document_text(&mut client, URI, 1, "mi klama");
+    let opened = pull_until_version_confirmed(
+        &mut client,
+        URI,
+        1,
+        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
+    );
+    assert!(result_id_confirms_version(
+        opened["resultId"].as_str().expect("version 1 result id"),
+        1
+    ));
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": URI, "version": 2 },
+            "contentChanges": [{ "text": "" }]
+        }),
+    );
+    let cleared = pull_until_version_confirmed(
+        &mut client,
+        URI,
+        2,
+        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
+    );
+    assert_eq!(cleared["kind"], "full");
+    assert_eq!(cleared["items"], json!([]));
+    let cleared_tokens = semantic_tokens(&mut client, URI);
+    assert_eq!(cleared_tokens["data"], json!([]));
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": URI, "version": 3 },
+            "contentChanges": [{ "text": "mi" }]
+        }),
+    );
+    let restored = pull_until_version_confirmed(
+        &mut client,
+        URI,
+        3,
+        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
+    );
+    assert_eq!(restored["kind"], "full");
+    assert_eq!(restored["items"], json!([]));
+    let restored_tokens = semantic_tokens(&mut client, URI);
+    assert_eq!(restored_tokens["data"], json!([0, 0, 2, 4, 0]));
     client.shutdown();
 }
 

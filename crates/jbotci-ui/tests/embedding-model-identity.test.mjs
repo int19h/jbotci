@@ -6,7 +6,7 @@ globalThis.self = globalThis;
 globalThis.location = { href: "https://example.invalid/app/" };
 Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
 const {
-  loadOnnxModelBytes, cachedFetchArrayBuffer, readModelArtifactIdentity, localVectorPackId,
+  loadOnnxModelBytes, loadF2LlmTokenizer, cachedFetchArrayBuffer, readModelArtifactIdentity, localVectorPackId,
   modelArtifactSource, modelIdentityCompatibilityIssue, manifestCompatibilityIssue,
 } = await import("../assets/embedding-worker.js");
 const bytes = (text) => new TextEncoder().encode(text).buffer;
@@ -150,4 +150,136 @@ test("a supplied digest is enforced even for a manifest-shaped URL", async (t) =
   installCache(t, null);
   const url = new URL("manifest.json", spec.wasmRuntime.onnxUrl).href;
   await assert.rejects(cachedFetchArrayBuffer(spec, url, "manifest", identity.modelSha256), /SHA-256 mismatch/);
+});
+
+const htmlPage = bytes("<html>Sign in to Wi-Fi</html>");
+const tokenizerJson = bytes('{"schema_version":1}');
+const chunkBytes = bytes("abc");
+const artifactBaseUrl = "https://example.invalid/model";
+const manifestUrl = `${artifactBaseUrl}/manifest.json`;
+const tokenizerUrl = `${artifactBaseUrl}/tokenizer.json`;
+const chunkUrl = new URL("weights/chunk.bin", manifestUrl).href;
+const unrelatedUrl = `${artifactBaseUrl}/other.bin`;
+
+function webGpuManifest() {
+  return {
+    schema_version: 1,
+    runtime: "custom",
+    model_key: spec.modelKey,
+    artifact_version: "0.2.0",
+    max_sequence_length: 512,
+    model: { hidden_size: 2 },
+    source_revision: identity.modelRevision,
+    q4_onnx_sha256: identity.modelSha256,
+    tokenizer: {
+      url: "tokenizer.json",
+      canonical_json_sha256: digest(tokenizerJson),
+    },
+    tensors: {
+      weight: {
+        data: { chunks: [{ url: "weights/chunk.bin", sha256: digest(chunkBytes) }] },
+        qweight: { chunks: [{ url: "weights/qweight.bin", sha256: digest(chunkBytes) }] },
+        scales: { chunks: [{ url: "weights/scales.bin", sha256: digest(chunkBytes) }] },
+        zero_points: { chunks: [{ url: "weights/zero.bin", sha256: digest(chunkBytes) }] },
+      },
+    },
+  };
+}
+
+function scriptedArtifactCache(t, manifest, seeds = []) {
+  const entries = new Map(seeds.map(([url, body]) => [url, new Response(body)]));
+  const gets = new Map();
+  const scripts = new Map();
+  const previousCaches = globalThis.caches;
+  globalThis.caches = { open: async () => ({
+    match: async (request) => entries.get(request.url)?.clone(),
+    delete: async (request) => entries.delete(request.url),
+    put: async (request, response) => { entries.set(request.url, response.clone()); },
+    keys: async () => [...entries.keys()].map((url) => ({ url })),
+  }) };
+  t.after(() => {
+    if (previousCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = previousCaches;
+  });
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(globalThis, "fetch", async (request) => {
+    assert.equal(request.cache, "reload");
+    if (request.url === manifestUrl) return new Response(JSON.stringify(manifest));
+    gets.set(request.url, (gets.get(request.url) || 0) + 1);
+    const queue = scripts.get(request.url) || [];
+    const body = queue.length > 1 ? queue.shift() : queue[0];
+    assert.ok(body, `no scripted body for ${request.url}`);
+    return new Response(body);
+  });
+  return {
+    entries,
+    gets: (url) => gets.get(url) || 0,
+    pin(url, bodies) { scripts.set(url, bodies.slice()); },
+  };
+}
+
+const webSpec = {
+  ...spec,
+  label: "Test model",
+  customRuntime: { ...spec.customRuntime, artifactBaseUrl },
+};
+
+test("a rejected tokenizer or chunk is not reused from Cache Storage", async (t) => {
+  assert.equal(htmlPage.byteLength, 29);
+  const manifest = webGpuManifest();
+  const cache = scriptedArtifactCache(t, manifest, [[unrelatedUrl, chunkBytes]]);
+  cache.pin(tokenizerUrl, [htmlPage, tokenizerJson]);
+  const decoder = { jbotciF2LlmTokenizerLoad: (buffer) => new TextDecoder().decode(buffer) };
+  await assert.rejects(loadF2LlmTokenizer(webSpec, decoder), /SHA-256 mismatch/);
+  assert.equal(cache.entries.has(tokenizerUrl), false);
+  assert.equal(cache.gets(tokenizerUrl), 1);
+  const loaded = await loadF2LlmTokenizer(webSpec, decoder);
+  assert.equal(loaded.tokenizer, '{"schema_version":1}');
+  assert.equal(cache.gets(tokenizerUrl), 2);
+  await loadF2LlmTokenizer(webSpec, decoder);
+  assert.equal(cache.gets(tokenizerUrl), 2);
+  assert.equal(digest(await cache.entries.get(tokenizerUrl).arrayBuffer()), digest(tokenizerJson));
+
+  cache.pin(chunkUrl, [htmlPage, chunkBytes]);
+  const source = modelArtifactSource(webSpec, (url, label, expectedSha256 = null) =>
+    cachedFetchArrayBuffer(webSpec, url, label, expectedSha256));
+  await source.fetchArrayBuffer(manifestUrl, "manifest");
+  await assert.rejects(source.fetchArrayBuffer(chunkUrl, "chunk"), /SHA-256 mismatch/);
+  assert.equal(cache.entries.has(chunkUrl), false);
+  assert.equal(cache.gets(chunkUrl), 1);
+  assert.equal(digest(await source.fetchArrayBuffer(chunkUrl, "chunk")), digest(chunkBytes));
+  assert.equal(cache.gets(chunkUrl), 2);
+  assert.equal(digest(await source.fetchArrayBuffer(chunkUrl, "chunk")), digest(chunkBytes));
+  assert.equal(cache.gets(chunkUrl), 2);
+  for (const path of ["weights/qweight.bin", "weights/scales.bin", "weights/zero.bin"]) {
+    const url = new URL(path, manifestUrl).href;
+    cache.pin(url, [htmlPage, chunkBytes]);
+    await assert.rejects(source.fetchArrayBuffer(url, path), /SHA-256 mismatch/);
+    assert.equal(cache.entries.has(url), false);
+    assert.equal(digest(await source.fetchArrayBuffer(url, path)), digest(chunkBytes));
+    assert.equal(cache.gets(url), 2);
+  }
+  await assert.rejects(
+    cachedFetchArrayBuffer(webSpec, chunkUrl, "chunk", "not-a-digest"),
+    /must be a lowercase SHA-256 digest/,
+  );
+  assert.equal(cache.gets(chunkUrl), 2);
+  assert.equal(cache.entries.has(unrelatedUrl), true);
+
+  const seeded = scriptedArtifactCache(t, manifest, [
+    [tokenizerUrl, htmlPage],
+    [chunkUrl, htmlPage],
+    [unrelatedUrl, chunkBytes],
+  ]);
+  seeded.pin(tokenizerUrl, [tokenizerJson]);
+  seeded.pin(chunkUrl, [chunkBytes]);
+  const seededLoad = await loadF2LlmTokenizer(webSpec, decoder);
+  assert.equal(seededLoad.tokenizer, '{"schema_version":1}');
+  assert.equal(seeded.gets(tokenizerUrl), 1);
+  const seededSource = modelArtifactSource(webSpec, (url, label, expectedSha256 = null) =>
+    cachedFetchArrayBuffer(webSpec, url, label, expectedSha256));
+  await seededSource.fetchArrayBuffer(manifestUrl, "manifest");
+  assert.equal(digest(await seededSource.fetchArrayBuffer(chunkUrl, "chunk")), digest(chunkBytes));
+  assert.equal(seeded.gets(chunkUrl), 1);
+  assert.equal(seeded.entries.has(unrelatedUrl), true);
 });

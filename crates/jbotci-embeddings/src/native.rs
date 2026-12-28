@@ -375,6 +375,13 @@ fn setup_embeddings_with_progress_inner(
         None,
     )?;
     inputs.protect_models(&model_root)?;
+    ensure_model_file_with_progress(
+        &spec,
+        &model_path,
+        options.force && options.reuse_index_dir.is_none(),
+        options.skip_validation,
+        progress,
+    )?;
     if !rebuild
         && !options.force
         && let Some(mut report) = reuse_existing_native_pack(
@@ -386,24 +393,9 @@ fn setup_embeddings_with_progress_inner(
             progress,
         )?
     {
-        ensure_model_file_with_progress(
-            &spec,
-            &model_path,
-            false,
-            options.skip_validation,
-            progress,
-        )?;
         report.model_path = Some(model_path);
         return Ok(report);
     }
-
-    ensure_model_file_with_progress(
-        &spec,
-        &model_path,
-        options.force && options.reuse_index_dir.is_none(),
-        options.skip_validation,
-        progress,
-    )?;
     match if rebuild {
         UsePrecomputed::Never
     } else {

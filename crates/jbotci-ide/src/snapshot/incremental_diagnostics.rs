@@ -581,8 +581,8 @@ fn word_range_for_bytes(
     (start < end).then_some(start..end)
 }
 
-#[requires(old_range.end <= old_words.len())]
-#[ensures(ret.as_ref().is_none_or(|range| range.end <= new_words.len()))]
+#[requires(old_range.start < old_range.end && old_range.end <= old_words.len())]
+#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= new_words.len()))]
 fn exact_flank_gate(
     old_words: &[WordLike],
     new_words: &[WordLike],
@@ -590,7 +590,10 @@ fn exact_flank_gate(
     edit: DocumentEdit,
 ) -> Option<std::ops::Range<usize>> {
     let suffix_len = old_words.len() - old_range.end;
-    if new_words.len() < old_range.start + suffix_len
+    // Equal flanks can consume every word and leave an empty middle. The
+    // caller indexes the last word of this range, so an empty middle is not a
+    // passed edit.
+    if new_words.len() <= old_range.start + suffix_len
         || old_words[..old_range.start] != new_words[..old_range.start]
     {
         return None;
@@ -765,6 +768,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::PositionRange;
 
     /// Prepare with a token that no owner can set.
     #[requires(confirmed.is_none_or(|snapshot| snapshot.version < version))]
@@ -811,7 +815,6 @@ mod tests {
     );
 
     #[requires(old_source.matches(old_fragment).count() == 1)]
-    #[requires(!new_fragment.is_empty())]
     #[ensures(ret.gate() == IncrementalDiagnosticGate::Passed -> ret.provisional().is_some())]
     fn prepare_replacement(
         old_source: &str,
@@ -889,6 +892,95 @@ mod tests {
                 .is_err(),
             "the paragraph parse must read the flag"
         );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_matches_fresh_open(snapshot: &DocumentSnapshot) {
+        let fresh = DocumentSnapshot::new(snapshot.text.to_string(), snapshot.version);
+        assert_eq!(snapshot.text.as_ref(), fresh.text.as_ref());
+        assert_eq!(snapshot.version, fresh.version);
+        assert_eq!(snapshot.words, fresh.words);
+        assert_eq!(snapshot.diagnostics, fresh.diagnostics);
+        for encoding in [
+            PositionEncoding::Utf8,
+            PositionEncoding::Utf16,
+            PositionEncoding::Utf32,
+        ] {
+            assert_eq!(
+                label_positions(snapshot, encoding),
+                label_positions(&fresh, encoding),
+                "{encoding:?}"
+            );
+        }
+        assert_eq!(
+            snapshot.semantic_tokens().cloned().collect::<Vec<_>>(),
+            fresh.semantic_tokens().cloned().collect::<Vec<_>>()
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn label_positions(
+        snapshot: &DocumentSnapshot,
+        encoding: PositionEncoding,
+    ) -> Vec<PositionRange> {
+        snapshot
+            .diagnostics(encoding)
+            .flat_map(|diagnostic| {
+                diagnostic
+                    .labels()
+                    .map(|label| label.positions)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_replacements_fall_back_to_a_fresh_open() {
+        let cases = [
+            ("full-empty", "mi klama", "mi klama", "", ""),
+            ("full-space", "mi klama", "mi klama", " ", " "),
+            ("full-marks", "mi klama", "mi klama", "@@@", "@@@"),
+            ("erasure", "mi", "mi", "mi si", "mi si"),
+            (
+                "drop-first-paragraph",
+                "mi klama ni'o do cadzu",
+                "mi klama",
+                "",
+                " ni'o do cadzu",
+            ),
+            (
+                "drop-last-paragraph",
+                "mi klama ni'o do cadzu",
+                "do cadzu",
+                "",
+                "mi klama ni'o ",
+            ),
+            ("sentence-empty", "mi .i do", "mi .i do", "", ""),
+        ];
+        for (name, old_source, old_fragment, new_fragment, expected) in cases {
+            let prepared = prepare_replacement(old_source, old_fragment, new_fragment);
+            assert_eq!(
+                prepared.gate(),
+                IncrementalDiagnosticGate::FlankMismatch,
+                "{name}"
+            );
+            assert!(prepared.provisional().is_none(), "{name}");
+            let snapshot = confirm_uncancelled(prepared);
+            assert_eq!(snapshot.text.as_ref(), expected, "{name}");
+            assert_eq!(snapshot.version, 2, "{name}");
+            assert_matches_fresh_open(&snapshot);
+        }
+        let prepared = prepare_replacement(
+            "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do",
+            "do cadzu",
+            "do cadzu le zarci",
+        );
+        assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
+        assert_provisional_matches_confirmation(prepared);
     }
 
     #[test]
