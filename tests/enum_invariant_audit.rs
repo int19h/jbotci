@@ -3018,6 +3018,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "carries the opaque frame ID where the numbered cursor is exhausted",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:TailBranch::Group",
+        "a connection frame with any nested alternatives and lists; the traversal builds and empties them in order, and the numbering is audited by the shared-head tests",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:TailBranch::Leaf",
+        "a selbri alternative with any position and link reservations; selbri_leaf_analysis blocks the reserved places before the head, audited by the link-priority tests",
+    ),
+    (
         "crates/jbotci-semantics/src/generated_term_view.rs:GeneratedAssociationPayloadRef::NaKu",
         "the NA KU association payload is a closed marker with no payload state to constrain",
     ),

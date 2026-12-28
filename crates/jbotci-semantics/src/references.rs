@@ -1049,7 +1049,7 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_ids_by_frame_slot:
         HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
     max_numbered_place_by_frame: HashMap<SelbriPlaceFrameId, u8>,
-    next_place_after_linked_arguments_by_frame: HashMap<SelbriPlaceFrameId, NextPlace>,
+    link_exits_by_frame: HashMap<SelbriPlaceFrameId, Vec<LinkExit>>,
     // The generated walker returns (). Keep its first error for finish().
     error: Option<ReferenceAnalysisError>,
     cursor_blocking_assignments: HashSet<SumtiPlaceAssignmentId>,
@@ -1070,7 +1070,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_ids_by_frame: HashMap::new(),
             assignment_ids_by_frame_slot: HashMap::new(),
             max_numbered_place_by_frame: HashMap::new(),
-            next_place_after_linked_arguments_by_frame: HashMap::new(),
+            link_exits_by_frame: HashMap::new(),
             error: None,
             cursor_blocking_assignments: HashSet::new(),
             cancellation: cancellation.clone(),
@@ -1097,54 +1097,58 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn analyze_predicate(&mut self, bridi: &'tree generated::BridiSyntax) -> SelbriPlaceFrameId {
-        self.analyze_predicate_with_initial_place(bridi, NextPlace::FIRST)
+        let mut branch = self.analyze_predicate_deferred(bridi);
+        self.apply_branch_heads(&mut branch);
+        self.apply_branch_lists(&mut branch);
+        match branch {
+            TailBranch::Group(group) => group.frame,
+            TailBranch::Leaf(_) => unreachable!("a predicate is always a group frame"),
+        }
     }
 
+    /// Build a predicate's frames and collect its lists without numbering them. The
+    /// enclosing head must run before this predicate's own head and terms, so a subbridi
+    /// branch returns its work to the connection that owns it.
     #[requires(true)]
     #[ensures(true)]
-    fn analyze_predicate_with_initial_place(
-        &mut self,
-        bridi: &'tree generated::BridiSyntax,
-        initial_place: NextPlace,
-    ) -> SelbriPlaceFrameId {
+    fn analyze_predicate_deferred(&mut self, bridi: &'tree generated::BridiSyntax) -> TailBranch {
         let leading_terms = generated_bridi_leading_terms(bridi);
-        let tail = generated_bridi_tail(bridi);
-        let branch_initial_place =
-            next_generated_place_after_common_terms(initial_place, leading_terms);
-        let tail = self.analyze_sentence_bridi_tail(tail, branch_initial_place);
+        let tail_syntax = generated_bridi_tail(bridi);
+        let mut tail = self.analyze_sentence_bridi_tail(tail_syntax);
         let predicate_raw = self.raw_for_node(bridi);
-        let shared_branch_terms = tail.branch_cursors.is_some() || tail.frames.len() > 1;
+        let shared_branch_terms = tail.connected;
+        let branch_frames = tail.branch_frames();
         let predicate_frame = self.add_frame(
             predicate_raw,
             PlaceFrameKind::Bridi,
             None,
             None,
-            propagation_connective_branches(tail.frames),
+            propagation_connective_branches(branch_frames),
         );
-        let mut cursors =
-            vec![self.cursor_with_existing_assignments(predicate_frame, initial_place)];
         let leading_source = if shared_branch_terms {
             AssignmentSource::SharedHeadTerm
         } else {
             AssignmentSource::SequentialTerm
         };
-        self.assign_terms(&mut cursors, leading_terms, leading_source);
-        for cursor in &mut cursors {
-            cursor.ensure_next_place_at_least(NextPlace::SECOND);
-            self.apply_linked_argument_cursor(cursor);
-        }
+        let head = self.seal_term_slices(&[leading_terms], leading_source);
         let tail_source = if shared_branch_terms {
             AssignmentSource::SharedTailTerm
         } else {
             AssignmentSource::SequentialTerm
         };
-        self.assign_term_refs(&mut cursors, &tail.terms, tail_source);
+        let sealed = self.seal_pending(&mut tail.pending, tail_source);
         if let generated::BridiSyntax::ExpTrailedBridi(sentence) = bridi {
             for trailer in &sentence.trailers {
                 self.walk_node(trailer);
             }
         }
-        predicate_frame
+        TailBranch::Group(TailGroup {
+            frame: predicate_frame,
+            branches: tail.branches,
+            head: vec![head],
+            shared: tail.shared,
+            sealed: vec![sealed],
+        })
     }
 
     #[requires(true)]
@@ -1152,17 +1156,16 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_sentence_bridi_tail(
         &mut self,
         tail: &'tree generated::SentenceBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::SentenceBridiTailSyntax::ExpIntervalConnectedBridiTail(tail) => {
-                self.analyze_interval_connected_bridi_tail(tail, branch_initial_place)
+                self.analyze_interval_connected_bridi_tail(tail)
             }
             generated::SentenceBridiTailSyntax::BridiTailWithPossibleTailTerms(tail) => {
-                self.analyze_bridi_tail_with_possible_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_with_possible_tail_terms(tail)
             }
             generated::SentenceBridiTailSyntax::BridiTailWithoutTailTerms(tail) => {
-                self.analyze_bridi_tail_without_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_without_tail_terms(tail)
             }
         }
     }
@@ -1175,32 +1178,30 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_interval_connected_bridi_tail(
         &mut self,
         tail: &'tree generated::ExpIntervalConnectedBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_bridi_tail(&tail.first, branch_initial_place);
-        let mut branch_cursors =
-            self.consume_branch_tail_cursors(&mut analysis, branch_initial_place);
+        let mut analysis = self.analyze_bridi_tail(&tail.first);
+        self.seal_branch_pending(&mut analysis);
+        analysis.connected = true;
         for joint in interval_bridi_tail_joints(tail) {
             if let Some(tense_modal) = joint.tense_modal {
                 self.walk_node(tense_modal);
             }
-            let mut next = self.analyze_bridi_tail(joint.bridi_tail, branch_initial_place);
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            branch_cursors.extend(next_cursors);
-            analysis.frames.extend(next.frames);
+            let mut next = self.analyze_bridi_tail(joint.bridi_tail);
+            self.seal_branch_pending(&mut next);
+            let offset = analysis.branches.len();
+            analysis.branches.extend(next.branches);
+            analysis
+                .shared
+                .extend(offset_shared_lists(next.shared, offset));
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(analysis.frames),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors: Some(branch_cursors),
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1208,14 +1209,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bridi_tail(
         &mut self,
         tail: &'tree generated::BridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::BridiTailSyntax::BridiTailWithPossibleTailTerms(tail) => {
-                self.analyze_bridi_tail_with_possible_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_with_possible_tail_terms(tail)
             }
             generated::BridiTailSyntax::BridiTailWithoutTailTerms(tail) => {
-                self.analyze_bridi_tail_without_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_without_tail_terms(tail)
             }
         }
     }
@@ -1225,50 +1225,41 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::BridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let first = self
-            .analyze_afterthought_bridi_tail_without_tail_terms(&tail.first, branch_initial_place);
-        let mut branches = first.frames;
-        let mut terms = first.terms;
-        let mut branch_cursors = first.branch_cursors;
+        let mut analysis = self.analyze_afterthought_bridi_tail_without_tail_terms(&tail.first);
         if let Some(ke_continuation) = tail.ke_continuation.as_deref() {
-            let mut first_branch_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                let mut cursors = self.branch_tail_cursors(&branches, branch_initial_place);
-                self.assign_term_refs(&mut cursors, &terms, AssignmentSource::SequentialTerm);
-                terms.clear();
-                cursors
-            };
+            self.seal_branch_pending(&mut analysis);
+            analysis.connected = true;
             if let Some(tense_modal) = ke_continuation.tense_modal.as_deref() {
                 self.walk_node(tense_modal);
             }
-            let mut continuation =
-                self.analyze_bridi_tail(&ke_continuation.bridi_tail, branch_initial_place);
-            let continuation_cursors =
-                self.consume_branch_tail_cursors(&mut continuation, branch_initial_place);
-            branches.extend(continuation.frames);
-            first_branch_cursors.extend(continuation_cursors);
-            self.assign_terms(
-                &mut first_branch_cursors,
-                &ke_continuation.tail_terms,
+            let mut continuation = self.analyze_bridi_tail(&ke_continuation.bridi_tail);
+            self.seal_branch_pending(&mut continuation);
+            let joint = self.seal_term_slices(
+                &[&ke_continuation.tail_terms],
                 AssignmentSource::SharedTailTerm,
             );
-            branch_cursors = Some(first_branch_cursors);
+            let mut shared = std::mem::take(&mut analysis.shared);
+            shared.extend(offset_shared_lists(
+                std::mem::take(&mut continuation.shared),
+                analysis.branches.len(),
+            ));
+            analysis.branches.extend(continuation.branches);
+            let destinations = 0..analysis.branches.len();
+            shared.push(SharedTermList {
+                list: joint,
+                destinations,
+            });
+            analysis.shared = shared;
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(branches),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms,
-            branch_cursors,
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1276,49 +1267,41 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bridi_tail_with_possible_tail_terms(
         &mut self,
         tail: &'tree generated::BridiTailWithPossibleTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let first = self.analyze_afterthought_bridi_tail(&tail.first, branch_initial_place);
-        let mut branches = first.frames;
-        let mut terms = first.terms;
-        let mut branch_cursors = first.branch_cursors;
+        let mut analysis = self.analyze_afterthought_bridi_tail(&tail.first);
         if let Some(ke_continuation) = tail.ke_continuation.as_deref() {
-            let mut first_branch_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                let mut cursors = self.branch_tail_cursors(&branches, branch_initial_place);
-                self.assign_term_refs(&mut cursors, &terms, AssignmentSource::SequentialTerm);
-                terms.clear();
-                cursors
-            };
+            self.seal_branch_pending(&mut analysis);
+            analysis.connected = true;
             if let Some(tense_modal) = ke_continuation.tense_modal.as_deref() {
                 self.walk_node(tense_modal);
             }
-            let mut continuation =
-                self.analyze_bridi_tail(&ke_continuation.bridi_tail, branch_initial_place);
-            let continuation_cursors =
-                self.consume_branch_tail_cursors(&mut continuation, branch_initial_place);
-            branches.extend(continuation.frames);
-            first_branch_cursors.extend(continuation_cursors);
-            self.assign_terms(
-                &mut first_branch_cursors,
-                &ke_continuation.tail_terms,
+            let mut continuation = self.analyze_bridi_tail(&ke_continuation.bridi_tail);
+            self.seal_branch_pending(&mut continuation);
+            let joint = self.seal_term_slices(
+                &[&ke_continuation.tail_terms],
                 AssignmentSource::SharedTailTerm,
             );
-            branch_cursors = Some(first_branch_cursors);
+            let mut shared = std::mem::take(&mut analysis.shared);
+            shared.extend(offset_shared_lists(
+                std::mem::take(&mut continuation.shared),
+                analysis.branches.len(),
+            ));
+            analysis.branches.extend(continuation.branches);
+            let destinations = 0..analysis.branches.len();
+            shared.push(SharedTermList {
+                list: joint,
+                destinations,
+            });
+            analysis.shared = shared;
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(branches),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms,
-            branch_cursors,
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1326,39 +1309,30 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_afterthought_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::AfterthoughtBridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self
-            .analyze_bo_grouped_bridi_tail_without_tail_terms(&tail.0.first, branch_initial_place);
-        let mut branch_cursors = if tail.0.links.is_empty() {
-            analysis.branch_cursors.take()
-        } else {
-            Some(self.consume_branch_tail_cursors(&mut analysis, branch_initial_place))
-        };
+        let mut analysis = self.analyze_bo_grouped_bridi_tail_without_tail_terms(&tail.0.first);
+        if !tail.0.links.is_empty() {
+            self.seal_branch_pending(&mut analysis);
+            analysis.connected = true;
+        }
         for continuation in &tail.0.links {
-            let mut next = self.analyze_bo_grouped_bridi_tail_without_tail_terms(
-                &continuation.bridi_tail,
-                branch_initial_place,
-            );
-            if let Some(cursors) = branch_cursors.as_mut() {
-                let next_cursors =
-                    self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-                cursors.extend(next_cursors);
-            }
-            analysis.frames.extend(next.frames);
+            let mut next =
+                self.analyze_bo_grouped_bridi_tail_without_tail_terms(&continuation.bridi_tail);
+            self.seal_branch_pending(&mut next);
+            let offset = analysis.branches.len();
+            analysis.branches.extend(next.branches);
+            analysis
+                .shared
+                .extend(offset_shared_lists(next.shared, offset));
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(analysis.frames),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1366,41 +1340,38 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_afterthought_bridi_tail(
         &mut self,
         tail: &'tree generated::AfterthoughtBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_bo_grouped_bridi_tail(&tail.0.first, branch_initial_place);
-        let mut branch_cursors = if tail.0.links.is_empty() {
-            analysis.branch_cursors.take()
-        } else {
-            Some(self.consume_branch_tail_cursors(&mut analysis, branch_initial_place))
-        };
+        let mut analysis = self.analyze_bo_grouped_bridi_tail(&tail.0.first);
+        if !tail.0.links.is_empty() {
+            self.seal_branch_pending(&mut analysis);
+            analysis.connected = true;
+        }
         for continuation in &tail.0.links {
-            let mut next =
-                self.analyze_bo_grouped_bridi_tail(&continuation.bridi_tail, branch_initial_place);
-            if let Some(cursors) = branch_cursors.as_mut() {
-                let next_cursors =
-                    self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-                cursors.extend(next_cursors);
-                self.assign_terms(
-                    cursors,
-                    &continuation.tail_terms,
-                    AssignmentSource::SharedTailTerm,
-                );
-            }
-            analysis.frames.extend(next.frames);
+            let mut next = self.analyze_bo_grouped_bridi_tail(&continuation.bridi_tail);
+            self.seal_branch_pending(&mut next);
+            let joint = self.seal_term_slices(
+                &[&continuation.tail_terms],
+                AssignmentSource::SharedTailTerm,
+            );
+            let offset = analysis.branches.len();
+            analysis.branches.extend(next.branches);
+            analysis
+                .shared
+                .extend(offset_shared_lists(next.shared, offset));
+            let destinations = 0..analysis.branches.len();
+            analysis.shared.push(SharedTermList {
+                list: joint,
+                destinations,
+            });
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(analysis.frames),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1408,43 +1379,33 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bo_grouped_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::BoGroupedBridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis =
-            self.analyze_simple_bridi_tail_without_tail_terms(&tail.first, branch_initial_place);
-        let mut branch_cursors = analysis.branch_cursors.take();
+        let mut analysis = self.analyze_simple_bridi_tail_without_tail_terms(&tail.first);
         if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
-            };
+            self.seal_branch_pending(&mut analysis);
+            analysis.connected = true;
             let continuation =
                 GeneratedBridiTailBoJointWithoutTailTermsRef::from_joint(continuation);
             if let Some(tense_modal) = continuation.tense_modal {
                 self.walk_node(tense_modal);
             }
-            let mut next = self.analyze_bo_grouped_bridi_tail_without_tail_terms(
-                continuation.bridi_tail,
-                branch_initial_place,
-            );
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            analysis.frames.extend(next.frames);
-            active_cursors.extend(next_cursors);
-            branch_cursors = Some(active_cursors);
+            let mut next =
+                self.analyze_bo_grouped_bridi_tail_without_tail_terms(continuation.bridi_tail);
+            self.seal_branch_pending(&mut next);
+            let offset = analysis.branches.len();
+            analysis.branches.extend(next.branches);
+            analysis
+                .shared
+                .extend(offset_shared_lists(next.shared, offset));
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(analysis.frames),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1452,44 +1413,38 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bo_grouped_bridi_tail(
         &mut self,
         tail: &'tree generated::BoGroupedBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_simple_bridi_tail(&tail.first, branch_initial_place);
-        let mut branch_cursors = analysis.branch_cursors.take();
+        let mut analysis = self.analyze_simple_bridi_tail(&tail.first);
         if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
-            };
+            self.seal_branch_pending(&mut analysis);
+            analysis.connected = true;
             let continuation = GeneratedBridiTailBoJointRef::from_joint(continuation);
             if let Some(tense_modal) = continuation.tense_modal {
                 self.walk_node(tense_modal);
             }
-            let mut next =
-                self.analyze_bo_grouped_bridi_tail(continuation.bridi_tail, branch_initial_place);
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            analysis.frames.extend(next.frames);
-            active_cursors.extend(next_cursors);
-            self.assign_terms(
-                &mut active_cursors,
-                continuation.tail_terms,
-                AssignmentSource::SharedTailTerm,
-            );
-            branch_cursors = Some(active_cursors);
+            let mut next = self.analyze_bo_grouped_bridi_tail(continuation.bridi_tail);
+            self.seal_branch_pending(&mut next);
+            let joint =
+                self.seal_term_slices(&[continuation.tail_terms], AssignmentSource::SharedTailTerm);
+            let offset = analysis.branches.len();
+            analysis.branches.extend(next.branches);
+            analysis
+                .shared
+                .extend(offset_shared_lists(next.shared, offset));
+            let destinations = 0..analysis.branches.len();
+            analysis.shared.push(SharedTermList {
+                list: joint,
+                destinations,
+            });
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(analysis.frames),
+            propagation_connective_branches(analysis.branch_frames()),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        self.wrap_branches(frame, analysis)
     }
 
     #[requires(true)]
@@ -1497,7 +1452,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_simple_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::SimpleBridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::SimpleBridiTailWithoutTailTermsSyntax::SelbriSimpleBridiTailWithoutTailTerms(_)
@@ -1505,11 +1459,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 let Some(selbri_tail) =
                     GeneratedSelbriBridiTailWithoutTailTermsRef::from_simple(tail)
                 else {
-                    return GeneratedBridiTailAnalysis {
-                        frames: Vec::new(),
-                        terms: Vec::new(),
-                        branch_cursors: None,
-                    };
+                    return GeneratedBridiTailAnalysis::empty();
                 };
                 let relation_frame = self.analyze_relation(&selbri_tail.tail.selbri);
                 let frame = self.add_frame(
@@ -1519,22 +1469,11 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     None,
                     propagation_forward(relation_frame),
                 );
-                GeneratedBridiTailAnalysis {
-                    frames: vec![frame],
-                    terms: selbri_tail.prefix_terms().collect(),
-                    branch_cursors: None,
-                }
+                let terms = prefix_term_list(selbri_tail.prefixes);
+                self.selbri_leaf_analysis(frame, relation_frame, terms)
             }
             generated::SimpleBridiTailWithoutTailTermsSyntax::ForethoughtSimpleBridiTailWithoutTailTerms(tail) => {
-                let frames = self.analyze_forethought_bridi_connection_without_tail_terms(
-                    &tail.0,
-                    branch_initial_place,
-                );
-                GeneratedBridiTailAnalysis {
-                    frames,
-                    terms: Vec::new(),
-                    branch_cursors: None,
-                }
+                self.analyze_forethought_bridi_connection_without_tail_terms(&tail.0)
             }
         }
     }
@@ -1544,30 +1483,37 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_simple_bridi_tail(
         &mut self,
         tail: &'tree generated::SimpleBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::SimpleBridiTailSyntax::SelbriSimpleBridiTail(_)
             | generated::SimpleBridiTailSyntax::ExpPrefixedSimpleBridiTail(_) => {
                 let Some(selbri_tail) = GeneratedSelbriBridiTailRef::from_simple(tail) else {
-                    return GeneratedBridiTailAnalysis {
-                        frames: Vec::new(),
-                        terms: Vec::new(),
-                        branch_cursors: None,
-                    };
+                    return GeneratedBridiTailAnalysis::empty();
                 };
                 let relation_frame = self.analyze_relation(&selbri_tail.tail.selbri);
                 // The prefix groups' terms fill places ahead of the tail's own, in source order.
-                let mut terms = selbri_tail
-                    .prefix_terms()
-                    .chain(selbri_tail.tail.terms.iter().map(Arc::as_ref))
-                    .collect::<Vec<_>>();
+                let mut slices: Vec<&[Arc<generated::TermSyntax>]> = selbri_tail
+                    .prefixes
+                    .iter()
+                    .map(|prefix| prefix.terms.as_slice())
+                    .collect();
+                slices.push(&selbri_tail.tail.terms);
+                let mut terms = TermList::from_slices(slices);
                 if let Some(seltau_frame) = self.co_seltau_term_frame(relation_frame) {
-                    let mut cursors = vec![
-                        self.cursor_with_existing_assignments(seltau_frame, NextPlace::SECOND),
-                    ];
-                    self.assign_term_refs(&mut cursors, &terms, AssignmentSource::CoSeltauTerm);
-                    terms.clear();
+                    // CO's seltau is an independent frame: its terms start at x2 there and
+                    // never reach the leading selbri, so they number now, not with the head.
+                    let list = self.seal_term_list(&terms, AssignmentSource::CoSeltauTerm);
+                    let mut position =
+                        self.position_with_existing_assignments(seltau_frame, NextPlace::SECOND);
+                    for argument in &list.arguments {
+                        self.emit_argument_at(
+                            seltau_frame,
+                            &mut position,
+                            argument,
+                            argument.source,
+                        );
+                    }
+                    terms = TermList::from_slices(Vec::new());
                 }
                 let frame = self.add_frame(
                     self.raw_for_node(selbri_tail.tail),
@@ -1576,21 +1522,49 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     None,
                     propagation_forward(relation_frame),
                 );
-                GeneratedBridiTailAnalysis {
-                    frames: vec![frame],
-                    terms,
-                    branch_cursors: None,
-                }
+                self.selbri_leaf_analysis(frame, relation_frame, terms)
             }
             generated::SimpleBridiTailSyntax::ForethoughtSimpleBridiTail(tail) => {
-                let frames =
-                    self.analyze_forethought_bridi_connection(&tail.0, branch_initial_place);
-                GeneratedBridiTailAnalysis {
-                    frames,
-                    terms: Vec::new(),
-                    branch_cursors: None,
-                }
+                self.analyze_forethought_bridi_connection(&tail.0)
             }
+        }
+    }
+
+    /// One selbri alternative: its own position, its BE reservations, and its terms
+    /// waiting for the enclosing head.
+    #[requires(true)]
+    #[ensures(ret.branches.len() == 1)]
+    fn selbri_leaf_analysis(
+        &self,
+        frame: SelbriPlaceFrameId,
+        relation_frame: SelbriPlaceFrameId,
+        terms: TermList<'tree>,
+    ) -> GeneratedBridiTailAnalysis<'tree> {
+        let links = self.link_exits_for_frame(relation_frame);
+        let mut blocked = [0u64; 4];
+        for exit in &links {
+            for word in 0..blocked.len() {
+                blocked[word] |= exit.blocked[word];
+            }
+        }
+        let position = new!(PlacePosition {
+            next: NextPlace::FIRST,
+            filled: blocked,
+        });
+        GeneratedBridiTailAnalysis {
+            branches: vec![TailBranch::Leaf(TailLeaf {
+                frame,
+                position,
+                links,
+                sealed: Vec::new(),
+            })],
+            pending: if terms.is_empty() {
+                Vec::new()
+            } else {
+                vec![terms]
+            },
+            shared: Vec::new(),
+            connected: false,
         }
     }
 
@@ -1599,33 +1573,26 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_forethought_bridi_connection(
         &mut self,
         connection: &'tree generated::ForethoughtBridiConnectionSyntax,
-        branch_initial_place: NextPlace,
-    ) -> Vec<SelbriPlaceFrameId> {
+    ) -> GeneratedBridiTailAnalysis<'tree> {
         match connection {
             generated::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(
                 connection,
             ) => {
-                let first_frame = self.analyze_subbridi_frame_with_initial_place(
-                    &connection.first,
-                    branch_initial_place,
-                );
-                let second_frame = self.analyze_subbridi_frame_with_initial_place(
-                    &connection.first_branch.branch,
-                    branch_initial_place,
-                );
-                let branch_frames = vec![first_frame, second_frame];
-                let mut cursors = branch_frames
-                    .iter()
-                    .map(|frame| {
-                        self.cursor_with_existing_assignments(*frame, branch_initial_place)
-                    })
-                    .collect::<Vec<_>>();
-                self.assign_terms(
-                    &mut cursors,
-                    &connection.tail_terms,
-                    AssignmentSource::SharedTailTerm,
-                );
-                branch_frames
+                let first = self.analyze_subbridi_deferred(&connection.first);
+                let second = self.analyze_subbridi_deferred(&connection.first_branch.branch);
+                let shared = self
+                    .seal_term_slices(&[&connection.tail_terms], AssignmentSource::SharedTailTerm);
+                let branches = vec![first, second];
+                let destinations = 0..branches.len();
+                GeneratedBridiTailAnalysis {
+                    branches,
+                    pending: Vec::new(),
+                    shared: vec![SharedTermList {
+                        list: shared,
+                        destinations,
+                    }],
+                    connected: false,
+                }
             }
             generated::ForethoughtBridiConnectionSyntax::GroupedForethoughtBridiConnection(
                 connection,
@@ -1633,11 +1600,11 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 for tense_modal in &connection.tense_modals {
                     self.walk_node(tense_modal);
                 }
-                self.analyze_forethought_bridi_connection(&connection.inner, branch_initial_place)
+                self.analyze_forethought_bridi_connection(&connection.inner)
             }
             generated::ForethoughtBridiConnectionSyntax::NegatedForethoughtBridiConnection(
                 connection,
-            ) => self.analyze_forethought_bridi_connection(&connection.inner, branch_initial_place),
+            ) => self.analyze_forethought_bridi_connection(&connection.inner),
         }
     }
 
@@ -1646,48 +1613,45 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_forethought_bridi_connection_without_tail_terms(
         &mut self,
         connection: &'tree generated::ForethoughtBridiConnectionWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
-    ) -> Vec<SelbriPlaceFrameId> {
+    ) -> GeneratedBridiTailAnalysis<'tree> {
         match connection {
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::DirectForethoughtBridiConnectionWithoutTailTerms(connection) => {
-                let first_frame =
-                    self.analyze_subbridi_frame_with_initial_place(&connection.first, branch_initial_place);
-                let second_frame =
-                    self.analyze_subbridi_frame_with_initial_place(&connection.first_branch.branch, branch_initial_place);
-                let branch_frames = vec![first_frame, second_frame];
-                branch_frames
+                let first = self.analyze_subbridi_deferred(&connection.first);
+                let second = self.analyze_subbridi_deferred(&connection.first_branch.branch);
+                GeneratedBridiTailAnalysis {
+                    branches: vec![first, second],
+                    pending: Vec::new(),
+                    shared: Vec::new(),
+                    connected: false,
+                }
             }
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::GroupedForethoughtBridiConnectionWithoutTailTerms(connection) => {
                 for tense_modal in &connection.tense_modals {
                     self.walk_node(tense_modal);
                 }
-                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner, branch_initial_place)
+                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner)
             }
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::NegatedForethoughtBridiConnectionWithoutTailTerms(connection) => {
-                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner, branch_initial_place)
+                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner)
             }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn analyze_subbridi_frame_with_initial_place(
+    fn analyze_subbridi_deferred(
         &mut self,
         subbridi: &'tree generated::SubbridiSyntax,
-        initial_place: NextPlace,
-    ) -> SelbriPlaceFrameId {
+    ) -> TailBranch {
         match subbridi {
             generated::SubbridiSyntax::BridiSubbridi(subbridi) => {
-                self.analyze_predicate_with_initial_place(&subbridi.0, initial_place)
+                self.analyze_predicate_deferred(&subbridi.0)
             }
             generated::SubbridiSyntax::PrenexSubbridi(subbridi) => {
                 for term in &subbridi.prenex_terms {
                     self.walk_node(term);
                 }
-                self.analyze_subbridi_frame_with_initial_place(
-                    &subbridi.inner_subbridi,
-                    initial_place,
-                )
+                self.analyze_subbridi_deferred(&subbridi.inner_subbridi)
             }
         }
     }
@@ -1935,7 +1899,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) -> SelbriPlaceFrameId {
         let inner = self.analyze_tanru_unit_atom(&unit.base);
         if let Some(linkargs) = &unit.linkargs {
-            self.assign_link_arguments(inner, linkargs);
+            let exits = self.assign_link_arguments(inner, linkargs);
+            if !exits.is_empty() {
+                self.link_exits_by_frame.insert(inner, exits);
+            }
         }
         self.add_frame(
             self.raw_for_node(unit),
@@ -2076,7 +2043,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             }
             generated::TanruUnitAtomBaseSyntax::PreposedLinkargsTanruUnit(unit) => {
                 let inner = self.analyze_linked_tanru_unit(&unit.base);
-                self.assign_link_arguments(inner, &unit.linkargs);
+                let exits = self.assign_link_arguments(inner, &unit.linkargs);
+                if !exits.is_empty() {
+                    self.link_exits_by_frame.insert(inner, exits);
+                }
                 self.add_frame(
                     self.raw_for_node(unit),
                     PlaceFrameKind::LinkedUnit,
@@ -2087,11 +2057,12 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             }
             generated::TanruUnitAtomBaseSyntax::AbstractionTanruUnit(unit) => {
                 let propagation = if generated_abstraction_is_property(unit) {
-                    let inner = self.analyze_subbridi_frame_with_initial_place(
-                        &unit.subbridi,
-                        NextPlace::FIRST,
-                    );
-                    propagation_forward(inner)
+                    // A ka property is a fresh scope: it numbers from x1 on its own, with
+                    // no head shared from the enclosing predicate.
+                    let mut branch = self.analyze_subbridi_deferred(&unit.subbridi);
+                    self.apply_branch_heads(&mut branch);
+                    self.apply_branch_lists(&mut branch);
+                    propagation_forward(branch.frame())
                 } else {
                     self.walk_node(&unit.subbridi);
                     propagation_none()
@@ -2109,57 +2080,44 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_terms(
+    fn collect_term_slices(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
-        terms: &'tree [Arc<generated::TermSyntax>],
+        arguments: &mut Vec<DeferredArgument>,
+        terms: &TermList<'tree>,
         source: AssignmentSource,
     ) {
-        for term in terms {
-            self.assign_term(cursors, term, source);
+        for term in terms.iter() {
+            self.collect_term(arguments, term, source);
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_term_refs(
+    fn collect_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
-        terms: &[&'tree generated::TermSyntax],
-        source: AssignmentSource,
-    ) {
-        for term in terms {
-            self.assign_term(cursors, term, source);
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn assign_term(
-        &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         term: &'tree generated::TermSyntax,
         source: AssignmentSource,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
-            self.assign_simple_term(cursors, term, simple, source);
+            self.collect_simple_term(arguments, term, simple, source);
             return;
         }
         match term {
             generated::TermSyntax::PeheTermsetConnection(connection) => {
-                self.assign_cehe_term(cursors, term, &connection.leading_term);
+                self.collect_cehe_term(arguments, term, &connection.leading_term);
                 for continuation in &connection.continuations {
-                    self.assign_cehe_term(cursors, term, &continuation.trailing_term);
+                    self.collect_cehe_term(arguments, term, &continuation.trailing_term);
                 }
             }
             generated::TermSyntax::TermsetGroup(group) => {
-                self.assign_termset_group(cursors, term, group);
+                self.collect_termset_group(arguments, term, group);
             }
             generated::TermSyntax::ConnectedTerm(connected) => {
-                self.assign_connected_term(cursors, term, connected, source);
+                self.collect_connected_term(arguments, term, connected, source);
             }
             generated::TermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, term, connection);
+                self.collect_stag_bound_term_connection(arguments, term, connection);
             }
             _ => unreachable!("term leaf conversion rejected a non-connection variant"),
         }
@@ -2167,30 +2125,35 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_cehe_term(
+    fn collect_cehe_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::CeheTermSyntax,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_cehe(term) {
-            self.assign_simple_term(cursors, outer_term, simple, AssignmentSource::TermsetBranch);
+            self.collect_simple_term(
+                arguments,
+                outer_term,
+                simple,
+                AssignmentSource::TermsetBranch,
+            );
             return;
         }
         match term {
             generated::CeheTermSyntax::TermsetGroup(group) => {
-                self.assign_termset_group(cursors, outer_term, group);
+                self.collect_termset_group(arguments, outer_term, group);
             }
             generated::CeheTermSyntax::ConnectedTerm(connected) => {
-                self.assign_connected_term(
-                    cursors,
+                self.collect_connected_term(
+                    arguments,
                     outer_term,
                     connected,
                     AssignmentSource::TermsetBranch,
                 );
             }
             generated::CeheTermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+                self.collect_stag_bound_term_connection(arguments, outer_term, connection);
             }
             _ => unreachable!("CEhE-level leaf conversion rejected a non-connection variant"),
         }
@@ -2198,27 +2161,32 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_loose_term(
+    fn collect_loose_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::LooseTermSyntax,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_loose(term) {
-            self.assign_simple_term(cursors, outer_term, simple, AssignmentSource::TermsetBranch);
+            self.collect_simple_term(
+                arguments,
+                outer_term,
+                simple,
+                AssignmentSource::TermsetBranch,
+            );
             return;
         }
         match term {
             generated::LooseTermSyntax::ConnectedTerm(connected) => {
-                self.assign_connected_term(
-                    cursors,
+                self.collect_connected_term(
+                    arguments,
                     outer_term,
                     connected,
                     AssignmentSource::TermsetBranch,
                 );
             }
             generated::LooseTermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+                self.collect_stag_bound_term_connection(arguments, outer_term, connection);
             }
             _ => unreachable!("loose-level leaf conversion rejected a non-connection variant"),
         }
@@ -2226,27 +2194,32 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_nonabs_term(
+    fn collect_nonabs_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::NonabsTermSyntax,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_nonabs(term) {
-            self.assign_simple_term(cursors, outer_term, simple, AssignmentSource::TermsetBranch);
+            self.collect_simple_term(
+                arguments,
+                outer_term,
+                simple,
+                AssignmentSource::TermsetBranch,
+            );
             return;
         }
         match term {
             generated::NonabsTermSyntax::ConnectedTerm(connected) => {
-                self.assign_connected_term(
-                    cursors,
+                self.collect_connected_term(
+                    arguments,
                     outer_term,
                     connected,
                     AssignmentSource::TermsetBranch,
                 );
             }
             generated::NonabsTermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+                self.collect_stag_bound_term_connection(arguments, outer_term, connection);
             }
             _ => unreachable!("nonabs-level leaf conversion rejected a non-connection variant"),
         }
@@ -2254,71 +2227,71 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_termset_group(
+    fn collect_termset_group(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         group: &'tree generated::TermsetGroupSyntax,
     ) {
-        self.assign_loose_term(cursors, outer_term, &group.leading_term);
+        self.collect_loose_term(arguments, outer_term, &group.leading_term);
         for continuation in &group.continuations {
-            self.assign_nonabs_term(cursors, outer_term, &continuation.trailing_term);
+            self.collect_nonabs_term(arguments, outer_term, &continuation.trailing_term);
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_connected_term(
+    fn collect_connected_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         connected: &'tree generated::ConnectedTermSyntax,
         source: AssignmentSource,
     ) {
-        self.assign_bound_term(cursors, outer_term, &connected.leading_term, source);
+        self.collect_bound_term(arguments, outer_term, &connected.leading_term, source);
         for continuation in &connected.continuations {
-            self.assign_bound_term(cursors, outer_term, &continuation.trailing_term, source);
+            self.collect_bound_term(arguments, outer_term, &continuation.trailing_term, source);
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_bound_term(
+    fn collect_bound_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::BoundTermSyntax,
         source: AssignmentSource,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_bound(term) {
-            self.assign_simple_term(cursors, outer_term, simple, source);
+            self.collect_simple_term(arguments, outer_term, simple, source);
             return;
         }
         let generated::BoundTermSyntax::StagBoundTermConnection(connection) = term else {
             unreachable!("bound-term leaf conversion rejected a non-connection variant")
         };
-        self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+        self.collect_stag_bound_term_connection(arguments, outer_term, connection);
     }
 
-    /// A BO-bound term connection groups its operands, so every operand shares the branch cursor
-    /// exactly as the CEhE termset branches do.
+    /// A BO-bound term connection groups its operands, so every operand is collected in
+    /// sequence exactly as the CEhE termset branches are.
     #[requires(true)]
     #[ensures(true)]
-    fn assign_stag_bound_term_connection(
+    fn collect_stag_bound_term_connection(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         connection: &'tree generated::StagBoundTermConnectionSyntax,
     ) {
-        self.assign_simple_term(
-            cursors,
+        self.collect_simple_term(
+            arguments,
             outer_term,
             GeneratedSimpleTermRef::from_simple(&connection.leading_term),
             AssignmentSource::TermsetBranch,
         );
         for continuation in &connection.continuations {
-            self.assign_simple_term(
-                cursors,
+            self.collect_simple_term(
+                arguments,
                 outer_term,
                 GeneratedSimpleTermRef::from_simple(bound_term_continuation_operand(continuation)),
                 AssignmentSource::TermsetBranch,
@@ -2328,21 +2301,21 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_simple_term(
+    fn collect_simple_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         outer_term: &'tree generated::TermSyntax,
         term: GeneratedSimpleTermRef<'tree>,
         source: AssignmentSource,
     ) {
         match term {
             GeneratedSimpleTermRef::SumtiTerm(term) => {
-                self.assign_argument_term_to_cursors(cursors, outer_term, &term.0, source);
+                self.collect_argument(arguments, outer_term, &term.0, None, source);
             }
             GeneratedSimpleTermRef::PlaceTaggedSumtiTerm(term) => {
                 let slot = generated_fa_place_slot(&term.fa);
-                self.assign_tagged_or_elided_argument_to_cursors(
-                    cursors,
+                self.collect_tagged_or_elided_argument(
+                    arguments,
                     outer_term,
                     &term.sumti,
                     slot,
@@ -2361,8 +2334,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 let slot = Some(modal_slot(Some(
                     self.raw_for_node(term.tense_modal.as_ref()),
                 )));
-                self.assign_tagged_or_elided_argument_to_cursors(
-                    cursors,
+                self.collect_tagged_or_elided_argument(
+                    arguments,
                     outer_term,
                     term.sumti,
                     slot,
@@ -2374,8 +2347,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 let slot = Some(modal_slot(Some(
                     self.raw_for_node(term.tense_modal.as_ref()),
                 )));
-                self.assign_tagged_or_elided_argument_to_cursors(
-                    cursors,
+                self.collect_tagged_or_elided_argument(
+                    arguments,
                     outer_term,
                     &term.sumti,
                     slot,
@@ -2384,7 +2357,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             }
             GeneratedSimpleTermRef::NuhiTermset(term) => {
                 for term in &term.termset {
-                    self.assign_term(cursors, term, AssignmentSource::TermsetBranch);
+                    self.collect_term(arguments, term, AssignmentSource::TermsetBranch);
                 }
             }
             GeneratedSimpleTermRef::TaggedSumtiBeforeTagTerm(term) => self.walk_node(term),
@@ -2399,21 +2372,9 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_argument_term_to_cursors(
+    fn collect_tagged_or_elided_argument(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
-        term: &'tree generated::TermSyntax,
-        sumti: &'tree generated::SumtiSyntax,
-        source: AssignmentSource,
-    ) {
-        self.assign_argument_to_cursors(cursors, term, sumti, None, source);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn assign_tagged_or_elided_argument_to_cursors(
-        &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::TaggedOrElidedSumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
@@ -2421,105 +2382,153 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) {
         match sumti {
             generated::TaggedOrElidedSumtiSyntax::Sumti(sumti) => {
-                self.assign_argument_to_cursors(cursors, term, sumti, explicit_slot, source);
+                self.collect_argument(arguments, term, sumti, explicit_slot, source);
             }
             generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(sumti) => {
-                self.assign_elided_argument_to_cursors(cursors, term, sumti, explicit_slot, source);
+                self.collect_elided_argument(arguments, term, sumti, explicit_slot, source);
             }
         }
     }
 
+    /// Walk the payload once and record the argument. Numbering happens later, against
+    /// each destination branch's own position.
     #[requires(true)]
     #[ensures(true)]
-    fn assign_argument_to_cursors(
+    fn collect_argument(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::SumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
         source: AssignmentSource,
     ) {
         self.walk_node(sumti);
-        let argument_id = SumtiNodeId(self.raw_for_node(sumti));
-        let term_id = TermNodeId(self.raw_for_node(term));
-        let blocks_cursor = generated_sumti_spine_cmavo(sumti) != Some(Cmavo::Cehu);
-        for cursor in cursors {
-            let Some(slot) = self.slot_for_argument(cursor, explicit_slot) else {
-                return;
-            };
-            self.add_assignment(
-                cursor.frame,
-                slot,
-                argument_id,
-                Some(term_id),
-                source,
-                blocks_cursor,
-            );
-            cursor.record_slot(slot);
-        }
+        arguments.push(new!(DeferredArgument {
+            sumti: SumtiNodeId(self.raw_for_node(sumti)),
+            term: Some(TermNodeId(self.raw_for_node(term))),
+            explicit_slot: explicit_slot,
+            source: source,
+            blocks: generated_sumti_spine_cmavo(sumti) != Some(Cmavo::Cehu),
+        }));
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_elided_argument_to_cursors(
+    fn collect_elided_argument(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        arguments: &mut Vec<DeferredArgument>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::TaggedElidedSumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
         source: AssignmentSource,
     ) {
-        let argument_id = SumtiNodeId(self.raw_for_elided_sumti(sumti));
-        let term_id = TermNodeId(self.raw_for_node(term));
-        for cursor in cursors {
-            let Some(slot) = self.slot_for_argument(cursor, explicit_slot) else {
-                return;
-            };
-            self.add_assignment(cursor.frame, slot, argument_id, Some(term_id), source, true);
-            cursor.record_slot(slot);
-        }
+        arguments.push(new!(DeferredArgument {
+            sumti: SumtiNodeId(self.raw_for_elided_sumti(sumti)),
+            term: Some(TermNodeId(self.raw_for_node(term))),
+            explicit_slot: explicit_slot,
+            source: source,
+            blocks: true,
+        }));
+    }
+
+    /// Visit a list's payloads once, where the pass used to assign it, and seal it for
+    /// numbering after the enclosing heads.
+    #[requires(true)]
+    #[ensures(true)]
+    fn seal_term_slices(
+        &mut self,
+        slices: &[&'tree [Arc<generated::TermSyntax>]],
+        source: AssignmentSource,
+    ) -> SealedList {
+        let terms = TermList::from_slices(slices.to_vec());
+        self.seal_term_list(&terms, source)
     }
 
     #[requires(true)]
-    #[ensures(ret.is_some() || self.error.is_some())]
-    fn slot_for_argument(
+    #[ensures(true)]
+    fn seal_term_list(&mut self, terms: &TermList<'tree>, source: AssignmentSource) -> SealedList {
+        let mut arguments = Vec::new();
+        self.collect_term_slices(&mut arguments, terms, source);
+        SealedList { arguments }
+    }
+
+    #[requires(true)]
+    #[ensures(pending.is_empty())]
+    fn seal_pending(
         &mut self,
-        cursor: &mut PlaceCursor,
-        explicit_slot: Option<PlaceSlot>,
-    ) -> Option<PlaceSlot> {
-        if self.error.is_some() {
-            return None;
+        pending: &mut Vec<TermList<'tree>>,
+        source: AssignmentSource,
+    ) -> SealedList {
+        let mut arguments = Vec::new();
+        for terms in pending.iter() {
+            self.collect_term_slices(&mut arguments, terms, source);
         }
-        if let Some(slot) = explicit_slot {
-            return Some(slot);
+        pending.clear();
+        SealedList { arguments }
+    }
+
+    /// A connection consumes the lists its operands bubbled up: they number at the
+    /// operand's own frame, after that operand's nested lists.
+    #[requires(true)]
+    #[ensures(analysis.pending.is_empty())]
+    fn seal_branch_pending(&mut self, analysis: &mut GeneratedBridiTailAnalysis<'tree>) {
+        if analysis.pending.is_empty() {
+            return;
         }
-        match cursor.next_numbered_slot() {
-            Ok(slot) => Some(slot),
-            Err(error) => {
-                self.error = Some(error);
-                None
-            }
+        let list = self.seal_pending(&mut analysis.pending, AssignmentSource::SequentialTerm);
+        let destinations = 0..analysis.branches.len();
+        analysis.shared.push(SharedTermList { list, destinations });
+    }
+
+    /// Wrap a tail's alternatives in the connection frame built over them.
+    #[requires(true)]
+    #[ensures(ret.branches.len() == 1)]
+    fn wrap_branches(
+        &mut self,
+        frame: SelbriPlaceFrameId,
+        analysis: GeneratedBridiTailAnalysis<'tree>,
+    ) -> GeneratedBridiTailAnalysis<'tree> {
+        GeneratedBridiTailAnalysis {
+            branches: vec![TailBranch::Group(TailGroup {
+                frame,
+                branches: analysis.branches,
+                head: Vec::new(),
+                shared: analysis.shared,
+                sealed: Vec::new(),
+            })],
+            pending: analysis.pending,
+            shared: Vec::new(),
+            connected: analysis.connected,
         }
     }
 
+    /// BE starts at x2 and every BEI continues the previous link's exit. The chain's
+    /// blocking places and its resume point travel together to the branch that owns it.
     #[requires(true)]
     #[ensures(true)]
     fn assign_link_arguments(
         &mut self,
         frame: SelbriPlaceFrameId,
         linkargs: &'tree generated::LinkargsSyntax,
-    ) {
-        let mut cursor = PlaceCursor::new_at(frame, NextPlace::SECOND);
+    ) -> Vec<LinkExit> {
+        let mut position = PlacePosition::empty().with_next(NextPlace::SECOND);
+        let mut blocked = [0u64; 4];
         let mut assigned_any = false;
         assigned_any |= GeneratedLinkedSumtiRef::from_linked_term(&linkargs.first_link)
-            .is_some_and(|link| self.assign_linked_sumti(&mut cursor, link));
+            .is_some_and(|link| self.assign_linked_sumti(frame, &mut position, &mut blocked, link));
         for link in &linkargs.bei_links {
-            assigned_any |= GeneratedLinkedSumtiRef::from_linked_term(&link.link)
-                .is_some_and(|link| self.assign_linked_sumti(&mut cursor, link));
+            assigned_any |=
+                GeneratedLinkedSumtiRef::from_linked_term(&link.link).is_some_and(|link| {
+                    self.assign_linked_sumti(frame, &mut position, &mut blocked, link)
+                });
         }
         if assigned_any {
-            self.next_place_after_linked_arguments_by_frame
-                .insert(frame, cursor.next_place);
+            vec![new!(LinkExit {
+                blocked: blocked,
+                resume: position.next,
+            })]
+        } else {
+            Vec::new()
         }
     }
 
@@ -2527,105 +2536,149 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_linked_sumti(
         &mut self,
-        cursor: &mut PlaceCursor,
+        frame: SelbriPlaceFrameId,
+        position: &mut PlacePosition,
+        blocked: &mut [u64; 4],
         link: GeneratedLinkedSumtiRef<'tree>,
     ) -> bool {
         match link {
             GeneratedLinkedSumtiRef::Plain(link) => {
-                self.assign_link_argument(cursor, &link.0, None);
+                let mut arguments = Vec::new();
+                self.collect_link_argument(&mut arguments, &link.0, None);
+                self.emit_link_arguments(frame, position, blocked, &arguments);
                 true
             }
-            GeneratedLinkedSumtiRef::PlaceTagged(link) => self
-                .assign_tagged_or_elided_link_argument(
-                    cursor,
+            GeneratedLinkedSumtiRef::PlaceTagged(link) => {
+                let mut arguments = Vec::new();
+                self.collect_link_tagged_or_elided(
+                    &mut arguments,
                     &link.sumti,
                     generated_fa_place_slot(&link.fa),
-                ),
+                );
+                self.emit_link_arguments(frame, position, blocked, &arguments);
+                true
+            }
             GeneratedLinkedSumtiRef::TenseTagged(link) => {
                 self.walk_node(&link.tense_modal);
-                self.assign_tagged_or_elided_link_argument(
-                    cursor,
+                let mut arguments = Vec::new();
+                self.collect_link_tagged_or_elided(
+                    &mut arguments,
                     &link.sumti,
                     Some(modal_slot(Some(
                         self.raw_for_node(link.tense_modal.as_ref()),
                     ))),
-                )
+                );
+                self.emit_link_arguments(frame, position, blocked, &arguments);
+                true
             }
             GeneratedLinkedSumtiRef::FullTerm(term) => {
-                let mut assignment = LinkedNormalTermAssigner {
+                let mut collector = LinkedNormalTermCollector {
                     builder: self,
-                    cursor,
-                    assigned: false,
+                    arguments: Vec::new(),
                 };
-                generated::TreeWalkable::walk_with(term, &mut assignment);
-                assignment.assigned
+                generated::TreeWalkable::walk_with(term, &mut collector);
+                let arguments = collector.arguments;
+                let assigned = !arguments.is_empty();
+                self.emit_link_arguments(frame, position, blocked, &arguments);
+                assigned
             }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_tagged_or_elided_link_argument(
+    fn emit_link_arguments(
         &mut self,
-        cursor: &mut PlaceCursor,
+        frame: SelbriPlaceFrameId,
+        position: &mut PlacePosition,
+        blocked: &mut [u64; 4],
+        arguments: &[DeferredArgument],
+    ) {
+        for argument in arguments {
+            let Some(slot) = self.emit_argument_at(frame, position, argument, argument.source)
+            else {
+                return;
+            };
+            // ce'u advances the chain locally but never blocks a place for the predicate.
+            if argument.blocks
+                && let Some(place) = slot.numbered_index()
+            {
+                let (word, bit) = place_bit(NonZeroU8::new(place).expect("numbered place"));
+                blocked[word] |= bit;
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn collect_link_tagged_or_elided(
+        &mut self,
+        arguments: &mut Vec<DeferredArgument>,
         sumti: &'tree generated::TaggedOrElidedSumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
-    ) -> bool {
+    ) {
         match sumti {
             generated::TaggedOrElidedSumtiSyntax::Sumti(sumti) => {
-                self.assign_link_argument(cursor, sumti, explicit_slot);
+                self.collect_link_argument(arguments, sumti, explicit_slot);
             }
             generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(sumti) => {
-                self.assign_elided_link_argument(cursor, sumti, explicit_slot);
+                arguments.push(new!(DeferredArgument {
+                    sumti: SumtiNodeId(self.raw_for_elided_sumti(sumti)),
+                    term: None,
+                    explicit_slot: explicit_slot,
+                    source: AssignmentSource::LinkedSumti,
+                    blocks: true,
+                }));
             }
         }
-        true
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_link_argument(
+    fn collect_link_argument(
         &mut self,
-        cursor: &mut PlaceCursor,
+        arguments: &mut Vec<DeferredArgument>,
         sumti: &'tree generated::SumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
     ) {
         self.walk_node(sumti);
-        let argument_id = SumtiNodeId(self.raw_for_node(sumti));
-        let Some(slot) = self.slot_for_argument(cursor, explicit_slot) else {
-            return;
-        };
-        self.add_assignment(
-            cursor.frame,
-            slot,
-            argument_id,
-            None,
-            AssignmentSource::LinkedSumti,
-            generated_sumti_spine_cmavo(sumti) != Some(Cmavo::Cehu),
-        );
-        cursor.record_slot(slot);
+        arguments.push(new!(DeferredArgument {
+            sumti: SumtiNodeId(self.raw_for_node(sumti)),
+            term: None,
+            explicit_slot: explicit_slot,
+            source: AssignmentSource::LinkedSumti,
+            blocks: generated_sumti_spine_cmavo(sumti) != Some(Cmavo::Cehu),
+        }));
     }
 
+    /// Number and emit one argument against a single frame's position. The link chain and
+    /// CO's independent seltau use this directly; branch lists use the recursive emission.
     #[requires(true)]
-    #[ensures(true)]
-    fn assign_elided_link_argument(
+    #[ensures(ret.is_some() || self.error.is_some())]
+    fn emit_argument_at(
         &mut self,
-        cursor: &mut PlaceCursor,
-        sumti: &'tree generated::TaggedElidedSumtiSyntax,
-        explicit_slot: Option<PlaceSlot>,
-    ) {
-        let Some(slot) = self.slot_for_argument(cursor, explicit_slot) else {
-            return;
+        frame: SelbriPlaceFrameId,
+        position: &mut PlacePosition,
+        argument: &DeferredArgument,
+        source: AssignmentSource,
+    ) -> Option<PlaceSlot> {
+        if self.error.is_some() {
+            return None;
+        }
+        let Some((slot, next)) = advance_place(*position, argument.explicit_slot) else {
+            self.error = Some(ReferenceAnalysisError::NumberedPlaceExhausted { frame });
+            return None;
         };
+        *position = next;
         self.add_assignment(
-            cursor.frame,
+            frame,
             slot,
-            SumtiNodeId(self.raw_for_elided_sumti(sumti)),
-            None,
-            AssignmentSource::LinkedSumti,
-            true,
+            argument.sumti,
+            argument.term,
+            source,
+            argument.blocks,
         );
-        cursor.record_slot(slot);
+        Some(slot)
     }
 
     #[requires(true)]
@@ -2689,6 +2742,25 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if !visited.insert((frame, slot)) {
             return;
         }
+        self.push_assignment(frame, slot, sumti, term, source, blocks_cursor);
+        self.propagate_assignment(frame, slot, sumti, term, source, blocks_cursor, visited);
+    }
+
+    /// Record one assignment and its lookup entries without propagating. A group frame
+    /// uses this for the union of its branches' slots: each branch already received the
+    /// slot its own position produced, so propagating the union would send a slot down a
+    /// path that never produced it.
+    #[requires(true)]
+    #[ensures(true)]
+    fn push_assignment(
+        &mut self,
+        frame: SelbriPlaceFrameId,
+        slot: PlaceSlot,
+        sumti: SumtiNodeId,
+        term: Option<TermNodeId>,
+        source: AssignmentSource,
+        blocks_cursor: bool,
+    ) {
         let id = SumtiPlaceAssignmentId(self.assignments.len());
         if blocks_cursor {
             self.cursor_blocking_assignments.insert(id);
@@ -2725,7 +2797,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 .and_modify(|max_place| *max_place = (*max_place).max(place))
                 .or_insert(place);
         }
-        self.propagate_assignment(frame, slot, sumti, term, source, blocks_cursor, visited);
     }
 
     #[requires(true)]
@@ -2821,110 +2892,194 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         }
     }
 
-    /// Cursors for the terms of each branch of a connected bridi tail. A branch's own terms
-    /// start at `branch_initial_place`, the place after the leading terms that all branches
-    /// share, so that `mi do klama gi'e cadzu ko'a` gives ko'a cadzu's x3 (CLL 2.6). They never
-    /// start at x1, which belongs to the leading position even when it is empty.
+    /// Run every head, outermost first: a subbridi's own leading terms number after the
+    /// terms its enclosing predicate shares with it.
     #[requires(true)]
-    #[ensures(ret.len() == frames.len())]
-    #[ensures(ret.iter().all(|cursor| cursor.next_place >= NextPlace::SECOND))]
-    fn branch_tail_cursors(
-        &self,
-        frames: &[SelbriPlaceFrameId],
-        branch_initial_place: NextPlace,
-    ) -> Vec<PlaceCursor> {
-        let start = branch_initial_place.max(NextPlace::SECOND);
-        frames
-            .iter()
-            .copied()
-            .map(|frame| self.tail_cursor_with_existing_assignments(frame, start))
-            .collect()
-    }
-
-    #[requires(true)]
-    #[ensures(ret.next_place >= start)]
-    fn cursor_with_existing_assignments(
-        &self,
-        frame: SelbriPlaceFrameId,
-        start: NextPlace,
-    ) -> PlaceCursor {
-        let mut cursor = PlaceCursor::new_at(frame, start);
-        for place in 1..=self.max_existing_numbered_place_for_frame(frame) {
-            let slot = numbered_slot(NonZeroU8::new(place).expect("range starts at one"));
-            if self.frame_slot_has_existing_assignment(frame, slot) {
-                cursor.mark_filled_slot(slot);
+    #[ensures(true)]
+    fn apply_branch_heads(&mut self, branch: &mut TailBranch) {
+        if self.error.is_some() {
+            return;
+        }
+        let head = match branch {
+            TailBranch::Group(group) => std::mem::take(&mut group.head),
+            TailBranch::Leaf(_) => return,
+        };
+        for list in &head {
+            for argument in &list.arguments {
+                self.emit_argument(branch, argument, true);
             }
         }
-        cursor
-    }
-
-    #[requires(true)]
-    #[ensures(ret.frame == frame)]
-    fn tail_cursor_with_existing_assignments(
-        &self,
-        frame: SelbriPlaceFrameId,
-        start: NextPlace,
-    ) -> PlaceCursor {
-        let mut cursor = self.cursor_with_existing_assignments(frame, start);
-        self.apply_linked_argument_cursor(&mut cursor);
-        cursor
-    }
-
-    #[requires(true)]
-    #[ensures(cursor.frame == old(cursor.frame))]
-    fn apply_linked_argument_cursor(&self, cursor: &mut PlaceCursor) {
-        if let Some(next_place) = self.next_place_after_linked_arguments(cursor.frame) {
-            cursor.reset_next_place(next_place);
+        if let TailBranch::Group(group) = branch {
+            for child in &mut group.branches {
+                self.apply_branch_heads(child);
+            }
         }
     }
 
+    /// Run the saved lists in group order: a branch's own lists before the joint that
+    /// shares terms with it. A leaf enters its own terms at x2 or later, resuming from
+    /// its link exit and skipping the places the head filled (CLL 2.17-20, 5.64).
     #[requires(true)]
     #[ensures(true)]
-    fn next_place_after_linked_arguments(&self, frame: SelbriPlaceFrameId) -> Option<NextPlace> {
+    fn apply_branch_lists(&mut self, branch: &mut TailBranch) {
+        if self.error.is_some() {
+            return;
+        }
+        if let TailBranch::Group(group) = branch {
+            for child in &mut group.branches {
+                self.apply_branch_lists(child);
+            }
+        }
+        if let TailBranch::Leaf(leaf) = branch {
+            leaf.position = leaf.position.next_at_least(NextPlace::SECOND);
+            if let Some(exit) = leaf.links.last() {
+                leaf.position = leaf.position.resume_at(exit.resume);
+            }
+        }
+        let sealed = match branch {
+            TailBranch::Leaf(leaf) => std::mem::take(&mut leaf.sealed),
+            TailBranch::Group(group) => std::mem::take(&mut group.sealed),
+        };
+        for list in &sealed {
+            for argument in &list.arguments {
+                self.emit_argument(branch, argument, true);
+            }
+        }
+        let shared = match branch {
+            TailBranch::Group(group) => std::mem::take(&mut group.shared),
+            TailBranch::Leaf(_) => return,
+        };
+        if let TailBranch::Group(group) = branch {
+            for shared_list in &shared {
+                let destinations = &mut group.branches[shared_list.destinations.clone()];
+                for argument in &shared_list.list.arguments {
+                    for child in destinations.iter_mut() {
+                        self.emit_argument(child, argument, true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Emit one argument across a branch subtree and return the distinct slots it took,
+    /// in source order. A leaf numbers against its own position and propagates down its
+    /// selbri chain; a group records the union on its own frame without propagating, so
+    /// each slot travels only the paths that produced it.
+    #[requires(true)]
+    #[ensures(true)]
+    fn emit_argument(
+        &mut self,
+        branch: &mut TailBranch,
+        argument: &DeferredArgument,
+        origin: bool,
+    ) -> Vec<PlaceSlot> {
+        if self.error.is_some() {
+            return Vec::new();
+        }
+        let source = if origin {
+            argument.source
+        } else {
+            propagated_assignment_source(argument.source)
+        };
+        match branch {
+            TailBranch::Leaf(leaf) => {
+                match self.emit_argument_at(leaf.frame, &mut leaf.position, argument, source) {
+                    Some(slot) => vec![slot],
+                    None => Vec::new(),
+                }
+            }
+            TailBranch::Group(group) => {
+                let mut slots: Vec<PlaceSlot> = Vec::new();
+                for child in &mut group.branches {
+                    for slot in self.emit_argument(child, argument, false) {
+                        if !slots.contains(&slot) {
+                            slots.push(slot);
+                        }
+                    }
+                }
+                for slot in &slots {
+                    self.push_assignment(
+                        group.frame,
+                        *slot,
+                        argument.sumti,
+                        argument.term,
+                        source,
+                        argument.blocks,
+                    );
+                }
+                slots
+            }
+        }
+    }
+
+    /// The BE reservations below a selbri frame, gathered through the frame mapping.
+    /// Alternatives contribute their own exits; nothing here takes a maximum or unions
+    /// one branch's blockers into another's.
+    #[requires(true)]
+    #[ensures(true)]
+    fn link_exits_for_frame(&self, frame: SelbriPlaceFrameId) -> Vec<LinkExit> {
+        let mut exits = Vec::new();
         let mut visited = HashSet::new();
-        self.next_place_after_linked_arguments_recursive(frame, &mut visited)
+        self.collect_link_exits(frame, &mut visited, &mut exits);
+        exits
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn next_place_after_linked_arguments_recursive(
+    fn collect_link_exits(
         &self,
         frame: SelbriPlaceFrameId,
         visited: &mut HashSet<SelbriPlaceFrameId>,
-    ) -> Option<NextPlace> {
-        if let Some(next_place) = self.next_place_after_linked_arguments_by_frame.get(&frame) {
-            return Some(*next_place);
+        exits: &mut Vec<LinkExit>,
+    ) {
+        if let Some(found) = self.link_exits_by_frame.get(&frame) {
+            exits.extend(found.iter().copied());
+            return;
         }
         if !visited.insert(frame) {
-            return None;
+            return;
         }
         let Some(frame_data) = self.frames.get(frame.0) else {
-            return None;
+            return;
         };
+        // A property abstraction is a fresh scope: its links belong to its own bridi.
+        if frame_data.kind == PlaceFrameKind::Abstraction {
+            return;
+        }
         match &frame_data.propagation {
-            PlaceFramePropagation::None => None,
-            PlaceFramePropagation::Forward { inner } => {
-                self.next_place_after_linked_arguments_recursive(*inner, visited)
+            PlaceFramePropagation::None => {}
+            PlaceFramePropagation::Forward { inner }
+            | PlaceFramePropagation::Conversion { inner, .. }
+            | PlaceFramePropagation::Jai { inner }
+            | PlaceFramePropagation::Compound { head: inner, .. }
+            | PlaceFramePropagation::Co { leading: inner, .. } => {
+                self.collect_link_exits(*inner, visited, exits);
             }
-            PlaceFramePropagation::Conversion { inner, .. } => {
-                self.next_place_after_linked_arguments_recursive(*inner, visited)
-            }
-            PlaceFramePropagation::Jai { inner } => {
-                self.next_place_after_linked_arguments_recursive(*inner, visited)
-            }
-            PlaceFramePropagation::ConnectiveBranches { branches } => branches
-                .iter()
-                .filter_map(|branch| {
-                    self.next_place_after_linked_arguments_recursive(*branch, visited)
-                })
-                .max(),
-            PlaceFramePropagation::Compound { head, .. } => {
-                self.next_place_after_linked_arguments_recursive(*head, visited)
-            }
-            PlaceFramePropagation::Co { leading, .. } => {
-                self.next_place_after_linked_arguments_recursive(*leading, visited)
+            PlaceFramePropagation::ConnectiveBranches { branches } => {
+                for branch in branches {
+                    self.collect_link_exits(*branch, visited, exits);
+                }
             }
         }
+    }
+
+    /// The position of an independently prefilled frame: CO's seltau numbers its own
+    /// terms against the places its links already took, without the enclosing head.
+    #[requires(true)]
+    #[ensures(ret.next >= start)]
+    fn position_with_existing_assignments(
+        &self,
+        frame: SelbriPlaceFrameId,
+        start: NextPlace,
+    ) -> PlacePosition {
+        let mut position = PlacePosition::empty().with_next(start);
+        for place in 1..=self.max_existing_numbered_place_for_frame(frame) {
+            let slot = numbered_slot(NonZeroU8::new(place).expect("range starts at one"));
+            if self.frame_slot_has_existing_assignment(frame, slot) {
+                position = position.fill(NonZeroU8::new(place).expect("range starts at one"));
+            }
+        }
+        position.skip_filled()
     }
 
     #[requires(true)]
@@ -3069,27 +3224,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     .iter()
                     .any(|assignment| self.cursor_blocking_assignments.contains(assignment))
             })
-    }
-
-    #[requires(true)]
-    #[ensures(analysis.branch_cursors.is_none())]
-    #[ensures(analysis.terms.is_empty())]
-    fn consume_branch_tail_cursors(
-        &mut self,
-        analysis: &mut GeneratedBridiTailAnalysis<'tree>,
-        branch_initial_place: NextPlace,
-    ) -> Vec<PlaceCursor> {
-        if let Some(cursors) = analysis.branch_cursors.take() {
-            return cursors;
-        }
-        let mut cursors = self.branch_tail_cursors(&analysis.frames, branch_initial_place);
-        self.assign_term_refs(
-            &mut cursors,
-            &analysis.terms,
-            AssignmentSource::SequentialTerm,
-        );
-        analysis.terms.clear();
-        cursors
     }
 
     #[requires(true)]
@@ -3988,80 +4122,69 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     }
 }
 
-/// Assign a Full link's normal-term payload using the existing linked-argument cursor.
+/// Collect a Full link's normal-term payload with the shared linked-argument traversal.
 /// The generated walker supplies connection/termset order. Leaf overrides stop at semantic
 /// boundaries: terms inside an argument sumti, a tag's FIhO bridi, or an adverbial have their
 /// own frames, not the frame of the enclosing BE. There is no manufactured TermSyntax/TermNodeId.
 #[invariant(true)]
-struct LinkedNormalTermAssigner<'pass, 'index, 'tree> {
+struct LinkedNormalTermCollector<'pass, 'index, 'tree> {
     builder: &'pass mut GeneratedPlaceAnalysisBuilder<'index, 'tree>,
-    cursor: &'pass mut PlaceCursor,
-    assigned: bool,
+    arguments: Vec<DeferredArgument>,
 }
 
-impl<'tree> generated::TreeWalker<'tree> for LinkedNormalTermAssigner<'_, '_, 'tree> {
+impl<'tree> generated::TreeWalker<'tree> for LinkedNormalTermCollector<'_, '_, 'tree> {
     #[requires(true)]
-    #[ensures(self.assigned)]
+    #[ensures(true)]
     fn walk_sumti_term(&mut self, node: &'tree generated::SumtiTermSyntax) {
         self.builder
-            .assign_link_argument(self.cursor, &node.0, None);
-        self.assigned = true;
+            .collect_link_argument(&mut self.arguments, &node.0, None);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned)]
+    #[ensures(true)]
     fn walk_place_tagged_sumti_term(&mut self, node: &'tree generated::PlaceTaggedSumtiTermSyntax) {
-        self.assigned |= self.builder.assign_tagged_or_elided_link_argument(
-            self.cursor,
+        self.builder.collect_link_tagged_or_elided(
+            &mut self.arguments,
             &node.sumti,
             generated_fa_place_slot(&node.fa),
         );
     }
 
     #[requires(true)]
-    #[ensures(self.assigned)]
+    #[ensures(true)]
     fn walk_nonabs_tagged_sumti_term(
         &mut self,
         node: &'tree generated::NonabsTaggedSumtiTermSyntax,
     ) {
         self.builder.walk_node(&node.tense_modal);
         let slot = modal_slot(Some(self.builder.raw_for_node(node.tense_modal.as_ref())));
-        self.assigned |= self.builder.assign_tagged_or_elided_link_argument(
-            self.cursor,
-            &node.sumti,
-            Some(slot),
-        );
+        self.builder
+            .collect_link_tagged_or_elided(&mut self.arguments, &node.sumti, Some(slot));
     }
 
     #[requires(true)]
-    #[ensures(self.assigned)]
+    #[ensures(true)]
     fn walk_tagged_sumti_term(&mut self, node: &'tree generated::TaggedSumtiTermSyntax) {
         self.builder.walk_node(&node.tense_modal);
         let slot = modal_slot(Some(self.builder.raw_for_node(node.tense_modal.as_ref())));
-        self.assigned |= self.builder.assign_tagged_or_elided_link_argument(
-            self.cursor,
-            &node.sumti,
-            Some(slot),
-        );
+        self.builder
+            .collect_link_tagged_or_elided(&mut self.arguments, &node.sumti, Some(slot));
     }
 
     #[requires(true)]
-    #[ensures(self.assigned)]
+    #[ensures(true)]
     fn walk_elided_nahe_fiho_tag_term(
         &mut self,
         node: &'tree generated::ElidedNaheFihoTagTermSyntax,
     ) {
         self.builder.walk_node(&node.tense_modal);
         let slot = modal_slot(Some(self.builder.raw_for_node(node.tense_modal.as_ref())));
-        self.assigned |= self.builder.assign_tagged_or_elided_link_argument(
-            self.cursor,
-            &node.sumti,
-            Some(slot),
-        );
+        self.builder
+            .collect_link_tagged_or_elided(&mut self.arguments, &node.sumti, Some(slot));
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_tagged_sumti_before_tag_term(
         &mut self,
         node: &'tree generated::TaggedSumtiBeforeTagTermSyntax,
@@ -4070,7 +4193,7 @@ impl<'tree> generated::TreeWalker<'tree> for LinkedNormalTermAssigner<'_, '_, 't
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_fihoi_proposal_adverbial_term(
         &mut self,
         node: &'tree generated::FihoiProposalAdverbialTermSyntax,
@@ -4079,37 +4202,37 @@ impl<'tree> generated::TreeWalker<'tree> for LinkedNormalTermAssigner<'_, '_, 't
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_exp_soi_adverbial_term(&mut self, node: &'tree generated::ExpSoiAdverbialTermSyntax) {
         self.builder.walk_node(node);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_na_ku_term(&mut self, node: &'tree generated::NaKuTermSyntax) {
         self.builder.walk_node(node);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_bare_na_term(&mut self, node: &'tree generated::BareNaTermSyntax) {
         self.builder.walk_node(node);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_gek_termset(&mut self, node: &'tree generated::GekTermsetSyntax) {
         self.builder.walk_node(node);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_forethought_termset(&mut self, node: &'tree generated::ForethoughtTermsetSyntax) {
         self.builder.walk_node(node);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_term_afterthought_connective(
         &mut self,
         node: &'tree generated::TermAfterthoughtConnectiveSyntax,
@@ -4118,25 +4241,193 @@ impl<'tree> generated::TreeWalker<'tree> for LinkedNormalTermAssigner<'_, '_, 't
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_tense_modal(&mut self, node: &'tree generated::TenseModalSyntax) {
         self.builder.walk_node(node);
     }
 
     #[requires(true)]
-    #[ensures(self.assigned == old(self.assigned))]
+    #[ensures(true)]
     fn walk_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
-        // A modifier's internal terms belong to that modifier, not to the BE cursor.
+        // A modifier's internal terms belong to that modifier, not to the BE chain.
         self.builder.walk_node(node);
     }
 }
 
-#[derive(Debug, Clone)]
+/// The place structure of a bridi tail: its alternatives in source order, the lists a
+/// joint shares with a range of them, and the term lists that bubbled up from a single
+/// alternative without a connection to consume them. Nothing here is numbered yet; the
+/// enclosing head runs first.
+#[derive(Debug)]
 #[invariant(true)]
 struct GeneratedBridiTailAnalysis<'tree> {
-    frames: Vec<SelbriPlaceFrameId>,
-    terms: Vec<&'tree generated::TermSyntax>,
-    branch_cursors: Option<Vec<PlaceCursor>>,
+    branches: Vec<TailBranch>,
+    shared: Vec<SharedTermList>,
+    pending: Vec<TermList<'tree>>,
+    /// Whether a GIhA, BO, KE or interval joint consumed branch cursors. A bare
+    /// forethought connection does not, and its head stays a sequential term.
+    connected: bool,
+}
+
+/// A sealed list and the contiguous run of branches it applies to. Storing the list once
+/// with a range keeps a joint's tail terms from being copied per branch.
+#[derive(Debug)]
+#[invariant(true)]
+struct SharedTermList {
+    list: SealedList,
+    destinations: std::ops::Range<usize>,
+}
+
+#[requires(true)]
+#[ensures(ret.iter().all(|shared| shared.destinations.start >= offset))]
+fn offset_shared_lists(shared: Vec<SharedTermList>, offset: usize) -> Vec<SharedTermList> {
+    shared
+        .into_iter()
+        .map(|shared| SharedTermList {
+            list: shared.list,
+            destinations: shared.destinations.start + offset..shared.destinations.end + offset,
+        })
+        .collect()
+}
+
+impl<'tree> GeneratedBridiTailAnalysis<'tree> {
+    #[requires(true)]
+    #[ensures(ret.branches.is_empty() && ret.pending.is_empty() && ret.shared.is_empty())]
+    fn empty() -> Self {
+        Self {
+            branches: Vec::new(),
+            shared: Vec::new(),
+            pending: Vec::new(),
+            connected: false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn branch_frames(&self) -> Vec<SelbriPlaceFrameId> {
+        self.branches.iter().map(TailBranch::frame).collect()
+    }
+}
+
+impl TailBranch {
+    #[requires(true)]
+    #[ensures(true)]
+    fn frame(&self) -> SelbriPlaceFrameId {
+        match self {
+            TailBranch::Leaf(leaf) => leaf.frame,
+            TailBranch::Group(group) => group.frame,
+        }
+    }
+}
+
+/// One alternative of a bridi tail. A leaf is a selbri with its own place position; a
+/// group is a connection frame whose nested alternatives share lists.
+#[invariant(::Leaf(_) => true)]
+#[invariant(::Group(_) => true)]
+#[derive(Debug)]
+enum TailBranch {
+    Leaf(TailLeaf),
+    Group(TailGroup),
+}
+
+/// A selbri bridi tail: the frame that receives its assignments, the position its terms
+/// number against, and the BE reservations that block places before the head.
+#[derive(Debug)]
+#[invariant(true)]
+struct TailLeaf {
+    frame: SelbriPlaceFrameId,
+    position: PlacePosition,
+    links: Vec<LinkExit>,
+    sealed: Vec<SealedList>,
+}
+
+/// A connection frame, or a subbridi predicate's own frame. `head` is a predicate's
+/// leading terms, `shared` a joint's tail terms applied to every branch, and `sealed`
+/// the lists that a connection consumed at this frame.
+#[derive(Debug)]
+#[invariant(true)]
+struct TailGroup {
+    frame: SelbriPlaceFrameId,
+    branches: Vec<TailBranch>,
+    head: Vec<SealedList>,
+    shared: Vec<SharedTermList>,
+    sealed: Vec<SealedList>,
+}
+
+/// A borrowed run of term slices in source order. The slices are the grammar's own
+/// lists, so a prefix run and a tail run concatenate without copying a term.
+#[invariant(slices.iter().all(|slice| !slice.is_empty()))]
+#[derive(Debug, Clone)]
+struct TermList<'tree> {
+    slices: Vec<&'tree [Arc<generated::TermSyntax>]>,
+}
+
+impl<'tree> TermList<'tree> {
+    #[requires(true)]
+    #[ensures(ret.slices.iter().all(|slice| !slice.is_empty()))]
+    fn from_slices(slices: Vec<&'tree [Arc<generated::TermSyntax>]>) -> Self {
+        new!(TermList {
+            slices: slices
+                .into_iter()
+                .filter(|slice| !slice.is_empty())
+                .collect(),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.slices.is_empty())]
+    fn is_empty(&self) -> bool {
+        self.slices.is_empty()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn iter(&self) -> impl Iterator<Item = &'tree generated::TermSyntax> + use<'tree, '_> {
+        self.slices
+            .iter()
+            .flat_map(|slice| slice.iter().map(Arc::as_ref))
+    }
+}
+
+/// The prefix groups' own term slices, in source order.
+#[requires(true)]
+#[ensures(true)]
+fn prefix_term_list(prefixes: &[Arc<generated::ExpTailTermsPrefixSyntax>]) -> TermList<'_> {
+    TermList::from_slices(
+        prefixes
+            .iter()
+            .map(|prefix| prefix.terms.as_slice())
+            .collect(),
+    )
+}
+
+/// One argument reached by a term traversal, with everything numbering needs. The
+/// payload is walked once when the argument is collected, not once per destination.
+#[invariant(term.is_some() || matches!(source, AssignmentSource::LinkedSumti))]
+#[derive(Debug, Clone)]
+struct DeferredArgument {
+    sumti: SumtiNodeId,
+    term: Option<TermNodeId>,
+    explicit_slot: Option<PlaceSlot>,
+    source: AssignmentSource,
+    blocks: bool,
+}
+
+/// A term list whose payloads have been visited once, waiting for branch positions.
+#[derive(Debug, Clone)]
+#[invariant(true)]
+struct SealedList {
+    arguments: Vec<DeferredArgument>,
+}
+
+/// One BE/BEI chain's reservation: the numbered places its links block for the
+/// predicate's own terms, and where those terms resume after the chain. `ce'u`
+/// advances the chain locally but never blocks a place here.
+#[invariant(blocked[0] & 1 == 0, "bit zero is not a place")]
+#[derive(Debug, Clone, Copy)]
+struct LinkExit {
+    blocked: [u64; 4],
+    resume: NextPlace,
 }
 
 // Exhaustion sorts after every supported place, so minimum-place updates preserve it.
@@ -4158,95 +4449,180 @@ impl NextPlace {
     }
 }
 
-#[invariant(true)]
-#[derive(Debug, Clone)]
-struct PlaceCursor {
-    frame: SelbriPlaceFrameId,
-    next_place: NextPlace,
-    filled_numbered: HashSet<NonZeroU8>,
+/// The next candidate place and the places already filled, with no frame attached.
+/// Bit n of `filled` stands for xn, so bit 0 is never a place. `next` may point at a
+/// filled place until a lookup skips it.
+#[invariant(filled[0] & 1 == 0, "bit zero is not a place")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlacePosition {
+    next: NextPlace,
+    filled: [u64; 4],
 }
 
-impl PlaceCursor {
+#[requires(true)]
+#[ensures(ret.0 < 4 && ret.1 != 0)]
+fn place_bit(place: NonZeroU8) -> (usize, u64) {
+    let index = usize::from(place.get());
+    (index / 64, 1u64 << (index % 64))
+}
+
+impl PlacePosition {
     #[requires(true)]
-    #[ensures(ret.next_place == start)]
-    fn new_at(frame: SelbriPlaceFrameId, start: NextPlace) -> Self {
-        Self {
-            frame,
-            next_place: start,
-            filled_numbered: HashSet::new(),
-        }
+    #[ensures(ret.next == NextPlace::FIRST && ret.filled == [0; 4])]
+    fn empty() -> Self {
+        new!(PlacePosition {
+            next: NextPlace::FIRST,
+            filled: [0; 4],
+        })
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|slot| slot.numbered_index().is_some()) || ret.is_err())]
-    #[ensures(ret.is_err() == matches!(self.next_place, NextPlace::Exhausted))]
-    fn next_numbered_slot(&mut self) -> Result<PlaceSlot, ReferenceAnalysisError> {
-        self.skip_filled_numbered_places();
-        match self.next_place {
-            NextPlace::Numbered(place) => Ok(numbered_slot(place)),
-            NextPlace::Exhausted => {
-                Err(ReferenceAnalysisError::NumberedPlaceExhausted { frame: self.frame })
+    #[ensures(ret == ((self.filled[usize::from(place.get()) / 64]
+        & (1u64 << (usize::from(place.get()) % 64)))
+        != 0))]
+    fn is_filled(&self, place: NonZeroU8) -> bool {
+        let (word, bit) = place_bit(place);
+        self.filled[word] & bit != 0
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_filled(place) && ret.next == self.next)]
+    fn fill(&self, place: NonZeroU8) -> Self {
+        let (word, bit) = place_bit(place);
+        let mut filled = self.filled;
+        filled[word] |= bit;
+        new!(PlacePosition {
+            next: self.next,
+            filled: filled,
+        })
+    }
+
+    /// The first clear bit at or above `next`, which is the implicit number an
+    /// unmarked argument takes.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|place| !self.is_filled(place)
+        && NextPlace::Numbered(place) >= self.next))]
+    fn first_clear_at_or_above_next(&self) -> Option<NonZeroU8> {
+        let start = match self.next {
+            NextPlace::Numbered(place) => usize::from(place.get()),
+            NextPlace::Exhausted => return None,
+        };
+        for word in start / 64..self.filled.len() {
+            let mut clear = !self.filled[word];
+            if word == start / 64 {
+                clear &= u64::MAX << (start % 64);
+            }
+            if clear != 0 {
+                let place = word * 64 + clear.trailing_zeros() as usize;
+                return Some(
+                    NonZeroU8::new(u8::try_from(place).expect("place bit index fits in u8"))
+                        .expect("bit zero is masked out of the first word"),
+                );
             }
         }
+        None
     }
 
     #[requires(true)]
-    #[ensures(self.next_place >= old(self.next_place))]
-    #[ensures(match self.next_place {
-        NextPlace::Numbered(place) => !self.filled_numbered.contains(&place),
+    #[ensures(ret.next >= self.next && ret.filled == self.filled)]
+    #[ensures(match ret.next {
+        NextPlace::Numbered(place) => !ret.is_filled(place),
         NextPlace::Exhausted => true,
     })]
-    fn skip_filled_numbered_places(&mut self) {
-        while let NextPlace::Numbered(place) = self.next_place {
-            if !self.filled_numbered.contains(&place) {
+    fn skip_filled(&self) -> Self {
+        let mut next = self.next;
+        while let NextPlace::Numbered(place) = next {
+            if !self.is_filled(place) {
                 break;
             }
-            self.next_place = NextPlace::after(place);
+            next = NextPlace::after(place);
         }
+        new!(PlacePosition {
+            next: next,
+            filled: self.filled,
+        })
     }
 
     #[requires(true)]
-    #[ensures(match slot {
-        PlaceSlot::Numbered(place) => self.filled_numbered.contains(&place)
-            && self.next_place == NextPlace::after(place),
-        PlaceSlot::Modal(_) | PlaceSlot::Fai => self.next_place == old(self.next_place),
-        PlaceSlot::PlaceQuestion => self.next_place >= old(self.next_place),
-    })]
-    fn record_slot(&mut self, slot: PlaceSlot) {
-        match slot {
-            PlaceSlot::Numbered(place) => {
-                self.filled_numbered.insert(place);
-                self.next_place = NextPlace::after(place);
-            }
-            PlaceSlot::Modal(_) | PlaceSlot::Fai => {}
-            PlaceSlot::PlaceQuestion => {
-                if let NextPlace::Numbered(place) = self.next_place {
-                    self.next_place = NextPlace::after(place);
-                }
-            }
+    #[ensures(ret.next >= minimum && ret.filled == self.filled)]
+    fn next_at_least(&self, minimum: NextPlace) -> Self {
+        new!(PlacePosition {
+            next: self.next.max(minimum),
+            filled: self.filled,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.next == next && ret.filled == self.filled)]
+    fn with_next(&self, next: NextPlace) -> Self {
+        new!(PlacePosition {
+            next: next,
+            filled: self.filled,
+        })
+    }
+
+    /// Resume after a link chain: the saved next number, then skip what is filled.
+    #[requires(true)]
+    #[ensures(ret.next >= resume && ret.filled == self.filled)]
+    fn resume_at(&self, resume: NextPlace) -> Self {
+        self.with_next(resume).skip_filled()
+    }
+}
+
+/// The one place transition for typed, elided and linked arguments. An implicit number
+/// is the first clear bit at or above `next`; only the failure to find one is exhaustion,
+/// which the caller reports against its own frame. An explicit number wins even on
+/// repetition or exhaustion. Modal and Fai leave both fields intact, and PlaceQuestion
+/// advances once without marking.
+#[requires(true)]
+#[ensures(ret.is_none() == (explicit.is_none() && position.first_clear_at_or_above_next().is_none()))]
+#[ensures(match explicit {
+    Some(PlaceSlot::Numbered(place)) => ret.as_ref().is_some_and(|(slot, next)| {
+        *slot == PlaceSlot::Numbered(place)
+            && next.is_filled(place)
+            && next.next == NextPlace::after(place)
+    }),
+    Some(PlaceSlot::Modal(_)) | Some(PlaceSlot::Fai) => ret == Some((explicit.unwrap(), position)),
+    Some(PlaceSlot::PlaceQuestion) => ret.as_ref().is_some_and(|(slot, next)| {
+        *slot == PlaceSlot::PlaceQuestion && next.filled == position.filled
+    }),
+    None => ret.as_ref().is_some_and(|(slot, next)| {
+        slot.numbered_index()
+            .and_then(NonZeroU8::new)
+            .is_some_and(|place| {
+                next.is_filled(place) && next.next == NextPlace::after(place)
+            })
+    }),
+})]
+#[ensures(ret.as_ref().is_none_or(|(_, next)| next
+    .filled
+    .iter()
+    .zip(position.filled.iter())
+    .all(|(new, old)| new & old == *old)))]
+fn advance_place(
+    position: PlacePosition,
+    explicit: Option<PlaceSlot>,
+) -> Option<(PlaceSlot, PlacePosition)> {
+    match explicit {
+        Some(PlaceSlot::Numbered(place)) => Some((
+            PlaceSlot::Numbered(place),
+            position.fill(place).with_next(NextPlace::after(place)),
+        )),
+        Some(slot @ (PlaceSlot::Modal(_) | PlaceSlot::Fai)) => Some((slot, position)),
+        Some(PlaceSlot::PlaceQuestion) => {
+            let next = match position.next {
+                NextPlace::Numbered(place) => NextPlace::after(place),
+                NextPlace::Exhausted => NextPlace::Exhausted,
+            };
+            Some((PlaceSlot::PlaceQuestion, position.with_next(next)))
         }
-    }
-
-    #[requires(true)]
-    #[ensures(self.next_place >= old(self.next_place))]
-    fn mark_filled_slot(&mut self, slot: PlaceSlot) {
-        if let PlaceSlot::Numbered(place) = slot {
-            self.filled_numbered.insert(place);
-            self.skip_filled_numbered_places();
+        None => {
+            let place = position.first_clear_at_or_above_next()?;
+            Some((
+                numbered_slot(place),
+                position.fill(place).with_next(NextPlace::after(place)),
+            ))
         }
-    }
-
-    #[requires(true)]
-    #[ensures(self.next_place >= next_place)]
-    fn reset_next_place(&mut self, next_place: NextPlace) {
-        self.next_place = next_place;
-        self.skip_filled_numbered_places();
-    }
-
-    #[requires(true)]
-    #[ensures(self.next_place >= minimum)]
-    fn ensure_next_place_at_least(&mut self, minimum: NextPlace) {
-        self.next_place = self.next_place.max(minimum);
     }
 }
 
@@ -7387,217 +7763,6 @@ fn generated_abstraction_is_property(abstraction: &generated::AbstractionTanruUn
 
 #[requires(true)]
 #[ensures(true)]
-fn next_generated_place_after_common_terms(
-    start: NextPlace,
-    terms: &[Arc<generated::TermSyntax>],
-) -> NextPlace {
-    let mut cursor = PlaceCursor::new_at(SelbriPlaceFrameId(usize::MAX), start);
-    for term in terms {
-        advance_cursor_for_generated_term_shape(&mut cursor, term);
-    }
-    cursor.next_place
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_term_shape(cursor: &mut PlaceCursor, term: &generated::TermSyntax) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::TermSyntax::PeheTermsetConnection(connection) => {
-            advance_cursor_for_generated_cehe_term_shape(cursor, &connection.leading_term);
-            for continuation in &connection.continuations {
-                advance_cursor_for_generated_cehe_term_shape(cursor, &continuation.trailing_term);
-            }
-        }
-        generated::TermSyntax::TermsetGroup(group) => {
-            advance_cursor_for_generated_termset_group_shape(cursor, group);
-        }
-        generated::TermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::TermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("term leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_cehe_term_shape(
-    cursor: &mut PlaceCursor,
-    term: &generated::CeheTermSyntax,
-) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_cehe(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::CeheTermSyntax::TermsetGroup(group) => {
-            advance_cursor_for_generated_termset_group_shape(cursor, group);
-        }
-        generated::CeheTermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::CeheTermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("CEhE-level leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_loose_term_shape(
-    cursor: &mut PlaceCursor,
-    term: &generated::LooseTermSyntax,
-) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_loose(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::LooseTermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::LooseTermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("loose-level leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_nonabs_term_shape(
-    cursor: &mut PlaceCursor,
-    term: &generated::NonabsTermSyntax,
-) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_nonabs(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::NonabsTermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::NonabsTermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("nonabs-level leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_termset_group_shape(
-    cursor: &mut PlaceCursor,
-    group: &generated::TermsetGroupSyntax,
-) {
-    advance_cursor_for_generated_loose_term_shape(cursor, &group.leading_term);
-    for continuation in &group.continuations {
-        advance_cursor_for_generated_nonabs_term_shape(cursor, &continuation.trailing_term);
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_connected_term_shape(
-    cursor: &mut PlaceCursor,
-    connected: &generated::ConnectedTermSyntax,
-) {
-    if let Some(leading) = GeneratedSimpleTermRef::from_bound(&connected.leading_term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, leading);
-    }
-    for continuation in &connected.continuations {
-        if let Some(trailing) = GeneratedSimpleTermRef::from_bound(&continuation.trailing_term) {
-            advance_cursor_for_generated_simple_term_shape(cursor, trailing);
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_stag_bound_term_shape(
-    cursor: &mut PlaceCursor,
-    connection: &generated::StagBoundTermConnectionSyntax,
-) {
-    advance_cursor_for_generated_simple_term_shape(
-        cursor,
-        GeneratedSimpleTermRef::from_simple(&connection.leading_term),
-    );
-    for continuation in &connection.continuations {
-        advance_cursor_for_generated_simple_term_shape(
-            cursor,
-            GeneratedSimpleTermRef::from_simple(bound_term_continuation_operand(continuation)),
-        );
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_simple_term_shape(
-    cursor: &mut PlaceCursor,
-    term: GeneratedSimpleTermRef<'_>,
-) {
-    match term {
-        GeneratedSimpleTermRef::SumtiTerm(_) => {
-            advance_cursor_for_generated_argument_term_shape(cursor);
-        }
-        GeneratedSimpleTermRef::PlaceTaggedSumtiTerm(term) => {
-            if let Some(slot) = generated_fa_place_slot(&term.fa) {
-                cursor.record_slot(slot);
-            } else {
-                advance_cursor_for_generated_argument_term_shape(cursor);
-            }
-        }
-        GeneratedSimpleTermRef::TaggedSumtiTerm(term) => {
-            if matches!(
-                term.sumti.as_ref(),
-                generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(_)
-            ) {
-                return;
-            }
-            cursor.record_slot(modal_slot(None));
-        }
-        GeneratedSimpleTermRef::ForethoughtTermset(term) => {
-            advance_cursor_for_generated_boxed_terms_shape(cursor, &term.terms);
-            advance_cursor_for_generated_boxed_terms_shape(cursor, &term.first_branch.terms);
-        }
-        GeneratedSimpleTermRef::NuhiTermset(term) => {
-            advance_cursor_for_generated_boxed_terms_shape(cursor, &term.termset);
-        }
-        _ => {}
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_boxed_terms_shape<'term, I, T>(cursor: &mut PlaceCursor, terms: I)
-where
-    I: IntoIterator<Item = &'term T>,
-    T: AsRef<generated::TermSyntax> + 'term,
-{
-    for term in terms {
-        advance_cursor_for_generated_term_shape(cursor, term.as_ref());
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_argument_term_shape(cursor: &mut PlaceCursor) {
-    // This pass summarizes the position. The assignment pass reports exhaustion.
-    cursor.skip_filled_numbered_places();
-    if let NextPlace::Numbered(place) = cursor.next_place {
-        cursor.record_slot(numbered_slot(place));
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn generated_sumti_spine_cmavo(sumti: &generated::SumtiSyntax) -> Option<Cmavo> {
     if sumti.vuho_attachment.is_some() || sumti.base_sumti.grouped_tail.is_some() {
         return None;
@@ -8394,7 +8559,7 @@ mod tests {
         const CHILD_FLAG: &str = "JBOTCI_TEST_PLACE_BOUNDARY_CHILD";
         const PROBE_PASSED: i32 = 42;
         if std::env::var(CHILD_FLAG).as_deref() == Ok("1") {
-            probe_place_cursor_boundary();
+            probe_place_position_boundary();
             probe_public_place_analysis_boundary();
             std::process::exit(PROBE_PASSED);
         }
@@ -8454,40 +8619,59 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn probe_place_cursor_boundary() {
+    fn probe_place_position_boundary() {
         let frame = SelbriPlaceFrameId(7);
         let maximum = NonZeroU8::MAX;
         let below = NonZeroU8::new(u8::MAX - 1).unwrap();
         let exhausted = ReferenceAnalysisError::NumberedPlaceExhausted { frame };
-        let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(below));
-        assert_eq!(cursor.next_numbered_slot(), Ok(numbered_slot(below)));
-        cursor.record_slot(numbered_slot(below));
-        assert_eq!(cursor.next_numbered_slot(), Ok(numbered_slot(maximum)));
-        cursor.record_slot(numbered_slot(maximum));
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted.clone()));
-        cursor.ensure_next_place_at_least(NextPlace::SECOND);
-        assert_eq!(cursor.next_place, NextPlace::Exhausted);
-
-        cursor.reset_next_place(NextPlace::Numbered(below));
-        assert_eq!(cursor.next_place, NextPlace::Exhausted);
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted.clone()));
-        cursor.reset_next_place(NextPlace::FIRST);
+        let mut position = PlacePosition::empty().with_next(NextPlace::Numbered(below));
+        let (slot, next) = advance_place(position, None).expect("x254 is clear");
+        assert_eq!(slot, numbered_slot(below));
+        position = next;
+        let (slot, next) = advance_place(position, None).expect("x255 is clear");
+        assert_eq!(slot, numbered_slot(maximum));
+        position = next;
+        assert_eq!(position.next, NextPlace::Exhausted);
+        assert!(advance_place(position, None).is_none());
         assert_eq!(
-            cursor.next_numbered_slot(),
-            Ok(numbered_slot(NonZeroU8::MIN))
+            position.next_at_least(NextPlace::SECOND).next,
+            NextPlace::Exhausted
         );
 
-        let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(below));
-        cursor.mark_filled_slot(numbered_slot(below));
-        assert_eq!(cursor.next_numbered_slot(), Ok(numbered_slot(maximum)));
-        cursor.mark_filled_slot(numbered_slot(maximum));
-        assert_eq!(cursor.next_place, NextPlace::Exhausted);
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted.clone()));
+        assert_eq!(
+            position.resume_at(NextPlace::Numbered(below)).next,
+            NextPlace::Exhausted
+        );
+        assert_eq!(
+            advance_place(position.resume_at(NextPlace::FIRST), None)
+                .expect("x1 is still clear")
+                .0,
+            numbered_slot(NonZeroU8::MIN)
+        );
 
-        // Exercise the selection loop with an occupied maximum that is not normalized yet.
-        let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(maximum));
-        cursor.filled_numbered.insert(maximum);
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted));
+        // An explicit FA number wins even after exhaustion, and resumes at its successor.
+        let (slot, next) =
+            advance_place(position, Some(numbered_slot(below))).expect("explicit wins");
+        assert_eq!(slot, numbered_slot(below));
+        assert_eq!(next.next, NextPlace::after(below));
+
+        let mut position = PlacePosition::empty().with_next(NextPlace::Numbered(below));
+        position = position.fill(below);
+        assert_eq!(
+            advance_place(position, None).expect("x255 is clear").0,
+            numbered_slot(maximum)
+        );
+        position = position.fill(maximum);
+        // `next` may point at a filled place until a lookup skips it.
+        assert!(advance_place(position, None).is_none());
+        assert_eq!(position.skip_filled().next, NextPlace::Exhausted);
+
+        // The caller reports exhaustion against its own real frame.
+        assert!(advance_place(position, None).is_none());
+        assert_eq!(
+            ReferenceAnalysisError::NumberedPlaceExhausted { frame },
+            exhausted
+        );
     }
 
     #[requires(true)]
@@ -8683,6 +8867,228 @@ mod tests {
                     && matches!(assignment.slot, FixturePlaceSlot::Numbered { place: 2 })
             }));
         });
+    }
+
+    /// The slots each base predicate gives its arguments, in argument source order.
+    /// A TanruUnit frame is the base of one selbri; its propagated assignments are the
+    /// places that selbri actually fills.
+    #[requires(true)]
+    #[ensures(true)]
+    fn base_predicate_argument_slots(source: &str) -> Vec<String> {
+        let syntax = parse_generated_syntax(source);
+        let analysis =
+            analyze_generated_references(&syntax, &jbotci_interrupt::CancellationToken::never())
+                .expect("reference analysis succeeds");
+        let mut predicates = Vec::new();
+        for frame in analysis.place_analysis.frames() {
+            if frame.kind != PlaceFrameKind::TanruUnit {
+                continue;
+            }
+            let mut rows: Vec<(usize, usize, String)> = Vec::new();
+            for id in analysis.place_analysis.assignments_for_frame(frame.id) {
+                let assignment = &analysis.place_analysis.assignments()[id.0];
+                let span = analysis
+                    .syntax_index
+                    .metadata(assignment.sumti.0)
+                    .and_then(|metadata| metadata.first_source_span.as_ref());
+                let (offset, text) = match span {
+                    Some(span) => (
+                        span.byte_start,
+                        source[span.byte_start..span.byte_end].to_owned(),
+                    ),
+                    None => (usize::MAX, "<elided>".to_owned()),
+                };
+                let slot = match assignment.slot {
+                    PlaceSlot::Numbered(place) => place.get().to_string(),
+                    PlaceSlot::Modal(_) => "M".to_owned(),
+                    PlaceSlot::Fai => "fai".to_owned(),
+                    PlaceSlot::PlaceQuestion => "fi'a".to_owned(),
+                };
+                rows.push((offset, id.0, format!("{text}:{slot}")));
+            }
+            rows.sort();
+            predicates.push(
+                rows.into_iter()
+                    .map(|(_, _, row)| row)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        predicates
+    }
+
+    /// Issue #1487, shared heads and links. Every branch numbers the head against its
+    /// own position, so a place one branch's BE chain reserved does not push the head
+    /// of another branch, and a branch's own terms skip what the head really filled.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_heads_and_links_number_each_branch_from_its_own_position() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "fi mi fa do cu klama ta ti gi'e tavla ta ti",
+                &["mi:3 do:1 ta:2 ti:4", "mi:3 do:1 ta:2 ti:4"],
+            ),
+            (
+                "fi mi fa do cu klama ta ti .ije fi mi fa do cu tavla ta ti",
+                &["mi:3 do:1 ta:2 ti:4", "mi:3 do:1 ta:2 ti:4"],
+            ),
+            (
+                "fi mi fa do cu klama ta ti gi'e tavla tu vau ko'a",
+                &["mi:3 do:1 ta:2 ti:4 ko'a:5", "mi:3 do:1 tu:2 ko'a:4"],
+            ),
+            (
+                "fi mi fa do cu klama ta ti gi'e bo tavla tu ti",
+                &["mi:3 do:1 ta:2 ti:4", "mi:3 do:1 tu:2 ti:4"],
+            ),
+            (
+                "fi mi fa do cu klama ta ti gi'e ke tavla tu ti ke'e",
+                &["mi:3 do:1 ta:2 ti:4", "mi:3 do:1 tu:2 ti:4"],
+            ),
+            (
+                "fi mi fa do cu klama ta ti vau bi'i tavla tu ti",
+                &["mi:3 do:1 ta:2 ti:4", "mi:3 do:1 tu:2 ti:4"],
+            ),
+            (
+                "fi mi fa do cu ge klama ta gi tavla tu vau ko'a",
+                &["mi:3 do:1 ta:2 ko'a:4", "mi:3 do:1 tu:2 ko'a:4"],
+            ),
+            (
+                "mi ge klama fi ta gi tavla tu vau do",
+                &["mi:1 ta:3 do:4", "mi:1 tu:2 do:3"],
+            ),
+            (
+                "mi do cu klama be ta be'o ti gi'e tavla tu",
+                &["mi:1 do:3 ta:2 ti:4", "mi:1 do:2 tu:3"],
+            ),
+            (
+                "mi do cu klama be ta be'o ti .ije mi do cu tavla tu",
+                &["mi:1 do:3 ta:2 ti:4", "mi:1 do:2 tu:3"],
+            ),
+            (
+                "fi mi .e ba bo fa do .a fe ti cu klama ta gi'e tavla tu",
+                &["mi:3 do:1 ti:2 ta:4", "mi:3 do:1 ti:2 tu:4"],
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                base_predicate_argument_slots(input),
+                expected
+                    .iter()
+                    .map(|row| (*row).to_owned())
+                    .collect::<Vec<_>>(),
+                "places for {input}"
+            );
+        }
+    }
+
+    /// Issue #1487: the shared head records the union of its branches' slots on the
+    /// common wrapper, once per distinct slot, while each branch keeps only the slot its
+    /// own position produced. A link fill keeps `term: None`, and a repeated word keeps
+    /// a distinct sumti ID per occurrence.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_head_union_keeps_distinct_slots_and_link_ids() {
+        let input = "mi do cu klama be ta be'o ti gi'e tavla tu";
+        let syntax = parse_generated_syntax(input);
+        let analysis =
+            analyze_generated_references(&syntax, &jbotci_interrupt::CancellationToken::never())
+                .expect("reference analysis succeeds");
+        let places = &analysis.place_analysis;
+        let bases: Vec<_> = places
+            .frames()
+            .iter()
+            .filter(|frame| frame.kind == PlaceFrameKind::TanruUnit)
+            .collect();
+        assert_eq!(bases.len(), 2);
+        let links: Vec<_> = places
+            .assignments_for_frame(bases[0].id)
+            .iter()
+            .map(|id| &places.assignments()[id.0])
+            .filter(|assignment| assignment.source == AssignmentSource::LinkedSumti)
+            .collect();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].term, None);
+        assert_eq!(links[0].slot, numbered_slot(NonZeroU8::new(2).unwrap()));
+
+        // `do` is x3 on the klama branch and x2 on the tavla branch; the wrapper keeps
+        // both, once each, with distinct assignment IDs.
+        let bridi = places
+            .frames()
+            .iter()
+            .find(|frame| frame.kind == PlaceFrameKind::Bridi)
+            .expect("a bridi frame");
+        let do_sumti = places
+            .assignments()
+            .iter()
+            .map(|assignment| assignment.sumti)
+            .find(|sumti| {
+                analysis
+                    .syntax_index
+                    .metadata(sumti.0)
+                    .and_then(|metadata| metadata.first_source_span.as_ref())
+                    .is_some_and(|span| span.byte_start == 3 && span.byte_end == 5)
+            })
+            .expect("do is assigned");
+        let mut wrapper_slots: Vec<_> = places
+            .assignments_for_frame(bridi.id)
+            .iter()
+            .map(|id| &places.assignments()[id.0])
+            .filter(|assignment| assignment.sumti == do_sumti)
+            .map(|assignment| (assignment.slot, assignment.id.0))
+            .collect();
+        wrapper_slots.sort();
+        assert_eq!(
+            wrapper_slots
+                .iter()
+                .map(|(slot, _)| *slot)
+                .collect::<Vec<_>>(),
+            vec![
+                numbered_slot(NonZeroU8::new(2).unwrap()),
+                numbered_slot(NonZeroU8::new(3).unwrap())
+            ]
+        );
+        assert_ne!(wrapper_slots[0].1, wrapper_slots[1].1);
+
+        // Each branch keeps only its own slot for `do`.
+        for (base, place) in [(bases[0], 3u8), (bases[1], 2u8)] {
+            let slots: Vec<_> = places
+                .assignments_for_frame(base.id)
+                .iter()
+                .map(|id| &places.assignments()[id.0])
+                .filter(|assignment| assignment.sumti == do_sumti)
+                .map(|assignment| assignment.slot)
+                .collect();
+            assert_eq!(slots, vec![numbered_slot(NonZeroU8::new(place).unwrap())]);
+        }
+
+        // The expansion writes `mi` twice; the two occurrences are distinct nodes.
+        let expansion = "mi do cu klama be ta be'o ti .ije mi do cu tavla tu";
+        let syntax = parse_generated_syntax(expansion);
+        let analysis =
+            analyze_generated_references(&syntax, &jbotci_interrupt::CancellationToken::never())
+                .expect("reference analysis succeeds");
+        let mut mi_ids: Vec<_> = analysis
+            .place_analysis
+            .assignments()
+            .iter()
+            .filter(|assignment| {
+                analysis
+                    .syntax_index
+                    .metadata(assignment.sumti.0)
+                    .and_then(|metadata| metadata.first_source_span.as_ref())
+                    .is_some_and(|span| &expansion[span.byte_start..span.byte_end] == "mi")
+            })
+            .map(|assignment| assignment.sumti)
+            .collect();
+        mi_ids.sort();
+        mi_ids.dedup();
+        assert_eq!(
+            mi_ids.len(),
+            2,
+            "the two written mi occurrences stay distinct"
+        );
     }
 
     /// NUhI children and following BEI links share the existing linked-argument cursor.
