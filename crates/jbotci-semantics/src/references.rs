@@ -2056,23 +2056,18 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 )
             }
             generated::TanruUnitAtomBaseSyntax::AbstractionTanruUnit(unit) => {
-                let propagation = if generated_abstraction_is_property(unit) {
-                    // A ka property is a fresh scope: it numbers from x1 on its own, with
-                    // no head shared from the enclosing predicate.
-                    let mut branch = self.analyze_subbridi_deferred(&unit.subbridi);
-                    self.apply_branch_heads(&mut branch);
-                    self.apply_branch_lists(&mut branch);
-                    propagation_forward(branch.frame())
-                } else {
-                    self.walk_node(&unit.subbridi);
-                    propagation_none()
-                };
+                // Every abstraction, ka included, is one place for the abstraction itself.
+                // Its body is a separate bridi with its own places: CLL 11.4 after 11.32
+                // and 11.13 give KA one place for the property, and its parameter belongs
+                // inside (11.24-32). No outer argument reaches the body, and no implicit
+                // ce'u node is synthesized. Excess outer places stay raw assignments here.
+                self.walk_node(&unit.subbridi);
                 self.add_frame(
                     self.raw_for_node(unit),
                     PlaceFrameKind::Abstraction,
                     None,
                     Some(TanruUnitNodeId(self.raw_for_node(unit))),
-                    propagation,
+                    propagation_none(),
                 )
             }
         }
@@ -3071,12 +3066,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             alternatives.push(own);
             return;
         };
-        // An abstraction is a fresh scope: its body's links belong to its own bridi.
-        // Direct links on the abstraction itself still count.
-        if frame_data.kind == PlaceFrameKind::Abstraction {
-            alternatives.push(own);
-            return;
-        }
         match frame_data.into_data().propagation {
             PlaceFramePropagation::None => alternatives.push(own),
             PlaceFramePropagation::Forward { inner }
@@ -7845,12 +7834,6 @@ fn generated_fa_place_slot<F>(fa: &WithFreeModifiers<Token, F>) -> Option<PlaceS
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_abstraction_is_property(abstraction: &generated::AbstractionTanruUnitSyntax) -> bool {
-    abstraction.nu.value.cmavo() == Some(Cmavo::Ka)
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn generated_sumti_spine_cmavo(sumti: &generated::SumtiSyntax) -> Option<Cmavo> {
     if sumti.vuho_attachment.is_some() || sumti.base_sumti.grouped_tail.is_some() {
         return None;
@@ -9453,6 +9436,104 @@ mod tests {
         assert_eq!(
             frame_argument_slots("mi broda co ka ce'u citka ti kei ta", TanruUnit, "broda"),
             "mi:1"
+        );
+        assert_eq!(
+            frame_argument_slots(
+                "mi broda co ka ce'u citka ti kei ta",
+                Abstraction,
+                "ka ce'u citka ti kei"
+            ),
+            "ta:2"
+        );
+    }
+    /// Issue #1487 commit 1a: a `ka` abstraction behaves like every other abstraction.
+    /// CLL §11.4 after 11.32 and §11.13 give KA one place for the property; its parameter
+    /// belongs inside (11.24-32). No outer argument is copied into the body, and no
+    /// implicit node is synthesized. Excess outer places stay raw assignments on KA.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ka_abstraction_keeps_outer_arguments_out_of_its_body() {
+        use PlaceFrameKind::{Abstraction, TanruUnit};
+        assert_eq!(
+            frame_argument_slots("ko'a ka mi djica ti", Abstraction, "ka mi djica ti"),
+            "ko'a:1"
+        );
+        assert_eq!(
+            frame_argument_slots("ko'a ka mi djica ti", TanruUnit, "djica"),
+            "mi:1 ti:2"
+        );
+        // tu is an excess outer place: KA keeps it as a raw assignment only.
+        assert_eq!(
+            frame_argument_slots(
+                "ti ka mi djica ce'u kei tu",
+                Abstraction,
+                "ka mi djica ce'u kei"
+            ),
+            "ti:1 tu:2"
+        );
+        assert_eq!(
+            frame_argument_slots("ti ka mi djica ce'u kei tu", TanruUnit, "djica"),
+            "mi:1 ce'u:2"
+        );
+        // A link on the abstraction stays on the abstraction; the body keeps its own.
+        // djica takes mi at x1 and the whole description at x2 in all three rows.
+        for input in [
+            "mi djica lo ka ce'u klama kei be do",
+            "mi djica lo ka ce'u klama kei be fa do",
+            "mi djica lo ka ce'u klama be do be'o kei",
+        ] {
+            assert_eq!(
+                frame_argument_slots(input, TanruUnit, "djica"),
+                "mi:1 lo:2",
+                "djica places for {input}"
+            );
+        }
+        assert_eq!(
+            frame_argument_slots(
+                "mi djica lo ka ce'u klama kei be do",
+                Abstraction,
+                "ka ce'u klama kei"
+            ),
+            "do:2"
+        );
+        assert_eq!(
+            frame_argument_slots("mi djica lo ka ce'u klama kei be do", TanruUnit, "klama"),
+            "ce'u:1"
+        );
+        assert_eq!(
+            frame_argument_slots(
+                "mi djica lo ka ce'u klama kei be fa do",
+                Abstraction,
+                "ka ce'u klama kei"
+            ),
+            "do:1"
+        );
+        assert_eq!(
+            frame_argument_slots("mi djica lo ka ce'u klama kei be fa do", TanruUnit, "klama"),
+            "ce'u:1"
+        );
+        // A link inside the ka belongs to the body's own predicate, not to KA.
+        assert_eq!(
+            frame_argument_slots(
+                "mi djica lo ka ce'u klama be do be'o kei",
+                Abstraction,
+                "ka ce'u klama be do be'o kei"
+            ),
+            ""
+        );
+        assert_eq!(
+            frame_argument_slots(
+                "mi djica lo ka ce'u klama be do be'o kei",
+                TanruUnit,
+                "klama"
+            ),
+            "ce'u:1 do:2"
+        );
+        // CO's seltau no longer leaks the body's fills either.
+        assert_eq!(
+            frame_argument_slots("mi broda co ka ce'u citka ti kei ta", TanruUnit, "citka"),
+            "ce'u:1 ti:2"
         );
         assert_eq!(
             frame_argument_slots(
