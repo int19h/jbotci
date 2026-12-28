@@ -1325,6 +1325,26 @@ impl<'a> Segmenter<'a> {
         }
     }
 
+    /// Keep the two words that a ZOI quote read before it failed.
+    ///
+    /// The quote has no body yet, so the empty attempt stands at `body_start`.
+    /// The words after the marker keep their ordinary grammar.
+    #[requires(marker.bare_word().is_some() && opening.span().char_end <= body_start)]
+    #[requires(body_start <= self.chars().len())]
+    #[ensures(self.lexical_attempts.is_some() == self.pending_attempt.is_some())]
+    fn retain_opening_delimiter(&mut self, marker: &WordLike, opening: &Word, body_start: usize) {
+        if self.lexical_attempts.is_none() {
+            return;
+        }
+        let marker = marker.bare_word().expect("a checked ZOI marker");
+        let components = vec![
+            WordLike::bare(marker.clone()),
+            WordLike::bare(opening.clone()),
+        ];
+        self.note_lexical_attempt(body_start, body_start, true);
+        self.attach_attempt_components(components, LexicalAttemptQuote::None);
+    }
+
     #[requires(start <= end && end <= self.chars().len())]
     #[ensures(ret.char_start == start)]
     #[ensures(ret.char_end == end)]
@@ -2877,6 +2897,11 @@ impl<'a> Segmenter<'a> {
             )
         })?;
         if opening_delimiter.is_hesitation() {
+            self.retain_opening_delimiter(
+                &zoi_word_with_modifiers,
+                &opening_delimiter,
+                opening_delimiter.span().char_end,
+            );
             return Err(self.invalid_span_with_detail(
                 MorphologyErrorKind::InvalidZoiDelimiter,
                 opening_delimiter.span().char_start,
@@ -2908,19 +2933,11 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled_exit() {
                 return Err(MorphologyError::Interrupted);
             }
-            if self.lexical_attempts.is_some() {
-                self.note_lexical_attempt(quoted_start, quoted_start, true);
-                let marker = zoi_word_with_modifiers
-                    .bare_word()
-                    .expect("a checked ZOI marker");
-                self.attach_attempt_components(
-                    vec![
-                        WordLike::bare(marker.clone()),
-                        WordLike::bare(opening_delimiter.clone()),
-                    ],
-                    LexicalAttemptQuote::None,
-                );
-            }
+            self.retain_opening_delimiter(
+                &zoi_word_with_modifiers,
+                &opening_delimiter,
+                quoted_start,
+            );
             return Err(MorphologyError::UnterminatedZoiQuote {
                 char_offset: quoted_start,
                 delimiter: opening_delimiter.phonemes().into_string(),
