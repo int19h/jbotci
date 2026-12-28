@@ -2318,6 +2318,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "borrowed view of one sentence-level interval joint: any tag with any bridi tail of a parsed interval connection is valid",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:LeafAlternative",
+        "mutable traversal state: one selbri alternative's position advances as heads and lists are applied; selbri_leaf_analysis seeds it from the alternative's own mapped BE exits, audited by the link-exit and connected-selbri tests",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:LinkedNormalTermCollector",
         "temporary pass borrows an independently valid builder and collects arguments in traversal order; any prefix of a Full link's arguments is valid mid-walk, and source order and the semantic boundaries are enforced by walker method contracts and the Full-link cursor tests",
     ),
@@ -2358,10 +2362,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "place frame ids are opaque PlaceAnalysis keys whose bounds are checked by frame lookup",
     ),
     (
-        "crates/jbotci-semantics/src/references.rs:SharedTermList",
-        "a sealed list paired with the branch range a joint applies it to; the range is built from the branch count at the joint, and the numbering is audited by the shared-head and GIhA/BO/KE/interval tests",
-    ),
-    (
         "crates/jbotci-semantics/src/references.rs:StatementNodeId",
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
     ),
@@ -2378,12 +2378,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "assignment ids are opaque PlaceAnalysis keys whose bounds are checked by assignment lookup",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:TermList",
+        "a borrowed run of term slices; any run is a valid list, and the expensive invariant checks that no slice is empty so iteration always yields terms",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:TailGroup",
         "connection or predicate frame whose head, shared and consumed lists are filled in traversal order and emptied as they are applied; any combination is reachable mid-pass, and the numbering is audited by the shared-head and forethought tests",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:TailLeaf",
-        "selbri alternative whose position advances as heads and lists are applied and whose link reservations are gathered at construction; the position/link correspondence is built by selbri_leaf_analysis and audited by the link-priority tests",
+        "mutable traversal state: one position per selbri alternative, advancing as heads and lists are applied; selbri_leaf_analysis builds the alternatives and their mapped BE exits, audited by the link-exit and connected-selbri tests",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:TanruUnitNodeId",
