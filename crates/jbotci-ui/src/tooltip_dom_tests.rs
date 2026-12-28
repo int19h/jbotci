@@ -1,5 +1,7 @@
 use dioxus::core::{ElementId, Mutation};
 use dioxus::html::PlatformEventData;
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
 
 use super::*;
 use jbotci_gentufa::WordKind;
@@ -789,23 +791,25 @@ fn LabelCardsDomApp() -> Element {
     rsx! { Router::<LabelCardsRoute> {} }
 }
 
+const LABEL_CARDS_TEXT: &str = "lo sampli lifri cu sepi'o pindi";
+
+/// `ricpurdi` and `ri` both refer to `ti`.
+const REFERENCE_IDENTITY_TEXT: &str = "ti ricpurdi .i ri raktu do";
+
+/// The text that [`LabelCardsPage`] shows.
+#[invariant(true)]
+#[derive(Clone, Copy)]
+struct LabelCardsText(&'static str);
+
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
 fn LabelCardsPage() -> Element {
+    let LabelCardsText(text) = consume_context();
     let state = consume_context::<Signal<ReferenceInteractionState>>();
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
-    let request = GentufaWebRequest {
-        text: "lo sampli lifri cu sepi'o pindi".to_owned(),
-        options: GentufaWebOptions::default(),
-    };
-    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
-        &jbotci_source::IndexedSource::borrowed(&request.text),
-        &request.options,
-    ) else {
-        panic!("the label card fixture parses");
-    };
+    let success = parsed_reference_fixture(text);
     let hover_state = state.read().clone();
     rsx! {
         div { id: "label-blocks",
@@ -815,6 +819,7 @@ fn LabelCardsPage() -> Element {
         div { id: "label-tree",
             { render_page_find_node(&gentufa::gentufa_tree_view(&success, GentufaOrthography::Latin, state), &PageFindPaint::default()) }
         }
+        div { id: "label-end" }
         ReferenceTooltipLayer { state, route: AppRoute::Gentufa, orthography: GentufaOrthography::Latin }
     }
 }
@@ -822,6 +827,18 @@ fn LabelCardsPage() -> Element {
 #[requires(true)]
 #[ensures(true)]
 fn label_cards_dom() -> (
+    VirtualDom,
+    Signal<ReferenceInteractionState>,
+    Vec<ElementId>,
+) {
+    label_cards_dom_for(LABEL_CARDS_TEXT)
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn label_cards_dom_for(
+    text: &'static str,
+) -> (
     VirtualDom,
     Signal<ReferenceInteractionState>,
     Vec<ElementId>,
@@ -837,6 +854,7 @@ fn label_cards_dom() -> (
         .in_runtime(|| Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT));
     dom.insert_any_root_context(Box::new(active));
     dom.insert_any_root_context(Box::new(state));
+    dom.insert_any_root_context(Box::new(LabelCardsText(text)));
     let mutations = dom.rebuild_to_vec();
     // Every label host carries a pointerenter listener, in render order.
     let hosts = mutations
@@ -957,34 +975,75 @@ fn click_label(
 
 #[requires(true)]
 #[ensures(true)]
-fn label_fixture_markers() -> (HoveredReference, HoveredReference) {
-    let request = GentufaWebRequest {
-        text: "lo sampli lifri cu sepi'o pindi".to_owned(),
-        options: GentufaWebOptions::default(),
-    };
+fn parsed_reference_fixture(text: &str) -> GentufaSuccess {
     let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_indexed_for_web(
-        &jbotci_source::IndexedSource::borrowed(&request.text),
-        &request.options,
+        &jbotci_source::IndexedSource::borrowed(text),
+        &GentufaWebOptions::default(),
     ) else {
-        panic!("the label card fixture parses");
+        panic!("the reference fixture parses: {text}");
     };
+    success
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn hovered_marker(marker: &ReferenceMarker) -> HoveredReference {
+    HoveredReference {
+        key: marker.key().expect("a generated marker has a source"),
+    }
+}
+
+/// The markers with `role` on the one leaf block of the word `raw_text`.
+#[requires(true)]
+#[ensures(ret.iter().all(|marker| marker.role == role))]
+fn word_markers<'a>(
+    success: &'a GentufaSuccess,
+    raw_text: &str,
+    role: ReferenceMarkerRole,
+) -> Vec<&'a ReferenceMarker> {
+    let blocks = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .filter(|block| block.is_leaf && block.raw_text == raw_text)
+        .collect::<Vec<_>>();
+    let [block] = blocks.as_slice() else {
+        panic!("{} blocks have the word {raw_text}", blocks.len());
+    };
+    block
+        .ref_markers
+        .iter()
+        .filter(|marker| marker.role == role)
+        .collect()
+}
+
+#[requires(true)]
+#[ensures(ret.role == ReferenceMarkerRole::Reference)]
+fn outgoing_marker<'a>(success: &'a GentufaSuccess, raw_text: &str) -> &'a ReferenceMarker {
+    let markers = word_markers(success, raw_text, ReferenceMarkerRole::Reference);
+    let [marker] = markers.as_slice() else {
+        panic!("{raw_text} has {} outgoing markers", markers.len());
+    };
+    marker
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn label_fixture_markers() -> (HoveredReference, HoveredReference) {
+    let success = parsed_reference_fixture(LABEL_CARDS_TEXT);
     let with_cards = success
         .blocks_layout
         .blocks
         .iter()
         .flat_map(|block| block.ref_markers.iter())
         .filter(|marker| marker.tooltip.is_some())
-        .map(|marker| HoveredReference {
-            role: marker.role,
-            label: marker.label.clone(),
-        })
+        .map(hovered_marker)
         .collect::<Vec<_>>();
-    let first = with_cards.first().expect("a label with a card").clone();
-    let second = with_cards
+    let first = *with_cards.first().expect("a label with a card");
+    let second = *with_cards
         .iter()
         .find(|marker| **marker != first)
-        .expect("a second label with a card")
-        .clone();
+        .expect("a second label with a card");
     (first, second)
 }
 
@@ -1133,6 +1192,329 @@ fn second_click_without_pointer_and_touch_leave_no_arrows() {
     let html = dioxus::ssr::render(&dom);
     assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
     assert!(!html.contains("ref-highlight"), "{html}");
+}
+
+/// The markers of a layout with the text of each source word replaced by
+/// `text`, so that only their identity can tell them apart.
+#[requires(!text.is_empty())]
+#[ensures(ret.len() == old(markers.len()))]
+fn with_equal_stems(markers: Vec<ReferenceMarker>, text: &str) -> Vec<ReferenceMarker> {
+    markers
+        .into_iter()
+        .map(|marker| ReferenceMarker {
+            label: ReferenceLabel::new(
+                text,
+                WordKind::Gismu,
+                NonZeroUsize::new(1),
+                marker.label.slot.clone(),
+            ),
+            ..marker
+        })
+        .collect()
+}
+
+/// The keys of the markers that a view highlights while the pointer is on
+/// `hovered`.
+#[requires(true)]
+#[ensures(true)]
+fn highlighted_keys(
+    markers: &[ReferenceMarker],
+    hovered: &ReferenceMarker,
+) -> Vec<ReferenceMarkerKey> {
+    let state = new!(ReferenceInteractionState {
+        pointer_hovered: Some(hovered_marker(hovered)),
+        cards_open: ReferenceCardsOpen::Closed,
+        overlay: None,
+        measurement_id: 1,
+    });
+    markers
+        .iter()
+        .filter(|marker| gentufa::reference_marker_class(marker, &state).contains("ref-highlight"))
+        .map(|marker| marker.key().expect("a generated marker has a source"))
+        .collect()
+}
+
+/// The rect of the marker at `index`. No two markers share a row or a column.
+#[requires(index < 1000)]
+#[ensures(true)]
+fn marker_test_rect(index: usize) -> ReferenceRect {
+    let left = index as f64 * 40.0;
+    let top = index as f64 * 100.0;
+    new!(ReferenceRect {
+        left,
+        top,
+        right: left + 10.0,
+        bottom: top + 10.0,
+    })
+}
+
+/// The arrows that the desktop measurement draws for `hovered`. The browser
+/// measurement uses the same selection and the same pairs.
+#[requires(true)]
+#[ensures(true)]
+fn measured_arrow_paths(markers: &[ReferenceMarker], hovered: &ReferenceMarker) -> Vec<String> {
+    let metrics = gentufa::DesktopReferenceOverlayMetrics {
+        width: 1000.0,
+        height: 1000.0,
+        overlay_left: 0.0,
+        overlay_top: 0.0,
+        markers: markers
+            .iter()
+            .enumerate()
+            .map(|(index, marker)| gentufa::DesktopReferenceMarkerMetrics {
+                key: marker
+                    .key()
+                    .expect("a generated marker has a source")
+                    .to_string(),
+                rect: marker_test_rect(index),
+            })
+            .collect(),
+    };
+    gentufa::reference_overlay_from_marker_metrics(&hovered_marker(hovered), metrics)
+        .map(|overlay| overlay.paths.clone())
+        .unwrap_or_default()
+}
+
+#[requires(source < markers.len() && target < markers.len())]
+#[ensures(!ret.is_empty())]
+fn arrow_between(markers: &[ReferenceMarker], source: usize, target: usize) -> String {
+    let _ = markers;
+    gentufa::reference_arrow_path(marker_test_rect(source), marker_test_rect(target))
+}
+
+#[requires(true)]
+#[ensures(ret < markers.len())]
+fn marker_index(markers: &[ReferenceMarker], wanted: &ReferenceMarker) -> usize {
+    markers
+        .iter()
+        .position(|marker| marker.key() == wanted.key())
+        .expect("the marker is in the layout")
+}
+
+/// The text of a label takes no part in the selection of markers. The two
+/// sources of the first sentence end refer to the same word `ti`, and each
+/// one has its own marker there.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reference_selection_follows_the_source_and_not_the_label() {
+    let success = parsed_reference_fixture(REFERENCE_IDENTITY_TEXT);
+    let ricpurdi = outgoing_marker(&success, "ricpurdi").clone();
+    let ri = outgoing_marker(&success, "ri").clone();
+    let on_ti = word_markers(&success, "ti", ReferenceMarkerRole::Referent);
+    assert_eq!(on_ti.len(), 2);
+    let target_of = |source: &ReferenceMarker| {
+        let targets = on_ti
+            .iter()
+            .filter(|target| {
+                source
+                    .key()
+                    .zip(target.key())
+                    .is_some_and(|(source, target)| source.points_to(target))
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        let [target] = targets.as_slice() else {
+            panic!("{} markers of ti belong to {source:?}", targets.len());
+        };
+        (*target).clone()
+    };
+    let pairs = [
+        (ricpurdi.clone(), target_of(&ricpurdi)),
+        (ri.clone(), target_of(&ri)),
+    ];
+    assert_ne!(pairs[0].1.key(), pairs[1].1.key());
+
+    let generated = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter().cloned())
+        .collect::<Vec<_>>();
+    let equal = with_equal_stems(generated.clone(), "ri");
+    // One end of a reference can also show another text than the other end.
+    let mut one_changed = equal.clone();
+    let changed = marker_index(&equal, &pairs[0].1);
+    one_changed[changed].label = ReferenceLabel::new("x", WordKind::Gismu, None, None);
+
+    for markers in [&generated, &equal, &one_changed] {
+        for (source, target) in &pairs {
+            let pair = [source.key().unwrap(), target.key().unwrap()];
+            let arrow = arrow_between(
+                markers,
+                marker_index(markers, source),
+                marker_index(markers, target),
+            );
+            for hovered in [source, target] {
+                let highlighted = highlighted_keys(markers, hovered);
+                assert_eq!(highlighted.len(), 2, "{highlighted:?}");
+                assert!(pair.iter().all(|key| highlighted.contains(key)));
+                assert_eq!(measured_arrow_paths(markers, hovered), [arrow.clone()]);
+            }
+        }
+    }
+}
+
+/// A source with two slots has one real target for each slot, so its family
+/// has two arrows and not all four combinations.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reference_arrows_join_only_the_ends_of_one_link() {
+    let success = parsed_reference_fixture("mi pe do klama");
+    let markers = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter().cloned())
+        .filter(|marker| marker.label.stem == "pe")
+        .collect::<Vec<_>>();
+    let sources = markers
+        .iter()
+        .filter(|marker| marker.role == ReferenceMarkerRole::Reference)
+        .collect::<Vec<_>>();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(markers.len(), 4);
+    let real_arrows = sources
+        .iter()
+        .map(|source| {
+            let target = markers
+                .iter()
+                .find(|marker| source.key().unwrap().points_to(marker.key().unwrap()))
+                .expect("each edge has a target");
+            assert_eq!(source.label, target.label);
+            arrow_between(
+                &markers,
+                marker_index(&markers, source),
+                marker_index(&markers, target),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(real_arrows.len(), 2);
+    for source in sources {
+        assert_eq!(highlighted_keys(&markers, source).len(), 4);
+        let arrows = measured_arrow_paths(&markers, source)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(arrows, real_arrows);
+    }
+
+    // The two targets of the modal places have equal labels. The pointer on
+    // the second one selects that one only, with its source.
+    let success = parsed_reference_fixture("mi klama bau do bau ti");
+    let markers = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter().cloned())
+        .collect::<Vec<_>>();
+    let klama = outgoing_marker(&success, "klama");
+    let first = word_markers(&success, "do", ReferenceMarkerRole::Referent);
+    let second = word_markers(&success, "ti", ReferenceMarkerRole::Referent);
+    let ([first], [second]) = (first.as_slice(), second.as_slice()) else {
+        panic!("each modal target has one marker");
+    };
+    assert_eq!(first.label, second.label);
+    let highlighted = highlighted_keys(&markers, second);
+    assert_eq!(highlighted.len(), 2, "{highlighted:?}");
+    assert!(highlighted.contains(&klama.key().unwrap()));
+    assert!(highlighted.contains(&second.key().unwrap()));
+    assert_eq!(
+        measured_arrow_paths(&markers, second),
+        [arrow_between(
+            &markers,
+            marker_index(&markers, klama),
+            marker_index(&markers, second),
+        )]
+    );
+}
+
+/// The keys of the labels in `html` that `selected` accepts. The argument is
+/// the start tag of the element that carries the key.
+#[requires(true)]
+#[ensures(true)]
+fn rendered_keys(html: &str, selected: impl Fn(&str) -> bool) -> Vec<ReferenceMarkerKey> {
+    html.split('<')
+        .filter_map(|element| {
+            let tag = element.split_once('>')?.0;
+            let key = tag.split_once("data-ref-key=\"")?.1.split_once('"')?.0;
+            selected(tag).then(|| key.parse().expect("the page writes a valid key"))
+        })
+        .collect()
+}
+
+/// The keys of the labels whose button is expanded.
+#[requires(true)]
+#[ensures(true)]
+fn expanded_keys(html: &str) -> Vec<ReferenceMarkerKey> {
+    html.split("<button")
+        .skip(1)
+        .filter(|button| {
+            button.split_once('>').is_some_and(|(tag, _)| {
+                tag.contains("aria-expanded=true") || tag.contains("aria-expanded=\"true\"")
+            })
+        })
+        .flat_map(|button| rendered_keys(slice_between(button, "", "</button>"), |_| true))
+        .collect()
+}
+
+/// The page writes the identity of each label in the blocks and in the tree.
+/// While the cards of one label are open, the pointer on another label
+/// changes neither the arrows nor the open button. A click moves both.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn open_cards_belong_to_one_label_in_the_blocks_and_in_the_tree() {
+    let success = parsed_reference_fixture(REFERENCE_IDENTITY_TEXT);
+    let ricpurdi = hovered_marker(outgoing_marker(&success, "ricpurdi"));
+    let ri = hovered_marker(outgoing_marker(&success, "ri"));
+    let (mut dom, state, hosts) = label_cards_dom_for(REFERENCE_IDENTITY_TEXT);
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host_of = |want: &HoveredReference| {
+        identified
+            .iter()
+            .find(|(_, marker)| marker == want)
+            .map(|(host, _)| *host)
+            .expect("label host")
+    };
+    let views = |dom: &VirtualDom| {
+        let html = dioxus::ssr::render(dom);
+        [
+            slice_between(&html, "id=\"label-blocks\"", "id=\"label-tree\"").to_owned(),
+            slice_between(&html, "id=\"label-tree\"", "id=\"label-end\"").to_owned(),
+        ]
+    };
+    let all = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter())
+        .map(|marker| marker.key().unwrap())
+        .collect::<HashSet<_>>();
+    for view in views(&dom) {
+        let rendered = rendered_keys(&view, |_| true);
+        assert_eq!(rendered.len(), all.len());
+        assert_eq!(rendered.into_iter().collect::<HashSet<_>>(), all);
+    }
+
+    click_label(&mut dom, state, host_of(&ricpurdi), &ricpurdi);
+    fire_label_event(
+        &mut dom,
+        "pointerenter",
+        pointer_event("mouse"),
+        host_of(&ri),
+    );
+    for (step, open) in [ricpurdi, ri].into_iter().enumerate() {
+        if step == 1 {
+            click_label(&mut dom, state, host_of(&ri), &ri);
+        }
+        for view in views(&dom) {
+            assert_eq!(expanded_keys(&view), [open.key], "{view}");
+            let highlighted = rendered_keys(&view, |tag| tag.contains("ref-highlight"));
+            assert_eq!(highlighted.len(), 2, "{highlighted:?}");
+            assert!(highlighted.iter().all(|key| open.key.selects(*key)));
+        }
+    }
 }
 
 #[invariant(::ReferenceLabelPage => true)]
@@ -1423,13 +1805,10 @@ fn gentufa_route(path: &str) -> JbotciRoute {
 #[requires(true)]
 #[ensures(true)]
 fn arrow_marker() -> HoveredReference {
-    // Fixture text (lo prenu cu klama, and the nanmu variant
-    // below) gives klama's outgoing reference the rendered
-    // label `->k` (role Reference, stem "k", no occurrence).
-    HoveredReference {
-        role: ReferenceMarkerRole::Reference,
-        label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
-    }
+    // The outgoing reference of klama in the fixture text, with the
+    // rendered label `->k`.
+    let success = parsed_reference_fixture("lo prenu cu klama");
+    hovered_marker(outgoing_marker(&success, "klama"))
 }
 
 /// Collect the label hosts that the latest renders created,
@@ -1540,14 +1919,18 @@ fn reference_labels_show_one_card_per_dictionary_entry() {
                 hover
                     .pointer_hovered
                     .as_ref()
-                    .filter(|marker| marker.role == role)
+                    .filter(|marker| marker.key.role() == role)
                     .map(|_| click_target)
             })
             .expect("the sentence has a label for each reference role");
         fire_label_event(&mut app.dom, "click", mouse_click_event(), click_target);
         app.flush();
         assert_eq!(
-            state.peek().cards_open.marker().map(|marker| marker.role),
+            state
+                .peek()
+                .cards_open
+                .marker()
+                .map(|marker| marker.key.role()),
             Some(role)
         );
 

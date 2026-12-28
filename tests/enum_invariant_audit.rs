@@ -2426,6 +2426,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "node frame delegates validity to GeneratedNodeFrame; node labels and reference markers are audited by the jbotci-gentufa block tests",
     ),
     (
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::Assignment",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+    ),
+    (
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::EdgeSource",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+    ),
+    (
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::EdgeTarget",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+    ),
+    (
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::Frame",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+    ),
+    (
         "crates/jbotci-gentufa/src/lib.rs:ReferenceSlotLabel::Fai",
         "gentufa reference slot labels mirror the validated CLI reference display model",
     ),
@@ -3951,7 +3967,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/lib.rs:ReferenceCardsOpen::LabelClick",
-        "the label-click marker is a validated HoveredReference, so its label and role need no further constraint",
+        "the label-click marker is the key of a rendered label, and any label can be open",
     ),
     (
         "crates/jbotci-ui/src/diagnostics.rs:ActiveDiagnosticTarget::Context",

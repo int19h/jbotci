@@ -181,10 +181,8 @@ pub enum ReferenceAnnotationSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 pub struct ReferenceDisplayModel {
-    incoming_by_node: BTreeMap<RawSyntaxNodeId, BTreeSet<ReferenceName>>,
-    outgoing_by_node: BTreeMap<RawSyntaxNodeId, BTreeSet<ReferenceName>>,
-    rich_incoming_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
-    rich_outgoing_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
+    incoming_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
+    outgoing_by_node: BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,33 +233,26 @@ impl ReferenceDisplayModel {
         let mut model = Self {
             incoming_by_node: BTreeMap::new(),
             outgoing_by_node: BTreeMap::new(),
-            rich_incoming_by_node: BTreeMap::new(),
-            rich_outgoing_by_node: BTreeMap::new(),
         };
         model.add_place_annotations(analysis, source, options, &source_names);
         model.add_discourse_annotations(analysis, tree, &source_names);
         model
     }
 
+    /// The names that a text view prints at `syntax_ids`. Text has no place
+    /// for the identity of a reference, so each name occurs once in each
+    /// direction. A view that can follow a reference uses
+    /// [`Self::rich_annotations_for_syntax_ids`].
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.incoming.windows(2).all(|pair| pair[0] < pair[1]))]
+    #[ensures(ret.outgoing.windows(2).all(|pair| pair[0] < pair[1]))]
     pub fn annotations_for_syntax_ids(
         &self,
         syntax_ids: &[RawSyntaxNodeId],
     ) -> ReferenceAnnotations {
-        let mut incoming = BTreeSet::new();
-        let mut outgoing = BTreeSet::new();
-        for id in syntax_ids {
-            if let Some(names) = self.incoming_by_node.get(id) {
-                incoming.extend(names.iter().cloned());
-            }
-            if let Some(names) = self.outgoing_by_node.get(id) {
-                outgoing.extend(names.iter().cloned());
-            }
-        }
         ReferenceAnnotations {
-            incoming: incoming.into_iter().collect(),
-            outgoing: outgoing.into_iter().collect(),
+            incoming: sorted_unique_names(&self.incoming_by_node, syntax_ids),
+            outgoing: sorted_unique_names(&self.outgoing_by_node, syntax_ids),
         }
     }
 
@@ -274,10 +265,10 @@ impl ReferenceDisplayModel {
         let mut incoming = Vec::new();
         let mut outgoing = Vec::new();
         for id in syntax_ids {
-            if let Some(annotations) = self.rich_incoming_by_node.get(id) {
+            if let Some(annotations) = self.incoming_by_node.get(id) {
                 extend_unique_rich_annotations(&mut incoming, annotations.iter().cloned());
             }
-            if let Some(annotations) = self.rich_outgoing_by_node.get(id) {
+            if let Some(annotations) = self.outgoing_by_node.get(id) {
                 extend_unique_rich_annotations(&mut outgoing, annotations.iter().cloned());
             }
         }
@@ -314,10 +305,6 @@ impl ReferenceDisplayModel {
             self.outgoing_by_node
                 .entry(source_node)
                 .or_default()
-                .insert(base_name.clone());
-            self.rich_outgoing_by_node
-                .entry(source_node)
-                .or_default()
                 .push(new!(RichReferenceAnnotation {
                     name: base_name.clone(),
                     source: new!(ReferenceAnnotationSource::PlaceFrame {
@@ -336,10 +323,6 @@ impl ReferenceDisplayModel {
                     analysis, assignment, source, options,
                 ));
                 self.incoming_by_node
-                    .entry(assignment.sumti.0)
-                    .or_default()
-                    .insert(place_name.clone());
-                self.rich_incoming_by_node
                     .entry(assignment.sumti.0)
                     .or_default()
                     .push(new!(RichReferenceAnnotation {
@@ -377,30 +360,30 @@ impl ReferenceDisplayModel {
             let Some(source_name) = source_names.get(&edge.source).cloned() else {
                 continue;
             };
-            let mut name = source_name.name.clone();
+            let source_name = source_name.into_data();
+            let mut name = source_name.name;
             name.slot = reference_slot_for_discourse_edge_kind(edge.kind.clone());
+            // Both ends get the same record, so each end knows the edge that
+            // joins it to the other.
+            let annotation = new!(RichReferenceAnnotation {
+                name,
+                source: new!(ReferenceAnnotationSource::DiscourseEdge {
+                    edge: edge.id,
+                    kind: edge.kind,
+                    source_node: edge.source,
+                    target_node: target,
+                    display_word: source_name.display_word,
+                    lookup_word: source_name.lookup_word,
+                }),
+            });
             self.outgoing_by_node
                 .entry(edge.source)
                 .or_default()
-                .insert(name.clone());
-            self.rich_outgoing_by_node
-                .entry(edge.source)
-                .or_default()
-                .push(new!(RichReferenceAnnotation {
-                    name: name.clone(),
-                    source: new!(ReferenceAnnotationSource::DiscourseEdge {
-                        edge: edge.id,
-                        kind: edge.kind.clone(),
-                        source_node: edge.source,
-                        target_node: target,
-                        display_word: source_name.display_word.clone(),
-                        lookup_word: source_name.lookup_word.clone(),
-                    }),
-                }));
+                .push(annotation.clone());
             self.incoming_by_node
                 .entry(target)
                 .or_default()
-                .insert(name);
+                .push(annotation);
         }
     }
 }
@@ -549,6 +532,21 @@ fn reference_slot_for_discourse_edge_kind(kind: ReferenceKind) -> Option<Referen
         | ReferenceKind::GohaSeries
         | ReferenceKind::Utterance => None,
     }
+}
+
+#[requires(true)]
+#[ensures(ret.windows(2).all(|pair| pair[0] < pair[1]))]
+fn sorted_unique_names(
+    annotations_by_node: &BTreeMap<RawSyntaxNodeId, Vec<RichReferenceAnnotation>>,
+    syntax_ids: &[RawSyntaxNodeId],
+) -> Vec<ReferenceName> {
+    let names = syntax_ids
+        .iter()
+        .filter_map(|id| annotations_by_node.get(id))
+        .flatten()
+        .map(|annotation| &annotation.name)
+        .collect::<BTreeSet<_>>();
+    names.into_iter().cloned().collect()
 }
 
 #[requires(true)]

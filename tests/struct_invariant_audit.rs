@@ -1562,6 +1562,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference markers are renderer annotations derived from semantic reference analysis",
     ),
     (
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKeyParseError",
+        "The error has no data. It says only that a text is not a marker key.",
+    ),
+    (
         "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",
         "two independent facts about the text written before; a text can start a line under a line with text, or continue a line with no text yet, so every combination is valid",
     ),
@@ -3414,6 +3418,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "JavaScript vector-store callbacks are opaque host functions whose failures are typed at the async boundary",
     ),
     (
+        "crates/jbotci-ui/src/gentufa.rs:MeasuredReferenceMarker",
+        "The rect has its own invariant, and a marker with any key can be anywhere on the page.",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:LabelCardsText",
+        "A test page can show any text.",
+    ),
+    (
         "crates/jbotci-ui/src/gentufa.rs:DesktopReferenceMarkerMetrics",
         "desktop reference marker metrics are direct layout measurements used by overlay placement",
     ),
@@ -3595,7 +3607,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-ui/src/lib.rs:HoveredReference",
-        "hovered reference state is copied from validated web-core reference markers",
+        "The key comes from a rendered reference marker, and any key can be under the pointer.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:LatestAsyncTask",

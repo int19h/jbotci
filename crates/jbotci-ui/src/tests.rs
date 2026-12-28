@@ -3063,8 +3063,10 @@ fn reference_hover_measurement_id_is_monotonic_and_saturating() {
 #[ensures(true)]
 fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
     let hovered = HoveredReference {
-        role: ReferenceMarkerRole::Reference,
-        label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(1), None),
+        key: ReferenceMarkerKey::EdgeSource {
+            source_node: 1,
+            edge: 0,
+        },
     };
     let overlay = new!(ArrowOverlay {
         width: 100.0,
@@ -3083,8 +3085,10 @@ fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
     );
 
     let other_hovered = HoveredReference {
-        role: ReferenceMarkerRole::Referent,
-        label: hovered.label.clone(),
+        key: ReferenceMarkerKey::EdgeTarget {
+            source_node: 1,
+            edge: 0,
+        },
     };
     assert_eq!(
         reference_overlay_for_measurement_request(&state, &other_hovered, &None, true),
@@ -4868,6 +4872,7 @@ fn reference_marker_view_model_omits_native_title() {
     let plain_view = reference_marker_view_model(&plain, &hover_state);
     assert_eq!(plain_view.native_title, None);
     assert!(!plain_view.has_tooltip);
+    assert_eq!(plain_view.key, plain.key());
 
     let mut rich = test_reference_marker(ReferenceMarkerRole::Reference, 0);
     rich.tooltip = Some(test_reference_tooltip());
@@ -4888,8 +4893,7 @@ fn reference_tooltip_host_class_opens_only_for_clicked_marker() {
 
     let opened = ReferenceCardsOpen::LabelClick {
         marker: HoveredReference {
-            role: marker.role,
-            label: marker.label.clone(),
+            key: marker.key().expect("the test marker has a source"),
         },
     };
     assert_eq!(
@@ -4899,8 +4903,9 @@ fn reference_tooltip_host_class_opens_only_for_clicked_marker() {
 
     let other_role = ReferenceCardsOpen::LabelClick {
         marker: HoveredReference {
-            role: ReferenceMarkerRole::Referent,
-            label: marker.label.clone(),
+            key: test_reference_marker(ReferenceMarkerRole::Referent, 0)
+                .key()
+                .expect("the test marker has a source"),
         },
     };
     assert_eq!(
@@ -5894,7 +5899,13 @@ fn test_reference_marker(role: ReferenceMarkerRole, index: usize) -> ReferenceMa
         role,
         kind: ReferenceMarkerKind::Reference,
         label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(index + 1), None),
-        source: None,
+        source: Some(new!(ReferenceMarkerSource::DiscourseEdge {
+            edge: index,
+            source_node: index,
+            target_node: index + 1,
+            display_word: "broda".to_owned(),
+            lookup_word: "broda".to_owned(),
+        })),
         tooltip: None,
     }
 }

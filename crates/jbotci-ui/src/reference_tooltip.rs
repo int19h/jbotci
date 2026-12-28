@@ -49,7 +49,7 @@ pub(super) fn toggle_reference_cards_state(
         return false;
     }
     active.set(Some(ActiveReferenceTooltip {
-        marker: marker.clone(),
+        marker: *marker,
         tooltip,
         base_path: base_path.to_owned(),
     }));
@@ -57,9 +57,7 @@ pub(super) fn toggle_reference_cards_state(
     commit_reference_interaction(
         state,
         pointer_hovered,
-        ReferenceCardsOpen::LabelClick {
-            marker: marker.clone(),
-        },
+        ReferenceCardsOpen::LabelClick { marker: *marker },
     );
     true
 }
@@ -255,7 +253,6 @@ fn schedule_reference_tooltip_position() {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jbotci_gentufa::WordKind;
 
     #[test]
     #[requires(true)]
@@ -278,12 +275,16 @@ mod tests {
             rows: Vec::new(),
         }));
         let marker = HoveredReference {
-            role: ReferenceMarkerRole::Reference,
-            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
+            key: ReferenceMarkerKey::Frame {
+                source_node: 1,
+                frame: 0,
+            },
         };
         let other = HoveredReference {
-            label: ReferenceLabel::new("b", WordKind::Gismu, None, None),
-            ..marker.clone()
+            key: ReferenceMarkerKey::Frame {
+                source_node: 2,
+                frame: 1,
+            },
         };
         dom.in_scope(ScopeId::ROOT, || {
             // Closed is the start: pointer hover never writes cards.
@@ -327,7 +328,7 @@ mod tests {
                 ""
             ));
             let cards_open = state.peek().cards_open.clone();
-            commit_reference_interaction(state, Some(other.clone()), cards_open);
+            commit_reference_interaction(state, Some(other), cards_open);
             close_reference_cards(state, false);
             assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
             assert_eq!(state.peek().arrow_target(), Some(&other));
@@ -367,11 +368,13 @@ mod tests {
     #[ensures(true)]
     fn reference_card_stays_outside_the_panel_and_follows_open_state() {
         let marker = HoveredReference {
-            role: ReferenceMarkerRole::Reference,
-            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
+            key: ReferenceMarkerKey::EdgeSource {
+                source_node: 1,
+                edge: 0,
+            },
         };
         let presentation = ActiveReferenceTooltip {
-            marker: marker.clone(),
+            marker,
             tooltip: Rc::new(new!(ReferenceTooltip {
                 card: None,
                 missing_word: Some("klama".to_owned()),
@@ -391,22 +394,21 @@ mod tests {
         dom.insert_any_root_context(Box::new(state));
         dom.rebuild_in_place();
         for cards_open in [
-            ReferenceCardsOpen::LabelClick {
-                marker: marker.clone(),
-            },
+            ReferenceCardsOpen::LabelClick { marker },
             ReferenceCardsOpen::LabelClick {
                 marker: HoveredReference {
-                    role: ReferenceMarkerRole::Referent,
-                    ..marker.clone()
+                    key: ReferenceMarkerKey::EdgeTarget {
+                        source_node: 1,
+                        edge: 0,
+                    },
                 },
             },
-            ReferenceCardsOpen::LabelClick {
-                marker: marker.clone(),
-            },
+            ReferenceCardsOpen::LabelClick { marker },
             ReferenceCardsOpen::Closed,
         ] {
             let visible = cards_open.marker() == Some(&marker);
-            dom.in_runtime(|| {
+            // The desktop measurement starts a task, and a task needs a scope.
+            dom.in_scope(ScopeId::ROOT, || {
                 commit_reference_interaction(state, None, cards_open);
             });
             dom.render_immediate_to_vec();

@@ -878,38 +878,40 @@ pub(super) fn render_ref_marker(
     let view = reference_marker_view_model(marker, hover_state).into_data();
     let class = view.class;
     let role = view.role_attr;
-    let base = view.base_key;
-    let label = view.full_key;
     let kind = view.kind;
+    let Some(key) = view.key else {
+        // Nothing can follow a marker without an identity, so it is only text.
+        return rsx! {
+            span {
+                class: "{class}",
+                "data-ref-role": "{role}",
+                "data-ref-kind": "{kind}",
+                { render_reference_label(&marker.label, orthography) }
+            }
+        };
+    };
+    let hovered = HoveredReference { key };
+    let enter_hover = reference_hover;
+    let leave_hover = reference_hover;
+    let move_hover = reference_hover;
     if let Some(tooltip) = &marker.tooltip {
         let host_class = reference_tooltip_host_class(marker, &hover_state.cards_open);
         let base_path = router_base_path();
-        let enter_hover = reference_hover;
-        let leave_hover = reference_hover;
-        let move_hover = reference_hover;
         let click_state = reference_hover;
         let key_state = reference_hover;
-        let enter_marker = HoveredReference {
-            role: marker.role,
-            label: marker.label.clone(),
-        };
-        let leave_marker = enter_marker.clone();
-        let move_marker = enter_marker.clone();
-        let key_marker = enter_marker.clone();
-        let click_marker = enter_marker.clone();
         let click_tooltip = Rc::new(tooltip.clone());
         rsx! {
             span {
                 class: "{host_class}",
                 // Pointer hover shows only the arrows. It never opens the cards.
                 onpointerenter: move |event| {
-                    reference_label_pointer_enter(enter_hover, &enter_marker, &event.pointer_type());
+                    reference_label_pointer_enter(enter_hover, &hovered, &event.pointer_type());
                 },
                 onpointerleave: move |event| {
-                    reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
+                    reference_label_pointer_leave(leave_hover, &hovered, &event.pointer_type());
                 },
                 onpointermove: move |event| {
-                    reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
+                    reference_label_pointer_move(move_hover, &hovered, &event.pointer_type());
                 },
                 button {
                     r#type: "button",
@@ -925,50 +927,39 @@ pub(super) fn render_ref_marker(
                             event.prevent_default();
                             event.stop_propagation();
                             close_reference_cards(key_state, true);
-                        } else if event.key() == Key::ArrowDown && focus_reference_tooltip_card(&key_marker) {
+                        } else if event.key() == Key::ArrowDown && focus_reference_tooltip_card(&hovered) {
                             event.prevent_default();
                         }
                     },
                     onclick: move |event| {
                         event.stop_propagation();
-                        toggle_reference_cards(&event, click_state, &click_marker, Rc::clone(&click_tooltip), &base_path);
+                        toggle_reference_cards(&event, click_state, &hovered, Rc::clone(&click_tooltip), &base_path);
                     },
                     span {
                         class: "{class}",
                         "data-ref-role": "{role}",
                         "data-ref-kind": "{kind}",
-                        "data-ref-label": "{label}",
-                        "data-ref-base": "{base}",
+                        "data-ref-key": "{key}",
                         { render_reference_label(&marker.label, orthography) }
                     }
                 }
             }
         }
     } else {
-        let enter_hover = reference_hover;
-        let leave_hover = reference_hover;
-        let move_hover = reference_hover;
-        let enter_marker = HoveredReference {
-            role: marker.role,
-            label: marker.label.clone(),
-        };
-        let leave_marker = enter_marker.clone();
-        let move_marker = enter_marker.clone();
         rsx! {
             span {
                 class: "{class}",
                 "data-ref-role": "{role}",
                 "data-ref-kind": "{kind}",
-                "data-ref-label": "{label}",
-                "data-ref-base": "{base}",
+                "data-ref-key": "{key}",
                 onpointerenter: move |event| {
-                    reference_label_pointer_enter(enter_hover, &enter_marker, &event.pointer_type());
+                    reference_label_pointer_enter(enter_hover, &hovered, &event.pointer_type());
                 },
                 onpointerleave: move |event| {
-                    reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
+                    reference_label_pointer_leave(leave_hover, &hovered, &event.pointer_type());
                 },
                 onpointermove: move |event| {
-                    reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
+                    reference_label_pointer_move(move_hover, &hovered, &event.pointer_type());
                 },
                 { render_reference_label(&marker.label, orthography) }
             }
@@ -979,16 +970,13 @@ pub(super) fn render_ref_marker(
 #[invariant(!self.class.is_empty())]
 #[invariant(!self.role_attr.is_empty())]
 #[invariant(!self.kind.is_empty())]
-#[invariant(!self.base_key.is_empty())]
-#[invariant(!self.full_key.is_empty())]
 #[invariant(self.native_title.is_none())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReferenceMarkerViewModel {
     class: String,
     role_attr: &'static str,
     kind: String,
-    base_key: String,
-    full_key: String,
+    pub(super) key: Option<ReferenceMarkerKey>,
     pub(super) has_tooltip: bool,
     pub(super) native_title: Option<String>,
 }
@@ -1003,8 +991,7 @@ pub(super) fn reference_marker_view_model(
         class: reference_marker_class(marker, hover_state),
         role_attr: reference_role_attr(marker.role),
         kind: marker.kind.as_str().to_owned(),
-        base_key: marker.label.base_key(),
-        full_key: marker.label.full_key(),
+        key: marker.key(),
         has_tooltip: marker.tooltip.is_some(),
         native_title: None,
     })
@@ -1371,7 +1358,7 @@ pub(super) fn reference_label_pointer_enter(
     pointer_type: &str,
 ) {
     if reference_pointer_hovers(pointer_type) {
-        set_reference_pointer_hover(state, marker.role, marker.label.clone());
+        set_reference_pointer_hover(state, *marker);
     }
 }
 
@@ -1428,16 +1415,11 @@ pub(super) fn commit_reference_interaction(
 }
 
 #[requires(true)]
-#[ensures(state.peek().pointer_hovered.as_ref().is_some_and(|hovered| hovered.role == role && hovered.label == label))]
+#[ensures(state.peek().pointer_hovered == Some(hovered))]
 pub(super) fn set_reference_pointer_hover(
     state: Signal<ReferenceInteractionState>,
-    role: ReferenceMarkerRole,
-    label: ReferenceLabel,
+    hovered: HoveredReference,
 ) {
-    let hovered = HoveredReference {
-        role,
-        label: label.clone(),
-    };
     let cards_open = state.peek().cards_open.clone();
     commit_reference_interaction(state, Some(hovered), cards_open);
 }
@@ -1474,7 +1456,7 @@ pub(super) fn reference_label_pointer_move(
     if state.peek().pointer_hovered.as_ref() == Some(marker) {
         return;
     }
-    set_reference_pointer_hover(state, marker.role, marker.label.clone());
+    set_reference_pointer_hover(state, *marker);
 }
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
@@ -1729,19 +1711,10 @@ pub(super) fn reference_matches_hover(
     marker: &ReferenceMarker,
     state: &ReferenceInteractionState,
 ) -> bool {
-    let Some(hovered) = state.arrow_target() else {
-        return false;
-    };
-    if !marker.label.same_base(&hovered.label) {
-        return false;
-    }
-    match hovered.role {
-        ReferenceMarkerRole::Reference => true,
-        ReferenceMarkerRole::Referent => match marker.role {
-            ReferenceMarkerRole::Reference => true,
-            ReferenceMarkerRole::Referent => marker.label == hovered.label,
-        },
-    }
+    state
+        .arrow_target()
+        .zip(marker.key())
+        .is_some_and(|(hovered, key)| hovered.key.selects(key))
 }
 
 #[requires(true)]
@@ -1752,15 +1725,14 @@ pub(super) fn reference_tooltip_matches_marker(
 ) -> bool {
     opened
         .marker()
-        .is_some_and(|opened| marker.role == opened.role && marker.label == opened.label)
+        .zip(marker.key())
+        .is_some_and(|(opened, key)| opened.key == key)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<ArrowOverlay> {
-    let base_key = hovered.label.base_key();
-    let full_key = hovered.label.full_key();
     let window = web_sys::window()?;
     let document = window.document()?;
     // Measure in the overlay element's own box, so that the measured
@@ -1776,10 +1748,9 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
     let origin_left = overlay_rect.left();
     let origin_top = overlay_rect.top();
     let nodes = document
-        .query_selector_all(".parse-page .ref-var[data-ref-role]")
+        .query_selector_all(".parse-page .ref-var[data-ref-key]")
         .ok()?;
-    let mut sources = Vec::new();
-    let mut targets = Vec::new();
+    let mut markers = Vec::new();
     for index in 0..nodes.length() {
         let Some(node) = nodes.item(index) else {
             continue;
@@ -1787,29 +1758,22 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         let Ok(element) = node.dyn_into::<web_sys::Element>() else {
             continue;
         };
-        if element.get_attribute("data-ref-base").as_deref() != Some(base_key.as_str()) {
+        let Some(key) = element
+            .get_attribute("data-ref-key")
+            .and_then(|key| key.parse::<ReferenceMarkerKey>().ok())
+            .filter(|key| hovered.key.selects(*key))
+        else {
             continue;
-        }
-        let role = element.get_attribute("data-ref-role");
-        let label = element.get_attribute("data-ref-label");
+        };
         let Some(element_rect) = reference_rect_from_element(&element) else {
             continue;
         };
         let Some(rect) = reference_rect_relative_to(element_rect, origin_left, origin_top) else {
             continue;
         };
-        if role.as_deref() == Some("reference") {
-            sources.push(rect);
-        } else if role.as_deref() == Some("referent")
-            && (hovered.role == ReferenceMarkerRole::Reference
-                || label.as_deref() == Some(full_key.as_str()))
-        {
-            targets.push(rect);
-        }
+        markers.push(MeasuredReferenceMarker { key, rect });
     }
-    let mut paths = reference_arrow_paths(&sources, &targets);
-    paths.sort();
-    paths.dedup();
+    let paths = reference_arrow_paths(&markers);
     if paths.is_empty() {
         return None;
     }
@@ -1828,25 +1792,23 @@ pub(super) fn measure_reference_overlay(_hovered: &HoveredReference) -> Option<A
     None
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "desktop", test)))]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[invariant(true)]
 pub(super) struct DesktopReferenceOverlayMetrics {
-    width: f64,
-    height: f64,
-    overlay_left: f64,
-    overlay_top: f64,
-    markers: Vec<DesktopReferenceMarkerMetrics>,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) overlay_left: f64,
+    pub(super) overlay_top: f64,
+    pub(super) markers: Vec<DesktopReferenceMarkerMetrics>,
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "desktop", test)))]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[invariant(true)]
 pub(super) struct DesktopReferenceMarkerMetrics {
-    role: String,
-    base: String,
-    label: String,
-    rect: ReferenceRect,
+    pub(super) key: String,
+    pub(super) rect: ReferenceRect,
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -1873,10 +1835,8 @@ pub(super) async fn measure_reference_overlay_desktop(
             height: Math.max(overlayRect.height || 1, 1),
             overlay_left: overlayRect.left || 0,
             overlay_top: overlayRect.top || 0,
-            markers: Array.from(jbotciShell.querySelectorAll(".parse-page .ref-var[data-ref-role]")).map((element) => ({
-                role: element.getAttribute("data-ref-role") || "",
-                base: element.getAttribute("data-ref-base") || "",
-                label: element.getAttribute("data-ref-label") || "",
+            markers: Array.from(jbotciShell.querySelectorAll(".parse-page .ref-var[data-ref-key]")).map((element) => ({
+                key: element.getAttribute("data-ref-key") || "",
                 rect: rectFor(element),
             })),
         };
@@ -1888,37 +1848,28 @@ pub(super) async fn measure_reference_overlay_desktop(
     reference_overlay_from_marker_metrics(hovered, metrics)
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "desktop", test)))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn reference_overlay_from_marker_metrics(
     hovered: &HoveredReference,
     metrics: DesktopReferenceOverlayMetrics,
 ) -> Option<ArrowOverlay> {
-    let base_key = hovered.label.base_key();
-    let full_key = hovered.label.full_key();
-    let mut sources = Vec::new();
-    let mut targets = Vec::new();
-    for marker in metrics.markers {
-        if marker.base != base_key {
-            continue;
-        }
-        let Some(rect) =
-            reference_rect_relative_to(marker.rect, metrics.overlay_left, metrics.overlay_top)
-        else {
-            continue;
-        };
-        if marker.role == "reference" {
-            sources.push(rect);
-        } else if marker.role == "referent"
-            && (hovered.role == ReferenceMarkerRole::Reference || marker.label == full_key)
-        {
-            targets.push(rect);
-        }
-    }
-    let mut paths = reference_arrow_paths(&sources, &targets);
-    paths.sort();
-    paths.dedup();
+    let markers = metrics
+        .markers
+        .iter()
+        .filter_map(|marker| {
+            let key = marker
+                .key
+                .parse::<ReferenceMarkerKey>()
+                .ok()
+                .filter(|key| hovered.key.selects(*key))?;
+            let rect =
+                reference_rect_relative_to(marker.rect, metrics.overlay_left, metrics.overlay_top)?;
+            Some(MeasuredReferenceMarker { key, rect })
+        })
+        .collect::<Vec<_>>();
+    let paths = reference_arrow_paths(&markers);
     if paths.is_empty() {
         None
     } else {
@@ -1931,7 +1882,7 @@ pub(super) fn reference_overlay_from_marker_metrics(
     }
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 /// Move a rect into the overlay element's own coordinate space, so
 /// the drawing and the measurement share one space by construction.
 /// Without this, browser chrome that changes the visible viewport
@@ -1969,23 +1920,37 @@ pub(super) fn reference_rect_from_element(element: &web_sys::Element) -> Option<
     .ok()
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
+/// A selected marker with its rect in the space of the overlay.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct MeasuredReferenceMarker {
+    key: ReferenceMarkerKey,
+    rect: ReferenceRect,
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
+/// One path for each pair of markers that a reference joins. The markers of
+/// one family can belong to different references, so a source and a target of
+/// the same family are not always a pair.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn reference_arrow_paths(
-    sources: &[ReferenceRect],
-    targets: &[ReferenceRect],
-) -> Vec<String> {
-    let mut paths = Vec::new();
-    for source in sources {
-        for target in targets {
-            paths.push(reference_arrow_path(*source, *target));
-        }
-    }
+#[ensures(ret.len() <= markers.len() * markers.len())]
+pub(super) fn reference_arrow_paths(markers: &[MeasuredReferenceMarker]) -> Vec<String> {
+    let mut paths = markers
+        .iter()
+        .flat_map(|source| {
+            markers
+                .iter()
+                .filter(|target| source.key.points_to(target.key))
+                .map(|target| reference_arrow_path(source.rect, target.rect))
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.dedup();
     paths
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 pub(super) fn reference_arrow_path(source: ReferenceRect, target: ReferenceRect) -> String {
@@ -2005,7 +1970,7 @@ pub(super) fn reference_arrow_path(source: ReferenceRect, target: ReferenceRect)
     format!("M {sx:.2} {sy:.2} Q {cx:.2} {cy:.2} {tx:.2} {ty:.2}")
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn rect_anchor_toward(from: ReferenceRect, to: ReferenceRect) -> (f64, f64) {

@@ -48,9 +48,9 @@ use jbotci_gentufa::{
 };
 pub use jbotci_gentufa::{
     DEFAULT_GENTUFA_PNG_SCALE, GentufaBlockAnnotation, GentufaBlockOptions, GentufaBlockRole,
-    GentufaOrthography, ReferenceLabel, ReferenceMarkerRole, ReferenceMarkerSource,
-    ReferenceMarkerSourceData, ReferenceSlotLabel, WebSourceRange, reference_slot_display_text,
-    reference_stem_display_text,
+    GentufaOrthography, ReferenceLabel, ReferenceMarkerKey, ReferenceMarkerRole,
+    ReferenceMarkerSource, ReferenceMarkerSourceData, ReferenceSlotLabel, WebSourceRange,
+    reference_slot_display_text, reference_stem_display_text,
 };
 pub use jbotci_gimfihi::{
     CollisionScope, GIMFIHI_DEFAULT_COUNT, GIMFIHI_MAX_COUNT, GIMFIHI_MAX_WEIGHT,
@@ -8697,7 +8697,7 @@ mod tests {
     };
     use jbotci_morphology::{GlideMark, StressMark};
     use jbotci_search::vlacku::INVALID_LOJBAN_WORD_MESSAGE_PREFIX;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashSet};
 
     #[requires(true)]
     #[ensures(true)]
@@ -9081,7 +9081,7 @@ mod tests {
             .iter()
             .flat_map(|block| block.ref_markers.iter())
             .filter(|marker| marker.role == role)
-            .map(|marker| marker.label.full_key())
+            .map(|marker| marker.label.latin_text())
             .collect()
     }
 
@@ -9102,7 +9102,7 @@ mod tests {
                 block
                     .ref_markers
                     .iter()
-                    .find(|marker| marker.role == role && marker.label.full_key() == label)
+                    .find(|marker| marker.role == role && marker.label.latin_text() == label)
             })
             .unwrap_or_else(|| panic!("missing {role:?} marker {label:?} on block {raw_text:?}"))
     }
@@ -9155,7 +9155,7 @@ mod tests {
         tooltip
             .rows
             .iter()
-            .map(|row| row.label.full_key())
+            .map(|row| row.label.latin_text())
             .collect()
     }
 
@@ -11238,6 +11238,61 @@ mod tests {
         assert!(card.etymology.is_empty());
     }
 
+    /// Each marker says which reference it belongs to, and each incoming
+    /// marker has one outgoing marker that points to it. The label text takes
+    /// no part in this.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_markers_carry_the_identity_of_both_ends() {
+        for (text, links) in [
+            ("ti ricpurdi .i ri raktu do", 4),
+            ("mi pe do klama", 3),
+            ("mi klama bau do bau ti", 3),
+        ] {
+            let success = parse_success(text);
+            for markers in [
+                success
+                    .blocks_layout
+                    .blocks
+                    .iter()
+                    .flat_map(|block| block.ref_markers.iter())
+                    .collect::<Vec<_>>(),
+                success
+                    .tree_rows
+                    .iter()
+                    .flat_map(|row| row.ref_markers.iter())
+                    .collect::<Vec<_>>(),
+            ] {
+                let keys = markers
+                    .iter()
+                    .map(|marker| marker.key().expect("a generated marker has a source"))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    keys.iter().collect::<HashSet<_>>().len(),
+                    keys.len(),
+                    "{text}: {keys:?}"
+                );
+                let targets = markers
+                    .iter()
+                    .zip(&keys)
+                    .filter(|(marker, _)| marker.role == ReferenceMarkerRole::Referent)
+                    .collect::<Vec<_>>();
+                assert_eq!(targets.len(), links, "{text}: {keys:?}");
+                for (target, target_key) in targets {
+                    let sources = keys.iter().filter(|key| key.points_to(*target_key)).count();
+                    assert_eq!(sources, 1, "{text}: {target_key}");
+                    // Only the sumti end of a place assignment has a card.
+                    assert_eq!(
+                        target.tooltip.is_some(),
+                        matches!(target_key, ReferenceMarkerKey::Assignment { .. }),
+                        "{text}: {target_key}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -11600,7 +11655,7 @@ mod tests {
                 outgoing
                     .rows
                     .iter()
-                    .any(|row| row.label.full_key() == "k<bau>" && row.target_text == do_text),
+                    .any(|row| row.label.latin_text() == "k<bau>" && row.target_text == do_text),
                 "{orthography:?}: {:?}",
                 outgoing.rows
             );
