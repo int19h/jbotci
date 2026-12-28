@@ -300,11 +300,16 @@ pub(crate) fn display_source_at(
     options: &MorphologyOptions,
 ) -> Result<DisplaySource, MorphologyError> {
     let mut segmenter = Segmenter::new(input, options, None);
+    segmenter.lexical_attempts = Some(Vec::new());
     let mut words = Vec::new();
     let reached_cursor = segmenter.read_display_words(&mut words, Some(cursor_char))?;
     Ok(new!(DisplaySource {
         words,
-        reached_cursor
+        reached_cursor,
+        lexical_attempts: segmenter
+            .lexical_attempts
+            .take()
+            .expect("a cursor read records attempts"),
     }))
 }
 
@@ -467,9 +472,10 @@ struct Segmenter<'a> {
     /// The spelling under the current failed read.
     ///
     /// A speculative read saves this value and restores it. A successful word
-    /// clears it. Recovery stores it beside the words.
+    /// clears it. A read that records attempts stores it beside the words.
     pending_attempt: Option<crate::LexicalAttempt>,
-    /// Failed spellings for the recovery pass. Other reads do not record attempts.
+    /// Failed spellings for recovery and for a cursor read. Other reads do not
+    /// record attempts.
     lexical_attempts: Option<Vec<crate::LexicalAttempt>>,
 }
 
@@ -1127,6 +1133,8 @@ impl<'a> Segmenter<'a> {
         ));
         let mut skipped_errors = 0;
         loop {
+            // A ZEI operand can fail while the read continues.
+            self.retain_lexical_attempt();
             if self.options.cancellation.is_cancelled_entry() {
                 return Err(MorphologyError::Interrupted);
             }
@@ -1139,6 +1147,7 @@ impl<'a> Segmenter<'a> {
                 Ok(segment) => segment,
                 Err(error) if error.is_interrupted() || cursor.is_none() => return Err(error),
                 Err(error) => {
+                    self.retain_lexical_attempt();
                     skipped_errors += 1;
                     if let Some(cursor) = cursor
                         && let Some(resume) = self.cursor_resume_index(&error, cursor)
@@ -1315,7 +1324,7 @@ impl<'a> Segmenter<'a> {
         if let Some(attempt) = self.pending_attempt.take() {
             self.lexical_attempts
                 .as_mut()
-                .expect("recovery records attempts")
+                .expect("a pending attempt needs a record")
                 .push(attempt);
         }
     }
@@ -9170,19 +9179,30 @@ mod tests {
 
         // The comma in `klma,do` and the decimal point in `s1.2` belong to the
         // failed text. The period in `kla.5` is a pause, so `5` is a new word.
-        for (source, cursor, words, reached_cursor) in [
-            ("mi klma.i do", 9, vec![Mi, I], true),
-            ("mi klma-klmb-do", 15, vec![Mi, Do], true),
-            ("mi klma,do", 10, vec![Mi], false),
-            ("li s1.2", 7, vec![Li], false),
-            ("li s1.2.i", 9, vec![Li, I], true),
-            ("li kla.5", 8, vec![Li, Mu], true),
+        for (source, cursor, words, reached_cursor, failed) in [
+            ("mi klma.i do", 9, vec![Mi, I], true, vec!["klma"]),
+            (
+                "mi klma-kla-do",
+                14,
+                vec![Mi, Do],
+                true,
+                vec!["klma", "kla"],
+            ),
+            ("mi klma,do", 10, vec![Mi], false, vec!["klma,do"]),
+            ("li s1.2", 7, vec![Li], false, vec!["s1"]),
+            ("li s1.2.i", 9, vec![Li, I], true, vec!["s1"]),
+            ("li kla.5", 8, vec![Li, Mu], true, vec!["kla"]),
         ] {
             let display = crate::display_source_at(source, cursor).expect("a cursor read");
             let read: Vec<_> = display.words.iter().filter_map(WordLike::cmavo).collect();
+            let attempts: Vec<_> = display
+                .lexical_attempts
+                .iter()
+                .map(|attempt| &source[attempt.span.byte_start..attempt.span.byte_end])
+                .collect();
             assert_eq!(
-                (read, display.reached_cursor),
-                (words, reached_cursor),
+                (read, display.reached_cursor, attempts),
+                (words, reached_cursor, failed),
                 "{source}"
             );
         }

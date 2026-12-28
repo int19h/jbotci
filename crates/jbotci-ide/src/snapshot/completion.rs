@@ -923,9 +923,16 @@ impl DocumentSnapshot {
         };
         evidence.observe(self, cursor, &gap, &surviving);
 
+        // Recovery skips text that is joined to a failed word. The display read
+        // covers that text, with its own failed spellings.
+        let display = display_needed
+            .then(|| display_source_at(&self.text, cursor.char).ok())
+            .flatten();
+        let skipped_attempts = display.iter().flat_map(|display| &display.lexical_attempts);
+
         let mut failed_spelling = false;
         let mut failed_target = None;
-        for attempt in &self.words.lexical_attempts {
+        for attempt in self.words.lexical_attempts.iter().chain(skipped_attempts) {
             let span = &attempt.span;
             let marker = attempt.components.first().and_then(WordLike::bare_word);
             let start = marker.map_or(span.char_start, |word| word.span().char_start);
@@ -965,7 +972,7 @@ impl DocumentSnapshot {
             evidence.observe(self, cursor, &gap, &source);
         }
 
-        if display_needed && let Ok(display) = display_source_at(&self.text, cursor.char) {
+        if let Some(display) = &display {
             evidence.position_known |= display.reached_cursor;
             let source = CompletionWordCollector::read(&display.words, cursor.char);
             evidence.observe(self, cursor, &gap, &source);
@@ -4802,6 +4809,22 @@ mod tests {
             (
                 "mi klma-klmb.d^o",
                 vec![(Extend, 13..15, "do", "mi klma-klmb.do")],
+            ),
+            // The joined text can also fail, alone or after a quote marker.
+            (
+                "mi klma.i.kl^ma",
+                vec![(Extend, 10..14, "klama", "mi klma.i.klama")],
+            ),
+            (
+                "mi klma.zo.^klma do",
+                vec![(Continue, 11..15, "klama", "mi klma.zo.klama do")],
+            ),
+            (
+                "mi klma.zo^ ",
+                vec![
+                    (Extend, 8..10, "zoi", "mi klma.zoi "),
+                    (Continue, 10..10, "klama", "mi klma.zo klama "),
+                ],
             ),
             // The parse never reads this `zoi`, so it cannot hide later text.
             (

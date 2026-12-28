@@ -3209,6 +3209,10 @@ pub struct DisplaySource {
     pub words: Vec<WordLike>,
     /// False if the cursor lies in text skipped after an error or after `fa'o`.
     pub reached_cursor: bool,
+    /// The failed spellings on the way to the cursor.
+    ///
+    /// They include the ones in text that recovery skips, as in `klma.klma`.
+    pub lexical_attempts: Vec<LexicalAttempt>,
 }
 
 /// Read display words through a cursor, before word erasure.
