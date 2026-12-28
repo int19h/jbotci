@@ -16,7 +16,7 @@ use jbotci_morphology::{
     Selmaho, TreeNode as MorphologyTreeNode, ValsiAnalysisStatus, ValsiCategory,
     ValsiClassification, ValsiUnit, ValsiUnitData, Word, WordKind, WordLike, WordLikeData,
     analyze_valsi, awaits_next_unit, display_source_at, is_digit_sequence_point,
-    is_separator_character, segment_words_with_modifiers_recovered,
+    is_separator_character, is_word_forming_character, segment_words_with_modifiers_recovered,
 };
 use jbotci_output::render_vlacku_cards_markdown;
 use jbotci_search::vlacku::dictionary_entry_card;
@@ -924,6 +924,7 @@ impl DocumentSnapshot {
         evidence.observe(self, cursor, &gap, &surviving);
 
         let mut failed_spelling = false;
+        let mut failed_target = None;
         for attempt in &self.words.lexical_attempts {
             let span = &attempt.span;
             let marker = attempt.components.first().and_then(WordLike::bare_word);
@@ -933,9 +934,7 @@ impl DocumentSnapshot {
             }
             failed_spelling |= span.char_start < span.char_end
                 && (span.char_start..=span.char_end).contains(&cursor.char);
-            if let Some(cut) = self.covered_attempt_cut(attempt, cursor) {
-                evidence.consider(cut);
-            }
+            failed_target = failed_target.or_else(|| self.failed_spelling_cut(attempt, cursor));
             let mut source = CompletionWordCollector::read(&attempt.components, cursor.char);
             if let Some(marker) = marker {
                 // An unterminated ZOI quote retains its opening delimiter.
@@ -1019,12 +1018,12 @@ impl DocumentSnapshot {
             }
         }
 
-        if let Some(target) = evidence.target {
-            if target.interpretation == CompletionInterpretation::Continue
-                && (!left_known || failed_spelling)
-            {
-                return Vec::new();
-            }
+        // A word that starts at an unresolved edge is not a target. A failed
+        // spelling proves its own bounds, so it can still be the target.
+        if let Some(target) = evidence.target.filter(|target| {
+            target.interpretation != CompletionInterpretation::Continue
+                || (left_known && !failed_spelling)
+        }) {
             let after_word = target.current_word.is_some()
                 && target.span.char_end == cursor.char
                 && following_separator
@@ -1037,25 +1036,34 @@ impl DocumentSnapshot {
             }
             return cuts;
         }
+        if let Some(target) = failed_target {
+            return vec![target];
+        }
         if can_use_gap && left_known && right_known {
             return vec![self.continue_cut(gap, false, evidence.gap_context, None)];
         }
         Vec::new()
     }
 
-    /// Extend one retained spelling.
+    /// Replace the spelling of one failed read.
     ///
-    /// Shorthand may stop before U+EDA2. An ordinary spelling must end at the
-    /// cursor. When a suffix stays unread, `single_spelling` is false.
+    /// At the end of the spelling, the cursor marks where the typed text stops.
+    /// At the start and inside, the spelling must fill its run, because a
+    /// neighbor could own the rest. A shorthand mark before the cursor still
+    /// waits for its payload, so only the payload U+EDA2 can follow the cursor.
+    /// When a suffix stays unread, `single_spelling` is false.
     #[requires(cursor.byte <= self.text.len())]
     #[requires(cursor.char <= self.line_index.char_len())]
     #[ensures(ret.as_ref().is_none_or(|cut| {
-        cut.interpretation == CompletionInterpretation::Extend
+        cut.span == attempt.span
+            && (cut.interpretation == CompletionInterpretation::Continue)
+                == (cursor.char == attempt.span.char_start)
             && !cut.after_word
+            && cut.current_word.is_none()
             && cut.prefix_byte_end == cursor.byte
             && cut.prefix_char_end == cursor.char
     }))]
-    fn covered_attempt_cut(
+    fn failed_spelling_cut(
         &self,
         attempt: &LexicalAttempt,
         cursor: TextOffsets,
@@ -1065,22 +1073,43 @@ impl DocumentSnapshot {
             || span.byte_len() == 0
             || !(span.byte_start..=span.byte_end).contains(&cursor.byte)
             || !(span.char_start..=span.char_end).contains(&cursor.char)
-            || (cursor.byte != span.byte_end && !self.shorthand_rest(span, cursor))
         {
             return None;
         }
         let spelling = &self.text[span.byte_start..span.byte_end];
         let prefix = &self.text[span.byte_start..cursor.byte];
-        if spelling.chars().any(is_separator_character) || LookupPrefix::from_typed(prefix).is_err()
+        let extent_proven = cursor.byte == span.byte_end
+            || if prefix.ends_with(awaits_next_unit) {
+                self.shorthand_rest(span, cursor)
+            } else {
+                self.fills_run(span)
+            };
+        if !extent_proven
+            || spelling.chars().any(is_separator_character)
+            || LookupPrefix::from_typed(prefix).is_err()
         {
             return None;
         }
-        Some(self.extend_cut(
-            span.clone(),
-            cursor,
-            attempt_quote_context(attempt.quote),
-            None,
-        ))
+        let context = attempt_quote_context(attempt.quote);
+        Some(if cursor.char == span.char_start {
+            self.continue_cut(span.clone(), false, context, None)
+        } else {
+            self.extend_cut(span.clone(), cursor, context, None)
+        })
+    }
+
+    /// Whether this spelling is all of its run, apart from outer commas.
+    ///
+    /// A digit or an unsupported character in the run can belong to another
+    /// word, so it leaves the spelling without a proven extent.
+    #[requires(span.byte_end <= self.text.len())]
+    #[ensures(true)]
+    fn fills_run(&self, span: &SourceSpan) -> bool {
+        let spelling = &self.text[span.byte_start..span.byte_end];
+        self.text[self.completion_run_bytes(span)].trim_matches(',') == spelling
+            && spelling
+                .chars()
+                .all(|value| value == ',' || is_word_forming_character(value))
     }
 
     /// A pending shorthand mark can replace its second character too.
@@ -4583,7 +4612,147 @@ mod tests {
         let items = items_at(source, None);
         let item = require_item_at(source, &items, "mi", 5, 7);
         assert_unfiltered(source, item);
-        assert_complete_empty("lo'u mi ^kla le'u");
+
+        let failed = "lo'u mi ^kla le'u";
+        let items = complete_items(result_at(failed, None));
+        let item = require_item_at(failed, &items, "klama", 8, 11);
+        assert_unfiltered(failed, item);
+        assert_eq!(apply_item(failed, item), "lo'u mi klama le'u");
+    }
+
+    /// Every edit replaces exactly `span`, and `label` keeps the text on both sides.
+    ///
+    /// At the start of the span the edit is Continue. Inside it the edit is Extend.
+    #[requires(source.matches('^').count() == 1 && span.start < span.end)]
+    #[ensures(true)]
+    fn replaces_span(
+        source: &str,
+        span: &Range<usize>,
+        label: &str,
+        limit: Option<Duration>,
+        unfiltered: bool,
+    ) -> bool {
+        let (text, cursor) = source_at_caret(source);
+        let result = result_at(source, limit);
+        let items = result_items(&result);
+        let interpretation = if cursor == span.start {
+            CompletionInterpretation::Continue
+        } else {
+            CompletionInterpretation::Extend
+        };
+        let before = text.chars().take(span.start).collect::<String>();
+        let after = text.chars().skip(span.end).collect::<String>();
+        let expected = format!("{before}{label}{after}");
+        grammar_timed_out(&result) == (limit.is_some() && !unfiltered)
+            && items.iter().all(|item| {
+                item.interpretation == interpretation
+                    && (item.replacement_span.char_start..item.replacement_span.char_end) == *span
+                    && matches!(
+                        item.provenance.as_data(),
+                        data!(CompletionProvenance::UnfilteredQuote)
+                    ) == unfiltered
+            })
+            && items
+                .iter()
+                .any(|item| item.label == label && apply_item(source, item) == expected)
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_isolated_typo_is_replaced_at_every_position() {
+        // The two labels are the named items at limit 0 and without a limit.
+        let typos = [
+            ("l'e la .bab. cmene la .bab.", 0..=1, 0..3, "lu'e", "lu'e"),
+            (
+                "lu mi klama lo zarci seisa'a la .djan. cusku be dei l'u",
+                52..=53,
+                52..55,
+                "li'u",
+                "li'u",
+            ),
+            ("kixta'", 0..=3, 0..6, "kixsku", "kixsku"),
+            ("nancypali", 0..=4, 0..9, "nanca", "nanca"),
+            ("mmtypatfu", 0..=1, 0..9, "mamta", "mamta"),
+            ("li ci na' su'i vo du li pare", 6..=8, 6..9, "na'e", "na'e"),
+            ("ta cmau (nixli bo ckule)", 3..=6, 3..7, "cmalu", "cmalu"),
+            (
+                "la cribe pu fnti le lisri",
+                12..=13,
+                12..16,
+                "finti",
+                "finti",
+            ),
+            ("mi lo'ai fa' le'ai klama", 9..=11, 9..12, "fa'o", "famti"),
+            ("bu f'o si", 3..=4, 3..6, "fa'o", "finti"),
+            ("zei f'o si", 4..=5, 4..7, "fa'o", "finti"),
+            ("mi fa'", 3..=5, 3..6, "fa'o", "famti"),
+            ("z'oi y", 0..=1, 0..4, "zo'oi", "zo'oi"),
+            ("z'oi do si", 0..=1, 0..4, "zo'oi", "zo'oi"),
+            ("miy bu klama", 0..=2, 0..3, "mi", "mi"),
+            ("li 12.34 cu nmcu", 12..=13, 12..16, "namcu", "namcu"),
+            ("m,i,do klma", 7..=9, 7..11, "klama", "klama"),
+            ("mi ,klma, do", 4..=6, 4..8, "klama", "klama"),
+            // Bytes and characters differ here, and the typo is not on line 0.
+            (
+                "mi cusku zoi gy. día 🙂 .gy.\n.i ta cmau",
+                34..=37,
+                34..38,
+                "cmalu",
+                "cmalu",
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (text, columns, span, at_zero, unlimited) in typos {
+            for column in columns {
+                let mut source = text.chars().collect::<Vec<_>>();
+                source.insert(column, '^');
+                let source = source.into_iter().collect::<String>();
+                for (limit, label) in [(Some(Duration::ZERO), at_zero), (None, unlimited)] {
+                    if !replaces_span(&source, &span, label, limit, false) {
+                        failed.push((source.clone(), limit));
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_failed_spelling_keeps_its_quote_scope() {
+        let mut failed = Vec::new();
+        for limit in [None, Some(Duration::ZERO)] {
+            for (source, span, label, unfiltered) in [
+                ("zo kl^ma", 3..7, "klama", true),
+                ("ma'oi ^klma", 6..10, "klama", true),
+                ("lo'u mi ^kla le'u", 8..11, "klama", true),
+                ("z^oi y", 0..3, "zoi", false),
+                ("zoi ^y do", 4..5, "gy", false),
+                ("la'o y^y", 5..7, "y'y", false),
+            ] {
+                if !replaces_span(source, &span, label, limit, unfiltered) {
+                    failed.push((source, limit));
+                }
+            }
+            for source in [
+                "li 2 ^s1.2",
+                "li 2 s^1.2",
+                "s^1",
+                "mi klam^a@@@do",
+                "zo'oi kl^ma si",
+                "zoi gy. kl^ma .gy.",
+                "zoi gy. kl^ma",
+                "mi fa'o kl^ma",
+            ] {
+                let result = result_at(source, limit);
+                if grammar_timed_out(&result) || !result_items(&result).is_empty() {
+                    failed.push((source, limit));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
     }
 
     #[test]

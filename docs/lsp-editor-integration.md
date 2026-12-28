@@ -185,8 +185,13 @@ When the replacement changes the reading of a neighboring word, the query drops 
 
 The neighbor comparison includes commas and the periods in a digit sequence.
 For example, replacing the `1` in `1.2` with `pa` would remove the decimal point from the reading.
-When one failed spelling ends at the cursor, an Extend edit uses the full spelling the reader tried.
-The diagnostic can highlight only one character of that spelling.
+A failed spelling is text that the reader tried as one word and rejected, such as `cmau`.
+When no recognized word is at the cursor, the query can replace a failed spelling.
+At the start of the spelling, a Continue edit replaces it.
+Inside the spelling or at its end, an Extend edit replaces it.
+At the start and inside, the spelling must fill the text between two separators, apart from commas at its edges.
+It must contain only characters that can form a word, so a digit or an emoji in that text rules out the edit.
+The diagnostic can highlight only one character of the spelling, but the edit covers all of it.
 When the reader cannot establish one spelling or a gap, the query offers no items.
 
 Expected cmavo and selma'o expand to their words.

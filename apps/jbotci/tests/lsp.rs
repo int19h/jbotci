@@ -2016,6 +2016,76 @@ fn completion_after_deleting_a_quoted_apostrophe() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn completion_repairs_a_word_after_a_deleted_letter() {
+    const BEFORE: &str = "ta cmalu (nixli bo ckule)";
+    const TYPO: &str = "ta cmau (nixli bo ckule)";
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///deleted-letter.jbo";
+        open_document_text(&mut client, uri, 1, BEFORE);
+        let _ = completion(&mut client, uri, 7);
+        let letter = json!({
+            "start": { "line": 0, "character": 6 },
+            "end": { "line": 0, "character": 7 },
+        });
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "range": letter, "text": "" }]
+            }),
+        );
+        let target = json!({
+            "start": { "line": 0, "character": 3 },
+            "end": { "line": 0, "character": 7 },
+        });
+        let mut edit = Value::Null;
+        for column in 3..=6 {
+            let result = completion(&mut client, uri, column);
+            assert_eq!(
+                result["isIncomplete"],
+                limit.is_some(),
+                "{column} {limit:?}"
+            );
+            let items = result["items"].as_array().expect("completion list");
+            assert!(
+                items.iter().all(|item| item["textEdit"]["range"] == target),
+                "{column} {limit:?}"
+            );
+            edit = items
+                .iter()
+                .find(|item| item["label"] == "cmalu")
+                .unwrap_or_else(|| panic!("no cmalu at {column} {limit:?}"))["textEdit"]
+                .clone();
+            let mut applied = TYPO.to_owned();
+            applied.replace_range(3..7, edit["newText"].as_str().expect("edit text"));
+            assert_eq!(applied, BEFORE);
+        }
+        // Accept the item. The repaired word is a complete word again.
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 3 },
+                "contentChanges": [{ "range": edit["range"], "text": edit["newText"] }]
+            }),
+        );
+        let repaired = completion(&mut client, uri, 6);
+        let preselected = repaired["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter(|item| item["preselect"] == true)
+            .map(|item| &item["label"])
+            .collect::<Vec<_>>();
+        client.shutdown();
+        assert_eq!(preselected, ["cmalu"], "{limit:?}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn completion_while_typing_a_selmaho_quote() {
     for limit in [None, Some(0)] {
         let mut client = LspClient::spawn();
