@@ -304,10 +304,7 @@ pub(crate) enum StartAtom {
 impl StartAtom {
     #[requires(true)]
     #[ensures(true)]
-    fn matches(self, cmavo: Option<Cmavo>) -> bool {
-        let Some(cmavo) = cmavo else {
-            return false;
-        };
+    fn matches(self, cmavo: Cmavo) -> bool {
         match self {
             Self::Cmavo(expected) => expected == cmavo,
             Self::Selmaho(expected) => expected.contains(cmavo),
@@ -322,11 +319,12 @@ fn start_would_reject<'tokens, 'parse>(
     name: &str,
 ) -> Option<bool> {
     let atoms = super::generated::generated_model::strict_start_atoms(name)?;
-    let found = input.peeked_token_cmavo();
-    let matched = match found {
-        Some(cmavo) => atoms.iter().copied().any(|atom| atom.matches(cmavo)),
-        None => false,
-    };
+    // End of input and a non-cmavo both fail every atom. The failure helper
+    // records the two extents separately.
+    let cmavo = input
+        .peek_token()
+        .and_then(|token| input.state().token_cmavo(token));
+    let matched = cmavo.is_some_and(|cmavo| atoms.iter().copied().any(|atom| atom.matches(cmavo)));
     Some(!matched)
 }
 

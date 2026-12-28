@@ -2,10 +2,7 @@
 //!
 //! A rule with no proven set is left out of the match. The parser then runs that rule as before.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
@@ -39,8 +36,8 @@ enum Head {
 #[invariant(true)]
 struct Prover<'a> {
     rules: BTreeMap<String, &'a Rule>,
-    memo: RefCell<BTreeMap<String, Head>>,
-    stack: RefCell<Vec<String>>,
+    memo: BTreeMap<String, Head>,
+    stack: Vec<String>,
 }
 
 impl<'a> Prover<'a> {
@@ -53,31 +50,31 @@ impl<'a> Prover<'a> {
             .collect();
         Self {
             rules,
-            memo: RefCell::new(BTreeMap::new()),
-            stack: RefCell::new(Vec::new()),
+            memo: BTreeMap::new(),
+            stack: Vec::new(),
         }
     }
 
     #[requires(!name.is_empty())]
     #[ensures(true)]
-    fn prove_rule(&self, name: &str) -> Head {
-        if let Some(head) = self.memo.borrow().get(name) {
+    fn prove_rule(&mut self, name: &str) -> Head {
+        if let Some(head) = self.memo.get(name) {
             return head.clone();
         }
-        if self.stack.borrow().iter().any(|stacked| stacked == name) {
+        if self.stack.iter().any(|stacked| stacked == name) {
             // A cycle in the head is not proved. Do not store that miss as the rule's result.
             return new!(Head::Unknown);
         }
-        self.stack.borrow_mut().push(name.to_owned());
+        self.stack.push(name.to_owned());
         let head = self.prove_body(name);
-        self.stack.borrow_mut().pop();
-        self.memo.borrow_mut().insert(name.to_owned(), head.clone());
+        self.stack.pop();
+        self.memo.insert(name.to_owned(), head.clone());
         head
     }
 
     #[requires(!name.is_empty())]
     #[ensures(true)]
-    fn prove_body(&self, name: &str) -> Head {
+    fn prove_body(&mut self, name: &str) -> Head {
         let Some(rule) = self.rules.get(name).copied() else {
             return new!(Head::Unknown);
         };
@@ -91,19 +88,19 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_alias(&self, rule: &AliasRule) -> Head {
+    fn prove_alias(&mut self, rule: &AliasRule) -> Head {
         self.prove_parser(&rule.parser)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_terminal(&self, rule: &TerminalRule) -> Head {
+    fn prove_terminal(&mut self, rule: &TerminalRule) -> Head {
         self.prove_parser(&rule.parser.parser)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_struct(&self, rule: &NodeRule) -> Head {
+    fn prove_struct(&mut self, rule: &NodeRule) -> Head {
         let plan = rule.field_plan();
         let entries = plan.parser_entries();
         match entries.first() {
@@ -114,7 +111,7 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_enum(&self, rule: &EnumRule) -> Head {
+    fn prove_enum(&mut self, rule: &EnumRule) -> Head {
         // Feature gates stay in the union. A disabled arm fails like a first-token mismatch,
         // or the choice skips it. A token outside every arm is rejected either way.
         let heads = rule
@@ -127,7 +124,7 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_parser(&self, expr: &ParserExpr) -> Head {
+    fn prove_parser(&mut self, expr: &ParserExpr) -> Head {
         match expr {
             ParserExpr::Rust(expr) => self.prove_rust(expr),
             ParserExpr::Vector(expr) => self.prove_vector(expr),
@@ -142,7 +139,7 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_vector(&self, expr: &VectorExpr) -> Head {
+    fn prove_vector(&mut self, expr: &VectorExpr) -> Head {
         match expr.items.first() {
             Some(item) => self.prove_vector_item(item),
             None => new!(Head::Unknown),
@@ -151,7 +148,7 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_vector_item(&self, item: &VectorItem) -> Head {
+    fn prove_vector_item(&mut self, item: &VectorItem) -> Head {
         match item {
             VectorItem::One(expr)
             | VectorItem::Spread(expr)
@@ -165,39 +162,27 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_chain(&self, expr: &ChainExpr) -> Head {
+    fn prove_chain(&mut self, expr: &ChainExpr) -> Head {
         self.prove_parser(&expr.first)
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_postfix(&self, receiver: &ParserExpr, method: &Ident, args: &[Expr]) -> Head {
-        match (unraw(method).to_string().as_str(), args.len()) {
-            ("preceded_by", 1) => self.prove_rust(&args[0]),
-            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => new!(Head::Unknown),
-            (
-                "project"
-                | "elidable_terminator"
-                | "ignored"
-                | "recursive_output"
-                | "reject_output"
-                | "map_to"
-                | "ignore_then"
-                | "wf_when"
-                | "wf"
-                | "prohibited_wf",
-                _,
-            ) => self.prove_parser(receiver),
-            _ => new!(Head::Unknown),
+    fn prove_postfix(&mut self, receiver: &ParserExpr, method: &Ident, args: &[Expr]) -> Head {
+        let name = unraw(method).to_string();
+        if let ("preceded_by", [prefix]) = (name.as_str(), args) {
+            self.prove_rust(prefix)
+        } else if receiver_starts_method(&name, args.len()) {
+            self.prove_parser(receiver)
+        } else {
+            new!(Head::Unknown)
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_rust(&self, expr: &Expr) -> Head {
+    fn prove_rust(&mut self, expr: &Expr) -> Head {
         match expr {
-            Expr::Paren(expr) => self.prove_rust(&expr.expr),
-            Expr::Group(expr) => self.prove_rust(&expr.expr),
             Expr::Call(call) => self.prove_call(call),
             Expr::MethodCall(method) => self.prove_method(method),
             Expr::Path(path) => self.prove_path(path),
@@ -215,7 +200,7 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_path(&self, path: &syn::ExprPath) -> Head {
+    fn prove_path(&mut self, path: &syn::ExprPath) -> Head {
         if path.qself.is_some() || path.path.segments.len() != 1 {
             return new!(Head::Unknown);
         }
@@ -232,7 +217,7 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_call(&self, call: &ExprCall) -> Head {
+    fn prove_call(&mut self, call: &ExprCall) -> Head {
         let Some(function) = call_name(call) else {
             return new!(Head::Unknown);
         };
@@ -257,31 +242,40 @@ impl<'a> Prover<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn prove_method(&self, method: &ExprMethodCall) -> Head {
-        match (
-            unraw(&method.method).to_string().as_str(),
-            method.args.len(),
-        ) {
-            ("warn_if" | "lookahead" | "not" | "complete_before_selmaho", _) => new!(Head::Unknown),
-            (
-                "elidable_terminator"
-                | "warn"
-                | "not_next_selmaho"
-                | "followed_by"
-                | "ignored"
-                | "recursive_output"
-                | "reject_output"
-                | "project"
-                | "map_to"
-                | "ignore_then"
-                | "wf_when"
-                | "wf"
-                | "prohibited_wf",
-                _,
-            ) => self.prove_rust(&method.receiver),
-            _ => new!(Head::Unknown),
+    fn prove_method(&mut self, method: &ExprMethodCall) -> Head {
+        let name = unraw(&method.method).to_string();
+        let argc = method.args.len();
+        if receiver_starts_method(&name, argc)
+            || matches!(
+                (name.as_str(), argc),
+                ("warn" | "not_next_selmaho" | "followed_by", 1)
+            )
+        {
+            self.prove_rust(&method.receiver)
+        } else {
+            new!(Head::Unknown)
         }
     }
+}
+
+/// Whether both strict generators run the receiver first for this signature.
+#[requires(true)]
+#[ensures(true)]
+fn receiver_starts_method(name: &str, argc: usize) -> bool {
+    matches!(
+        (name, argc),
+        ("ignored" | "wf" | "prohibited_wf", 0)
+            | (
+                "elidable_terminator"
+                    | "recursive_output"
+                    | "reject_output"
+                    | "map_to"
+                    | "ignore_then"
+                    | "wf_when",
+                1
+            )
+            | ("project", 3)
+    )
 }
 
 #[requires(true)]
@@ -330,7 +324,7 @@ fn atom_tokens(atom: &Atom) -> TokenStream {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn expand_start_atoms(rules: &[Rule]) -> TokenStream {
-    let prover = Prover::new(rules);
+    let mut prover = Prover::new(rules);
     let mut arms = Vec::new();
     let mut names = prover.rules.keys().cloned().collect::<Vec<_>>();
     names.sort();
@@ -354,5 +348,101 @@ pub(super) fn expand_start_atoms(rules: &[Rule]) -> TokenStream {
                 _ => None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn method_signatures_match_the_generator() {
+        // A known name with an extra argument is unknown in both representations.
+        assert_unknown(prove_expr("cmavo(Be).wf(cmavo(Va))"));
+        assert_unknown(prove_parser_source("[cmavo(Be)].wf(cmavo(Va))"));
+        for signature in [
+            "ignored()",
+            "wf()",
+            "prohibited_wf()",
+            "elidable_terminator(Beho)",
+            "recursive_output(term)",
+            "reject_output(reject)",
+            "map_to(term)",
+            "ignore_then(cmavo(Va))",
+            "wf_when(free)",
+            "project(a, b, c)",
+        ] {
+            assert_cmavo(prove_expr(&format!("cmavo(Be).{signature}")), "Be");
+            assert_cmavo(
+                prove_parser_source(&format!("[cmavo(Be)].{signature}")),
+                "Be",
+            );
+        }
+        assert_cmavo(
+            prove_parser_source("[cmavo(Va)].preceded_by(cmavo(Be))"),
+            "Be",
+        );
+        assert_unknown(prove_expr("cmavo(Va).preceded_by(cmavo(Be))"));
+        for signature in [
+            "warn(ExperimentalConstruct::Marker)",
+            "not_next_selmaho(Va)",
+            "followed_by(cmavo(Va))",
+        ] {
+            assert_cmavo(prove_expr(&format!("cmavo(Be).{signature}")), "Be");
+            assert_unknown(prove_parser_source(&format!("[cmavo(Be)].{signature}")));
+        }
+        for signature in ["project(a, b)", "new_method()", "lookahead()"] {
+            assert_unknown(prove_expr(&format!("cmavo(Be).{signature}")));
+            assert_unknown(prove_parser_source(&format!("[cmavo(Be)].{signature}")));
+        }
+        assert_unknown(prove_expr("(cmavo(Be))"));
+        let inner: Expr = syn::parse_str("cmavo(Be)").expect("cmavo expression");
+        let grouped = Expr::Group(syn::ExprGroup {
+            attrs: Vec::new(),
+            group_token: syn::token::Group::default(),
+            expr: Box::new(inner),
+        });
+        assert_unknown(prove_expr_value(&grouped));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_expr(source: &str) -> Head {
+        let expr: Expr = syn::parse_str(source).expect("expression");
+        prove_expr_value(&expr)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_expr_value(expr: &Expr) -> Head {
+        let mut prover = Prover::new(&[]);
+        prover.prove_rust(expr)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn prove_parser_source(source: &str) -> Head {
+        let expr: ParserExpr = syn::parse_str(source).expect("parser expression");
+        let mut prover = Prover::new(&[]);
+        prover.prove_parser(&expr)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_unknown(head: Head) {
+        let data!(Head::Unknown) = head.into_data() else {
+            panic!("expected an unknown head");
+        };
+    }
+
+    #[requires(!name.is_empty())]
+    #[ensures(true)]
+    fn assert_cmavo(head: Head, name: &str) {
+        let data!(Head::Proven(atoms)) = head.into_data() else {
+            panic!("expected a proved head for {name}");
+        };
+        assert_eq!(atoms, BTreeSet::from([new!(Atom::Cmavo(name.to_owned()))]));
     }
 }

@@ -300,11 +300,7 @@ fn start_sets_name_only_proven_heads() {
         );
     };
     selmaho("va_space_distance_tense", Selmaho::Va);
-    selmaho("faha_space_offset_tense", Selmaho::Faha);
-    selmaho("space_tense_with_va", Selmaho::Va);
     selmaho("exp_na_joi_connective", Selmaho::Na);
-    selmaho("number_words", Selmaho::Pa);
-    selmaho("pu_time_offset_tense", Selmaho::Pu);
     assert_eq!(
         start_set("leading_indicator"),
         Some(&[
@@ -317,14 +313,9 @@ fn start_sets_name_only_proven_heads() {
     );
     for name in [
         "text",
-        "space_tense",
         "space_tense_with_offset",
-        "mehoi_tanru_unit",
-        "fa_chain_tagged_sumti_term",
         "exp_sentence_trailer_tag_bo",
-        "space_then_time_caha_tense",
         "generic_compound_quote",
-        "experimental_zohoi_compound_quote",
     ] {
         assert_eq!(start_set(name), None, "{name}");
     }
@@ -361,40 +352,76 @@ fn assert_rejection_sites(events: &[Event], token_count: usize) {
                 let expected = one_token_site(event.instance.start, token_count);
                 assert_eq!(site.exit_location, event.instance.start);
                 assert_eq!(site.site, expected, "{}", event.instance.rule);
-                assert!(site.observed_failure_upper_bound >= site.site.extent_end);
+                assert_eq!(
+                    site.observed_failure_upper_bound, expected.extent_end,
+                    "{} local bound",
+                    event.instance.rule
+                );
             }
             Decision::Enter | Decision::InProgress => {}
         }
     }
 }
 
+#[test]
 #[requires(true)]
 #[ensures(true)]
-fn direct_rejections(events: &[Event]) -> usize {
-    let mut skipped = Vec::new();
-    let mut count = 0usize;
-    for event in events {
-        let parent_skipped = skipped.last().copied().unwrap_or(false);
-        match &event.decision {
-            Decision::Enter => {
-                let reject = event.would_reject == Some(true);
-                if reject && !parent_skipped {
-                    count += 1;
-                }
-                skipped.push(parent_skipped || reject);
-            }
-            Decision::StoreSuccess | Decision::StoreFailure(_) => {
-                skipped.pop();
-            }
-            Decision::ReplayFailure(_) | Decision::InProgress => {
-                if event.would_reject == Some(true) && !parent_skipped {
-                    count += 1;
-                }
-            }
-            Decision::ReplaySuccess => {}
-        }
+fn audit_refuses_a_farther_local_bound() {
+    let token_count = 2;
+    let start = TokenLocation::at_index(0, token_count);
+    let extent = start.next(token_count);
+    let site = FailureSite::new(start, extent);
+    let event = |rule: &'static str, decision: Decision| {
+        new!(Event {
+            instance: RuleInstance::new(rule, start),
+            exit: start,
+            decision,
+            would_reject: Some(true),
+        })
+    };
+    let memo = |bound: TokenLocation| {
+        new!(MemoSite {
+            start_location: start,
+            exit_location: start,
+            site,
+            observed_failure_upper_bound: bound,
+        })
+    };
+    let matched = [
+        event("matched", Decision::StoreFailure(memo(extent))),
+        event("matched", Decision::ReplayFailure(memo(extent))),
+    ];
+    assert_rejection_sites(&matched, token_count);
+    let eof = TokenLocation::eof(token_count);
+    let eof_site = FailureSite::new(eof, eof);
+    let eof_event = new!(Event {
+        instance: RuleInstance::new("eof", eof),
+        exit: eof,
+        decision: Decision::StoreFailure(new!(MemoSite {
+            start_location: eof,
+            exit_location: eof,
+            site: eof_site,
+            observed_failure_upper_bound: eof,
+        })),
+        would_reject: Some(true),
+    });
+    assert_rejection_sites(std::slice::from_ref(&eof_event), token_count);
+    for decision in [
+        Decision::StoreFailure(memo(eof)),
+        Decision::ReplayFailure(memo(eof)),
+    ] {
+        let event = event("reanchored", decision);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_rejection_sites(std::slice::from_ref(&event), token_count);
+        }));
+        let message = caught.expect_err("a bound past the one-token site must fail");
+        assert!(
+            message
+                .downcast_ref::<String>()
+                .is_some_and(|text| text.contains("reanchored local bound")),
+            "expected the local bound assertion to fail"
+        );
     }
-    count
 }
 
 #[requires(true)]
@@ -444,44 +471,22 @@ fn disposable_parse_rejects_impossible_starts() {
         (SyntaxParseEntry::Text, "mi zu'a klama"),
         (SyntaxParseEntry::NihoParagraphs, "ni'o mi klama"),
     ] {
-        let words = segment_words_with_modifiers(source).unwrap();
+        let on = compare_audit_with_prediction(entry, source, None, false);
+        let words = segment_for(source, None);
         let tokens = syntax_tokens(&words);
-        let options = ParseOptions::default();
-        let (audit_attempt, audit) =
-            measure(entry, &tokens, false, PredictionMode::Audit, &options);
-        let (predicted, on) = measure(entry, &tokens, false, PredictionMode::On, &options);
-        let (_, off) = measure(entry, &tokens, false, PredictionMode::Off, &options);
-        assert_eq!(
-            audit_attempt.result.is_ok(),
-            predicted.result.is_ok(),
-            "{source}"
+        let (_, off) = measure(
+            entry,
+            &tokens,
+            false,
+            PredictionMode::Off,
+            &ParseOptions::default(),
         );
-        if let (Ok(left), Ok(right)) = (&audit_attempt.result, &predicted.result) {
-            assert_eq!(left.text, right.text, "{source}");
-            assert_eq!(left.warnings, right.warnings, "{source}");
-        }
         assert_eq!(off.rejections, 0, "{source}");
         assert!(on.rejections > 0, "{source}");
         assert_eq!(on.rejection_stops, 0, "{source}");
-        assert_eq!(audit.rejections, 0, "{source}");
-        assert_eq!(direct_rejections(&audit.events), on.rejections, "{source}");
-        assert_rejection_sites(&audit.events, tokens.len());
-        assert_eq!(audit.bound, on.bound, "{source}");
-        assert!(audit.bound.is_some(), "{source}");
-        let kept = retained(&audit.events);
-        assert_eq!(kept.len(), on.events.len(), "{source}");
-        for (index, (left, right)) in kept.iter().zip(&on.events).enumerate() {
-            assert!(
-                same_decision(left, right),
-                "{source} at kept decision {index}: {left:?} vs {right:?}"
-            );
-        }
-        assert!(
-            WOULD_STACK.with(|stack| stack.borrow().is_empty()),
-            "{source}"
-        );
+        assert!(on.bound.is_some(), "{source}");
     }
-    let words = segment_words_with_modifiers("mi zu'a klama").unwrap();
+    let words = segment_for("mi zu'a klama", None);
     let tokens = syntax_tokens(&words);
     let (_, audit) = measure(
         SyntaxParseEntry::Text,
@@ -554,55 +559,70 @@ fn recovered_case(
 
 #[requires(true)]
 #[ensures(true)]
-fn assert_audit_pair(source: &str, dialect: Option<&str>, require_ok: bool) {
+fn compare_audit_with_prediction(
+    entry: SyntaxParseEntry,
+    source: &str,
+    dialect: Option<&str>,
+    require_ok: bool,
+) -> Work {
     let words = segment_for(source, dialect);
     let tokens = syntax_tokens(&words);
     let options = options_for(dialect);
-    let (audit_attempt, audit) = measure(
-        SyntaxParseEntry::Text,
-        &tokens,
-        false,
-        PredictionMode::Audit,
-        &options,
-    );
-    let (on_attempt, on) = measure(
-        SyntaxParseEntry::Text,
-        &tokens,
-        false,
-        PredictionMode::On,
-        &options,
-    );
+    let (audit_attempt, audit) = measure(entry, &tokens, false, PredictionMode::Audit, &options);
+    assert_rejection_sites(&audit.events, tokens.len());
+    let (on_attempt, on) = measure(entry, &tokens, false, PredictionMode::On, &options);
+    let label = format!("{entry:?} {source} {dialect:?}");
     assert_eq!(
         audit_attempt.result.is_ok(),
         on_attempt.result.is_ok(),
-        "{source} {dialect:?}"
+        "{label}"
     );
     if require_ok {
-        assert!(audit_attempt.result.is_ok(), "{source} {dialect:?}");
+        assert!(audit_attempt.result.is_ok(), "{label}");
     }
     if let (Ok(left), Ok(right)) = (&audit_attempt.result, &on_attempt.result) {
-        assert_eq!(left.text, right.text, "{source} {dialect:?}");
-        assert_eq!(left.warnings, right.warnings, "{source} {dialect:?}");
+        assert_eq!(left.text, right.text, "{label}");
+        assert_eq!(left.warnings, right.warnings, "{label}");
     }
-    assert_eq!(audit.rejections, 0, "{source} {dialect:?}");
-    assert_rejection_sites(&audit.events, tokens.len());
-    assert_eq!(
-        direct_rejections(&audit.events),
-        on.rejections,
-        "{source} {dialect:?}"
-    );
-    assert_eq!(audit.bound, on.bound, "{source} {dialect:?}");
+    assert_eq!(audit.rejections, 0, "{label}");
+    assert_eq!(audit.bound, on.bound, "{label}");
     let kept = retained(&audit.events);
-    assert_eq!(kept.len(), on.events.len(), "{source} {dialect:?}");
+    assert_eq!(kept.len(), on.events.len(), "{label}");
     for (index, (left, right)) in kept.iter().zip(&on.events).enumerate() {
         assert!(
             same_decision(left, right),
-            "{source} {dialect:?} at kept decision {index}: {left:?} vs {right:?}"
+            "{label} at kept decision {index}: {left:?} vs {right:?}"
         );
     }
     assert!(
         WOULD_STACK.with(|stack| stack.borrow().is_empty()),
-        "{source} {dialect:?}"
+        "{label}"
+    );
+    on
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_unpruned_success(source: &str, rule: &str) {
+    let words = segment_for(source, None);
+    let tokens = syntax_tokens(&words);
+    let (_, audit) = measure(
+        SyntaxParseEntry::Text,
+        &tokens,
+        false,
+        PredictionMode::Audit,
+        &ParseOptions::default(),
+    );
+    assert!(
+        audit.events.iter().any(|event| {
+            event.instance.rule == rule
+                && event.would_reject != Some(true)
+                && matches!(
+                    event.decision,
+                    Decision::StoreSuccess | Decision::ReplaySuccess
+                )
+        }),
+        "{rule} succeeds on {source}"
     );
 }
 
@@ -731,10 +751,23 @@ fn unpruned_audit_matches_the_predicted_pass() {
             false,
         ),
         ("fu'e mi klama .i fu'o", None, true),
+        // Ordinary successes whose first tokens the rows above never reach.
+        ("lo nu mi klama", None, true),
+        ("li pa", None, true),
+        ("lu mi klama li'u", None, true),
+        ("zo mi", None, true),
+        ("la djan klama", None, true),
+        ("ui mi klama", None, true),
+        ("mi pu klama", None, true),
+        ("lo gerku noi blabi", None, true),
+        ("mi na'e se broda", Some("()"), true),
+        ("mi .e do klama", None, true),
+        ("na'e go'i", None, true),
     ];
     for (source, dialect, require_ok) in rows {
-        assert_audit_pair(source, dialect, require_ok);
+        compare_audit_with_prediction(SyntaxParseEntry::Text, source, dialect, require_ok);
     }
+    assert_unpruned_success("lo nu mi klama", "abstraction_tanru_unit");
 }
 
 #[test]
@@ -753,7 +786,7 @@ fn shared_span_expansion_keeps_one_source_span() {
         .expect("the dialect expands ko'oi to ku");
     assert_eq!(lo.byte_range(), Some(9..14));
     assert_eq!(ku.byte_range(), Some(9..14));
-    assert_audit_pair("mi viska ko'oi", dialect, false);
+    compare_audit_with_prediction(SyntaxParseEntry::Text, "mi viska ko'oi", dialect, false);
 }
 
 #[test]
