@@ -391,6 +391,163 @@ mod tests {
             "⟨1⟩ sees ⟨2⟩ and ⟨12⟩."
         );
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn formula_spans_carry_no_place_metadata() {
+        for definition in [
+            r"$\frac{(x_1 - x_2)}{x_3}$",
+            r"$x_1 = x_2 \times {x_3}^{x_4}$",
+            r"$x_1 = x_2 \times 10^{x_3}$",
+            "$x_1 + x_2$",
+        ] {
+            let place_map = DefinitionPlaceMap::from_definition(definition);
+            let spans = indexed_place_spans_for_definition_line(
+                definition,
+                &place_map,
+                GlyphStyle::Unicode,
+            );
+            assert_eq!(
+                spans,
+                vec![new!(IndexedPlaceSpan {
+                    text: definition.to_owned(),
+                    place: None,
+                })],
+                "{definition}"
+            );
+            assert_eq!(
+                format_definition_line_with_indexed_places(
+                    definition,
+                    &place_map,
+                    GlyphStyle::Unicode
+                ),
+                definition
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn renders_whole_formulas_and_kept_numbering() {
+        let cases = [
+            ("$a_1$ $(1/x_{2})$ $b_1$", "⟨1⟩ $(1/x_{2})$ ⟨3⟩"),
+            (
+                "$a_1$ $x_3 = b_2 + x_{1}$ $c_1$",
+                "⟨2⟩ $x_3 = b_2 + x_{1}$ ⟨4⟩",
+            ),
+            (
+                "$a_1$ $ax_1 + x_0 + x_2$ $b_1$",
+                "⟨1⟩ $ax_1 + x_0 + x_2$ ⟨4⟩",
+            ),
+            ("$x_0 + a_1$ $b_1$", "$x_0 + a_1$ ⟨1⟩"),
+            ("$c_1=d=1$ $d_2$ $d_3$", "$c_1=d=1$ ⟨2⟩ ⟨3⟩"),
+            (
+                "Computer $j=1=s_1$ is connected to computer $j_2=s_1$ via medium $j_3$.",
+                "Computer $j=1=s_1$ is connected to computer ⟨2⟩ via medium ⟨3⟩.",
+            ),
+            ("$a_1 + a_2$ $(a_1)$ $b_1$", "$a_1 + a_2$ $(a_1)$ ⟨2⟩"),
+            ("$x_1 = $ka$_1$", "⟨1⟩ = ka$_1$"),
+            ("$b_1$", "⟨1⟩"),
+            (
+                "x1 x_1 x₀ x₁ x₁₂ $x_0$ $x_{2$",
+                "x1 x_1 x₀ ⟨1⟩ ⟨12⟩ $x_0$ $x_{2$",
+            ),
+            (
+                "$x_1 = x_2 - x_3$ $x_1=x_2$ $x_3",
+                "$x_1 = x_2 - x_3$ ⟨1⟩ $x_3",
+            ),
+            ("$b_1=x_2$ $c_1$ $d_1$", "⟨1⟩ ⟨2⟩ ⟨3⟩"),
+            ("$ b_1 = xa_{1}=g_1 $ ${x_3}$ $xa_1$", "⟨1⟩ ⟨3⟩ ⟨2⟩"),
+        ];
+        for (definition, expected) in cases {
+            let place_map = DefinitionPlaceMap::from_definition(definition);
+            assert_eq!(
+                format_definition_line_with_indexed_places(
+                    definition,
+                    &place_map,
+                    GlyphStyle::Unicode
+                ),
+                expected,
+                "{definition}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn renders_notes_formulas_aliases_and_suffixes() {
+        let cases = [
+            ("$a_1$ $x_3 = b_2 + x_{1}$ $c_1$", "$b_2$", "b₂"),
+            ("$c_1=d=1$ $d_2$ $d_3$", "$c_1$", "⟨1⟩"),
+            ("$a_1 + a_2$ $(a_1)$ $b_1$", "$a_2$", "a₂"),
+            ("$x_1 = $ka$_1$", "$x_1 =$ A", "⟨1⟩ = A"),
+            ("$b_1$", "$ x_1 > 0 $ $b_1$ $z_3=$", "$ x_1 > 0 $ ⟨1⟩ z₃="),
+            ("", "$1/|x_2|$", "$1/|x_2|$"),
+            ("$b_1=x_2$ $c_1$ $d_1$", "$b_1$ $x_2$", "⟨1⟩ ⟨2⟩"),
+            (
+                "$ b_1 = xa_{1}=g_1 $ ${x_3}$ $xa_1$",
+                "$xa_1$ $g_1$",
+                "⟨1⟩ ⟨1⟩",
+            ),
+        ];
+        for (definition, notes, expected) in cases {
+            let place_map = DefinitionPlaceMap::from_definition(definition);
+            assert_eq!(
+                format_notes_line_with_indexed_places(notes, &place_map, GlyphStyle::Unicode),
+                expected,
+                "{notes}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ascii_glyphs_render_formulas_and_unmapped_notes() {
+        let definition = "$a_1$ $x_3 = b_2 + x_{1}$ $c_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            format_definition_line_with_indexed_places(definition, &place_map, GlyphStyle::Ascii),
+            "<2> $x_3 = b_2 + x_{1}$ <4>"
+        );
+        assert_eq!(
+            format_notes_line_with_indexed_places("$b_2$", &place_map, GlyphStyle::Ascii),
+            "b_2"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn in_scope_paths_pass_whole_formulas_through() {
+        let scope = crate::budget::TextScope::new(
+            crate::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        let definition = "$a_1$ $(1/x_{2})$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            format_definition_line_with_indexed_places_in_scope(
+                definition,
+                &place_map,
+                GlyphStyle::Unicode,
+                &scope,
+            ),
+            "⟨1⟩ $(1/x_{2})$ ⟨3⟩"
+        );
+        assert_eq!(
+            format_notes_line_with_indexed_places_in_scope(
+                "$ x_1 > 0 $ $b_1$ $z_3=$",
+                &DefinitionPlaceMap::from_definition("$b_1$"),
+                GlyphStyle::Unicode,
+                &scope,
+            ),
+            "$ x_1 > 0 $ ⟨1⟩ z₃="
+        );
+        scope.finish(String::new()).expect("unrestricted scope");
+    }
 }
 
 /// Render definition places into a bounded text scope.
