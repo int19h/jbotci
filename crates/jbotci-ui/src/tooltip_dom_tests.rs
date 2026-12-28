@@ -1517,6 +1517,45 @@ fn open_cards_belong_to_one_label_in_the_blocks_and_in_the_tree() {
     }
 }
 
+/// The formula of a label has a subscript only for an occurrence number, and
+/// the row of a card repeats the stem of its label.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn lengthened_stems_appear_in_the_labels_and_in_the_card_rows() {
+    let success = parsed_reference_fixture(REFERENCE_IDENTITY_TEXT);
+    let (mut dom, state, hosts) = label_cards_dom_for(REFERENCE_IDENTITY_TEXT);
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let ricpurdi_stem = "<mi>𝑟𝑖𝑐</mi>";
+    let ri_stem = "<msub><mi>𝑟𝑖</mi><mtext>1</mtext></msub>";
+    let html = dioxus::ssr::render(&dom);
+    for (start, end) in [
+        ("id=\"label-blocks\"", "id=\"label-tree\""),
+        ("id=\"label-tree\"", "id=\"label-end\""),
+    ] {
+        let view = slice_between(&html, start, end);
+        // Each reference shows its stem at the source and at `ti`.
+        assert_eq!(view.matches(ricpurdi_stem).count(), 2, "{view}");
+        assert_eq!(view.matches(ri_stem).count(), 2, "{view}");
+        assert!(!view.contains("<msub><mi>𝑟𝑖𝑐"), "{view}");
+    }
+    for (word, stem) in [("ricpurdi", ricpurdi_stem), ("ri", ri_stem)] {
+        let source = hovered_marker(outgoing_marker(&success, word));
+        let host = identified
+            .iter()
+            .find(|(_, marker)| *marker == source)
+            .map(|(host, _)| *host)
+            .expect("label host");
+        click_label(&mut dom, state, host, &source);
+        let html = dioxus::ssr::render(&dom);
+        let row = html
+            .split("class=\"reference-resolution-tooltip\"")
+            .nth(1)
+            .expect("the card has a row");
+        assert!(row.contains(stem), "{word}: {row}");
+    }
+}
+
 #[invariant(::ReferenceLabelPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum ReferenceLabelRoute {

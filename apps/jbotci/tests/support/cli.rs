@@ -7422,6 +7422,210 @@ fn gentufa_blocks_reference_labels_use_the_orthography() {
     }
 }
 
+/// The labels after an arrow on the lines of a text tree, in the order of
+/// the text.
+#[requires(!arrow.is_empty())]
+#[ensures(true)]
+fn tree_outgoing_labels(tree: &str, arrow: &str) -> Vec<String> {
+    tree.split_whitespace()
+        .filter_map(|token| token.strip_prefix(arrow))
+        .map(|label| label.trim_end_matches(',').to_owned())
+        .collect()
+}
+
+/// The labels after an arrow in a blocks image, in the order of the text,
+/// without the arrow.
+#[requires(true)]
+#[ensures(true)]
+fn svg_outgoing_labels(svg: &str) -> Vec<String> {
+    svg_text_contents(svg)
+        .iter()
+        .filter_map(|text| text.strip_prefix("→ "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn tree_with_references(flags: &[&str], text: &str) -> String {
+    let mut args = vec!["jbotci", "gentufa", "--format", "tree", "--show-refs"];
+    args.extend_from_slice(flags);
+    args.push(text);
+    orthography_stdout(&args)
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn blocks_image(flags: &[&str], text: &str) -> String {
+    let mut args = vec!["jbotci", "gentufa", "--format", "blocks"];
+    args.extend_from_slice(flags);
+    args.push(text);
+    orthography_stdout(&args)
+}
+
+/// `ricpurdi` and `ri` both refer to `ti`.
+const EQUAL_STEM_TEXT: &str = "ti ricpurdi .i ri raktu do";
+
+/// Two words that a label would shorten to the same text get different
+/// stems, and a number counts only the occurrences of one word. The two ends
+/// of a reference always show the same label.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_tree_lengthens_equal_reference_stems() {
+    let tree = tree_with_references(&[], EQUAL_STEM_TEXT);
+    assert_eq!(tree_outgoing_labels(&tree, "→"), ["ric", "ri₁", "rá"]);
+    for expected in [
+        "ri₁→ ric⟨1⟩→ Cmavo \"ti\",",
+        "rá⟨1⟩→ Cmavo \"ri\" →ri₁,",
+        "rá⟨2⟩→ Cmavo \"do\",",
+    ] {
+        assert!(
+            tree.lines().any(|line| line.trim() == expected),
+            "{expected:?} not in\n{tree}"
+        );
+    }
+
+    let ascii = tree_with_references(&["--ascii"], EQUAL_STEM_TEXT);
+    assert_eq!(tree_outgoing_labels(&ascii, "->"), ["ric", "ri1", "ra"]);
+    assert!(
+        ascii
+            .lines()
+            .any(|line| line.trim().starts_with("ri1-> ric<1>-> Cmavo \"ti\"")),
+        "{ascii}"
+    );
+
+    for (flags, text, expected) in [
+        (
+            &["--mark-stress", "acute"][..],
+            "mi rinka ti .i ri raktu do",
+            &["rí", "ri₁", "rá"][..],
+        ),
+        // Without the stress mark, `rinka` and `ri` start in the same way.
+        (
+            &["--mark-stress", "none"],
+            "mi rinka ti .i ri raktu do",
+            &["rin", "ri₁", "ra"],
+        ),
+        // All the occurrences of a word get the longer stem.
+        (
+            &[],
+            "ti ricpurdi .i ri raktu do .i ri ricpurdi",
+            &["ric₁", "ri₁", "rá", "ri₂", "ric₂"],
+        ),
+        (&[], "ti rinka ta .i ti ricpurdi", &["rí", "ri"]),
+        (
+            &[],
+            "ti rinka .i ri raktu do .i mi rinka ti",
+            &["rí₁", "ri₁", "rá", "rí₂"],
+        ),
+        // Labels without a collision stay as short as before.
+        (&[], "ti pluka .i ri raktu do", &["p", "ri₁", "r"]),
+        (
+            &[],
+            "mi klama .i mi klama .i mi kakne",
+            &["kl₁", "kl₂", "ká"],
+        ),
+        (
+            &["--orthography", "cyrillic"],
+            EQUAL_STEM_TEXT,
+            &["риш", "ри₁", "ра"],
+        ),
+        (
+            &["--orthography", "zbalermorna"],
+            EQUAL_STEM_TEXT,
+            &[
+                "\u{ED94}\u{EDA2}\u{ED86}",
+                "\u{ED94}\u{EDA2}₁",
+                "\u{ED94}\u{EDA0}",
+            ],
+        ),
+    ] {
+        let tree = tree_with_references(flags, text);
+        assert_eq!(
+            tree_outgoing_labels(&tree, "→"),
+            expected,
+            "{flags:?} {text}\n{tree}"
+        );
+    }
+}
+
+/// A blocks image writes no stress marks, so it can need a longer stem where
+/// the text tree does not.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_blocks_lengthen_equal_reference_stems() {
+    let svg = blocks_image(&[], EQUAL_STEM_TEXT);
+    assert_eq!(svg_outgoing_labels(&svg), ["𝑟𝑖𝑐", "𝑟𝑖₁", "𝑟𝑎"]);
+    let texts = svg_text_contents(&svg);
+    for expected in ["𝑟𝑖₁", "𝑟𝑖𝑐⟨𝟣⟩"] {
+        assert_eq!(
+            texts.iter().filter(|text| *text == expected).count(),
+            1,
+            "{expected}: {texts:?}"
+        );
+    }
+
+    let cyrillic = &["--orthography", "cyrillic"][..];
+    let zbalermorna = &["--orthography", "zbalermorna"][..];
+    let cbm = &["--dialect", "(cbm)"][..];
+    for (flags, text, expected) in [
+        (
+            &[][..],
+            "mi rinka ti .i ri raktu do",
+            &["𝑟𝑖𝑛", "𝑟𝑖₁", "𝑟𝑎"][..],
+        ),
+        (cyrillic, EQUAL_STEM_TEXT, &["риш", "ри₁", "ра"]),
+        (
+            zbalermorna,
+            EQUAL_STEM_TEXT,
+            &[
+                "\u{ED94}\u{EDA2}\u{ED86}",
+                "\u{ED94}\u{EDA2}₁",
+                "\u{ED94}\u{EDA0}",
+            ],
+        ),
+        (&[], "ti rinka ta .i ti ricpurdi", &["𝑟𝑖𝑛", "𝑟𝑖𝑐"]),
+        (cyrillic, "ti rinka ta .i ti ricpurdi", &["рин", "риш"]),
+        (
+            zbalermorna,
+            "ti rinka ta .i ti ricpurdi",
+            &["\u{ED94}\u{EDA2}\u{ED97}", "\u{ED94}\u{EDA2}\u{ED86}"],
+        ),
+        (
+            &[],
+            "ti rinka .i ri raktu do .i mi rinka ti",
+            &["𝑟𝑖𝑛₁", "𝑟𝑖₁", "𝑟𝑎", "𝑟𝑖𝑛₂"],
+        ),
+        // The first word grows to its end before the two stems differ.
+        (&[], "ti rinka .i mi rinklama", &["𝑟𝑖𝑛𝑘𝑎₁", "𝑟𝑖𝑛𝑘𝑙"]),
+        // A longer stem reaches the stem of a third word. A whole word keeps
+        // its stem there, and the third word grows.
+        (
+            cbm,
+            "ti .abák. .i mi .aban. .i do .ábaks. .i ta .ábals.",
+            &["𝑎𝑏𝑎𝑘₁", "𝑎𝑏𝑎𝑛₁", "𝑎𝑏𝑎𝑘𝑠₁", "𝑎𝑏𝑎𝑙"],
+        ),
+        // Without a whole word at that stem, the third word keeps it, because
+        // it was there first.
+        (
+            cbm,
+            "ti .abákan. .i mi .aban. .i do .ábaks. .i ta .ábals.",
+            &["𝑎𝑏𝑎𝑘𝑎", "𝑎𝑏𝑎𝑛₁", "𝑎𝑏𝑎𝑘", "𝑎𝑏𝑎𝑙"],
+        ),
+        // The image spells these three words in the same way.
+        (
+            cbm,
+            "ti .rín. .i mi .rin. .i do .rín.",
+            &["𝑟𝑖₁", "𝑟𝑖₂", "𝑟𝑖₃"],
+        ),
+    ] {
+        let svg = blocks_image(flags, text);
+        assert_eq!(svg_outgoing_labels(&svg), expected, "{flags:?} {text}");
+    }
+}
+
 /// The slot of a `fai` place names the cmavo `fai`, so both the text tree
 /// and the blocks image write it in the orthography, like the stem.
 #[test]

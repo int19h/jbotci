@@ -24,7 +24,7 @@ use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError, Token, WithIndicators, Wi
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 
-use crate::references::ReferenceDisplayModel;
+use crate::references::{ReferenceDisplayModel, ReferenceStemSpelling, verbatim_stem};
 use crate::supplied::supplied_terminator;
 use crate::{GlyphStyle, Indentation, LojbanOrthography, OutputError, TreeRenderOptions};
 use jbotci_orthography::render_latin_word_surface_for_orthography;
@@ -290,9 +290,11 @@ pub fn pretty_generated_model_tree_with_limit(
     cancellation
         .check_entry()
         .map_err(|_| OutputError::Interrupted)?;
-    let references = reference_analysis
-        .as_ref()
-        .map(|analysis| ReferenceDisplayModel::new_generated(analysis, &value, source, options));
+    // The model already has the spelling of this tree, with its orthography
+    // and its stress and glide marks.
+    let references = reference_analysis.as_ref().map(|analysis| {
+        ReferenceDisplayModel::new_generated(analysis, &value, source, options, &verbatim_stem)
+    });
     let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
         "output.tree-render",
     ));
@@ -329,6 +331,9 @@ pub fn pretty_generated_model_tree_with_reference_display(
 
 /// Build the reference display until `cancellation` is set.
 ///
+/// `stem_spelling` is the way that the view writes the stems of the labels.
+/// Words that look the same in that spelling get longer stems.
+///
 /// An interrupt drops the index and the display. Callers do not receive a
 /// partial marker list.
 #[requires(true)]
@@ -337,6 +342,7 @@ pub fn generated_reference_display<'tree>(
     generated_tree: &'tree GeneratedTextSyntax,
     source: &str,
     options: TreeRenderOptions,
+    stem_spelling: &ReferenceStemSpelling<'_>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GeneratedReferenceDisplay<'tree>, OutputError> {
     let reference_analysis = reference_analysis_for_tree(generated_tree, cancellation)?;
@@ -352,6 +358,7 @@ pub fn generated_reference_display<'tree>(
         &generated_value,
         source,
         options,
+        stem_spelling,
     );
     Ok(GeneratedReferenceDisplay {
         analysis: reference_analysis,

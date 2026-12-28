@@ -172,25 +172,38 @@ impl ReferenceSlotLabel {
 }
 
 /// The stem of `label` as a view in `orthography` shows it.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+pub fn reference_stem_display_text(
+    label: &ReferenceLabel,
+    orthography: GentufaOrthography,
+) -> String {
+    reference_stem_spelling(&label.stem, label.stem_kind, orthography)
+}
+
+/// How a diagram in `orthography` writes `stem`, the Latin start of a word of
+/// the given kind. The reference model uses the same spelling to find the
+/// stems that look the same.
 ///
 /// A Latin stem uses math italic letters and has no stress or glide marks.
 /// Another orthography has no math letters, so the stem is the plain word
 /// start in that orthography. It also has no stress mark. Glides stay,
 /// because Cyrillic and Zbalermorna write a glide as its own letter.
-#[requires(true)]
+#[requires(!stem.is_empty())]
 #[ensures(!ret.is_empty())]
-#[expensive_ensures(orthography == GentufaOrthography::Latin -> ret == math_alphanumeric_stem(&label.stem))]
-pub fn reference_stem_display_text(
-    label: &ReferenceLabel,
+#[expensive_ensures(orthography == GentufaOrthography::Latin -> ret == math_alphanumeric_stem(stem))]
+pub fn reference_stem_spelling(
+    stem: &str,
+    kind: WordKind,
     orthography: GentufaOrthography,
 ) -> String {
     if orthography == GentufaOrthography::Latin {
-        math_alphanumeric_stem(&label.stem)
+        math_alphanumeric_stem(stem)
     } else {
         render_latin_word_surface_for_orthography(
             orthography,
-            label.stem_kind,
-            &reference_label_unstressed_text(&label.stem),
+            kind,
+            &reference_label_unstressed_text(stem),
         )
     }
 }

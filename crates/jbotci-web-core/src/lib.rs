@@ -45,6 +45,7 @@ use jbotci_gentufa::{
     generated_model_blocks_layout_with_references as generated_syntax_blocks_layout_with_references,
     range_from_span as web_range_from_source_span, recovered_generated_model_blocks_layout,
     recovered_generated_model_blocks_layout_with_compounds, reference_slot_label_from_output,
+    reference_stem_spelling,
 };
 pub use jbotci_gentufa::{
     DEFAULT_GENTUFA_PNG_SCALE, GentufaBlockAnnotation, GentufaBlockOptions, GentufaBlockRole,
@@ -1322,6 +1323,7 @@ pub fn generated_model_gentufa_blocks_projection(
         syntax,
         source,
         gentufa_blocks_reference_options(&options.blocks),
+        &|stem, kind| reference_stem_spelling(stem, kind, options.blocks.orthography),
         cancellation,
     )?;
     let syntax_index = Some(&reference_display.analysis.syntax_index);
@@ -11288,6 +11290,143 @@ mod tests {
                         matches!(target_key, ReferenceMarkerKey::Assignment { .. }),
                         "{text}: {target_key}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The label as the page and the image draw it, without the slot.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn drawn_label(label: &ReferenceLabel, orthography: GentufaOrthography) -> String {
+        let mut text = reference_stem_display_text(label, orthography);
+        if let Some(occurrence) = label.occurrence {
+            text.push_str(&occurrence.to_string());
+        }
+        text
+    }
+
+    /// The blocks, the tree rows and the card rows all use the stems that
+    /// differ in the orthography of the page. The stress mark takes no part,
+    /// because the page does not draw it in a label.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn page_reference_labels_lengthen_stems_that_look_the_same() {
+        for (text, orthography, expected) in [
+            (
+                "ti ricpurdi .i ri raktu do",
+                GentufaOrthography::Latin,
+                ["𝑟𝑖𝑐", "𝑟𝑖1", "𝑟𝑎"],
+            ),
+            (
+                "ti ricpurdi .i ri raktu do",
+                GentufaOrthography::Cyrillic,
+                ["риш", "ри1", "ра"],
+            ),
+            (
+                "ti ricpurdi .i ri raktu do",
+                GentufaOrthography::Zbalermorna,
+                [
+                    "\u{ED94}\u{EDA2}\u{ED86}",
+                    "\u{ED94}\u{EDA2}1",
+                    "\u{ED94}\u{EDA0}",
+                ],
+            ),
+            (
+                "mi rinka ti .i ri raktu do",
+                GentufaOrthography::Latin,
+                ["𝑟𝑖𝑛", "𝑟𝑖1", "𝑟𝑎"],
+            ),
+        ] {
+            for show_compounds in [false, true] {
+                let success = parse_success_with_options(
+                    text,
+                    GentufaWebOptions {
+                        orthography,
+                        show_compounds,
+                        ..GentufaWebOptions::default()
+                    },
+                );
+                // The download uses the layout of the page. The server makes
+                // its own layout for the same image.
+                let state = GentufaWebState {
+                    text: text.to_owned(),
+                    show_compounds,
+                    ..GentufaWebState::default()
+                };
+                for export in [
+                    render_gentufa_blocks_web_export(
+                        &success.blocks_layout,
+                        state.show_glosses,
+                        orthography,
+                        GentufaExportFormat::Svg,
+                    ),
+                    render_gentufa_state_web_export_with_limits(
+                        &state,
+                        orthography,
+                        GentufaExportFormat::Svg,
+                        None,
+                        None,
+                        &CancellationToken::never(),
+                    ),
+                ] {
+                    let svg = String::from_utf8(export.expect("the image renders").bytes)
+                        .expect("an SVG image is text");
+                    let document = roxmltree::Document::parse(&svg).expect("an SVG image is XML");
+                    let in_image = document
+                        .descendants()
+                        .filter(|node| node.has_tag_name(("http://www.w3.org/2000/svg", "text")))
+                        .filter_map(|node| node.text())
+                        .filter_map(|text| text.strip_prefix("→ "))
+                        .map(|label| label.replace('₁', "1"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(in_image, expected, "{text} {orthography:?}");
+                }
+                let mut blocks = success
+                    .blocks_layout
+                    .blocks
+                    .iter()
+                    .filter(|block| block.is_leaf)
+                    .collect::<Vec<_>>();
+                blocks.sort_by_key(|block| block.col);
+                let in_blocks = blocks
+                    .into_iter()
+                    .flat_map(|block| &block.ref_markers)
+                    .collect::<Vec<_>>();
+                let in_tree = success
+                    .tree_rows
+                    .iter()
+                    .flat_map(|row| &row.ref_markers)
+                    .collect::<Vec<_>>();
+                for markers in [in_blocks, in_tree] {
+                    let sources = markers
+                        .iter()
+                        .filter(|marker| marker.role == ReferenceMarkerRole::Reference)
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        sources
+                            .iter()
+                            .map(|marker| drawn_label(&marker.label, orthography))
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "{text} {orthography:?}"
+                    );
+                    for source in sources {
+                        let drawn = drawn_label(&source.label, orthography);
+                        let key = source.key().expect("a generated marker has a source");
+                        for target in markers
+                            .iter()
+                            .filter(|target| key.points_to(target.key().unwrap()))
+                        {
+                            assert_eq!(drawn_label(&target.label, orthography), drawn);
+                        }
+                        let rows = &source.tooltip.as_ref().expect("a source has a card").rows;
+                        assert!(!rows.is_empty());
+                        for row in rows {
+                            assert_eq!(drawn_label(&row.label, orthography), drawn);
+                        }
+                    }
                 }
             }
         }

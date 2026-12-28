@@ -91,8 +91,9 @@ pub use recovered::{
 pub use references::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
     ReferenceDisplayModel, ReferenceLabelWord, ReferenceLabelWordData, ReferenceName,
-    ReferenceSlotName, ReferenceSlotWord, ReferenceSlotWordData, RichReferenceAnnotation,
-    RichReferenceAnnotations, fai_slot_display_text, generated_reference_slot_name_for_place_slot,
+    ReferenceSlotName, ReferenceSlotWord, ReferenceSlotWordData, ReferenceStemSpelling,
+    RichReferenceAnnotation, RichReferenceAnnotations, fai_slot_display_text,
+    generated_reference_slot_name_for_place_slot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

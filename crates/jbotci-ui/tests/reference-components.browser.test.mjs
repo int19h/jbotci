@@ -113,7 +113,7 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
 const PROBE_TEXT =
   "mi viska lo nanmu .i ri klama lo zarci .i lo zarci cu barda .i ri melbi .i mi nelci ri .i lo nanmu cu citka lo plise .i ri xamgu .i mi djica lo nu ri dunda ri mi";
 
-async function openProbePage(t, options, extraStyle) {
+async function openProbePage(t, options, extraStyle, query = {}) {
   const require = createRequire(import.meta.url);
   const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
   const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
@@ -125,7 +125,7 @@ async function openProbePage(t, options, extraStyle) {
   const context = await browser.newContext(options);
   const page = await context.newPage();
   const url = new URL("/gentufa", baseUrl);
-  url.search = new URLSearchParams({ text: PROBE_TEXT, dialect: "()", glosses: "true" });
+  url.search = new URLSearchParams({ text: PROBE_TEXT, dialect: "()", glosses: "true", ...query });
   await page.goto(url.href);
   if (extraStyle) await page.addStyleTag({ content: extraStyle });
   await page.waitForSelector(".parse-page .ref-var[data-ref-role]", { timeout: 120000 });
@@ -341,3 +341,189 @@ test("pen hover shows arrows and a pen tap opens the cards", {
     await browser.close();
   }
 });
+
+// `ricpurdi` and `ri` both refer to `ti`, and their labels start in the same
+// way. Each reference must keep its own arrow, its own card and its own label.
+const IDENTITY_TEXT = "ti ricpurdi .i ri raktu do";
+const IDENTITY_SOURCES = [
+  { word: "ricpurdi", label: "𝑟𝑖𝑐", row: "𝑟𝑖𝑐⟨𝟣⟩→ti" },
+  { word: "ri", label: "𝑟𝑖1", row: "𝑟𝑖1→ti" },
+];
+
+// Every label on the page with its word, its role and its state, and every
+// arrow with the labels that its two ends touch.
+function readReferences(page) {
+  return page.evaluate(() => {
+    const plain = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/\s/gu, "");
+    const elements = [...document.querySelectorAll(".parse-page .ref-var[data-ref-role]")];
+    const labels = elements.map((element, index) => {
+      const host = element.closest(".blocks-grid > *, .parse-table tr");
+      return {
+        index,
+        word: plain(host.querySelector(".block-label-text, .token-raw").textContent),
+        role: element.dataset.refRole,
+        text: element.textContent.replace(/\s/gu, ""),
+        highlighted: element.classList.contains("ref-highlight"),
+        expanded: element.closest("button")?.getAttribute("aria-expanded") === "true",
+      };
+    });
+    // The distance from a point to the edge of a label.
+    const edgeDistance = (point, rect) => {
+      const outside = Math.hypot(
+        Math.max(rect.left - point.x, 0, point.x - rect.right),
+        Math.max(rect.top - point.y, 0, point.y - rect.bottom),
+      );
+      const inside = Math.min(
+        point.x - rect.left, rect.right - point.x, point.y - rect.top, rect.bottom - point.y,
+      );
+      return outside > 0 ? outside : Math.max(0, inside);
+    };
+    const touched = (path, length) => {
+      const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM());
+      return labels
+        .filter((label) => edgeDistance(point, elements[label.index].getBoundingClientRect()) <= 0.5)
+        .map((label) => label.index);
+    };
+    const arrows = [...document.querySelectorAll(".parse-page .arrow-overlay path.arrow-path")].map((path) => ({
+      start: touched(path, 0),
+      end: touched(path, path.getTotalLength()),
+    }));
+    return { labels, arrows, cards: document.querySelectorAll("#reference-tooltip-overlay").length };
+  });
+}
+
+// The label of `word` and the label at `ti` that belongs to it.
+function identityPair(labels, { word, label }) {
+  const source = labels.filter((item) => item.word === word && item.role === "reference");
+  const target = labels.filter(
+    (item) => item.word === "ti" && item.role === "referent" && item.text.replace(/⟨.*⟩$/u, "") === label,
+  );
+  assert.equal(source.length, 1, `${word} has one outgoing label`);
+  assert.equal(target.length, 1, `ti has one label for ${word}`);
+  assert.equal(source[0].text, label);
+  return { source: source[0].index, target: target[0].index };
+}
+
+// Exactly this pair is highlighted, and one arrow joins its two labels.
+async function assertOnlyPair(page, pair, message) {
+  await page.waitForFunction(
+    (index) => document.querySelectorAll(".parse-page .ref-var[data-ref-role]")[index]?.classList.contains("ref-highlight"),
+    pair.source,
+  );
+  await page.waitForTimeout(300);
+  const { labels, arrows } = await readReferences(page);
+  assert.deepEqual(
+    labels.filter((item) => item.highlighted).map((item) => item.index).sort((a, b) => a - b),
+    [pair.source, pair.target].sort((a, b) => a - b),
+    `${message}: highlighted labels`,
+  );
+  assert.equal(arrows.length, 1, `${message}: arrows`);
+  assert.ok(arrows[0].start.includes(pair.source), `${message}: arrow start ${arrows[0].start}`);
+  assert.ok(arrows[0].end.includes(pair.target), `${message}: arrow end ${arrows[0].end}`);
+}
+
+async function assertExpanded(page, expected, message) {
+  const { labels, cards } = await readReferences(page);
+  assert.deepEqual(
+    labels.filter((item) => item.expanded).map((item) => item.index),
+    expected,
+    `${message}: expanded buttons`,
+  );
+  assert.equal(cards, expected.length, `${message}: cards`);
+}
+
+// Select an element and copy it as a user does. Layout white space can
+// differ, so it takes no part.
+async function copiedText(page, element) {
+  await element.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.evaluate(() => navigator.clipboard.writeText("nothing was copied"));
+  await page.keyboard.press("Control+c");
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  return text.replace(/\s/gu, "");
+}
+
+const identityEngine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+for (const [view, otherTab] of [["blocks", "Tree"], ["tree", "Blocks"]]) {
+  test(`references with similar labels stay apart in the ${view}`, {
+    skip: !baseUrl || (identityEngine !== "chromium" && "Only Chromium lets a test read the clipboard"),
+  }, async (t) => {
+    const page = await openProbePage(
+      t,
+      { viewport: { width: 1200, height: 800 }, permissions: ["clipboard-read", "clipboard-write"] },
+      undefined,
+      { text: IDENTITY_TEXT, view },
+    );
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const screenshots = process.env.JBOTCI_TEST_SCREENSHOTS;
+    const shoot = async (name) => {
+      if (!screenshots) return;
+      await mkdir(screenshots, { recursive: true });
+      await page.screenshot({ path: join(screenshots, `identity-${view}-${name}.png`) });
+    };
+    const marker = async (index) => (await page.$$(".parse-page .ref-var[data-ref-role]"))[index];
+    const { labels } = await readReferences(page);
+    const pairs = IDENTITY_SOURCES.map((source) => identityPair(labels, source));
+    await shoot("start");
+
+    for (const [index, source] of IDENTITY_SOURCES.entries()) {
+      for (const end of ["source", "target"]) {
+        await page.mouse.move(5, 5);
+        await (await marker(pairs[index][end])).hover();
+        await assertOnlyPair(page, pairs[index], `hover on the ${end} of ${source.word}`);
+        await assertExpanded(page, [], `hover on the ${end} of ${source.word}`);
+      }
+      await shoot(`hover-${source.word}`);
+      assert.equal(await copiedText(page, await marker(pairs[index].source)), source.label);
+    }
+
+    const [first, second] = pairs;
+    const rowText = async () => copiedText(page, await page.$(".reference-resolution-tooltip"));
+    await (await marker(first.source)).click();
+    await page.waitForSelector("#reference-tooltip-overlay");
+    // The pointer on another label does not take over from the open card.
+    await (await marker(second.source)).hover();
+    await assertOnlyPair(page, first, "open card of ricpurdi, pointer on ri");
+    await assertExpanded(page, [first.source], "open card of ricpurdi, pointer on ri");
+    await shoot("open-ricpurdi");
+    assert.equal(await rowText(), IDENTITY_SOURCES[0].row);
+    await (await marker(second.source)).click();
+    await assertOnlyPair(page, second, "open card of ri");
+    await assertExpanded(page, [second.source], "open card of ri");
+    await shoot("open-ri");
+    assert.equal(await rowText(), IDENTITY_SOURCES[1].row);
+
+    // Escape closes the card. The arrow then follows the pointer only.
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#reference-tooltip-overlay", { state: "detached" });
+    await assertExpanded(page, [], "after Escape");
+    await page.mouse.move(5, 5);
+    await page.waitForFunction(() => !document.querySelector(".parse-page .ref-highlight, .parse-page .arrow-path"));
+
+    // The other view draws the same labels. Nothing stays open or selected.
+    await (await marker(first.source)).click();
+    await page.waitForSelector("#reference-tooltip-overlay");
+    await page.locator(`.view-tabs button[data-label="${otherTab}"]:enabled`).first().click();
+    await page.waitForFunction(
+      (tree) => Boolean(document.querySelector(".parse-page .parse-table .ref-var")) === tree,
+      otherTab === "Tree",
+    );
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(300);
+    const other = await readReferences(page);
+    assert.equal(other.cards, 0, "a card stayed open after the view change");
+    assert.equal(other.arrows.length, 0, "an arrow stayed after the view change");
+    assert.ok(other.labels.every((item) => !item.highlighted && !item.expanded));
+    const otherPairs = IDENTITY_SOURCES.map((source) => identityPair(other.labels, source));
+    await (await marker(otherPairs[0].source)).hover();
+    await assertOnlyPair(page, otherPairs[0], "hover after the view change");
+    assert.deepEqual(errors, []);
+  });
+}
