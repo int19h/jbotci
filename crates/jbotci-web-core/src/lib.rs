@@ -45,12 +45,13 @@ use jbotci_gentufa::{
     generated_model_blocks_layout_with_references as generated_syntax_blocks_layout_with_references,
     range_from_span as web_range_from_source_span, recovered_generated_model_blocks_layout,
     recovered_generated_model_blocks_layout_with_compounds, reference_slot_label_from_output,
+    reference_stem_spelling,
 };
 pub use jbotci_gentufa::{
     DEFAULT_GENTUFA_PNG_SCALE, GentufaBlockAnnotation, GentufaBlockOptions, GentufaBlockRole,
-    GentufaOrthography, ReferenceLabel, ReferenceMarkerRole, ReferenceMarkerSource,
-    ReferenceMarkerSourceData, ReferenceSlotLabel, WebSourceRange, reference_slot_display_text,
-    reference_stem_display_text,
+    GentufaOrthography, ReferenceLabel, ReferenceMarkerKey, ReferenceMarkerRole,
+    ReferenceMarkerSource, ReferenceMarkerSourceData, ReferenceSlotLabel, WebSourceRange,
+    reference_slot_display_text, reference_stem_display_text,
 };
 pub use jbotci_gimfihi::{
     CollisionScope, GIMFIHI_DEFAULT_COUNT, GIMFIHI_MAX_COUNT, GIMFIHI_MAX_WEIGHT,
@@ -1322,6 +1323,7 @@ pub fn generated_model_gentufa_blocks_projection(
         syntax,
         source,
         gentufa_blocks_reference_options(&options.blocks),
+        &|stem, kind| reference_stem_spelling(stem, kind, options.blocks.orthography),
         cancellation,
     )?;
     let syntax_index = Some(&reference_display.analysis.syntax_index);
@@ -1743,20 +1745,22 @@ fn generated_reference_marker_with_tooltip(
         role,
         kind,
         label,
-        source,
+        sources,
         tooltip: _,
     } = marker;
     ReferenceMarker {
         role,
         kind,
         label,
-        source,
+        sources,
         tooltip,
     }
 }
 
+/// The card of a marker, from all the records that the marker carries. The
+/// target of a discourse edge has no card.
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(ret.as_ref().is_none_or(|tooltip| tooltip.rows.iter().enumerate().all(|(index, row)| !tooltip.rows[..index].contains(row))), "a card does not repeat a row")]
 fn generated_reference_tooltip_for_marker(
     marker: &BareReferenceMarker,
     analysis: &GeneratedReferenceAnalysis<'_>,
@@ -1765,88 +1769,85 @@ fn generated_reference_tooltip_for_marker(
     base_path: &str,
 ) -> Option<ReferenceTooltip> {
     let source = surface.source();
-    let marker_source = marker.source.as_ref()?;
-    match (marker.role, marker_source.as_data()) {
-        (
-            ReferenceMarkerRole::Referent,
-            data!(ReferenceMarkerSource::PlaceAssignment {
-                assignment,
-                lookup_word,
-                ..
-            }),
-        ) => {
-            let assignment = analysis
-                .place_analysis
-                .assignment(SumtiPlaceAssignmentId(*assignment))?;
-            Some(reference_tooltip_for_lookup_word(
-                base_path,
-                lookup_word,
-                numbered_slots_from_iter([assignment.slot]),
-                Vec::new(),
-            ))
+    // All the records of a marker have one source node, so they have one word.
+    let mut word = None;
+    let mut slots = Vec::new();
+    let mut rows = Vec::new();
+    let mut push_row = |label, target| {
+        let row = new!(ReferenceTooltipRow {
+            label,
+            target_text: generated_reference_target_text_for_node(analysis, target, surface),
+        });
+        if !rows.contains(&row) {
+            rows.push(row);
         }
-        (
-            ReferenceMarkerRole::Reference,
-            data!(ReferenceMarkerSource::PlaceFrame {
-                frame,
-                lookup_word,
-                ..
-            }),
-        ) => {
-            let assignment_ids = analysis
-                .place_analysis
-                .assignments_for_frame(SelbriPlaceFrameId(*frame));
-            let mut slots = Vec::new();
-            let mut rows = Vec::new();
-            for assignment_id in assignment_ids {
-                let Some(assignment) = analysis.place_analysis.assignment(*assignment_id) else {
-                    continue;
-                };
+    };
+    for marker_source in &marker.sources {
+        match (marker.role, marker_source.as_data()) {
+            (
+                ReferenceMarkerRole::Referent,
+                data!(ReferenceMarkerSource::PlaceAssignment {
+                    assignment,
+                    lookup_word,
+                    ..
+                }),
+            ) => {
+                let assignment = analysis
+                    .place_analysis
+                    .assignment(SumtiPlaceAssignmentId(*assignment))?;
+                word = Some(lookup_word);
                 slots.push(assignment.slot);
-                let slot = generated_reference_slot_label_for_place_slot(
-                    assignment.slot,
-                    analysis,
-                    source,
-                    options,
-                );
-                rows.push(new!(ReferenceTooltipRow {
-                    label: reference_label_with_slot(&marker.label, slot),
-                    target_text: generated_reference_target_text_for_node(
-                        analysis,
-                        assignment.sumti.0,
-                        surface,
-                    ),
-                }));
             }
-            Some(reference_tooltip_for_lookup_word(
-                base_path,
-                lookup_word,
-                numbered_slots_from_iter(slots),
-                rows,
-            ))
+            (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::PlaceFrame {
+                    frame,
+                    lookup_word,
+                    ..
+                }),
+            ) => {
+                word = Some(lookup_word);
+                let assignment_ids = analysis
+                    .place_analysis
+                    .assignments_for_frame(SelbriPlaceFrameId(*frame));
+                for assignment_id in assignment_ids {
+                    let Some(assignment) = analysis.place_analysis.assignment(*assignment_id)
+                    else {
+                        continue;
+                    };
+                    slots.push(assignment.slot);
+                    let slot = generated_reference_slot_label_for_place_slot(
+                        assignment.slot,
+                        analysis,
+                        source,
+                        options,
+                    );
+                    push_row(
+                        reference_label_with_slot(&marker.label, slot),
+                        assignment.sumti.0,
+                    );
+                }
+            }
+            (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::DiscourseEdge {
+                    target_node,
+                    lookup_word,
+                    ..
+                }),
+            ) => {
+                word = Some(lookup_word);
+                push_row(marker.label.clone(), RawSyntaxNodeId(*target_node));
+            }
+            _ => {}
         }
-        (
-            ReferenceMarkerRole::Reference,
-            data!(ReferenceMarkerSource::DiscourseEdge {
-                target_node,
-                lookup_word,
-                ..
-            }),
-        ) => Some(reference_tooltip_for_lookup_word(
-            base_path,
-            lookup_word,
-            Vec::new(),
-            vec![new!(ReferenceTooltipRow {
-                label: marker.label.clone(),
-                target_text: generated_reference_target_text_for_node(
-                    analysis,
-                    RawSyntaxNodeId(*target_node),
-                    surface,
-                ),
-            })],
-        )),
-        _ => None,
     }
+    Some(reference_tooltip_for_lookup_word(
+        base_path,
+        word?,
+        numbered_slots_from_iter(slots),
+        rows,
+    ))
 }
 
 #[requires(true)]
@@ -8695,9 +8696,10 @@ mod tests {
         DictionaryUser, Rafsi, RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, WordType,
         build_owned_indexes,
     };
+    use jbotci_gentufa::ReferenceLinkEnd;
     use jbotci_morphology::{GlideMark, StressMark};
     use jbotci_search::vlacku::INVALID_LOJBAN_WORD_MESSAGE_PREFIX;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashSet};
 
     #[requires(true)]
     #[ensures(true)]
@@ -9081,7 +9083,7 @@ mod tests {
             .iter()
             .flat_map(|block| block.ref_markers.iter())
             .filter(|marker| marker.role == role)
-            .map(|marker| marker.label.full_key())
+            .map(|marker| marker.label.latin_text())
             .collect()
     }
 
@@ -9102,7 +9104,7 @@ mod tests {
                 block
                     .ref_markers
                     .iter()
-                    .find(|marker| marker.role == role && marker.label.full_key() == label)
+                    .find(|marker| marker.role == role && marker.label.latin_text() == label)
             })
             .unwrap_or_else(|| panic!("missing {role:?} marker {label:?} on block {raw_text:?}"))
     }
@@ -9155,7 +9157,7 @@ mod tests {
         tooltip
             .rows
             .iter()
-            .map(|row| row.label.full_key())
+            .map(|row| row.label.latin_text())
             .collect()
     }
 
@@ -11280,6 +11282,201 @@ mod tests {
         assert!(card.etymology.is_empty());
     }
 
+    /// Each marker says which reference it belongs to, and each incoming
+    /// marker has one outgoing marker that points to it. The label text takes
+    /// no part in this.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reference_markers_carry_the_identity_of_both_ends() {
+        for (text, links) in [
+            ("ti ricpurdi .i ri raktu do", 4),
+            ("mi pe do klama", 3),
+            ("mi klama bau do bau ti", 3),
+        ] {
+            let success = parse_success(text);
+            for markers in [
+                success
+                    .blocks_layout
+                    .blocks
+                    .iter()
+                    .flat_map(|block| block.ref_markers.iter())
+                    .collect::<Vec<_>>(),
+                success
+                    .tree_rows
+                    .iter()
+                    .flat_map(|row| row.ref_markers.iter())
+                    .collect::<Vec<_>>(),
+            ] {
+                let keys = markers
+                    .iter()
+                    .map(|marker| marker.key().expect("a generated marker has a source"))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    keys.iter().collect::<HashSet<_>>().len(),
+                    keys.len(),
+                    "{text}: {keys:?}"
+                );
+                let targets = markers
+                    .iter()
+                    .zip(&keys)
+                    .filter(|(marker, _)| marker.role == ReferenceMarkerRole::Referent)
+                    .collect::<Vec<_>>();
+                assert_eq!(targets.len(), links, "{text}: {keys:?}");
+                for (target, target_key) in targets {
+                    let sources = keys.iter().filter(|key| key.points_to(target_key)).count();
+                    assert_eq!(sources, 1, "{text}: {target_key}");
+                    // Only the sumti end of a place assignment has a card.
+                    assert_eq!(
+                        target.tooltip.is_some(),
+                        target_key
+                            .ends
+                            .iter()
+                            .all(|end| matches!(end, ReferenceLinkEnd::Assignment { .. })),
+                        "{text}: {target_key}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The label as the page and the image draw it, without the slot.
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn drawn_label(label: &ReferenceLabel, orthography: GentufaOrthography) -> String {
+        let mut text = reference_stem_display_text(label, orthography);
+        if let Some(occurrence) = label.occurrence {
+            text.push_str(&occurrence.to_string());
+        }
+        text
+    }
+
+    /// The blocks, the tree rows and the card rows all use the stems that
+    /// differ in the orthography of the page. The stress mark takes no part,
+    /// because the page does not draw it in a label.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn page_reference_labels_lengthen_stems_that_look_the_same() {
+        for (text, orthography, expected) in [
+            (
+                "ti ricpurdi .i ri raktu do",
+                GentufaOrthography::Latin,
+                ["𝑟𝑖𝑐", "𝑟𝑖1", "𝑟𝑎"],
+            ),
+            (
+                "ti ricpurdi .i ri raktu do",
+                GentufaOrthography::Cyrillic,
+                ["риш", "ри1", "ра"],
+            ),
+            (
+                "ti ricpurdi .i ri raktu do",
+                GentufaOrthography::Zbalermorna,
+                [
+                    "\u{ED94}\u{EDA2}\u{ED86}",
+                    "\u{ED94}\u{EDA2}1",
+                    "\u{ED94}\u{EDA0}",
+                ],
+            ),
+            (
+                "mi rinka ti .i ri raktu do",
+                GentufaOrthography::Latin,
+                ["𝑟𝑖𝑛", "𝑟𝑖1", "𝑟𝑎"],
+            ),
+        ] {
+            for show_compounds in [false, true] {
+                let success = parse_success_with_options(
+                    text,
+                    GentufaWebOptions {
+                        orthography,
+                        show_compounds,
+                        ..GentufaWebOptions::default()
+                    },
+                );
+                // The download uses the layout of the page. The server makes
+                // its own layout for the same image.
+                let state = GentufaWebState {
+                    text: text.to_owned(),
+                    show_compounds,
+                    ..GentufaWebState::default()
+                };
+                for export in [
+                    render_gentufa_blocks_web_export(
+                        &success.blocks_layout,
+                        state.show_glosses,
+                        orthography,
+                        GentufaExportFormat::Svg,
+                    ),
+                    render_gentufa_state_web_export_with_limits(
+                        &state,
+                        orthography,
+                        GentufaExportFormat::Svg,
+                        None,
+                        None,
+                        &CancellationToken::never(),
+                    ),
+                ] {
+                    let svg = String::from_utf8(export.expect("the image renders").bytes)
+                        .expect("an SVG image is text");
+                    let document = roxmltree::Document::parse(&svg).expect("an SVG image is XML");
+                    let in_image = document
+                        .descendants()
+                        .filter(|node| node.has_tag_name(("http://www.w3.org/2000/svg", "text")))
+                        .filter_map(|node| node.text())
+                        .filter_map(|text| text.strip_prefix("→ "))
+                        .map(|label| label.replace('₁', "1"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(in_image, expected, "{text} {orthography:?}");
+                }
+                let mut blocks = success
+                    .blocks_layout
+                    .blocks
+                    .iter()
+                    .filter(|block| block.is_leaf)
+                    .collect::<Vec<_>>();
+                blocks.sort_by_key(|block| block.col);
+                let in_blocks = blocks
+                    .into_iter()
+                    .flat_map(|block| &block.ref_markers)
+                    .collect::<Vec<_>>();
+                let in_tree = success
+                    .tree_rows
+                    .iter()
+                    .flat_map(|row| &row.ref_markers)
+                    .collect::<Vec<_>>();
+                for markers in [in_blocks, in_tree] {
+                    let sources = markers
+                        .iter()
+                        .filter(|marker| marker.role == ReferenceMarkerRole::Reference)
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        sources
+                            .iter()
+                            .map(|marker| drawn_label(&marker.label, orthography))
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "{text} {orthography:?}"
+                    );
+                    for source in sources {
+                        let drawn = drawn_label(&source.label, orthography);
+                        let key = source.key().expect("a generated marker has a source");
+                        for target in markers
+                            .iter()
+                            .filter(|target| key.points_to(&target.key().unwrap()))
+                        {
+                            assert_eq!(drawn_label(&target.label, orthography), drawn);
+                        }
+                        let rows = &source.tooltip.as_ref().expect("a source has a card").rows;
+                        assert!(!rows.is_empty());
+                        for row in rows {
+                            assert_eq!(drawn_label(&row.label, orthography), drawn);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -11642,7 +11839,7 @@ mod tests {
                 outgoing
                     .rows
                     .iter()
-                    .any(|row| row.label.full_key() == "k<bau>" && row.target_text == do_text),
+                    .any(|row| row.label.latin_text() == "k<bau>" && row.target_text == do_text),
                 "{orthography:?}: {:?}",
                 outgoing.rows
             );

@@ -29,8 +29,6 @@ use jbotci_output::{
 use jbotci_source::{IndexedSource, LineColumn, ScalarOffset};
 use jbotci_web_core::CollisionScope;
 use jbotci_web_core::GentufaBlockRole;
-#[cfg(test)]
-use jbotci_web_core::ReferenceSlotLabel;
 use jbotci_web_core::{
     APPLE_TOUCH_ICON_ASSET_PATH, CUKTA_WEB_DEFAULT_COUNT, CUKTA_WEB_MAX_COUNT, CuktaModeOption,
     CuktaPageData, CuktaPageKind, CuktaSearchResultCard, CuktaSearchTarget, CuktaSemanticSearchHit,
@@ -43,11 +41,11 @@ use jbotci_web_core::{
     GimfihiCandidate, GimfihiOutput, GimfihiPreset, GimfihiPresetOption, GimfihiScorer,
     GimfihiSourceField, GimfihiWebResult, GimfihiWebSource, GimfihiWebState, GismuShape,
     MANIFEST_ASSET_PATH, PageMeta, RafsiAvailabilityData, RafsiCandidate, RafsiClaimKind,
-    ReferenceLabel, ReferenceMarker, ReferenceMarkerRole, ReferenceTooltip, ReferenceTooltipInline,
-    ReferenceTooltipInlineData, ReferenceTooltipRow, VLACKU_WEB_DEFAULT_COUNT,
-    VLACKU_WEB_MAX_COUNT, VlackuCompositionPiece, VlackuCompositionPieceKind,
-    VlackuDictionaryCountNode, VlackuDictionaryInfo, VlackuInline, VlackuInlineData,
-    VlackuJvozbaItem, VlackuJvozbaItemKind, VlackuJvozbaMode, VlackuJvozbaOutput,
+    ReferenceLabel, ReferenceMarker, ReferenceMarkerKey, ReferenceMarkerRole, ReferenceTooltip,
+    ReferenceTooltipInline, ReferenceTooltipInlineData, ReferenceTooltipRow,
+    VLACKU_WEB_DEFAULT_COUNT, VLACKU_WEB_MAX_COUNT, VlackuCompositionPiece,
+    VlackuCompositionPieceKind, VlackuDictionaryCountNode, VlackuDictionaryInfo, VlackuInline,
+    VlackuInlineData, VlackuJvozbaItem, VlackuJvozbaItemKind, VlackuJvozbaMode, VlackuJvozbaOutput,
     VlackuJvozbaSegmentTone, VlackuMath, VlackuSemanticEligibility, VlackuSemanticSearchHit,
     VlackuVoteDisplay, VlackuVoteFilter, VlackuWebAuthor, VlackuWebCard, VlackuWebMode,
     VlackuWebResult, VlackuWebState, VlackuWordTypeOption, VlackuWordTypeSection,
@@ -61,6 +59,8 @@ use jbotci_web_core::{
     vlacku_brivla_filter_indeterminate, vlacku_rafsi_allows_jvozba,
     vlacku_semantic_entry_eligibility, vlacku_web_url, vlacku_word_type_options, web_route_url,
 };
+#[cfg(test)]
+use jbotci_web_core::{ReferenceMarkerSource, ReferenceMarkerSourceData, ReferenceSlotLabel};
 
 #[cfg(target_arch = "wasm32")]
 use jbotci_web_core::build_page_head;
@@ -70,7 +70,7 @@ use bityzba::{
     data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
     requires, try_new,
 };
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
@@ -521,11 +521,13 @@ impl ReferenceInteractionState {
     }
 }
 
+/// The marker that the user points at or opened. It holds the identity of
+/// the marker and not its text, because two references can have the same
+/// label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 struct HoveredReference {
-    role: ReferenceMarkerRole,
-    label: ReferenceLabel,
+    key: ReferenceMarkerKey,
 }
 
 /// Why the reference cards are open.
@@ -573,7 +575,7 @@ struct ArrowOverlay {
     paths: Vec<String>,
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 #[invariant(left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite())]
 #[invariant(left <= right)]
 #[invariant(top <= bottom)]

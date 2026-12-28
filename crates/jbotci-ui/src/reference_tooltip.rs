@@ -255,7 +255,6 @@ fn schedule_reference_tooltip_position() {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jbotci_gentufa::WordKind;
 
     #[test]
     #[requires(true)]
@@ -278,12 +277,10 @@ mod tests {
             rows: Vec::new(),
         }));
         let marker = HoveredReference {
-            role: ReferenceMarkerRole::Reference,
-            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
+            key: "frame:1:0".parse().expect("a valid key"),
         };
         let other = HoveredReference {
-            label: ReferenceLabel::new("b", WordKind::Gismu, None, None),
-            ..marker.clone()
+            key: "frame:2:1".parse().expect("a valid key"),
         };
         dom.in_scope(ScopeId::ROOT, || {
             // Closed is the start: pointer hover never writes cards.
@@ -367,8 +364,7 @@ mod tests {
     #[ensures(true)]
     fn reference_card_stays_outside_the_panel_and_follows_open_state() {
         let marker = HoveredReference {
-            role: ReferenceMarkerRole::Reference,
-            label: ReferenceLabel::new("k", WordKind::Gismu, None, None),
+            key: "edge-source:1:0".parse().expect("a valid key"),
         };
         let presentation = ActiveReferenceTooltip {
             marker: marker.clone(),
@@ -396,8 +392,7 @@ mod tests {
             },
             ReferenceCardsOpen::LabelClick {
                 marker: HoveredReference {
-                    role: ReferenceMarkerRole::Referent,
-                    ..marker.clone()
+                    key: "edge-target:1:0".parse().expect("a valid key"),
                 },
             },
             ReferenceCardsOpen::LabelClick {
@@ -406,7 +401,8 @@ mod tests {
             ReferenceCardsOpen::Closed,
         ] {
             let visible = cards_open.marker() == Some(&marker);
-            dom.in_runtime(|| {
+            // The desktop measurement starts a task, and a task needs a scope.
+            dom.in_scope(ScopeId::ROOT, || {
                 commit_reference_interaction(state, None, cards_open);
             });
             dom.render_immediate_to_vec();
