@@ -130,6 +130,34 @@ function range(count) {
   return Array.from({ length: count }, (_, index) => index);
 }
 
+// The largest gap between a Find mark and the letter or mark beside it.
+// A flex gap between those pieces is a gap inside the word.
+async function markSiblingGap(locator) {
+  return locator.evaluate((root) => {
+    const marks = Array.from(root.querySelectorAll("mark[data-page-find-match-index]"));
+    let gap = 0;
+    for (const mark of marks) {
+      const box = mark.getBoundingClientRect();
+      for (const node of [mark.previousSibling, mark.nextSibling]) {
+        if (!node) continue;
+        let rect = null;
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (node.data.length === 0) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          rect = range.getBoundingClientRect();
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          rect = node.getBoundingClientRect();
+        }
+        if (!rect || (rect.width === 0 && rect.height === 0)) continue;
+        const space = rect.left >= box.left ? rect.left - box.right : box.left - rect.right;
+        if (space > gap) gap = space;
+      }
+    }
+    return { marks: marks.length, gap };
+  });
+}
+
 // One page under test. `pump` drives the renderer of the test host; the
 // app runs on its own.
 class FindPage {
@@ -333,7 +361,7 @@ const ROUTES = {
     path: "/settings",
     ready: ".settings-page",
     region: ".settings-page",
-    excluded: ["input", "textarea", "select", "option", ".settings-dialect-definition-highlight", "svg", "button.theme-btn", ".settings-dialect-add"],
+    excluded: ["input", "textarea", "select", "option", ".settings-dialect-definition-highlight", "svg", "button.theme-btn"],
     runs: [],
     negatives: [
       { text: "F2LLM v2 160M", within: ".settings-page option" },
@@ -436,6 +464,76 @@ test(`${engine}: page find on the real routes`, { skip: !appUrl }, async (t) => 
           const findPage = await openRoute(page, ROUTES.settings);
           checkFound(await findPage.find("Definition is valid."), "valid", { count: 1, texts: ["Definition is valid."] });
           checkFound(await findPage.find("Select a dialect"), "prompt", { count: 0 });
+        });
+
+        // A partial mark in "Add dialect" stays inside one line of the button.
+        await t.test(`${width}: find keeps Add dialect together`, async () => {
+          const findPage = await openRoute(page, ROUTES.settings);
+          const button = page.getByRole("button", { name: "Add dialect", exact: true });
+          for (const query of ["dia", "d"]) {
+            await findPage.find(query);
+            assert.equal(await button.count(), 1, query);
+            const hit = await markSiblingGap(page.locator("button.settings-dialect-add"));
+            assert.ok(hit.marks > 0, `${query} marks the button`);
+            assert.ok(hit.gap < 0.5, `${query} splits the label by ${hit.gap}px`);
+          }
+        });
+
+        // The same mark stays inside a dictionary rafsi piece, closed and open.
+        await t.test(`${width}: find keeps a rafsi piece together`, async () => {
+          await page.goto(new URL("/vlacku/jbobau", appUrl).href);
+          await page.locator("span.rafsi-split-left").first().waitFor({ timeout: 120000 });
+          const findPage = new FindPage(page, null);
+          await findPage.find("jb");
+          const closed = page.locator("span.rafsi-split-left").filter({ hasText: /^jbo$/ });
+          assert.equal(await closed.count(), 1);
+          const closedHit = await markSiblingGap(closed);
+          assert.ok(closedHit.marks > 0, "jb marks the closed rafsi");
+          assert.ok(closedHit.gap < 0.5, `closed rafsi splits by ${closedHit.gap}px`);
+          // The jvozba pane is absent below 981px, so a narrow page has no add button.
+          if (width < 981) return;
+          await page.locator("[data-jvozba-toggle]").click();
+          const openButton = page.getByRole("button", { name: "Add rafsi jbó from lojbo", exact: true });
+          await openButton.waitFor({ timeout: 120000 });
+          await findPage.until(
+            () => !!document.querySelector("button.rafsi-split-left mark[data-page-find-match-index]"),
+            null,
+            "the open rafsi shows the mark",
+          );
+          assert.equal(await openButton.count(), 1);
+          const openHit = await markSiblingGap(openButton);
+          assert.ok(openHit.marks > 0, "jb marks the open rafsi");
+          assert.ok(openHit.gap < 0.5, `open rafsi splits by ${openHit.gap}px`);
+        });
+
+        // The 1995 cat preset shows the taken rafsi kat. A short query splits it.
+        await t.test(`${width}: find keeps a taken gimfihi rafsi together`, async () => {
+          const gimfihi =
+            "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
+          await page.goto(new URL(gimfihi, appUrl).href);
+          const pill = page.locator("span.rafsi-split-left").filter({ hasText: /^kat$/ }).first();
+          await pill.waitFor({ timeout: 120000 });
+          const findPage = new FindPage(page, null);
+          await findPage.find("ka");
+          const hit = await markSiblingGap(pill);
+          assert.ok(hit.marks > 0, "ka marks kat");
+          assert.ok(hit.gap < 0.5, `kat splits by ${hit.gap}px`);
+        });
+
+        // "see " in an index cross-reference sits in a flex row with the target.
+        await t.test(`${width}: find keeps an index see together`, async () => {
+          await page.goto(new URL("/cukta/index", appUrl).href);
+          await page.locator(".cll-index-entry").first().waitFor({ timeout: 120000 });
+          const refs = page
+            .locator("div.cll-index-entry")
+            .filter({ has: page.locator("span.cll-index-key", { hasText: /^masses$/ }) })
+            .locator("span.cll-index-refs");
+          assert.equal(await refs.count(), 1);
+          const findPage = new FindPage(page, null);
+          await findPage.find("se");
+          const hit = await markSiblingGap(refs);
+          assert.ok(hit.marks > 0, "se marks the see cross-reference");
+          assert.ok(hit.gap < 0.5, `see splits by ${hit.gap}px`);
         });
 
         await t.test(`${width}: vlacku composition`, async () => {

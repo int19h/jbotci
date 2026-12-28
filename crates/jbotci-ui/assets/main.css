@@ -3054,7 +3054,8 @@ body::-webkit-scrollbar-thumb:hover,
 
 .settings-dialect-grid {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  /* The column width comes from free space in the grid. A new name must not move the editor. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 1rem;
   align-items: stretch;
 }
@@ -3067,7 +3068,7 @@ body::-webkit-scrollbar-thumb:hover,
 .settings-dialect-list {
   display: grid;
   gap: 0.65rem;
-  width: max-content;
+  width: 100%;
   max-width: 100%;
   align-self: start;
 }
@@ -3103,7 +3104,9 @@ body::-webkit-scrollbar-thumb:hover,
   font-size: 0.88rem;
   text-align: left;
   cursor: pointer;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-dialect-list-item:hover {
@@ -3125,14 +3128,15 @@ body::-webkit-scrollbar-thumb:hover,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.35rem;
   width: 100%;
   height: 2.35rem;
   padding: 0;
-  border: 1px solid var(--app-border);
+  border: 1px dashed var(--app-border);
   border-radius: 6px;
-  background: var(--app-surface-1);
+  background: transparent;
   color: var(--app-text);
-  font-family: var(--lojban-font);
+  font-family: var(--ui-font);
   font-size: 0.88rem;
   line-height: 1;
   cursor: pointer;
@@ -3143,9 +3147,9 @@ body::-webkit-scrollbar-thumb:hover,
   background: color-mix(in srgb, var(--app-accent) 8%, var(--app-surface-1));
 }
 
-.settings-dialect-add-icon {
-  display: inline-block;
-  font-size: 1.05rem;
+.settings-dialect-add .settings-dialect-button-icon {
+  width: 1.15rem;
+  height: 1.15rem;
 }
 
 .settings-field {

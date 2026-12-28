@@ -1,7 +1,7 @@
 use super::*;
 use bityzba::data;
 use jbotci_output::Indentation;
-use jbotci_web_core::GentufaMeksoRunData;
+use jbotci_web_core::{GentufaIpaTextData, GentufaMeksoRunData};
 
 #[derive(Debug, Clone, PartialEq)]
 #[invariant(true)]
@@ -2259,7 +2259,11 @@ pub(super) fn gentufa_surface_output_view(
                     .unwrap_or("Mekso output is unavailable for this result."),
             ),
         },
-        GentufaTextOutput::Ipa => page_find_text(success.ipa_text.as_str()),
+        GentufaTextOutput::Ipa => match success.ipa_text.as_data() {
+            data!(GentufaIpaText::Pronunciation(text)) => page_find_text(text.as_str()),
+            data!(GentufaIpaText::Absence) => page_find_empty(),
+            data!(GentufaIpaText::Error { message }) => page_find_text(message.as_str()),
+        },
     };
     let mode = output.query_value();
     let active_tab_id = output.tab_id();

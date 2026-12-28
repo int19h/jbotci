@@ -1474,6 +1474,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding setup reports are returned only after pack construction or validated reuse",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:TestModelEndpointGuard",
+        "Drop joins the scripted download thread and clears the test endpoint. A real invariant cannot wrap a type that implements Drop.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:VectorShardManifest",
         "vector shard manifests are generated from written shard files and SHA-256 checks",
     ),
@@ -3518,8 +3522,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "jvozba pane metrics are direct layout measurements used to derive pane placement",
     ),
     (
+        "crates/jbotci-ui/src/layout.rs:CancelSearchProbe",
+        "The probe guard holds a cancellation flag and the probe task. Drop and cancel both set the flag. The pair has no further constraint.",
+    ),
+    (
         "crates/jbotci-ui/src/layout.rs:NativeEmbeddingSearchWorkerHandle",
         "native embedding worker handle owns channels whose lifecycle is managed by setup and shutdown code",
+    ),
+    (
+        "crates/jbotci-ui/src/layout.rs:SemanticUpdateDecision",
+        "The decision shares one cell with the search and its probe. That cell holds the leader flag and the plan.",
     ),
     (
         "crates/jbotci-ui/src/layout.rs:ReferenceBottoms",
@@ -3560,6 +3572,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingModelOption",
         "embedding model options are fixed presentation rows projected from the embedding model catalog",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunInner",
+        "The latest setup is already checked. The waiter has no further constraint.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:EmbeddingRunLedger",
+        "The ledger is a shared pointer to the inner record. Every clone shares that record. The pointer has no further constraint.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingSettingsState",
@@ -4204,6 +4224,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/rank.rs:RankChainPainter",
         "jump links between live chain nodes and a partial rank map form a valid painting state",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:HangGuard",
+        "the guard stores the reader name and the input of the call in progress, and any pair of strings is a valid note",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:ReaderClock",
+        "each reader stores its total beside its input times in one value, and any map of those records is a valid report",
+    ),
+    (
+        "apps/jbotci/tests/incomplete_input.rs:ReaderTiming",
+        "a total and a list of input times are one record, and any duration with any list is valid",
     ),
 ];
 

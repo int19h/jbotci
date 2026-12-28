@@ -1,5 +1,17 @@
 use super::*;
 
+/// Which dialect editor is open.
+///
+/// A custom row keeps its position until Add or Delete. The name field may
+/// hold a draft, and that draft is not the row's identity.
+#[invariant(::Builtin { name } => !name.is_empty())]
+#[invariant(::Custom { .. } => true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DialectEditorSelection {
+    Builtin { name: &'static str },
+    Custom { index: usize, draft: Option<String> },
+}
+
 /// The settings page. Its view holds every searchable label in the order
 /// that the page draws it.
 #[allow(non_snake_case)]
@@ -20,26 +32,20 @@ pub(super) fn SettingsPage(find: PageFindPresentation) -> Element {
 pub(super) fn settings_page_view(
     settings: Signal<UserSettings>,
     dialect_settings: Signal<DialectSettings>,
-    selected_dialect: Signal<String>,
+    selected_dialect: Signal<DialectEditorSelection>,
     embedding_settings: Signal<EmbeddingSettingsState>,
-    activity: Signal<AsyncActivityState>,
+    embedding_action: Callback<EmbeddingSettingsAction>,
 ) -> PageFindView {
     let current = *settings.read();
     let dialects = dialect_settings.read().clone();
-    let requested_dialect = selected_dialect.read().clone();
     let embedding = embedding_settings.read().clone();
     freeze_page_find_view(page_find_wrap(
         page_find_seq(vec![
             settings_header_view(),
-            embedding_settings_view(embedding_settings, &embedding, activity),
+            embedding_settings_view(&embedding, embedding_action),
             parsing_settings_view(settings, current),
             output_settings_view(settings, current),
-            dialect_settings_view(
-                dialect_settings,
-                &dialects,
-                selected_dialect,
-                &requested_dialect,
-            ),
+            dialect_settings_view(dialect_settings, &dialects, selected_dialect),
         ]),
         |children| {
             rsx! {
@@ -217,86 +223,115 @@ pub(super) fn settings_output_toggle_view(
 pub(super) fn dialect_settings_view(
     dialect_settings: Signal<DialectSettings>,
     current: &DialectSettings,
-    selected_dialect: Signal<String>,
-    requested_dialect: &str,
+    mut selected_dialect: Signal<DialectEditorSelection>,
 ) -> PageFindNode {
-    let selected_name = selected_dialect_name(current, requested_dialect);
+    let requested = selected_dialect.read().clone();
+    let resolved = resolve_dialect_editor(current, &requested);
+    if resolved != requested {
+        selected_dialect.set(resolved.clone());
+    }
     let builtin_items = builtin_dialect_names()
         .into_iter()
         .map(|name| {
-            let item_name = name.to_owned();
-            let selected = item_name == selected_name;
+            let selected = match resolved.as_data() {
+                data!(DialectEditorSelection::Builtin { name: selected }) => *selected == name,
+                _ => false,
+            };
             settings_dialect_list_item_view(
                 name.to_owned(),
-                item_name,
                 class_names("settings-dialect-list-item", &[("is-selected", selected)]),
                 selected,
+                dialect_settings,
                 selected_dialect,
+                new!(DialectEditorSelection::Builtin { name }),
             )
         })
         .collect::<Vec<_>>();
     let mut custom_items = current
         .custom_dialects
         .iter()
-        .map(|custom| {
-            let item_name = custom.name.trim().to_owned();
-            let label = if item_name.is_empty() {
+        .enumerate()
+        .map(|(index, custom)| {
+            let trimmed = custom.name.trim();
+            let label = if trimmed.is_empty() {
                 "(unnamed)".to_owned()
             } else {
-                item_name.clone()
+                trimmed.to_owned()
             };
-            let selected = item_name == selected_name;
+            let selected = match resolved.as_data() {
+                data!(DialectEditorSelection::Custom {
+                    index: selected_index,
+                    ..
+                }) => *selected_index == index,
+                _ => false,
+            };
             let class_name = class_names(
                 "settings-dialect-list-item",
                 &[
                     ("is-selected", selected),
                     (
                         "is-invalid",
-                        custom_dialect_is_valid(&current.custom_dialects, custom).is_err(),
+                        custom_dialect_is_valid(&current.custom_dialects, index).is_err(),
                     ),
                 ],
             );
             settings_dialect_list_item_view(
                 label,
-                item_name,
                 class_name,
                 selected,
+                dialect_settings,
                 selected_dialect,
+                new!(DialectEditorSelection::Custom { index, draft: None }),
             )
         })
         .collect::<Vec<_>>();
-    custom_items.push(page_find_excluded(PageFindExclusion::Icon, move || {
-        rsx! {
-            button {
-                class: "settings-dialect-add",
-                r#type: "button",
-                aria_label: "Add custom dialect",
-                title: "Add custom dialect",
-                onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
-                span { class: "settings-dialect-add-icon", "⨁" }
+    custom_items.push(page_find_wrap(
+        page_find_text("Add dialect"),
+        move |children| {
+            rsx! {
+                button {
+                    class: "settings-dialect-add",
+                    r#type: "button",
+                    onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
+                    { render_add_icon() }
+                    span { {children} }
+                }
             }
+        },
+    ));
+    let editor = match resolved.as_data() {
+        data!(DialectEditorSelection::Builtin { name }) => match find_builtin_dialect(name) {
+            Some(builtin) => {
+                builtin_dialect_editor_view(dialect_settings, current, name, builtin.definition)
+            }
+            None => page_find_wrap(page_find_text("Select a dialect to edit it."), |children| {
+                rsx! { p { class: "settings-help-text", {children} } }
+            }),
+        },
+        data!(DialectEditorSelection::Custom { index, draft }) => {
+            let index = *index;
+            let custom = &current.custom_dialects[index];
+            let (validation, name_invalid) =
+                custom_dialect_editor_feedback(&current.custom_dialects, index, draft.as_deref());
+            custom_dialect_editor_view(
+                dialect_settings,
+                selected_dialect,
+                index,
+                custom,
+                draft.clone(),
+                validation,
+                name_invalid,
+            )
         }
-    }));
-    let editor = if let Some(builtin) = find_builtin_dialect(&selected_name) {
-        builtin_dialect_editor_view(
-            dialect_settings,
-            current,
-            &selected_name,
-            builtin.definition,
-        )
-    } else if let Some(custom) = current
-        .custom_dialects
-        .iter()
-        .find(|custom| custom.name.trim() == selected_name)
-    {
-        let validation = custom_dialect_is_valid(&current.custom_dialects, custom)
-            .err()
-            .map(|error| error.message().to_owned());
-        custom_dialect_editor_view(dialect_settings, selected_dialect, custom, validation)
-    } else {
-        page_find_wrap(page_find_text("Select a dialect to edit it."), |children| {
-            rsx! { p { class: "settings-help-text", {children} } }
-        })
+    };
+    // A new key builds new fields, so undo history stays on one row.
+    // The count matters: deleting row 0 selects the next row at index 0.
+    // The name and the definition stay out of the key. The list stays outside it.
+    let editor_key = match resolved.as_data() {
+        data!(DialectEditorSelection::Builtin { name }) => format!("builtin:{name}"),
+        data!(DialectEditorSelection::Custom { index, .. }) => {
+            format!("custom:{}:{index}", current.custom_dialects.len())
+        }
     };
     page_find_wrap(
         page_find_seq(vec![
@@ -312,7 +347,7 @@ pub(super) fn dialect_settings_view(
                             rsx! { nav { class: "settings-dialect-list", aria_label: "Dialects", {children} } }
                         },
                     ),
-                    page_find_wrap(editor, |children| {
+                    page_find_wrap(page_find_keyed(editor_key, editor), |children| {
                         rsx! { div { class: "settings-dialect-editor", {children} } }
                     }),
                 ]),
@@ -342,19 +377,25 @@ pub(super) fn settings_dialect_list_group_view(
 #[ensures(true)]
 pub(super) fn settings_dialect_list_item_view(
     label: String,
-    item_name: String,
     class_name: String,
     selected: bool,
-    mut selected_dialect: Signal<String>,
+    dialect_settings: Signal<DialectSettings>,
+    selected_dialect: Signal<DialectEditorSelection>,
+    target: DialectEditorSelection,
 ) -> PageFindNode {
+    let title = label.clone();
     page_find_wrap(page_find_text(label), move |children| {
-        let item_name = item_name.clone();
+        let target = target.clone();
+        let title = title.clone();
         rsx! {
             button {
                 class: "{class_name}",
                 r#type: "button",
+                title: "{title}",
                 aria_pressed: pressed_attr(selected),
-                onclick: move |_| selected_dialect.set(item_name.clone()),
+                onclick: move |_| {
+                    select_dialect_editor(dialect_settings, selected_dialect, target.clone())
+                },
                 {children}
             }
         }
@@ -483,17 +524,18 @@ pub(super) fn builtin_dialect_editor_view(
 #[ensures(true)]
 pub(super) fn custom_dialect_editor_view(
     dialect_settings: Signal<DialectSettings>,
-    selected_dialect: Signal<String>,
+    selected_dialect: Signal<DialectEditorSelection>,
+    index: usize,
     custom: &CustomDialect,
+    draft: Option<String>,
     validation: Option<String>,
+    name_invalid: bool,
 ) -> PageFindNode {
-    let previous_name = custom.name.trim().to_owned();
-    let name_for_rename = previous_name.clone();
-    let name_for_delete = previous_name.clone();
-    let name_for_show = previous_name.clone();
-    let name_for_definition = previous_name;
-    let custom_name = custom.name.clone();
+    let custom_name = draft.unwrap_or_else(|| custom.name.clone());
+    let name_invalid_attr = if name_invalid { "true" } else { "false" };
     let custom_definition = custom.definition.clone();
+    let show_in_gentufa = custom.show_in_gentufa;
+    let saved_name = custom.name.clone();
     page_find_wrap(
         page_find_seq(vec![
             page_find_wrap(
@@ -504,14 +546,40 @@ pub(super) fn custom_dialect_editor_view(
                                 page_find_seq(vec![
                                     settings_field_label_view("Name"),
                                     page_find_excluded(PageFindExclusion::Control, move || {
-                                        let name_for_rename = name_for_rename.clone();
                                         rsx! {
                                             input {
                                                 class: "settings-text-input settings-dialect-name",
                                                 value: "{custom_name}",
                                                 spellcheck: "false",
                                                 aria_label: "Dialect name",
-                                                oninput: move |event| rename_custom_dialect(dialect_settings, selected_dialect, &name_for_rename, &event.value()),
+                                                aria_invalid: "{name_invalid_attr}",
+                                                oninput: move |event| {
+                                                    set_dialect_name_draft(
+                                                        selected_dialect,
+                                                        index,
+                                                        event.value(),
+                                                    )
+                                                },
+                                                onkeydown: move |event| {
+                                                    if event.key() == Key::Enter {
+                                                        event.prevent_default();
+                                                        settle_dialect_name_draft(
+                                                            dialect_settings,
+                                                            selected_dialect,
+                                                            false,
+                                                        );
+                                                    } else if event.key() == Key::Escape {
+                                                        event.prevent_default();
+                                                        clear_dialect_name_draft(selected_dialect);
+                                                    }
+                                                },
+                                                onblur: move |_| {
+                                                    settle_dialect_name_draft(
+                                                        dialect_settings,
+                                                        selected_dialect,
+                                                        false,
+                                                    );
+                                                },
                                             }
                                         }
                                     }),
@@ -521,12 +589,12 @@ pub(super) fn custom_dialect_editor_view(
                                 },
                             ),
                             settings_dialect_gentufa_toggle_view(
-                                &custom.name,
-                                custom.show_in_gentufa,
+                                &saved_name,
+                                show_in_gentufa,
                                 move || {
                                     toggle_custom_dialect_gentufa_visibility(
                                         dialect_settings,
-                                        &name_for_show,
+                                        selected_dialect,
                                     )
                                 },
                             ),
@@ -534,7 +602,6 @@ pub(super) fn custom_dialect_editor_view(
                         |children| rsx! { div { class: "settings-dialect-name-stack", {children} } },
                     ),
                     page_find_excluded(PageFindExclusion::Icon, move || {
-                        let name_for_delete = name_for_delete.clone();
                         rsx! {
                             div { class: "settings-dialect-name-actions",
                                 button {
@@ -542,7 +609,14 @@ pub(super) fn custom_dialect_editor_view(
                                     r#type: "button",
                                     aria_label: "Delete custom dialect",
                                     title: "Delete custom dialect",
-                                    onclick: move |_| delete_custom_dialect(dialect_settings, selected_dialect, &name_for_delete),
+                                    // Keep focus in the name field. A blur applies a valid
+                                    // draft before this click. Delete discards that draft.
+                                    onmousedown: move |event| {
+                                        event.prevent_default();
+                                    },
+                                    onclick: move |_| {
+                                        delete_custom_dialect(dialect_settings, selected_dialect)
+                                    },
                                     { render_delete_icon() }
                                 }
                             }
@@ -554,7 +628,6 @@ pub(super) fn custom_dialect_editor_view(
             settings_dialect_definition_view(
                 "settings-dialect-definition-wrap",
                 page_find_excluded(PageFindExclusion::Control, move || {
-                    let name_for_definition = name_for_definition.clone();
                     rsx! {
                         pre { class: "settings-dialect-definition-highlight", aria_hidden: "true",
                             { render_dialect_highlight(&custom_definition) }
@@ -564,7 +637,13 @@ pub(super) fn custom_dialect_editor_view(
                             value: "{custom_definition}",
                             spellcheck: "false",
                             aria_label: "Dialect definition",
-                            oninput: move |event| update_custom_dialect_definition(dialect_settings, &name_for_definition, &event.value()),
+                            oninput: move |event| {
+                                update_custom_dialect_definition(
+                                    dialect_settings,
+                                    selected_dialect,
+                                    &event.value(),
+                                )
+                            },
                         }
                     }
                 }),
@@ -610,13 +689,11 @@ pub(super) fn settings_dialect_validation_view(validation: Option<String>) -> Pa
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn embedding_settings_view(
-    embedding_settings: Signal<EmbeddingSettingsState>,
     state: &EmbeddingSettingsState,
-    activity: Signal<AsyncActivityState>,
+    embedding_action: Callback<EmbeddingSettingsAction>,
 ) -> PageFindNode {
-    let busy = state.busy;
+    let locked = state.is_busy() || state.webgpu_available.is_none();
     let webgpu_unavailable = state.webgpu_available == Some(false);
-    let selected_model_key = state.selected_model_key.clone();
     let kv = |label: &'static str, value: &str| {
         page_find_seq(vec![
             page_find_wrap(page_find_text(label), |children| {
@@ -642,16 +719,25 @@ pub(super) fn embedding_settings_view(
                         select {
                             class: "settings-select",
                             value: "{select_key}",
-                            disabled: busy,
+                            disabled: locked,
                             onchange: move |event| {
-                                select_embedding_model(embedding_settings, activity, event.value());
+                                let key = event.value();
+                                if !key.is_empty() {
+                                    embedding_action
+                                        .call(new!(EmbeddingSettingsAction::Select(key)));
+                                }
                             },
                             for option in embedding_model_options().iter() {
                                 {
                                     let disabled = webgpu_unavailable && option.key != F2LLM_80M_MODEL_KEY;
+                                    // The select value property does not stick when the
+                                    // options are created in the same render. The selected
+                                    // option is what the browser shows.
+                                    let selected = option.key == select_key;
                                     rsx! {
                                         option {
                                             value: "{option.key}",
+                                            selected,
                                             disabled,
                                             "{option.label}"
                                         }
@@ -681,32 +767,20 @@ pub(super) fn embedding_settings_view(
                 settings_action_button_view(
                     "Download",
                     "settings-action-button",
-                    busy,
-                    move || {
-                        start_embedding_setup(
-                            embedding_settings,
-                            activity,
-                            "Downloading model and preparing the embedding index.",
-                        )
-                    },
+                    locked,
+                    move || embedding_action.call(new!(EmbeddingSettingsAction::Download)),
                 ),
-                settings_action_button_view("Update", "settings-action-button", busy, move || {
-                    start_embedding_setup(
-                        embedding_settings,
-                        activity,
-                        "Checking for a compatible vector pack.",
-                    )
-                }),
+                settings_action_button_view(
+                    "Update",
+                    "settings-action-button",
+                    locked,
+                    move || embedding_action.call(new!(EmbeddingSettingsAction::Update)),
+                ),
                 settings_action_button_view(
                     "Remove",
                     "settings-action-button danger",
-                    busy,
-                    move || {
-                        let mut embedding_settings = embedding_settings;
-                        let mut next = embedding_settings.read().clone();
-                        next.remove_confirmation_open = true;
-                        embedding_settings.set(next);
-                    },
+                    locked,
+                    move || embedding_action.call(new!(EmbeddingSettingsAction::OpenRemove)),
                 ),
             ]),
             |children| rsx! { div { class: "settings-actions", {children} } },
@@ -714,10 +788,9 @@ pub(super) fn embedding_settings_view(
     ];
     if state.remove_confirmation_open {
         children.push(embedding_remove_confirmation_view(
-            embedding_settings,
-            activity,
+            embedding_action,
+            locked,
             &state.selected_model_label,
-            selected_model_key,
         ));
     }
     page_find_wrap(page_find_seq(children), |children| {
@@ -728,10 +801,9 @@ pub(super) fn embedding_settings_view(
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn embedding_remove_confirmation_view(
-    embedding_settings: Signal<EmbeddingSettingsState>,
-    activity: Signal<AsyncActivityState>,
+    embedding_action: Callback<EmbeddingSettingsAction>,
+    locked: bool,
     selected_model_label: &str,
-    selected_model_key: String,
 ) -> PageFindNode {
     page_find_wrap(
         page_find_seq(vec![
@@ -750,25 +822,14 @@ pub(super) fn embedding_remove_confirmation_view(
                     settings_action_button_view(
                         "Cancel",
                         "settings-action-button",
-                        false,
-                        move || {
-                            let mut embedding_settings = embedding_settings;
-                            let mut next = embedding_settings.read().clone();
-                            next.remove_confirmation_open = false;
-                            embedding_settings.set(next);
-                        },
+                        locked,
+                        move || embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     ),
                     settings_action_button_view(
                         "Remove",
                         "settings-action-button danger",
-                        false,
-                        move || {
-                            remove_selected_embedding_model(
-                                embedding_settings,
-                                activity,
-                                &selected_model_key,
-                            )
-                        },
+                        locked,
+                        move || embedding_action.call(new!(EmbeddingSettingsAction::ConfirmRemove)),
                     ),
                 ]),
                 |children| rsx! { div { class: "settings-actions", {children} } },
@@ -810,35 +871,99 @@ pub(super) fn settings_action_button_view(
     })
 }
 
+/// Run one settings control in the shell that created this callback.
+///
+/// Discovery has no model yet, so every control waits.
+/// Removal reserves its run at the click.
+/// The worker then deletes the active model or returns that model's status.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dispatch_embedding_settings_action(
+    mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
+    activity: Signal<AsyncActivityState>,
+    action: EmbeddingSettingsAction,
+) {
+    if embedding_settings.peek().webgpu_available.is_none() {
+        return;
+    }
+    match action.as_data() {
+        data!(EmbeddingSettingsAction::Select(key)) => {
+            select_embedding_model(embedding_settings, embedding_runs, activity, key.clone());
+        }
+        data!(EmbeddingSettingsAction::Download) => start_embedding_setup(
+            embedding_settings,
+            embedding_runs,
+            activity,
+            "Downloading model and preparing the embedding index.",
+        ),
+        data!(EmbeddingSettingsAction::Update) => start_embedding_setup(
+            embedding_settings,
+            embedding_runs,
+            activity,
+            "Checking for a compatible vector pack.",
+        ),
+        data!(EmbeddingSettingsAction::OpenRemove) => {
+            embedding_settings.with_mut(|state| {
+                if state.webgpu_available.is_none() || state.is_busy() {
+                    return;
+                }
+                state.remove_confirmation_open = true;
+            });
+        }
+        data!(EmbeddingSettingsAction::CancelRemove) => {
+            embedding_settings.with_mut(|state| {
+                if state.webgpu_available.is_none() {
+                    return;
+                }
+                state.remove_confirmation_open = false;
+            });
+        }
+        data!(EmbeddingSettingsAction::ConfirmRemove) => {
+            let key = embedding_settings.peek().selected_model_key.clone();
+            remove_selected_embedding_model(embedding_settings, embedding_runs, activity, &key);
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn select_embedding_model(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     next_key: String,
 ) {
     if !is_supported_embedding_model_key(&next_key) {
         return;
     }
+    let runs = embedding_runs.peek().clone();
+    let Some(token) = embedding_settings.with_mut(|state| {
+        if state.is_busy() {
+            return None;
+        }
+        state.corpora.clear();
+        state.selected_model_key = next_key.clone();
+        state.selected_model_label = embedding_model_label(&next_key).to_owned();
+        state.effective_model_key = next_key.clone();
+        state.status = "unknown".to_owned();
+        state.detail = "Checking embedding storage.".to_owned();
+        state.model_size = "unknown".to_owned();
+        state.index_size = "unknown".to_owned();
+        state.progress_kind = None;
+        state.progress_label = None;
+        state.progress_loaded = None;
+        state.progress_total = None;
+        state.progress_percent = None;
+        state.remove_confirmation_open = false;
+        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Refresh)
+    }) else {
+        return;
+    };
     save_embedding_model_key(&next_key);
     configure_embedding_model_key(&next_key);
-    let mut next = embedding_settings.read().clone();
-    next.selected_model_key = next_key.clone();
-    next.selected_model_label = embedding_model_label(&next_key).to_owned();
-    next.effective_model_key = next_key;
-    next.status = "unknown".to_owned();
-    next.detail = "Checking embedding storage.".to_owned();
-    next.model_size = "unknown".to_owned();
-    next.index_size = "unknown".to_owned();
-    next.progress_kind = None;
-    next.progress_label = None;
-    next.progress_loaded = None;
-    next.progress_total = None;
-    next.progress_percent = None;
-    next.remove_confirmation_open = false;
-    embedding_settings.set(next);
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        refresh_embedding_settings(embedding_settings).await;
+        refresh_embedding_settings(embedding_settings, runs, token, activity).await;
     });
 }
 
@@ -846,23 +971,31 @@ pub(super) fn select_embedding_model(
 #[ensures(true)]
 pub(super) fn start_embedding_setup(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     detail: &str,
 ) {
-    let mut next = embedding_settings.read().clone();
-    next.busy = true;
-    next.detail = detail.to_owned();
-    next.progress_kind = Some("setup".to_owned());
-    next.progress_label = Some("Embedding setup".to_owned());
-    next.progress_loaded = None;
-    next.progress_total = None;
-    next.progress_percent = None;
-    embedding_settings.set(next);
+    let runs = embedding_runs.peek().clone();
+    let Some(token) = embedding_settings.with_mut(|state| {
+        if state.is_busy() {
+            return None;
+        }
+        state.detail = detail.to_owned();
+        state.progress_kind = Some("setup".to_owned());
+        state.progress_label = Some("Embedding setup".to_owned());
+        state.progress_loaded = None;
+        state.progress_total = None;
+        state.progress_percent = None;
+        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::ManualSetup)
+    }) else {
+        return;
+    };
+    let runs_for_poll = runs.clone();
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        poll_embedding_settings_while_busy(embedding_settings).await;
+        poll_embedding_settings_while_busy(embedding_settings, runs_for_poll, token).await;
     });
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        setup_embeddings(embedding_settings).await;
+        setup_embeddings(embedding_settings, runs, token, true).await;
     });
 }
 
@@ -870,29 +1003,36 @@ pub(super) fn start_embedding_setup(
 #[ensures(true)]
 pub(super) fn remove_selected_embedding_model(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
+    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     selected_model_key: &str,
 ) {
-    configure_embedding_model_key(selected_model_key);
-    let mut next = embedding_settings.read().clone();
-    next.busy = true;
-    next.remove_confirmation_open = false;
-    next.detail = "Removing selected embedding model and index.".to_owned();
-    next.progress_kind = None;
-    next.progress_label = None;
-    next.progress_loaded = None;
-    next.progress_total = None;
-    next.progress_percent = None;
-    embedding_settings.set(next);
+    let runs = embedding_runs.peek().clone();
+    let key = selected_model_key.to_owned();
+    let Some(token) = embedding_settings.with_mut(|state| {
+        if state.is_busy() || !state.remove_confirmation_open || state.selected_model_key != key {
+            return None;
+        }
+        state.detail = "Removing selected embedding model and index.".to_owned();
+        state.progress_kind = None;
+        state.progress_label = None;
+        state.progress_loaded = None;
+        state.progress_total = None;
+        state.progress_percent = None;
+        state.remove_confirmation_open = false;
+        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Remove)
+    }) else {
+        return;
+    };
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        remove_embeddings(embedding_settings).await;
+        remove_embeddings(embedding_settings, runs, token).await;
     });
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn embedding_progress_view(state: &EmbeddingSettingsState) -> PageFindNode {
-    if !state.busy && state.progress_percent.is_none() {
+    if !state.is_busy() && state.progress_percent.is_none() {
         return page_find_empty();
     }
     let label = embedding_progress_display_label(state);
@@ -958,6 +1098,22 @@ pub(super) fn settings_dialect_gentufa_toggle_title(dialect_name: &str) -> &'sta
 
 #[requires(true)]
 #[ensures(true)]
+pub(super) fn render_add_icon() -> Element {
+    rsx! {
+        svg {
+            class: "settings-dialect-button-icon",
+            "viewBox": "0 0 24 24",
+            "aria-hidden": "true",
+            path {
+                d: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
+                fill: "currentColor",
+            }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
 pub(super) fn render_delete_icon() -> Element {
     rsx! {
         svg {
@@ -973,35 +1129,71 @@ pub(super) fn render_delete_icon() -> Element {
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn initial_dialect_settings_selection(settings: &DialectSettings) -> String {
-    settings
-        .custom_dialects
-        .first()
-        .map(|custom| custom.name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            builtin_dialect_names()
-                .first()
-                .map(|name| (*name).to_owned())
+#[ensures(match ret.as_data() {
+    data!(DialectEditorSelection::Custom { index, draft }) => {
+        settings.custom_dialects.get(*index).is_some() && draft.is_none()
+    }
+    data!(DialectEditorSelection::Builtin { name }) => {
+        settings.custom_dialects.is_empty() && find_builtin_dialect(name).is_some()
+    }
+})]
+pub(super) fn initial_dialect_settings_selection(
+    settings: &DialectSettings,
+) -> DialectEditorSelection {
+    if settings.custom_dialects.is_empty() {
+        new!(DialectEditorSelection::Builtin { name: "cbm" })
+    } else {
+        new!(DialectEditorSelection::Custom {
+            index: 0,
+            draft: None,
         })
-        .unwrap_or_default()
+    }
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn selected_dialect_name(settings: &DialectSettings, requested: &str) -> String {
-    let requested = requested.trim();
-    if !requested.is_empty()
-        && (find_builtin_dialect(requested).is_some()
-            || settings
-                .custom_dialects
-                .iter()
-                .any(|custom| custom.name.trim() == requested))
-    {
-        return requested.to_owned();
+#[ensures(match ret.as_data() {
+    data!(DialectEditorSelection::Builtin { name }) => find_builtin_dialect(name).is_some(),
+    data!(DialectEditorSelection::Custom { index, .. }) => {
+        settings.custom_dialects.get(*index).is_some()
     }
-    initial_dialect_settings_selection(settings)
+})]
+pub(super) fn resolve_dialect_editor(
+    settings: &DialectSettings,
+    selection: &DialectEditorSelection,
+) -> DialectEditorSelection {
+    let valid = match selection.as_data() {
+        data!(DialectEditorSelection::Builtin { name }) => find_builtin_dialect(name).is_some(),
+        data!(DialectEditorSelection::Custom { index, .. }) => {
+            *index < settings.custom_dialects.len()
+        }
+    };
+    if valid {
+        selection.clone()
+    } else {
+        initial_dialect_settings_selection(settings)
+    }
+}
+
+#[requires(index < rows.len())]
+#[ensures(match &ret {
+    (Some(message), true) => !message.is_empty(),
+    (Some(message), false) => !message.is_empty(),
+    (None, false) => true,
+    (None, true) => false,
+})]
+fn custom_dialect_editor_feedback(
+    rows: &[CustomDialect],
+    index: usize,
+    draft: Option<&str>,
+) -> (Option<String>, bool) {
+    let name_text = draft.unwrap_or(rows[index].name.as_str());
+    if let Err(error) = custom_dialect_name(rows, Some(index), name_text) {
+        return (Some(error.message().to_owned()), true);
+    }
+    match parse_dialect_definition_with_custom_dialects(rows, &rows[index].definition) {
+        Ok(_) => (None, false),
+        Err(error) => (Some(error.message().to_owned()), false),
+    }
 }
 
 #[requires(true)]
@@ -1025,8 +1217,9 @@ pub(super) fn set_dialect_settings(
 #[ensures(true)]
 pub(super) fn add_custom_dialect(
     dialect_settings: Signal<DialectSettings>,
-    mut selected_dialect: Signal<String>,
+    mut selected_dialect: Signal<DialectEditorSelection>,
 ) {
+    settle_dialect_name_draft(dialect_settings, selected_dialect, true);
     let mut next = dialect_settings.read().clone();
     let name = next_custom_dialect_name(&next.custom_dialects);
     next.custom_dialects.push(CustomDialect {
@@ -1034,8 +1227,9 @@ pub(super) fn add_custom_dialect(
         definition: String::from("()"),
         show_in_gentufa: dialect_name_shows_in_gentufa_picker(&name),
     });
+    let index = next.custom_dialects.len() - 1;
     set_dialect_settings(dialect_settings, next);
-    selected_dialect.set(name);
+    selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
 }
 
 #[requires(true)]
@@ -1058,12 +1252,19 @@ pub(super) fn next_custom_dialect_name(customs: &[CustomDialect]) -> String {
 #[ensures(true)]
 pub(super) fn delete_custom_dialect(
     dialect_settings: Signal<DialectSettings>,
-    mut selected_dialect: Signal<String>,
-    name: &str,
+    mut selected_dialect: Signal<DialectEditorSelection>,
 ) {
+    let selection = selected_dialect.read().clone();
+    let data!(DialectEditorSelection::Custom { index, .. }) = selection.as_data() else {
+        return;
+    };
+    let index = *index;
     let mut next = dialect_settings.read().clone();
-    next.custom_dialects
-        .retain(|custom| custom.name.trim() != name.trim());
+    if index >= next.custom_dialects.len() {
+        selected_dialect.set(initial_dialect_settings_selection(&next));
+        return;
+    }
+    next.custom_dialects.remove(index);
     let selected = initial_dialect_settings_selection(&next);
     set_dialect_settings(dialect_settings, next);
     selected_dialect.set(selected);
@@ -1071,40 +1272,91 @@ pub(super) fn delete_custom_dialect(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn rename_custom_dialect(
-    dialect_settings: Signal<DialectSettings>,
-    mut selected_dialect: Signal<String>,
-    previous_name: &str,
-    next_name: &str,
+fn set_dialect_name_draft(
+    mut selected_dialect: Signal<DialectEditorSelection>,
+    index: usize,
+    value: String,
 ) {
-    let clean_previous = previous_name.trim().to_owned();
-    let clean_next = next_name.trim().to_owned();
-    let mut next = dialect_settings.read().clone();
-    for custom in &mut next.custom_dialects {
-        if custom.name.trim() == clean_previous {
-            custom.name = next_name.to_owned();
-        } else {
-            custom.definition =
-                replace_dialect_formula_reference(&clean_previous, &clean_next, &custom.definition);
-        }
+    selected_dialect.set(new!(DialectEditorSelection::Custom {
+        index,
+        draft: Some(value),
+    }));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn clear_dialect_name_draft(mut selected_dialect: Signal<DialectEditorSelection>) {
+    let selection = selected_dialect.read().clone();
+    if let data!(DialectEditorSelection::Custom {
+        index,
+        draft: Some(_),
+    }) = selection.as_data()
+    {
+        let index = *index;
+        selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
     }
-    set_dialect_settings(dialect_settings, next);
-    selected_dialect.set(clean_next);
+}
+
+/// Apply a valid name draft once. `discard_invalid` drops a rejected draft
+/// instead of leaving it in the field. That is the row-click and Add path.
+/// Enter and blur leave the rejected text on screen.
+#[requires(true)]
+#[ensures(true)]
+fn settle_dialect_name_draft(
+    dialect_settings: Signal<DialectSettings>,
+    mut selected_dialect: Signal<DialectEditorSelection>,
+    discard_invalid: bool,
+) {
+    let selection = selected_dialect.read().clone();
+    let data!(DialectEditorSelection::Custom {
+        index,
+        draft: Some(draft),
+    }) = selection.into_data()
+    else {
+        return;
+    };
+    let mut next = dialect_settings.read().clone();
+    if index >= next.custom_dialects.len() {
+        selected_dialect.set(initial_dialect_settings_selection(&next));
+        return;
+    }
+    match rename_custom_dialect(&mut next.custom_dialects, index, &draft) {
+        Err(_) if !discard_invalid => return,
+        Ok(true) => set_dialect_settings(dialect_settings, next),
+        Ok(false) | Err(_) => {}
+    }
+    selected_dialect.set(new!(DialectEditorSelection::Custom { index, draft: None }));
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn select_dialect_editor(
+    dialect_settings: Signal<DialectSettings>,
+    mut selected_dialect: Signal<DialectEditorSelection>,
+    target: DialectEditorSelection,
+) {
+    settle_dialect_name_draft(dialect_settings, selected_dialect, true);
+    selected_dialect.set(target);
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn update_custom_dialect_definition(
     dialect_settings: Signal<DialectSettings>,
-    name: &str,
+    mut selected_dialect: Signal<DialectEditorSelection>,
     definition: &str,
 ) {
+    let selection = selected_dialect.read().clone();
+    let data!(DialectEditorSelection::Custom { index, .. }) = selection.as_data() else {
+        return;
+    };
+    let index = *index;
     let mut next = dialect_settings.read().clone();
-    for custom in &mut next.custom_dialects {
-        if custom.name.trim() == name.trim() {
-            custom.definition = definition.to_owned();
-        }
-    }
+    let Some(row) = next.custom_dialects.get_mut(index) else {
+        selected_dialect.set(initial_dialect_settings_selection(&next));
+        return;
+    };
+    row.definition = definition.to_owned();
     set_dialect_settings(dialect_settings, next);
 }
 
@@ -1112,14 +1364,19 @@ pub(super) fn update_custom_dialect_definition(
 #[ensures(true)]
 pub(super) fn toggle_custom_dialect_gentufa_visibility(
     dialect_settings: Signal<DialectSettings>,
-    name: &str,
+    mut selected_dialect: Signal<DialectEditorSelection>,
 ) {
+    let selection = selected_dialect.read().clone();
+    let data!(DialectEditorSelection::Custom { index, .. }) = selection.as_data() else {
+        return;
+    };
+    let index = *index;
     let mut next = dialect_settings.read().clone();
-    for custom in &mut next.custom_dialects {
-        if custom.name.trim() == name.trim() {
-            custom.show_in_gentufa = !custom.show_in_gentufa;
-        }
-    }
+    let Some(row) = next.custom_dialects.get_mut(index) else {
+        selected_dialect.set(initial_dialect_settings_selection(&next));
+        return;
+    };
+    row.show_in_gentufa = !row.show_in_gentufa;
     set_dialect_settings(dialect_settings, next);
 }
 

@@ -2060,6 +2060,35 @@ mod tests {
         assert!(parse("blanu –blo– zdani").is_err());
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn unfinished_source_record_names_the_language_and_a_finished_record_composes() {
+        let empty = gimfihi_plan(&DiscordGimfihiRequest {
+            sources: Some(text(":")),
+            options: GimfihiOptions::default(),
+        });
+        match empty {
+            Err(RequestValidationError::GimfihiSources { errors }) => {
+                assert_eq!(
+                    errors,
+                    vec![
+                        "Invalid source language \"\". Use a nonempty code without spaces, such as old-english."
+                            .to_owned()
+                    ]
+                );
+            }
+            Err(error) => panic!("expected a source-language error, got {error}"),
+            Ok(_) => panic!("expected a source-language error"),
+        }
+        let compose = gimfihi_plan(&DiscordGimfihiRequest {
+            sources: Some(text("eng:5:kat")),
+            options: GimfihiOptions::default(),
+        })
+        .expect("eng:5:kat");
+        assert!(matches!(compose, GimfihiPlan::Compose(_)));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[requires(true)]
     #[ensures(true)]

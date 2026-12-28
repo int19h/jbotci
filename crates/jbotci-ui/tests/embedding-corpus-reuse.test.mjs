@@ -16,7 +16,7 @@ export function configureTestStore(db) {
   const identity = ${JSON.stringify(identity)};
   const runtime = ${JSON.stringify(runtime)};
   modelCatalog = { defaultDesktopModelKey: 'test', models: { test: {
-    modelKey: 'test', remoteVectorPacks: true, dimensions: 2, vectorElementType: 'f32le', localVectorSpaceKey: 'space',
+    modelKey: 'test', label: 'Test', embedBatchSize: 8, remoteVectorPacks: true, dimensions: 2, vectorElementType: 'f32le', localVectorSpaceKey: 'space',
     outputPooling: 'mean', maxSequenceLength: 512, customRuntime: runtime, preferredRuntime: runtime, minFreeBytesByDtype: {}, modelSizeEstimates: {},
   } } };
   activeModelKey = 'test'; selectedModelKey = 'test'; modelRuntime = { ...runtime, modelKey: 'test', modelIdentity: identity };
@@ -31,7 +31,50 @@ export function countVectorHashes() {
   sha256Hex = async bytes => { if (bytes.byteLength === 8) count++; return original(bytes); };
   return () => count;
 }
-export { setup, search, getBinary, loadRemotePackIfAvailable };
+export function stubEmbeddings(embed) {
+  ensureModel = async () => ({ embedTexts: embed });
+}
+export function takeLocalBuildCount() {
+  let count = 0;
+  const original = buildLocalPack;
+  buildLocalPack = async (...args) => {
+    count += 1;
+    return original(...args);
+  };
+  return () => count;
+}
+export function useActiveAndSelected(activeKey, selectedKey) {
+  const base = modelCatalog.models.test;
+  modelCatalog = {
+    defaultDesktopModelKey: selectedKey,
+    defaultMobileModelKey: activeKey,
+    wasmFallbackModelKey: activeKey,
+    models: {
+      [activeKey]: { ...base, modelKey: activeKey, label: "F2LLM v2 80M" },
+      [selectedKey]: { ...base, modelKey: selectedKey, label: "F2LLM v2 330M" },
+    },
+  };
+  activeModelKey = activeKey;
+  selectedModelKey = selectedKey;
+}
+export async function postRemove(corpusIdentityJson) {
+  const replies = [];
+  const post = self.postMessage;
+  const configure = configureWorkerContext;
+  const resolve = resolveActiveModel;
+  self.postMessage = (message) => replies.push(message);
+  configureWorkerContext = async () => {};
+  resolveActiveModel = async () => activeModelSpec();
+  try {
+    await self.onmessage({ data: { id: 7, type: "remove", payload: { corpusIdentityJson } } });
+  } finally {
+    self.postMessage = post;
+    configureWorkerContext = configure;
+    resolveActiveModel = resolve;
+  }
+  return replies.at(-1);
+}
+export { setup, search, status, normalizeCorpus, corpusIdentityFromCorpus, getBinary, loadRemotePackIfAvailable };
 `;
   return import(`data:text/javascript;base64,${Buffer.from(source + harness + `\n// worker ${Math.random()}`).toString("base64")}`);
 }
@@ -128,13 +171,13 @@ async function install(w, db, data, previous, info, fetches = []) {
   return result.record;
 }
 
-function remoteFixture(data, failCorpus = null) {
+function remoteFixture(data, failCorpus = null, omitCorpus = null) {
   const doc = { inputHash: "new", inputFormatVersion: "format", dictionaryHash: data[0].manifest.input_hash,
     cllHash: data[1].manifest.input_hash, modelKey: "test", modelRevision: "revision", dictionary: [{ id: 0, input: "dictionary", inputHash: data[0].manifest.input_hash }], cll: [{ id: 0, input: "CLL", inputHash: data[1].manifest.input_hash }] };
   const remote = { schema_version: 1, model_key: "test", model_revision: identity.modelRevision, q4_onnx_sha256: identity.modelSha256,
     input_hash: "new", input_format_version: "format", dimensions: 2, element_type: "f32le", normalized: true,
     distance: "dot", vector_space_key: "space", pooling: "mean", max_window_tokens: 512, pack_id: "new",
-    compatible_query_runtimes: [runtime], corpora: data.map(value => value.manifest) };
+    compatible_query_runtimes: [runtime], corpora: data.map(value => value.manifest).filter(value => value.corpus_id !== omitCorpus) };
   const fetched = [];
   const fetch = async input => {
     const url = String(input.url || input);
@@ -322,4 +365,244 @@ test("two workers publish and collect content without deleting referenced bytes"
   assert.ok(db.maps.get("blobs").has(next.record.rawItemsKey));
   assert.ok(db.maps.get("blobs").has(next.record.shards[0].key));
   assert.deepEqual(db.illegalDeletes, []);
+});
+
+for (const omitted of ["vlacku-en", "cukta-cll"]) {
+  const present = omitted === "vlacku-en" ? "cukta-cll" : "vlacku-en";
+  test(`manual setup leaves ${omitted} absent when the manifest omits it`, async () => {
+    const w = await worker();
+    const db = new Database();
+    w.configureTestStore(db);
+    const localBuilds = w.takeLocalBuildCount();
+    const remote = remoteFixture([corpus("vlacku-en", 1), corpus("cukta-cll", 1)], null, omitted);
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = remote.fetch;
+    try {
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, true);
+      assert.equal(result.corpora[present], "verified-current");
+      assert.equal(result.corpora[omitted], "absent");
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+    assert.equal(localBuilds(), 0);
+  });
+
+  test(`manual setup keeps an old ${omitted} peer when the manifest omits it`, async () => {
+    const w = await worker();
+    const db = new Database();
+    w.configureTestStore(db);
+    for (const id of ["vlacku-en", "cukta-cll"]) await install(w, db, corpus(id), null, packInfo());
+    const localBuilds = w.takeLocalBuildCount();
+    const remote = remoteFixture([corpus("vlacku-en", 1), corpus("cukta-cll", 1)], null, omitted);
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = remote.fetch;
+    try {
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, true);
+      assert.equal(result.corpora[present], "verified-current");
+      assert.equal(result.corpora[omitted], "stale");
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+    assert.equal(localBuilds(), 0);
+  });
+}
+
+function localCorpus(generation, dictionaryGeneration = generation) {
+  return {
+    modelKey: "test",
+    modelRevision: "revision",
+    inputFormatVersion: "format",
+    inputHash: `build${generation}`,
+    dictionaryHash: `dictionary${dictionaryGeneration}`,
+    cllHash: `CLL${generation}`,
+    dictionary: [{ id: 0, input: `dictionary${dictionaryGeneration}`, inputHash: `dictionary${dictionaryGeneration}`, kind: "gismu" }],
+    cll: [{ id: 0, input: `CLL${generation}`, inputHash: `CLL${generation}`, kind: "gismu" }],
+  };
+}
+
+async function buildLocal(w, doc) {
+  return w.setup(JSON.stringify(doc), "https://fixture.invalid", false, true);
+}
+
+// Each step opens a new worker. The workers share one database.
+async function openLocalStep(db, embedded, failCll) {
+  const step = await worker();
+  step.configureTestStore(db);
+  step.stubEmbeddings(async (texts) => {
+    if (failCll() && texts.some((text) => text.startsWith("CLL"))) throw new Error("interruption");
+    embedded.push(...texts);
+    return texts.map(() => new Float32Array([1, 0]));
+  });
+  return step;
+}
+
+function assertReadyPair(result) {
+  assert.equal(result.status, "ready");
+  assert.equal(result.corpora["vlacku-en"], "verified-current");
+  assert.equal(result.corpora["cukta-cll"], "verified-current");
+}
+
+test("a local build interrupted on the new CLL retries only that corpus", async () => {
+  const db = new Database();
+  const embedded = [];
+  let failCll = false;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("missing", { status: 404 });
+  try {
+    const first = await buildLocal(await openLocalStep(db, embedded, () => failCll), localCorpus(1));
+    assertReadyPair(first);
+    assert.deepEqual(embedded, ["dictionary1", "CLL1"]);
+    embedded.length = 0;
+    failCll = true;
+    const second = localCorpus(2);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
+    assert.deepEqual(embedded, ["dictionary2"]);
+    const observer = await openLocalStep(db, embedded, () => false);
+    const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
+    const pack = db.maps.get("meta").get("pack:test");
+    assert.equal((await observer.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
+    assert.equal((await observer.corpusState(pack, identity, "cukta-cll")).kind, "stale");
+    assert.equal((await observer.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
+    embedded.length = 0;
+    failCll = false;
+    const retried = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, ["CLL2"]);
+    assertReadyPair(retried);
+    assert.equal(db.maps.get("meta").has("localBuild:test"), false);
+    embedded.length = 0;
+    const repeated = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, []);
+    assertReadyPair(repeated);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("a local build keeps the old dictionary and retries only the new CLL", async () => {
+  const db = new Database();
+  const embedded = [];
+  let failCll = false;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("missing", { status: 404 });
+  try {
+    const first = await buildLocal(await openLocalStep(db, embedded, () => failCll), localCorpus(1));
+    assertReadyPair(first);
+    embedded.length = 0;
+    failCll = true;
+    const second = localCorpus(2, 1);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
+    assert.deepEqual(embedded, []);
+    const observer = await openLocalStep(db, embedded, () => false);
+    const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
+    const pack = db.maps.get("meta").get("pack:test");
+    assert.equal((await observer.corpusState(pack, identity, "vlacku-en")).kind, "verified-current");
+    assert.equal((await observer.corpusState(pack, identity, "cukta-cll")).kind, "stale");
+    assert.equal((await observer.search(identity, "vlacku-en", "query", 1, "[]", false)).hits.length, 1);
+    embedded.length = 0;
+    failCll = false;
+    const retried = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, ["CLL2"]);
+    assertReadyPair(retried);
+    assert.equal(db.maps.get("meta").has("localBuild:test"), false);
+    embedded.length = 0;
+    const repeated = await buildLocal(await openLocalStep(db, embedded, () => failCll), second);
+    assert.deepEqual(embedded, []);
+    assertReadyPair(repeated);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("an interrupted remote CLL download retries only that corpus", async () => {
+  const db = new Database();
+  const installer = await worker();
+  installer.configureTestStore(db);
+  for (const id of ["vlacku-en", "cukta-cll"]) await install(installer, db, corpus(id), null, packInfo());
+  const data = [corpus("vlacku-en", 1), corpus("cukta-cll", 1)];
+  const failed = remoteFixture(data, "cukta-cll");
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = failed.fetch;
+  try {
+    const interrupted = await worker();
+    interrupted.configureTestStore(db);
+    const result = await interrupted.setup(JSON.stringify(failed.doc), "https://fixture.invalid", false, false);
+    assert.equal(result.corpora["vlacku-en"], "verified-current");
+    assert.equal(result.corpora["cukta-cll"], "stale");
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  const retry = remoteFixture(data);
+  globalThis.fetch = retry.fetch;
+  try {
+    const fresh = await worker();
+    fresh.configureTestStore(db);
+    const result = await fresh.setup(JSON.stringify(retry.doc), "https://fixture.invalid", false, false);
+    assertReadyPair(result);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  assert.deepEqual(retry.fetched.sort(), [
+    "https://fixture.invalid/packs/new/cukta-cll/items.json",
+    "https://fixture.invalid/packs/new/cukta-cll/vectors.f32",
+  ].sort());
+});
+
+test("an interrupted CLL download keeps the committed dictionary and does not build locally", async () => {
+  const w = await worker();
+  const db = new Database();
+  w.configureTestStore(db);
+  const localBuilds = w.takeLocalBuildCount();
+  const remote = remoteFixture([corpus("vlacku-en", 1), corpus("cukta-cll", 1)], "cukta-cll");
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = remote.fetch;
+  try {
+    await assert.rejects(
+      () => w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, true),
+      /interrupted download/,
+    );
+    const identity = w.corpusIdentityFromCorpus(w.normalizeCorpus(remote.doc));
+    const status = await w.status(identity);
+    assert.equal(status.corpora["vlacku-en"], "verified-current");
+    assert.equal(status.corpora["cukta-cll"], "absent");
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  assert.equal(localBuilds(), 0);
+});
+
+test("a removal keeps an installed small model when a larger model is selected", async () => {
+  const w = await worker();
+  const db = new Database();
+  w.configureTestStore(db);
+  const small = "f2llm-v2-80m-q4-320";
+  const large = "f2llm-v2-330m-q4-896";
+  for (const id of ["vlacku-en", "cukta-cll"]) {
+    await install(w, db, corpus(id), null, packInfo("old", small));
+  }
+  w.useActiveAndSelected(small, large);
+  const identity = {
+    inputHash: "old",
+    inputFormatVersion: "format",
+    corpora: {
+      "vlacku-en": { inputHash: "vlacku-en-0", rowCount: 1 },
+      "cukta-cll": { inputHash: "cukta-cll-0", rowCount: 1 },
+    },
+  };
+  const beforeMeta = [...db.maps.get("meta").keys()];
+  const beforeBlobs = [...db.maps.get("blobs").keys()];
+  const kept = await w.postRemove(identity);
+  assert.equal(kept.ok, true, JSON.stringify(kept));
+  assert.equal(kept.value.effectiveModelKey, small);
+  assert.equal(kept.value.corpora["vlacku-en"], "verified-current");
+  assert.equal(JSON.stringify(kept).includes("missing inputHash"), false);
+  const missing = await w.postRemove(undefined);
+  assert.equal(missing.ok, true, JSON.stringify(missing));
+  assert.equal(missing.value.effectiveModelKey, small);
+  assert.equal(JSON.stringify(missing).includes("missing inputHash"), false);
+  for (const key of beforeMeta) {
+    assert.equal(db.maps.get("meta").has(key), true, key);
+  }
+  for (const key of beforeBlobs) {
+    assert.equal(db.maps.get("blobs").has(key), true, key);
+  }
 });

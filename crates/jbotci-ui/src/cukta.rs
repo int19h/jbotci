@@ -2146,9 +2146,12 @@ fn cukta_index_view(
                                 rsx! { a { class: "cll-index-see-target", href: "{href}", {children} } }
                             })
                         }
-                        None => terms,
+                        None => page_find_wrap(terms, |children| rsx! { span { {children} } }),
                     };
-                    page_find_seq(vec![page_find_text("see "), terms])
+                    page_find_seq(vec![
+                        page_find_wrap(page_find_text("see "), |children| rsx! { span { {children} } }),
+                        terms,
+                    ])
                 }
             };
             let anchor_id = entry.anchor_id.clone().unwrap_or_default();
