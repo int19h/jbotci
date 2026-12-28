@@ -18,7 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
+use bityzba::{
+    contract_trait, data, ensures, expensive_ensures, invariant, new, requires, try_new,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use clx::progress::{ProgressJobBuilder, ProgressStatus};
 use jbotci_cll::{
@@ -920,6 +922,10 @@ struct VerifyR2ObjectArgs {
     /// Require this exact .br sibling of the original file.
     #[arg(long)]
     brotli_file: Option<PathBuf>,
+    /// The prefix of a custom publication, so that PREFIX/catalog.json is its catalog.
+    /// The default catalogs of both families need no option.
+    #[arg(long, value_parser = normalize_r2_key)]
+    catalog_prefix: Option<String>,
 }
 
 impl VerifyR2ObjectArgs {
@@ -929,26 +935,16 @@ impl VerifyR2ObjectArgs {
         if self.bucket.trim().is_empty() || self.key.trim().is_empty() {
             bail!("R2 bucket and key must not be empty");
         }
-        let key = normalize_relative_object_key(&self.key)?;
-        let selected = select_r2_local_file(&self.file)?;
-        if let Some(required) = &self.brotli_file {
-            if selected.content_encoding != Some("br")
-                || required.canonicalize()? != selected.local_path.canonicalize()?
-            {
-                bail!("--brotli-file must name the valid .br sibling of --file");
-            }
+        let mut catalog_prefixes = vec![GGUF_EMBEDDINGS_R2_PREFIX, F2LLM_EMBEDDINGS_R2_PREFIX];
+        catalog_prefixes.extend(self.catalog_prefix.as_deref());
+        let object = r2_upload_object(&self.file, &self.key, &catalog_prefixes)?;
+        if let Some(required) = &self.brotli_file
+            && (object.content_encoding != Some("br")
+                || required.canonicalize()? != object.local_path.canonicalize()?)
+        {
+            bail!("--brotli-file must name the valid .br sibling of --file");
         }
-        let data!(R2LocalFile {
-            local_path,
-            content_encoding
-        }) = selected.into_data();
-        Ok(R2UploadObject::from_data(data!(R2UploadObject {
-            local_path: local_path,
-            object_key: key.clone(),
-            content_type: r2_content_type(&key),
-            content_encoding: content_encoding,
-            cache_control: r2_cache_control(&key),
-        })))
+        Ok(object)
     }
 }
 
@@ -974,7 +970,7 @@ struct PublishWebEmbeddingsR2Args {
     publication: r2_skip::Options,
     #[arg(long, default_value = "jbotci-web-assets")]
     bucket: String,
-    #[arg(long, default_value = "embeddings/web/v1")]
+    #[arg(long, default_value = "embeddings/web/v1", value_parser = normalize_r2_key)]
     prefix: String,
     #[arg(long, default_value = ".jbotci-build/r2-web-embeddings")]
     out_dir: PathBuf,
@@ -999,7 +995,7 @@ struct PublishF2LlmWebgpuR2Args {
     reuse: WebVectorReuseCli,
     #[arg(long, default_value = "jbotci-web-assets")]
     bucket: String,
-    #[arg(long, default_value = F2LLM_EMBEDDINGS_R2_PREFIX)]
+    #[arg(long, default_value = F2LLM_EMBEDDINGS_R2_PREFIX, value_parser = normalize_r2_key)]
     embedding_prefix: String,
     #[arg(long, default_value = F2LLM_MODEL_ARTIFACT_ROOT_DIR)]
     model_out_root: PathBuf,
@@ -1042,7 +1038,7 @@ struct PublishGgufEmbeddingsR2Args {
     adopt_legacy_pack: bool,
     #[arg(long, default_value = "jbotci-web-assets")]
     bucket: String,
-    #[arg(long, default_value = GGUF_EMBEDDINGS_R2_PREFIX)]
+    #[arg(long, default_value = GGUF_EMBEDDINGS_R2_PREFIX, value_parser = normalize_r2_key)]
     prefix: String,
     #[arg(long, default_value = GGUF_VECTOR_PACK_OUT_DIR)]
     out_dir: PathBuf,
@@ -1120,6 +1116,53 @@ enum ContainerEngine {
     Podman,
 }
 
+/// What an object is in a publication. The role decides its cache policy and the rule for its write.
+#[invariant(::Data => true)]
+#[invariant(::Manifest => true)]
+#[invariant(::Catalog => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum R2ObjectRole {
+    Data,
+    Manifest,
+    /// The one catalog of a family. Only this object changes in place.
+    Catalog,
+}
+
+impl R2ObjectRole {
+    /// Decide the role of a key. The publishers and `verify-r2-object` both use this function.
+    /// A file with the name `catalog.json` below a family prefix is data.
+    #[requires(true)]
+    #[ensures((ret == Self::Catalog) -> key.ends_with("/catalog.json"))]
+    #[ensures((ret == Self::Manifest) == key.ends_with("/manifest.json"))]
+    fn of(key: &str, catalog_prefixes: &[&str]) -> Self {
+        if key.ends_with("/manifest.json") {
+            Self::Manifest
+        } else if key
+            .strip_suffix("/catalog.json")
+            .is_some_and(|prefix| catalog_prefixes.contains(&prefix))
+        {
+            Self::Catalog
+        } else {
+            Self::Data
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn cache_control(self) -> &'static str {
+        match self {
+            Self::Data => R2_IMMUTABLE_CACHE_CONTROL,
+            Self::Manifest | Self::Catalog => R2_CATALOG_CACHE_CONTROL,
+        }
+    }
+}
+
+#[invariant(
+    is_r2_key(object_key),
+    "the reader and Wrangler must address the same object"
+)]
+#[invariant((*role == R2ObjectRole::Manifest) == object_key.ends_with("/manifest.json"))]
+#[invariant(*role != R2ObjectRole::Catalog || object_key.ends_with("/catalog.json"))]
 #[invariant(content_encoding.is_none() || *content_encoding == Some("br"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct R2UploadObject {
@@ -1127,7 +1170,16 @@ struct R2UploadObject {
     object_key: String,
     content_type: &'static str,
     content_encoding: Option<&'static str>,
-    cache_control: &'static str,
+    role: R2ObjectRole,
+}
+
+/// The objects under one prefix of a publication, without the family catalog.
+#[invariant(is_r2_key(prefix) && !objects.is_empty())]
+#[invariant(objects.iter().all(|object| object.role != R2ObjectRole::Catalog))]
+#[derive(Debug)]
+struct R2Batch {
+    prefix: String,
+    objects: Vec<R2UploadObject>,
 }
 
 impl ContainerEngineArg {
@@ -2889,34 +2941,12 @@ fn publish_f2llm_webgpu_r2(args: PublishF2LlmWebgpuR2Args) -> Result<()> {
         )?;
     }
 
-    for spec in F2LLM_MODEL_SPECS {
-        let model_dir = f2llm_model_artifact_out_dir(&model_out_root, spec);
-        let model_objects = r2_upload_tree_objects(&model_dir, spec.webgpu_r2_prefix)?;
-        put_r2_objects(
-            &mut publisher,
-            &args.bucket,
-            spec.webgpu_r2_prefix,
-            &model_objects,
-        )?;
+    // Plan every batch before the first request, so that a file that cannot be published stops the run.
+    for batch in
+        f2llm_publication_batches(&model_out_root, &vector_out_dir, &args.embedding_prefix)?
+    {
+        publisher.batch(&args.bucket, &batch)?;
     }
-
-    let onnx_fallback_dir = f2llm_onnx_fallback_out_dir(&model_out_root);
-    let onnx_objects = r2_upload_tree_objects(&onnx_fallback_dir, F2LLM_ONNX_FALLBACK_R2_PREFIX)?;
-    put_r2_objects(
-        &mut publisher,
-        &args.bucket,
-        F2LLM_ONNX_FALLBACK_R2_PREFIX,
-        &onnx_objects,
-    )?;
-
-    let vector_objects =
-        r2_upload_objects_without_catalog(&vector_out_dir, &args.embedding_prefix)?;
-    put_r2_objects(
-        &mut publisher,
-        &args.bucket,
-        &args.embedding_prefix,
-        &vector_objects,
-    )?;
 
     let merged_catalog_dir = absolute_path(Path::new(".jbotci-build/r2-f2llm-merged-catalog"))?;
     fs::create_dir_all(&merged_catalog_dir)
@@ -2944,10 +2974,52 @@ fn publish_f2llm_webgpu_r2(args: PublishF2LlmWebgpuR2Args) -> Result<()> {
         merge_embedding_catalog_models(remote_catalog, local_catalog, &f2llm_model_keys)?;
     let catalog_path = merged_catalog_dir.join("catalog.json");
     write_json_file(&catalog_path, &merged_catalog)?;
-    let embedding_prefix = normalize_r2_prefix(&args.embedding_prefix)?;
     let catalog_object =
-        r2_upload_object_for_key(&merged_catalog_dir, &embedding_prefix, "catalog.json")?;
+        r2_upload_object_for_key(&merged_catalog_dir, &args.embedding_prefix, "catalog.json")?;
     publisher.finish(&args.bucket, &catalog_object)
+}
+
+#[requires(is_r2_key(embedding_prefix))]
+#[ensures(ret.as_ref().is_ok_and(|batches| batches.len() == F2LLM_MODEL_SPECS.len() + 2) || ret.is_err())]
+fn f2llm_publication_batches(
+    model_out_root: &Path,
+    vector_out_dir: &Path,
+    embedding_prefix: &str,
+) -> Result<Vec<R2Batch>> {
+    let mut batches = F2LLM_MODEL_SPECS
+        .iter()
+        .map(|spec| {
+            r2_batch(
+                spec.webgpu_r2_prefix,
+                r2_upload_tree_objects(
+                    &f2llm_model_artifact_out_dir(model_out_root, spec),
+                    spec.webgpu_r2_prefix,
+                )?,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    batches.push(r2_batch(
+        F2LLM_ONNX_FALLBACK_R2_PREFIX,
+        r2_upload_tree_objects(
+            &f2llm_onnx_fallback_out_dir(model_out_root),
+            F2LLM_ONNX_FALLBACK_R2_PREFIX,
+        )?,
+    )?);
+    batches.push(r2_batch(
+        embedding_prefix,
+        r2_upload_objects_without_catalog(vector_out_dir, embedding_prefix)?,
+    )?);
+    Ok(batches)
+}
+
+#[requires(is_r2_key(prefix))]
+#[ensures(ret.as_ref().is_ok_and(|batch| batch.prefix == prefix) || ret.is_err())]
+fn r2_batch(prefix: &str, objects: Vec<R2UploadObject>) -> Result<R2Batch> {
+    try_new!(R2Batch {
+        prefix: prefix.to_owned(),
+        objects: objects,
+    })
+    .with_context(|| format!("planning the objects under `{prefix}`"))
 }
 
 #[requires(true)]
@@ -3302,7 +3374,7 @@ fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
         validate_native_gguf_r2_tree(&out_dir)?;
     }
     let pack_objects = r2_upload_native_objects_without_catalog(&out_dir, &args.prefix)?;
-    put_r2_objects(&mut publisher, &args.bucket, &args.prefix, &pack_objects)?;
+    publisher.batch(&args.bucket, &r2_batch(&args.prefix, pack_objects)?)?;
 
     let remote_catalog =
         fetch_optional_json_catalog(&args.remote_catalog_url).with_context(|| {
@@ -3321,8 +3393,8 @@ fn publish_gguf_embeddings_r2(args: PublishGgufEmbeddingsR2Args) -> Result<()> {
     let merged_catalog =
         merge_embedding_catalog_models(remote_catalog, local_catalog, &replacement_keys)?;
     jbotci_embeddings::write_native_export_catalog(&merged_catalog_dir, &merged_catalog)?;
-    let prefix = normalize_r2_prefix(&args.prefix)?;
-    let catalog_object = r2_upload_object_for_key(&merged_catalog_dir, &prefix, "catalog.json")?;
+    let catalog_object =
+        r2_upload_object_for_key(&merged_catalog_dir, &args.prefix, "catalog.json")?;
     publisher.finish(&args.bucket, &catalog_object)
 }
 
@@ -3359,9 +3431,8 @@ fn publish_web_embeddings_r2(args: PublishWebEmbeddingsR2Args) -> Result<()> {
         outputs,
     )?;
     let objects = r2_upload_objects_without_catalog(&output, &args.prefix)?;
-    put_r2_objects(&mut publisher, &args.bucket, &args.prefix, &objects)?;
-    let prefix = normalize_r2_prefix(&args.prefix)?;
-    let catalog_object = r2_upload_object_for_key(&output, &prefix, "catalog.json")?;
+    publisher.batch(&args.bucket, &r2_batch(&args.prefix, objects)?)?;
+    let catalog_object = r2_upload_object_for_key(&output, &args.prefix, "catalog.json")?;
     publisher.finish(&args.bucket, &catalog_object)
 }
 
@@ -4919,7 +4990,7 @@ fn r2_upload_objects_without_catalog(
     build_root: &Path,
     prefix: &str,
 ) -> Result<Vec<R2UploadObject>> {
-    let prefix = normalize_r2_prefix(prefix)?;
+    let prefix = normalize_r2_key(prefix)?;
     catalog_referenced_r2_object_keys(build_root)?
         .into_iter()
         .map(|relative_key| r2_upload_object_for_key(build_root, &prefix, &relative_key))
@@ -4933,7 +5004,7 @@ fn r2_upload_native_objects_without_catalog(
     build_root: &Path,
     prefix: &str,
 ) -> Result<Vec<R2UploadObject>> {
-    let prefix = normalize_r2_prefix(prefix)?;
+    let prefix = normalize_r2_key(prefix)?;
     native_catalog_referenced_r2_object_keys(build_root)?
         .into_iter()
         .map(|relative_key| r2_upload_object_for_key(build_root, &prefix, &relative_key))
@@ -4990,7 +5061,7 @@ fn embedding_catalog_model_keys(catalog: &serde_json::Value) -> Result<BTreeSet<
 #[requires(!prefix.trim().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|objects| objects.iter().all(|object| object.object_key.starts_with(prefix.trim().trim_matches('/')))) || ret.is_err())]
 fn r2_upload_tree_objects(build_root: &Path, prefix: &str) -> Result<Vec<R2UploadObject>> {
-    let prefix = normalize_r2_prefix(prefix)?;
+    let prefix = normalize_r2_key(prefix)?;
     let mut objects = Vec::new();
     for entry in WalkDir::new(build_root) {
         let entry = entry.with_context(|| format!("walking `{}`", build_root.display()))?;
@@ -5012,8 +5083,8 @@ fn r2_upload_tree_objects(build_root: &Path, prefix: &str) -> Result<Vec<R2Uploa
         )?);
     }
     objects.sort_by(|left, right| {
-        let left_manifest = r2_manifest_object(&left.object_key);
-        let right_manifest = r2_manifest_object(&right.object_key);
+        let left_manifest = left.role == R2ObjectRole::Manifest;
+        let right_manifest = right.role == R2ObjectRole::Manifest;
         left_manifest
             .cmp(&right_manifest)
             .then_with(|| left.object_key.cmp(&right.object_key))
@@ -5254,23 +5325,38 @@ fn json_string_field<'a>(value: &'a serde_json::Value, field: &str) -> Result<&'
 #[requires(!relative.trim().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|key| !key.starts_with('/')) || ret.is_err())]
 fn join_relative_object_key(base: &str, relative: &str) -> Result<String> {
-    let base = normalize_relative_object_key(base)?;
-    let relative = normalize_relative_object_key(relative)?;
+    let base = normalize_r2_key(base)?;
+    let relative = normalize_r2_key(relative)?;
     Ok(format!("{base}/{relative}"))
 }
 
-#[requires(!key.trim().is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|key| !key.starts_with('/') && !key.ends_with('/')) || ret.is_err())]
-fn normalize_relative_object_key(key: &str) -> Result<String> {
-    let normalized = key.trim().trim_matches('/');
-    if normalized.is_empty() {
-        bail!("R2 object key must not be empty")
-    }
-    if normalized
-        .split('/')
-        .any(|component| component.is_empty() || component == "." || component == "..")
-    {
-        bail!("R2 object key `{key}` must not contain empty, `.` or `..` path components")
+/// Return whether the reader and Wrangler address the same object with this key.
+///
+/// The reader encodes each part of a key. Wrangler puts the raw key into a URL, where `#`, `?`, `%`
+/// or `\` changes the object that the upload reaches. A key of the characters below needs no
+/// encoding, so both address the same object.
+#[requires(true)]
+#[ensures(ret -> !key.is_empty())]
+fn is_r2_key(key: &str) -> bool {
+    key.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    })
+}
+
+/// Accept a key or a prefix that a publisher can write. One slash at each end is optional.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|key| is_r2_key(key)) || ret.is_err())]
+fn normalize_r2_key(key: &str) -> Result<String> {
+    let normalized = key.strip_prefix('/').unwrap_or(key);
+    let normalized = normalized.strip_suffix('/').unwrap_or(normalized);
+    if !is_r2_key(normalized) {
+        bail!(
+            "R2 key or prefix `{key}` is not valid. Use parts of the characters `A-Z a-z 0-9 . _ -` \
+             with single slashes between them. No part can be empty, `.` or `..`"
+        );
     }
     Ok(normalized.to_owned())
 }
@@ -5280,7 +5366,7 @@ fn normalize_relative_object_key(key: &str) -> Result<String> {
 #[ensures(ret.as_ref().is_ok_and(|path| path.starts_with(build_root)) || ret.is_err())]
 fn object_key_local_path(build_root: &Path, relative_key: &str) -> Result<PathBuf> {
     let mut path = build_root.to_path_buf();
-    for component in normalize_relative_object_key(relative_key)?.split('/') {
+    for component in normalize_r2_key(relative_key)?.split('/') {
         path.push(component);
     }
     Ok(path)
@@ -5295,19 +5381,34 @@ fn r2_upload_object_for_key(
     prefix: &str,
     relative_key: &str,
 ) -> Result<R2UploadObject> {
-    let relative_key = normalize_relative_object_key(relative_key)?;
-    let local_uncompressed = object_key_local_path(build_root, &relative_key)?;
+    let relative_key = normalize_r2_key(relative_key)?;
+    r2_upload_object(
+        &object_key_local_path(build_root, &relative_key)?,
+        &format!("{prefix}/{relative_key}"),
+        &[prefix],
+    )
+}
+
+/// Plan the upload of one local file. Its valid `.br` sibling takes precedence.
+#[requires(true)]
+#[ensures(true)]
+fn r2_upload_object(
+    original: &Path,
+    key: &str,
+    catalog_prefixes: &[&str],
+) -> Result<R2UploadObject> {
+    let key = normalize_r2_key(key)?;
     let data!(R2LocalFile {
         local_path,
         content_encoding
-    }) = select_r2_local_file(&local_uncompressed)?.into_data();
-    Ok(R2UploadObject::from_data(data!(R2UploadObject {
+    }) = select_r2_local_file(original)?.into_data();
+    Ok(new!(R2UploadObject {
         local_path: local_path,
-        content_type: r2_content_type(&relative_key),
+        content_type: r2_content_type(&key),
         content_encoding: content_encoding,
-        cache_control: r2_cache_control(&relative_key),
-        object_key: format!("{prefix}/{relative_key}"),
-    })))
+        role: R2ObjectRole::of(&key, catalog_prefixes),
+        object_key: key,
+    }))
 }
 
 #[invariant(content_encoding.is_none() || *content_encoding == Some("br"))]
@@ -5336,22 +5437,6 @@ fn select_r2_local_file(original: &Path) -> Result<R2LocalFile> {
         local_path: local_path,
         content_encoding: content_encoding
     }))
-}
-
-#[requires(!prefix.trim().is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|prefix| !prefix.starts_with('/') && !prefix.ends_with('/')) || ret.is_err())]
-fn normalize_r2_prefix(prefix: &str) -> Result<String> {
-    let normalized = prefix.trim().trim_matches('/');
-    if normalized.is_empty() {
-        bail!("R2 prefix must not be empty")
-    }
-    if normalized
-        .split('/')
-        .any(|component| component.is_empty() || component == "." || component == "..")
-    {
-        bail!("R2 prefix `{prefix}` must not contain empty, `.` or `..` path components")
-    }
-    Ok(normalized.to_owned())
 }
 
 #[requires(path.components().next().is_some())]
@@ -5403,16 +5488,6 @@ fn r2_content_type(path: &str) -> &'static str {
     }
 }
 
-#[requires(!path.trim().is_empty())]
-#[ensures(!ret.is_empty())]
-fn r2_cache_control(path: &str) -> &'static str {
-    if path == "catalog.json" || path.ends_with("/manifest.json") || path == "manifest.json" {
-        R2_CATALOG_CACHE_CONTROL
-    } else {
-        R2_IMMUTABLE_CACHE_CONTROL
-    }
-}
-
 #[requires(path.components().next().is_some())]
 #[requires(!extension.is_empty())]
 #[ensures(true)]
@@ -5420,24 +5495,6 @@ fn path_has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
         .and_then(|actual| actual.to_str())
         .is_some_and(|actual| actual == extension)
-}
-
-#[requires(!bucket.trim().is_empty())]
-#[requires(!objects.is_empty())]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn put_r2_objects(
-    publisher: &mut r2_skip::Session,
-    bucket: &str,
-    prefix: &str,
-    objects: &[R2UploadObject],
-) -> Result<()> {
-    publisher.batch(bucket, prefix, objects)
-}
-
-#[requires(!object_key.trim().is_empty())]
-#[ensures(true)]
-fn r2_manifest_object(object_key: &str) -> bool {
-    object_key == "manifest.json" || object_key.ends_with("/manifest.json")
 }
 
 #[requires(true)]
@@ -18446,14 +18503,135 @@ const generatedWasmPath = "assets/missing.wasm";"#,
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn r2_prefix_is_normalized_without_allowing_escape_components() {
+    fn r2_keys_need_no_encoding_and_have_no_empty_or_relative_part() {
+        for key in [
+            "test/v1",
+            "embeddings/web/v1",
+            "embeddings/gguf/v1",
+            "models/f2llm-v2-0.6b-webgpu/v1/tensors/A_b.part0001.0123456789abcdef.bin",
+        ] {
+            assert_eq!(normalize_r2_key(key).unwrap(), key);
+            assert_eq!(normalize_r2_key(&format!("/{key}/")).unwrap(), key);
+        }
+        for key in REFUSED_R2_KEYS {
+            let error = normalize_r2_key(key).unwrap_err().to_string();
+            assert!(error.contains(&format!("`{key}`")), "{error}");
+        }
+    }
+
+    const REFUSED_R2_KEYS: [&str; 15] = [
+        "test/run-#1500",
+        "test/release%20candidate",
+        "test/run?1500",
+        r"test\v1",
+        "test/release candidate",
+        "test/v1 ",
+        "test/é",
+        "test/v1\n",
+        "test//v1",
+        "test/v1//",
+        "test/../v1",
+        "test/./v1",
+        "..",
+        "/",
+        "",
+    ];
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn publish_commands_refuse_a_prefix_that_wrangler_reads_in_another_way() {
+        // The parser refuses the prefix, so no session, build or request can start.
+        // Do not run a parsed command here, because it can publish.
+        for (command, option) in [
+            ("publish-web-embeddings-r2", "--prefix"),
+            ("publish-gguf-embeddings-r2", "--prefix"),
+            ("publish-f2llm-webgpu-r2", "--embedding-prefix"),
+        ] {
+            let parse = |prefix: &str| Cli::try_parse_from(["xtask-full", command, option, prefix]);
+            for prefix in ["test/v1", "/embeddings/web/v1/"] {
+                let expected = prefix.trim_matches('/');
+                let parsed = match parse(prefix).unwrap().command {
+                    Command::PublishWebEmbeddingsR2(args) => args.prefix,
+                    Command::PublishGgufEmbeddingsR2(args) => args.prefix,
+                    Command::PublishF2LlmWebgpuR2(args) => args.embedding_prefix,
+                    _ => panic!("wrong command"),
+                };
+                assert_eq!(parsed, expected, "{command}");
+            }
+            for prefix in REFUSED_R2_KEYS {
+                let error = parse(prefix).unwrap_err().to_string();
+                assert!(error.contains(option), "{command}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_combined_publication_plans_every_batch_before_the_first_request() {
+        let root = std::env::temp_dir().join(format!(
+            "jbotci-xtask-f2llm-batches-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let models = root.join("models");
+        let vectors = root.join("vectors");
+        let fallback = f2llm_onnx_fallback_out_dir(&models);
+        for tree in F2LLM_MODEL_SPECS
+            .iter()
+            .map(|spec| f2llm_model_artifact_out_dir(&models, spec))
+            .chain([fallback.clone()])
+        {
+            fs::create_dir_all(&tree).unwrap();
+            fs::write(tree.join("manifest.json"), "{}").unwrap();
+        }
+        let pack = vectors.join("models/model/packs/pack");
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(pack.join("vectors.f16"), "vectors").unwrap();
+        fs::write(pack.join("items.json"), "[]").unwrap();
+        let write_manifest = |vector_url: &str| {
+            let manifest = serde_json::json!({"corpora": [
+                {"items_url": "items.json", "vector_url": vector_url}]});
+            write_json_file(&pack.join("manifest.json"), &manifest).unwrap();
+        };
+        write_manifest("vectors.f16");
+        let catalog = serde_json::json!({"models": [{"vector_spaces": [
+            {"manifest_url": "models/model/packs/pack/manifest.json"}]}]});
+        write_json_file(&vectors.join("catalog.json"), &catalog).unwrap();
+
+        let plan = || f2llm_publication_batches(&models, &vectors, "test/v1");
+        let prefixes = plan().unwrap();
         assert_eq!(
-            normalize_r2_prefix("/embeddings/web/v1/").unwrap(),
-            "embeddings/web/v1"
+            prefixes
+                .iter()
+                .map(|batch| batch.prefix.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "models/f2llm-v2-80m-webgpu/v1",
+                "models/f2llm-v2-160m-webgpu/v1",
+                "models/f2llm-v2-330m-webgpu/v1",
+                "models/f2llm-v2-0.6b-webgpu/v1",
+                F2LLM_ONNX_FALLBACK_R2_PREFIX,
+                "test/v1",
+            ]
         );
-        assert!(normalize_r2_prefix("/").is_err());
-        assert!(normalize_r2_prefix("embeddings/../v1").is_err());
-        assert!(normalize_r2_prefix("embeddings//v1").is_err());
+        // A model file in the fifth batch.
+        let unusual = fallback.join("model #1.onnx");
+        fs::write(&unusual, "model").unwrap();
+        let error = format!("{:#}", plan().unwrap_err());
+        assert!(error.contains("model #1.onnx"), "{error}");
+        fs::remove_file(&unusual).unwrap();
+        // A data file that the manifest in the last batch names.
+        fs::write(pack.join("vectors%201.f16"), "vectors").unwrap();
+        write_manifest("vectors%201.f16");
+        let error = format!("{:#}", plan().unwrap_err());
+        assert!(error.contains("vectors%201.f16"), "{error}");
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -18537,7 +18715,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         assert_eq!(catalog.object_key, "embeddings/web/v1/catalog.json");
         assert_eq!(catalog.content_type, "application/json; charset=utf-8");
         assert_eq!(catalog.content_encoding, Some("br"));
-        assert_eq!(catalog.cache_control, R2_CATALOG_CACHE_CONTROL);
+        assert_eq!(catalog.role.cache_control(), R2_CATALOG_CACHE_CONTROL);
         assert!(catalog.local_path.ends_with("catalog.json.br"));
 
         let vectors = objects
@@ -18546,7 +18724,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             .unwrap();
         assert_eq!(vectors.content_type, "application/octet-stream");
         assert_eq!(vectors.content_encoding, Some("br"));
-        assert_eq!(vectors.cache_control, R2_IMMUTABLE_CACHE_CONTROL);
+        assert_eq!(vectors.role.cache_control(), R2_IMMUTABLE_CACHE_CONTROL);
         assert!(vectors.local_path.ends_with("vectors.f32.br"));
 
         fs::write(pack.join("vectors.f32.br"), b"truncated").unwrap();
@@ -18638,7 +18816,7 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             .unwrap();
         assert_eq!(vectors.content_type, "application/octet-stream");
         assert_eq!(vectors.content_encoding, Some("br"));
-        assert_eq!(vectors.cache_control, R2_IMMUTABLE_CACHE_CONTROL);
+        assert_eq!(vectors.role.cache_control(), R2_IMMUTABLE_CACHE_CONTROL);
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -18659,15 +18837,36 @@ const generatedWasmPath = "assets/missing.wasm";"#,
             r2_content_type("models/model/spaces/q4/packs/pack/corpora/dictionary/vectors.f16"),
             "application/octet-stream"
         );
-        assert_eq!(r2_cache_control("catalog.json"), R2_CATALOG_CACHE_CONTROL);
-        assert_eq!(
-            r2_cache_control("models/model/spaces/q4/packs/pack/manifest.json"),
-            R2_CATALOG_CACHE_CONTROL
-        );
-        assert_eq!(
-            r2_cache_control("models/model/spaces/q4/packs/pack/corpora/dictionary/vectors.f16"),
-            R2_IMMUTABLE_CACHE_CONTROL
-        );
+        for (key, role, cache_control) in [
+            (
+                "packs/v1/catalog.json",
+                R2ObjectRole::Catalog,
+                R2_CATALOG_CACHE_CONTROL,
+            ),
+            (
+                "packs/v1/models/model/spaces/q4/packs/pack/manifest.json",
+                R2ObjectRole::Manifest,
+                R2_CATALOG_CACHE_CONTROL,
+            ),
+            (
+                "packs/v1/models/model/spaces/q4/packs/pack/corpora/dictionary/vectors.f16",
+                R2ObjectRole::Data,
+                R2_IMMUTABLE_CACHE_CONTROL,
+            ),
+            (
+                "packs/v1/models/model/catalog.json",
+                R2ObjectRole::Data,
+                R2_IMMUTABLE_CACHE_CONTROL,
+            ),
+            (
+                "packs/v2/catalog.json",
+                R2ObjectRole::Data,
+                R2_IMMUTABLE_CACHE_CONTROL,
+            ),
+        ] {
+            assert_eq!(R2ObjectRole::of(key, &["packs/v1"]), role, "{key}");
+            assert_eq!(role.cache_control(), cache_control, "{key}");
+        }
     }
 
     #[test]
@@ -18785,12 +18984,12 @@ const generatedWasmPath = "assets/missing.wasm";"#,
         );
         let manifest = objects.last().unwrap();
         assert_eq!(manifest.content_encoding, Some("br"));
-        assert_eq!(manifest.cache_control, R2_CATALOG_CACHE_CONTROL);
+        assert_eq!(manifest.role.cache_control(), R2_CATALOG_CACHE_CONTROL);
         let tensor = objects
             .iter()
             .find(|object| object.object_key.ends_with("data.abc.bin"))
             .unwrap();
-        assert_eq!(tensor.cache_control, R2_IMMUTABLE_CACHE_CONTROL);
+        assert_eq!(tensor.role.cache_control(), R2_IMMUTABLE_CACHE_CONTROL);
 
         fs::remove_dir_all(root).unwrap();
     }

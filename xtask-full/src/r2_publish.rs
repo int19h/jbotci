@@ -253,7 +253,7 @@ impl Publisher {
                 "--content-type",
                 object.content_type,
                 "--cache-control",
-                object.cache_control,
+                object.role.cache_control(),
                 "--remote",
                 "--force",
             ]);
@@ -469,10 +469,10 @@ fn verification_facts(
     let cache_control = Fact::from_result((|| {
         check_key()?;
         let stored = metadata.stored.stored_cache_control()?;
-        if stored != object.cache_control {
+        if stored != object.role.cache_control() {
             bail!(
                 "stored Cache-Control {stored:?} differs from {:?}",
-                object.cache_control
+                object.role.cache_control()
             );
         }
         Ok(())
@@ -1566,7 +1566,7 @@ mod tests {
     fn receipt(object: &R2UploadObject) -> serde_json::Value {
         use md5::Md5;
         let bytes = fs::read(&object.local_path).unwrap();
-        let mut http = serde_json::json!({"contentType": object.content_type, "cacheControl": object.cache_control});
+        let mut http = serde_json::json!({"contentType": object.content_type, "cacheControl": object.role.cache_control()});
         if let Some(encoding) = object.content_encoding {
             http["contentEncoding"] = encoding.into();
         }
@@ -2038,6 +2038,7 @@ mod tests {
                     key: "packs/test.f16".to_owned(),
                     file: original.clone(),
                     brotli_file: encoding.map(|_| sibling.clone()),
+                    catalog_prefix: None,
                 };
                 let good = args.object().unwrap();
                 let mut stored = receipt(&good)["stored"].clone();
@@ -2115,6 +2116,7 @@ mod tests {
             key: "packs/test.f16".to_owned(),
             file: original,
             brotli_file: None,
+            catalog_prefix: None,
         };
         assert_eq!(args.object().unwrap().content_encoding, Some("br"));
         let other = temporary.path.join("other.br");
@@ -2249,7 +2251,7 @@ mod tests {
             object_key: "packs/test.f16".to_owned(),
             content_type: "application/octet-stream",
             content_encoding: None,
-            cache_control: "immutable",
+            role: crate::R2ObjectRole::Data,
         }));
         let reader = Verifier::from_data(data!(Verifier {
             script: path,
@@ -2296,6 +2298,68 @@ fs.copyFileSync(args[args.indexOf('--file') + 1], path.join(__dirname, 'remote')
             fs::read_to_string(temporary.path.join("calls")).unwrap(),
             "put\n"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn the_read_only_command_accepts_what_each_publication_stores() {
+        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+        fs::create_dir_all(&root).unwrap();
+        let temporary = Readback::new(&root).unwrap();
+        let (publisher, _) = stub_publisher(&temporary, "process.exit(11);");
+        let long = "public, max-age=31536000, immutable";
+        let short = "public, max-age=300";
+        for (prefix, option) in [
+            (crate::GGUF_EMBEDDINGS_R2_PREFIX, None),
+            (crate::F2LLM_EMBEDDINGS_R2_PREFIX, None),
+            ("custom/v2", Some("custom/v2")),
+        ] {
+            for (relative, stored_policy, other_policy) in [
+                ("catalog.json", short, long),
+                ("models/model/packs/pack/manifest.json", short, long),
+                ("models/model/packs/pack/items.json", long, short),
+                ("models/model/packs/pack/catalog.json", long, short),
+            ] {
+                let file = temporary.path.join(relative);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, "{}").unwrap();
+                let planned =
+                    crate::r2_upload_object_for_key(&temporary.path, prefix, relative).unwrap();
+                let mut args = crate::VerifyR2ObjectArgs {
+                    bucket: "stub-bucket".to_owned(),
+                    key: planned.object_key.clone(),
+                    file: file.clone(),
+                    brotli_file: None,
+                    catalog_prefix: option.map(str::to_owned),
+                };
+                let object = args.object().unwrap();
+                assert_eq!(object, planned);
+                let verify = |object: &R2UploadObject, policy: &str| {
+                    let mut stored = receipt(&planned);
+                    stored["stored"]["http_metadata"]["cacheControl"] = policy.into();
+                    publisher.reader.verify_with_readback(
+                        object,
+                        &fingerprint(&object.local_path).unwrap(),
+                        |downloaded, metadata| {
+                            fs::copy(&file, downloaded)?;
+                            fs::write(metadata, serde_json::to_vec(&stored)?)?;
+                            Ok(())
+                        },
+                        |_| {},
+                    )
+                };
+                verify(&object, stored_policy).unwrap();
+                let error = verify(&object, other_policy).unwrap_err().to_string();
+                assert!(error.contains("cache policy"), "{relative}: {error}");
+
+                // Without the option, a custom catalog has the policy of a data object.
+                args.catalog_prefix = None;
+                let result = verify(&args.object().unwrap(), stored_policy);
+                let custom_catalog = option.is_some() && relative == "catalog.json";
+                assert_eq!(result.is_err(), custom_catalog, "{prefix}/{relative}");
+            }
+        }
     }
 
     #[test]
@@ -2373,7 +2437,7 @@ fs.copyFileSync(args[args.indexOf('--file') + 1], path.join(__dirname, 'remote')
                 object_key: "packs/test.f16".to_owned(),
                 content_type: "application/octet-stream",
                 content_encoding: encoding,
-                cache_control: "immutable",
+                role: crate::R2ObjectRole::Data,
             }));
             let expected = fingerprint(&object.local_path).unwrap();
             let downloaded = temporary.path.join("download");
@@ -2479,7 +2543,7 @@ fs.copyFileSync(args[args.indexOf('--file') + 1], path.join(__dirname, 'remote')
             object_key: "packs/test.f16".to_owned(),
             content_type: "application/octet-stream",
             content_encoding: None,
-            cache_control: "immutable",
+            role: crate::R2ObjectRole::Data,
         }));
         let reader = Verifier::from_data(data!(Verifier {
             script: temporary.path.join("must-not-run.cjs"),

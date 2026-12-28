@@ -24,7 +24,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::r2_publish::{ATTEMPTS, Publisher, RETRY_BACKOFF, retry};
-use crate::{R2_UPLOAD_PARALLELISM, R2UploadObject, normalize_r2_prefix, r2_manifest_object};
+use crate::{R2_UPLOAD_PARALLELISM, R2Batch, R2ObjectRole, R2UploadObject};
 
 #[invariant(true)]
 #[derive(Debug, Args, Clone, Copy, Default)]
@@ -153,7 +153,7 @@ enum Outcome {
 }
 
 #[invariant(!prefix.is_empty())]
-#[invariant(r2_manifest_object(&object.object_key))]
+#[invariant(object.role == R2ObjectRole::Manifest)]
 struct PendingManifest {
     prefix: String,
     object: R2UploadObject,
@@ -189,28 +189,23 @@ impl<C: Client> Session<C> {
     /// Publish the data objects of one prefix, and keep its manifests for `finish`.
     #[requires(!bucket.trim().is_empty())]
     #[ensures(true)]
-    pub(super) fn batch(
-        &mut self,
-        bucket: &str,
-        prefix: &str,
-        objects: &[R2UploadObject],
-    ) -> Result<()> {
-        let prefix = normalize_r2_prefix(prefix)?;
+    pub(super) fn batch(&mut self, bucket: &str, batch: &R2Batch) -> Result<()> {
         publish_data(
             &self.publisher,
             bucket.trim(),
-            &prefix,
-            objects,
+            &batch.prefix,
+            &batch.objects,
             self.seed,
-            |object, outcome| self.record(&prefix, object, outcome),
+            |object, outcome| self.record(&batch.prefix, object, outcome),
         )?;
         self.pending.extend(
-            objects
+            batch
+                .objects
                 .iter()
-                .filter(|object| r2_manifest_object(&object.object_key))
+                .filter(|object| object.role == R2ObjectRole::Manifest)
                 .map(|object| {
                     new!(PendingManifest {
-                        prefix: prefix.clone(),
+                        prefix: batch.prefix.clone(),
                         object: object.clone()
                     })
                 }),
@@ -221,7 +216,7 @@ impl<C: Client> Session<C> {
     /// Publish every pending manifest and then the family catalog.
     /// The catalog is a separate argument because it is the only object that may change in place.
     #[requires(!bucket.trim().is_empty())]
-    #[requires(catalog.object_key.ends_with("/catalog.json"))]
+    #[requires(catalog.role == R2ObjectRole::Catalog)]
     #[ensures(true)]
     pub(super) fn finish(&mut self, bucket: &str, catalog: &R2UploadObject) -> Result<()> {
         let bucket = bucket.trim();
@@ -377,7 +372,7 @@ fn plain_md5(etag: &str) -> Option<[u8; 16]> {
 fn metadata_proof(live: &LiveMetadata, object: &R2UploadObject) -> Option<LocalProof> {
     // Every upload sets type and cache policy, so missing values cannot prove a match.
     if live.stored_content_type().ok()? != object.content_type
-        || live.stored_cache_control().ok()? != object.cache_control
+        || live.stored_cache_control().ok()? != object.role.cache_control()
     {
         return None;
     }
@@ -490,7 +485,7 @@ fn publish_data(
     let live = if seed.is_some()
         && objects
             .iter()
-            .any(|object| !r2_manifest_object(&object.object_key))
+            .any(|object| object.role != R2ObjectRole::Manifest)
     {
         client.metadata(bucket, &scoped_prefix).unwrap_or_else(|_| {
             eprintln!("R2 live metadata is unavailable. Check every data object in this prefix.");
@@ -504,7 +499,7 @@ fn publish_data(
     let mut unproven = Vec::new();
     for object in objects
         .iter()
-        .filter(|object| !r2_manifest_object(&object.object_key))
+        .filter(|object| object.role != R2ObjectRole::Manifest)
     {
         if let Some(metadata) = seed.and_then(|_| live.get(&object.object_key))
             && metadata_proof(metadata, object).is_some_and(|expected| {
@@ -628,7 +623,7 @@ fn conflict(bucket: &str, object: &R2UploadObject, difference: &str) -> String {
 
 /// Replace the family catalog. This is the only write over an existing object.
 #[requires(!bucket.is_empty())]
-#[requires(catalog.object_key.ends_with("/catalog.json"))]
+#[requires(catalog.role == R2ObjectRole::Catalog)]
 #[ensures(true)]
 fn replace_catalog(client: &impl Client, bucket: &str, catalog: &R2UploadObject) -> Result<()> {
     retry(
@@ -722,7 +717,7 @@ mod tests {
                 object_key: key.to_owned(),
                 content_type: "application/octet-stream",
                 content_encoding: Some("br"),
-                cache_control: "public, max-age=31536000, immutable",
+                role: R2ObjectRole::of(key, &["packs"]),
             }))
         }
     }
@@ -813,7 +808,7 @@ mod tests {
             bytes: fs::read(&object.local_path).unwrap(),
             content_type: object.content_type.to_owned(),
             content_encoding: object.content_encoding.map(str::to_owned),
-            cache_control: object.cache_control.to_owned(),
+            cache_control: object.role.cache_control().to_owned(),
         }
     }
 
@@ -900,7 +895,7 @@ mod tests {
             etag: Some(digest),
             http_metadata: Some(HttpMetadata {
                 content_type: Some(object.content_type.to_owned()),
-                cache_control: Some(object.cache_control.to_owned()),
+                cache_control: Some(object.role.cache_control().to_owned()),
                 content_encoding: object.content_encoding.map(str::to_owned),
             }),
         }
@@ -931,12 +926,21 @@ mod tests {
         total
     }
 
+    #[requires(!objects.is_empty())]
+    #[ensures(ret.prefix == prefix)]
+    fn batch(prefix: &str, objects: &[R2UploadObject]) -> R2Batch {
+        new!(R2Batch {
+            prefix: prefix.to_owned(),
+            objects: objects.to_vec(),
+        })
+    }
+
     /// Publish one batch without a manifest or a catalog.
     #[requires(true)]
     #[ensures(true)]
     fn run(bucket: &Bucket, objects: &[R2UploadObject], seed: Option<u64>) -> Result<Counts> {
         let mut session = session(bucket, seed);
-        session.batch("stub-bucket", "packs", objects)?;
+        session.batch("stub-bucket", &batch("packs", objects))?;
         Ok(counts(&session))
     }
 
@@ -948,9 +952,10 @@ mod tests {
     const CATALOG: &str = "packs/catalog.json";
 
     /// The content of one native export. The pack ID is always `pack`.
-    #[invariant(!shard.is_empty())]
+    #[invariant(!shard.is_empty() && !shard_name.is_empty())]
     #[derive(Clone)]
     struct Export {
+        shard_name: &'static str,
         shard: Vec<u8>,
         shard_brotli: Option<Vec<u8>>,
         revision: &'static str,
@@ -960,6 +965,7 @@ mod tests {
     #[ensures(ret.shard.len() == 4)]
     fn export(value: f32) -> Export {
         new!(Export {
+            shard_name: "vectors-0000.f32",
             shard: value.to_le_bytes().to_vec(),
             shard_brotli: None,
             revision: "revision-1",
@@ -986,13 +992,13 @@ mod tests {
             let corpus = pack.join("corpora/vlacku-en");
             fs::create_dir_all(&corpus).unwrap();
             fs::write(corpus.join("items.json"), "[]").unwrap();
-            fs::write(corpus.join("vectors-0000.f32"), &export.shard).unwrap();
+            fs::write(corpus.join(export.shard_name), &export.shard).unwrap();
             if let Some(brotli) = &export.shard_brotli {
                 fs::write(corpus.join("vectors-0000.f32.br"), brotli).unwrap();
             }
             let manifest = serde_json::json!({"schema_version": 1, "revision": export.revision,
                 "corpora": [{"corpus_id": "vlacku-en", "items_url": "corpora/vlacku-en/items.json",
-                    "shards": [{"url": "corpora/vlacku-en/vectors-0000.f32",
+                    "shards": [{"url": format!("corpora/vlacku-en/{}", export.shard_name),
                         "byte_len": export.shard.len(), "sha256": crate::sha256_hex(&export.shard)}]}]});
             crate::write_json_file(&pack.join("manifest.json"), &manifest).unwrap();
             let local = serde_json::json!({"schema_version": 1, "models": [{"model_key": "model",
@@ -1001,7 +1007,7 @@ mod tests {
 
             let objects = crate::r2_upload_native_objects_without_catalog(&root, "packs")?;
             let mut session = session(bucket, seed);
-            session.batch("stub-bucket", "packs", &objects)?;
+            session.batch("stub-bucket", &batch("packs", &objects))?;
             let remote = serde_json::from_slice(&bucket.snapshot()[CATALOG].bytes)?;
             let merged = crate::merge_embedding_catalog_models(
                 remote,
@@ -1086,6 +1092,7 @@ mod tests {
         let files = Files::new();
         let compressed = |stream: &[u8]| {
             new!(Export {
+                shard_name: "vectors-0000.f32",
                 shard: b"validated original bytes".to_vec(),
                 shard_brotli: Some(stream.to_vec()),
                 revision: "revision-1",
@@ -1261,6 +1268,28 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn a_file_name_that_wrangler_reads_in_another_way_stops_before_any_request() {
+        let files = Files::new();
+        for seed in MODES {
+            for shard_name in [
+                "vectors#1.f32",
+                "vectors%201.f32",
+                "vectors\\1.f32",
+                "vectors 1.f32",
+                "vectors-é.f32",
+            ] {
+                let bucket = files.published(&export(1.0));
+                let export = export(0.5).with_data(data! { shard_name: shard_name });
+                let error = files.publish(&bucket, seed, &export).unwrap_err();
+                assert!(format!("{error:#}").contains(shard_name), "{error:#}");
+                assert_eq!(bucket.calls(), [""; 0]);
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn a_lost_acknowledgment_does_not_repeat_the_write() {
         let files = Files::new();
         let object = files.object("packs/data.f16");
@@ -1291,6 +1320,8 @@ mod tests {
             assert!(format!("{error:#}").contains("stub headers differ"));
             assert_eq!(bucket.writes(), [""; 0]);
         }
+        // The family catalog itself cannot be part of a batch.
+        assert!(crate::r2_batch("packs", vec![files.object(CATALOG)]).is_err());
     }
 
     #[test]
@@ -1307,7 +1338,7 @@ mod tests {
             object_key: "packs/items.json".to_owned(),
             content_type: "application/json; charset=utf-8",
             content_encoding: None,
-            cache_control: "public, max-age=31536000, immutable",
+            role: R2ObjectRole::Data,
         }));
         let proof = metadata_proof(&live, &object)
             .expect("the supplied live entry must qualify for a local byte comparison");
@@ -1340,7 +1371,9 @@ mod tests {
         ];
         let bucket = Bucket::holding(&[&objects[1]]);
         let mut session = session(&bucket, Some(17));
-        session.batch("stub-bucket", "packs", &objects).unwrap();
+        session
+            .batch("stub-bucket", &batch("packs", &objects))
+            .unwrap();
         session
             .finish("stub-bucket", &files.object(CATALOG))
             .unwrap();
@@ -1496,9 +1529,13 @@ mod tests {
         ];
         let bucket = Bucket::holding(&[&first[0]]);
         let mut session = session(&bucket, Some(17));
-        session.batch("stub-bucket", "packs", &first).unwrap();
+        session
+            .batch("stub-bucket", &batch("packs", &first))
+            .unwrap();
         assert_eq!(bucket.calls(), ["list:packs/", "check:packs/data.f16"]);
-        session.batch("stub-bucket", "models", &second).unwrap();
+        session
+            .batch("stub-bucket", &batch("models", &second))
+            .unwrap();
         session
             .finish("stub-bucket", &files.object(CATALOG))
             .unwrap();
@@ -1548,13 +1585,19 @@ mod tests {
         ];
         let bucket = Bucket::holding(&[&first[0], &second[0]]);
         let mut session = session(&bucket, Some(17));
-        session.batch("stub-bucket", "packs", &first).unwrap();
+        session
+            .batch("stub-bucket", &batch("packs", &first))
+            .unwrap();
         bucket
             .unreadable
             .lock()
             .unwrap()
             .insert("models/data.f16".to_owned());
-        assert!(session.batch("stub-bucket", "models", &second).is_err());
+        assert!(
+            session
+                .batch("stub-bucket", &batch("models", &second))
+                .is_err()
+        );
         assert_eq!(
             bucket.calls(),
             [
@@ -1662,7 +1705,7 @@ mod tests {
         let object = files.object("packs/data.f16");
         let other = object
             .clone()
-            .with_data(data! { cache_control: "no-cache" });
+            .with_data(data! { content_type: "text/plain" });
         let bucket = Bucket {
             listed: BTreeMap::from([(object.object_key.clone(), metadata(&object))]),
             ..Bucket::holding(&[&other])

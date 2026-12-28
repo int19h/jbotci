@@ -116,6 +116,13 @@ Run one publisher at a time.
 The check and the write are two requests, so the publisher does not protect a key against a second publisher.
 Keep the exported files, their `.br` files, and the model files unchanged until the publication finishes.
 
+Each key and each prefix consists of parts with single slashes between them.
+A part contains only the characters `A-Z a-z 0-9 . _ -`, and it is never `.` or `..`.
+The read-back and Wrangler treat other characters, such as `#` and `%`, in different ways, so they could address two different objects.
+The publisher refuses such a prefix when it reads the command line.
+It refuses such a file name before the first request to R2.
+The error names the key.
+
 ### When a publication stops
 
 The message `already exists and differs from the local file` names the key, the local file, and each difference.
@@ -126,14 +133,30 @@ Do one of these:
 - If the stored object belongs to a release or to an interrupted run, restore the exact files of that run. Then run the same command again. The publisher reuses the objects that R2 already holds.
 - If you want to publish the new files, build them under a new version, so that every changed object gets a new key. The clients must use the same new version.
 
-The version has a different place in each family:
+Treat a new version as a release change. Do not change one constant and retry the upload.
 
-- A native pack takes it from `input_format_version` in `crates/jbotci-embeddings/src/lib.rs`.
-- A web pack takes it from `ARTIFACT_VERSION` in `tools/embedding-pack/f2llm/build-vector-pack.py`.
-- A model file takes it from the `v1` part of its R2 prefix in `xtask-full/src/main.rs`.
+- For native packs, coordinate the pack ID with native setup in `crates/jbotci-embeddings/src/lib.rs`. Older clients can reject a new ID. The 330M input format in `crates/jbotci-embedding-inputs/src/lib.rs` also affects web packs.
+- For web packs, change `ARTIFACT_VERSION` together in `tools/embedding-pack/f2llm/build-vector-pack.py` and `validate-vector-pack.py`. If the vector space changes, update both scripts, `xtask-full` and the browser together.
+- For model files, update the R2 prefixes and local output paths in `xtask-full/src/main.rs` together. Update the corresponding WebGPU and ONNX URLs in `crates/jbotci-ui/src/lib.rs`, and the WebGPU URL in `.github/workflows/render-image.yml`. Keep the old files available for older clients.
+
+Before publication, make sure that the target clients accept the new packs and use the intended models.
 
 Do not delete the stored object, and do not edit a pack ID in the exported files.
 Clients can still hold the old object under that key.
+
+### Releases that change only the dictionary or the book
+
+Keep the model files of the last release, and do not publish rebuilt ones.
+The manifest of a WebGPU model contains the full path of the ONNX file that the build read.
+A build from another directory therefore gives a different manifest for the same model, and the publication stops at that manifest.
+Use `--skip-build`, and give the kept model files and the new vector packs:
+
+```sh
+cargo xtask publish-f2llm-webgpu-r2 --skip-build \
+  --model-out-root LAST_RELEASE_MODELS --vector-out-dir NEW_VECTOR_PACKS
+```
+
+### Other stop messages
 
 The message `has no complete proof after 3 attempts` means that the publisher did not get a complete answer about the named object.
 The cause at the end of the message names the request that failed.
@@ -155,6 +178,9 @@ Use the built `xtask-full` binary for these examples.
 Replace the uppercase arguments with the selected bucket, keys, and local paths.
 `--file` names the original uncompressed file.
 The command selects its valid `.br` sibling when present, exactly as the publish planner does.
+The command expects the headers that a publication sets, and it knows the default catalogs of both families.
+If you check the catalog of a custom prefix, add `--catalog-prefix PREFIX`.
+Without this option, the command treats that file as a data object and reports a different cache policy.
 `--brotli-file` requires that exact sibling, so a missing sibling cannot silently select an unencoded file.
 A different path or an invalid Brotli pair fails before R2 access.
 
