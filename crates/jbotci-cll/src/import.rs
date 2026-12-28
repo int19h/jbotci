@@ -47,6 +47,31 @@ pub(crate) struct EmbeddedCllEditionAncestor {
 
 static EMBEDDED_SITE: ProcessTable<Result<CllSite, CllError>> =
     ProcessTable::new(load_embedded_cll_site);
+
+#[cfg(feature = "site_access_probe")]
+thread_local! {
+    static SITE_ACCESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read or imported the embedded book.
+///
+/// A count of zero shows that the code on this thread needs no book. That holds
+/// also when another thread imported the book first.
+#[cfg(feature = "site_access_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub fn embedded_site_access_count() -> usize {
+    SITE_ACCESSES.with(std::cell::Cell::get)
+}
+
+/// Counts one read or one import of the embedded book, in a test build.
+#[requires(true)]
+#[ensures(true)]
+fn record_site_access() {
+    #[cfg(feature = "site_access_probe")]
+    SITE_ACCESSES.with(|count| count.set(count.get() + 1));
+}
+
 static EDITION: ProcessTable<CllEdition> = ProcessTable::new(|| {
     new!(CllEdition {
         title: EMBEDDED_CLL_EDITION.title.to_owned(),
@@ -130,12 +155,14 @@ pub fn cll_edition() -> &'static CllEdition {
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|site| !site.chapters.is_empty()) || ret.is_err())]
 pub fn embedded_cll_site() -> Result<&'static CllSite, CllError> {
+    record_site_access();
     EMBEDDED_SITE.as_ref().map_err(Clone::clone)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|site| !site.chapters.is_empty()) || ret.is_err())]
 pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
+    record_site_access();
     let mut chapters = Vec::new();
     let mut sections_by_id = BTreeMap::new();
     let mut section_order = Vec::new();

@@ -1215,7 +1215,7 @@ fn topbar_layout_resolver_prefers_full_nav_then_compact_settings_then_carousel()
 #[requires(true)]
 #[ensures(true)]
 fn page_find_collects_cukta_content_but_not_toc() {
-    let page = CuktaPageData {
+    let page = new!(CuktaPageData {
         toc: vec![CuktaTocNode {
             node_id: "toc-hidden".to_owned(),
             number_label: None,
@@ -1245,13 +1245,113 @@ fn page_find_collects_cukta_content_but_not_toc() {
                 text: "Visible CLL body".to_owned(),
             }],
         },
-    };
+        references: CllPageReferences::default(),
+    });
     let texts =
         crate::page_find_view_tests::cukta_test_page_texts(&page, GentufaOrthography::Latin);
 
     assert!(texts.contains(&"Section heading".to_owned()));
     assert!(texts.contains(&"Visible CLL body".to_owned()));
     assert!(!texts.contains(&"TOC hidden label".to_owned()));
+}
+
+/// The page thread draws each kind of cukta page from the reply of the compute
+/// worker, and names the document before the reply, without a read of the
+/// book. The first read imports the whole book and blocks the page (#1491).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cukta_pages_and_their_metadata_need_no_book_on_the_page_thread() {
+    let reads_of_the_book = jbotci_cll::embedded_site_access_count;
+    let before = reads_of_the_book();
+    embedded_cll_site().expect("embedded CLL should load");
+    assert!(reads_of_the_book() > before, "the count sees a read");
+
+    let mut pages = Vec::new();
+    for path in [
+        "/cukta/section/section-mi-series",
+        "/cukta/section/section-sets",
+        "/cukta/section/section-bridi",
+        "/cukta/section/no-such-section",
+        "/cukta/index",
+        "/cukta/search?mode=valsi&q=klama",
+    ] {
+        let route = parse_test_route("", path);
+        let WebRoute::Cukta(state) = route.web_route.clone() else {
+            panic!("{path} is a cukta route");
+        };
+        let request = serde_json::to_string(&WebComputeRequest::CuktaPage {
+            base_path: "/jbotci".to_owned(),
+            state,
+        })
+        .expect("the request serializes");
+        let reply =
+            jbotci_web_core::run_web_compute_request_json(&request).expect("the worker answers");
+        pages.push((path, route, reply));
+    }
+
+    let before = reads_of_the_book();
+    let html = pages
+        .iter()
+        .map(|(path, route, reply)| {
+            route_document_meta("/jbotci", route);
+            let Ok(WebComputeResponse::CuktaPage { page, .. }) = serde_json::from_str(reply) else {
+                panic!("{path}: expected a cukta page");
+            };
+            let html = crate::page_find_view_tests::cukta_test_page_html(
+                &page,
+                "/jbotci",
+                GentufaOrthography::Latin,
+            );
+            (*path, html)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        reads_of_the_book(),
+        before,
+        "the page thread reads the book"
+    );
+
+    let examples = &html["/cukta/section/section-mi-series"];
+    assert!(examples.contains("id=\"c7e2d1\""), "{examples}");
+    assert!(examples.contains("Example 7.5"), "{examples}");
+    // The link names the example by its old ID. The router of the test has no
+    // base path, so the href has none.
+    let aliases = &html["/cukta/section/section-sets"];
+    assert!(
+        aliases.contains("href=\"/cukta/section/section-sets#c6e4d5\""),
+        "{aliases}"
+    );
+    assert!(html["/cukta/section/section-bridi"].contains("cll-chapter-prelude"));
+    assert!(html["/cukta/index"].contains("cll-index-see-target"));
+    assert!(html["/cukta/search?mode=valsi&q=klama"].contains("cll-search-result-title"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_link_in_the_book_goes_to_the_place_that_the_page_data_holds() {
+    let request = serde_json::to_string(&WebComputeRequest::CuktaPage {
+        base_path: "/jbotci".to_owned(),
+        state: CuktaWebState {
+            view: CuktaWebView::Section {
+                reference: "section-sets".to_owned(),
+            },
+        },
+    })
+    .expect("the request serializes");
+    let reply =
+        jbotci_web_core::run_web_compute_request_json(&request).expect("the worker answers");
+    let Ok(WebComputeResponse::CuktaPage { page, .. }) = serde_json::from_str(&reply) else {
+        panic!("expected a cukta page");
+    };
+    let href =
+        |target| cll_spa_inline_href("/jbotci", CllLinkKind::Example, target, &page.references);
+    assert_eq!(
+        href("example-random-id-x6Ca"),
+        "/jbotci/cukta/section/section-sets#c6e4d5"
+    );
+    assert_eq!(href("unknown-target"), "#unknown-target");
 }
 
 #[test]
@@ -4370,6 +4470,73 @@ fn document_meta_prefers_the_result_metadata_of_the_displayed_route() {
     );
     // The same holds before any result exists.
     assert_eq!(document_meta_for_route("", &route, None), route_meta);
+}
+
+/// The page shows the title of the section that it shows or loads. The answer
+/// for another section and a failed request leave no title behind.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_stale_or_failed_cukta_answer_leaves_no_title() {
+    let first = parse_test_route("/jbotci", "/jbotci/cukta/section/section-what-is-lojban");
+    let second = parse_test_route("/jbotci", "/jbotci/cukta/section/section-bridi");
+    let WebRoute::Cukta(state) = first.web_route.clone() else {
+        panic!("expected a cukta route");
+    };
+    let answer = jbotci_web_core::build_route_page_meta("/jbotci", &first.web_route);
+    let mut page = CuktaAsyncPageState {
+        state: Some(state.clone()),
+        meta: Some(answer.clone()),
+        ..CuktaAsyncPageState::default()
+    };
+    let title_for = |location: &JbotciRoute, page: &CuktaAsyncPageState| {
+        document_title_from_meta(&document_meta_for_route(
+            "/jbotci",
+            location,
+            page.meta.as_ref(),
+        ))
+    };
+    assert!(answer.title.contains("Chapter 1."), "{}", answer.title);
+    assert_eq!(title_for(&first, &page), answer.title);
+    assert_eq!(title_for(&second, &page), "jbotci CLL");
+
+    page = cukta_async_error_state(state, "compute worker failed");
+    assert_eq!(page.error.as_deref(), Some("compute worker failed"));
+    assert_eq!(title_for(&first, &page), "jbotci CLL");
+}
+
+/// On a direct visit, the head that the server sent stands until the worker
+/// answers or fails.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn the_head_of_a_direct_visit_to_a_section_stands_until_the_answer() {
+    let location = parse_test_route("/jbotci", "/jbotci/cukta/section/section-bridi");
+    let WebRoute::Cukta(state) = location.web_route.clone() else {
+        panic!("expected a cukta route");
+    };
+    let waiting = CuktaAsyncPageState::default();
+    let canonical_url = route_document_meta("/jbotci", &location)
+        .into_data()
+        .canonical_url;
+    let stands = |location: &JbotciRoute, page: &CuktaAsyncPageState, head: Option<&str>| {
+        section_head_stands("/jbotci", location, page, head)
+    };
+    assert!(stands(&location, &waiting, Some(&canonical_url)));
+    // The head came with another route, or it names no route.
+    assert!(!stands(&location, &waiting, Some("/jbotci/gentufa")));
+    assert!(!stands(&location, &waiting, None));
+    // The answer and a failure both replace the head.
+    let answered = CuktaAsyncPageState {
+        meta: Some(route_document_meta("/jbotci", &location)),
+        ..waiting.clone()
+    };
+    assert!(!stands(&location, &answered, Some(&canonical_url)));
+    let failed = cukta_async_error_state(state, "compute worker failed");
+    assert!(!stands(&location, &failed, Some(&canonical_url)));
+    // The metadata of the index is final before any answer.
+    let index = parse_test_route("/jbotci", "/jbotci/cukta/index");
+    assert!(!stands(&index, &waiting, Some("/jbotci/cukta/index")));
 }
 
 #[test]

@@ -426,6 +426,17 @@ const ROUTES = {
       { text: "The hills are alive with the sounds of Lojban", within: ".cll-toc-scroll" },
     ],
   },
+  // The text of an example comes beside the blocks of the page, in the reply of
+  // the compute worker. Find covers it as it covers the blocks.
+  cuktaExamples: {
+    name: "cukta examples",
+    path: "/cukta/section/section-mi-series",
+    ready: "figure.cll-example",
+    region: "main.cll-main",
+    excluded: ["input", "textarea", "select", "svg", "math", "button", "[role=tooltip]", ".rich-dictionary-tooltip", ".cll-parse-example"],
+    runs: ["p", "li", "td", "th", "dd", "dt", "h1", "h2", "h3", "h4", "figcaption", "blockquote"],
+    negatives: [{ text: "Parse", within: ".cll-parse-example" }],
+  },
 };
 
 async function openRoute(page, route) {

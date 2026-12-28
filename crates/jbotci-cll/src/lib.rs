@@ -32,6 +32,8 @@ mod xml_space;
 use xml_space::{is_all_xml_space, plain_text_projection, split_plain_space};
 
 mod import;
+#[cfg(feature = "site_access_probe")]
+pub use import::embedded_site_access_count;
 #[cfg(test)]
 use import::{
     BlockParseState, EMBEDDED_CLL_CHAPTERS, chrestomathy_area_no_parse_rows, decode_chapter_xml,
@@ -78,6 +80,9 @@ pub use links::{
     cll_link_href, cll_resolve_example_reference, cll_resolve_section_reference,
     cll_search_chunk_href, section_href,
 };
+
+mod page_references;
+pub use page_references::{CllPageReferenceCollector, CllPageReferences};
 
 mod search;
 #[cfg(test)]

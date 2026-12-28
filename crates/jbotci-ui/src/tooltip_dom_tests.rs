@@ -334,8 +334,9 @@ fn CardLinkPage() -> Element {
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
     let pending_cukta_scroll = use_signal(|| None);
+    let references = jbotci_cll::CllPageReferences::default();
     let cll_context = CllViewContext {
-        site: None,
+        references: &references,
         pending_cukta_scroll,
         base_path: "",
         orthography: GentufaOrthography::Latin,
@@ -367,7 +368,7 @@ fn CardLinkPage() -> Element {
             { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, hover, activity, export_task), &PageFindPaint::default()) }
         }
         div { id: "rafsi-zma",
-            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "zma" }) }
+            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, &cll_spa_inline_href("", CllLinkKind::Rafsi, "zma", &references), pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "zma" }) }
         }
         div { id: "ebnf-rafsi",
             { render_page_find_node(&cll_ebnf_link_view(cll_context, "cll-ebnf-rafsi", page_find_text("kla"), Some("../vlacku?mode=rafsi&q=kla")), &PageFindPaint::default()) }
@@ -376,7 +377,7 @@ fn CardLinkPage() -> Element {
             { render_page_find_node(&cll_ebnf_token_view(cll_context, &CllEbnfToken::ElidableTerminator { body: "kla".to_owned(), href: Some("../vlacku?mode=rafsi&q=kla".to_owned()) }), &PageFindPaint::default()) }
         }
         div { id: "dictionary-aa",
-            { render_cll_link_with_child("a'a", CllLinkKind::Dictionary, pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "a'a" }) }
+            { render_cll_link_with_child("a'a", CllLinkKind::Dictionary, &cll_spa_inline_href("", CllLinkKind::Dictionary, "a'a", &references), pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "a'a" }) }
         }
         div { id: "canonical-ie",
             { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ie", "/vlacku/.ie", "", GentufaOrthography::Latin), &PageFindPaint::default()) }
@@ -385,10 +386,10 @@ fn CardLinkPage() -> Element {
             { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "ma'uci'i", "/vlacku/ma'uci'i", "", GentufaOrthography::Latin), &PageFindPaint::default()) }
         }
         div { id: "base-vlacku-word",
-            { render_cll_link_with_child("klama", CllLinkKind::Dictionary, pending_cukta_scroll, "/vlacku", GentufaOrthography::Latin, rsx! { "klama" }) }
+            { render_cll_link_with_child("klama", CllLinkKind::Dictionary, &cll_spa_inline_href("/vlacku", CllLinkKind::Dictionary, "klama", &references), pending_cukta_scroll, "/vlacku", GentufaOrthography::Latin, rsx! { "klama" }) }
         }
         div { id: "base-vlacku-rafsi",
-            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "/vlacku", GentufaOrthography::Latin, rsx! { "zma" }) }
+            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, &cll_spa_inline_href("/vlacku", CllLinkKind::Rafsi, "zma", &references), pending_cukta_scroll, "/vlacku", GentufaOrthography::Latin, rsx! { "zma" }) }
         }
         div { id: "outside-base",
             { render_page_find_node(&vlacku_inline_word_ref_view(card_signals, false, "klama", "/foo/vlacku/klama", "", GentufaOrthography::Latin), &PageFindPaint::default()) }
@@ -629,7 +630,12 @@ fn dictionary_trigger_keeps_a_plain_headword_when_the_word_page_matches() {
     let html = card_link_html();
     let card = dictionary_tooltip_for_word("", "a'a").expect("a'a");
     assert_ne!(
-        cll_spa_inline_href("", CllLinkKind::Dictionary, "a'a"),
+        cll_spa_inline_href(
+            "",
+            CllLinkKind::Dictionary,
+            "a'a",
+            &jbotci_cll::CllPageReferences::default()
+        ),
         card.href,
         "the dictionary link and the card href differ by encoding"
     );

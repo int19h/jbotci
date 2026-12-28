@@ -2006,6 +2006,16 @@ pub fn jbotci_compute_handle(request_json: &str) -> Result<String, JsValue> {
     web_compute_handle(request_json).map_err(|error| JsValue::from_str(&error))
 }
 
+/// How many times this Wasm instance read or imported the embedded book. The
+/// page and each compute worker have their own instance.
+#[cfg(all(target_arch = "wasm32", feature = "web-cll-site-probe-tests"))]
+#[wasm_bindgen(js_name = jbotciCllSiteAccessCount)]
+#[requires(true)]
+#[ensures(true)]
+pub fn jbotci_cll_site_access_count() -> usize {
+    jbotci_cll::embedded_site_access_count()
+}
+
 #[cfg(target_arch = "wasm32")]
 #[requires(!request_json.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|json| !json.is_empty()) || ret.is_err())]
@@ -2564,13 +2574,7 @@ pub(super) fn push_unique_filter(filters: &mut Vec<String>, filter: &str) {
 #[requires(!message.is_empty())]
 #[ensures(matches!(ret.page_kind, CuktaPageKind::Error { .. }))]
 pub(super) fn cukta_loading_page_data(message: &str) -> CuktaPageData {
-    CuktaPageData {
-        toc: Vec::new(),
-        current_section_id: None,
-        page_kind: CuktaPageKind::Error {
-            message: message.to_owned(),
-        },
-    }
+    CuktaPageData::message(Vec::new(), message.to_owned())
 }
 
 #[requires(!message.is_empty())]
@@ -7213,6 +7217,26 @@ pub(super) fn sync_document_head(meta: &PageMeta) {
     let _ = meta;
 }
 
+/// The canonical URL in the metadata block of the document head. The server
+/// and `sync_document_head` both write that block.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn document_head_canonical_url() -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .query_selector("link[data-jbotci-meta='1'][rel='canonical']")
+        .ok()??
+        .get_attribute("href")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(ret.is_none())]
+pub(super) fn document_head_canonical_url() -> Option<String> {
+    None
+}
+
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
@@ -7291,6 +7315,13 @@ pub(super) fn absolute_href_for_client(href: &str) -> String {
             return format!("{}{}", origin.trim_end_matches('/'), href);
         }
     }
+    href.to_owned()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(ret == href)]
+pub(super) fn absolute_href_for_client(href: &str) -> String {
     href.to_owned()
 }
 

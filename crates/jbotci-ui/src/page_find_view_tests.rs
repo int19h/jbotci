@@ -961,12 +961,14 @@ fn gentufa_mekso_hits_cross_formula_edges() {
     }
 }
 
-/// The view of a CLL block, built inside a component.
+/// The view of a CLL block, built inside a component. The block draws the
+/// examples and the links that it has on a page of the book.
 #[requires(true)]
 #[ensures(true)]
 fn cll_test_block_view(block: &CllBlock, orthography: GentufaOrthography) -> PageFindView {
+    let page = cukta_test_section(vec![block.clone()]);
     let context = CllViewContext {
-        site: None,
+        references: &page.references,
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
         orthography,
@@ -1001,8 +1003,9 @@ fn cll_test_heading_view(
     heading: &jbotci_web_core::CuktaSectionHeading,
     orthography: GentufaOrthography,
 ) -> PageFindView {
+    let references = jbotci_cll::CllPageReferences::default();
     let context = CllViewContext {
-        site: None,
+        references: &references,
         pending_cukta_scroll: use_signal(|| None),
         base_path: "",
         orthography,
@@ -1057,8 +1060,9 @@ pub(crate) fn cll_test_inline_texts(
 ) -> Vec<String> {
     let inlines = inlines.to_vec();
     page_find_view_leaf_texts(move || {
+        let references = jbotci_cll::CllPageReferences::default();
         let context = CllViewContext {
-            site: None,
+            references: &references,
             pending_cukta_scroll: use_signal(|| None),
             base_path: "",
             orthography,
@@ -1142,6 +1146,28 @@ pub(crate) fn cukta_test_page_texts(
             orthography,
         )
     })
+}
+
+/// The HTML of a cukta page, drawn with no search.
+#[requires(base_path.is_empty() || base_path.starts_with('/'))]
+#[ensures(true)]
+pub(crate) fn cukta_test_page_html(
+    page: &CuktaPageData,
+    base_path: &'static str,
+    orthography: GentufaOrthography,
+) -> String {
+    let page = page.clone();
+    render_page_find_view_case("", move || {
+        cukta_main_view(
+            &page,
+            use_signal(CuktaWebState::default),
+            use_signal(CuktaWebState::default),
+            use_signal(|| None),
+            base_path,
+            orthography,
+        )
+    })
+    .0
 }
 
 #[requires(true)]

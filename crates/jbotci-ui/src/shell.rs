@@ -11,10 +11,43 @@ pub(super) fn App() -> Element {
     }
 }
 
+/// The metadata that `route` has before the compute worker answers.
 #[requires(true)]
 #[ensures(!ret.title.is_empty())]
 pub(super) fn route_document_meta(base_path: &str, route: &JbotciRoute) -> PageMeta {
-    build_route_page_meta(base_path, &route.web_route)
+    build_provisional_page_meta(base_path, &route.web_route)
+}
+
+/// Whether the head of the document already describes the CLL section of
+/// `location`, so that it stands until the worker answers.
+///
+/// On a direct visit the server sends the finished title of the section. The
+/// metadata of the route names no section, so it would replace that title with
+/// a less exact one. `head_canonical_url` is the canonical URL in the head. It
+/// tells whose metadata the head holds, because an offline page can come with
+/// the head of another route. A failed request clears the head.
+#[requires(true)]
+#[ensures(ret -> page.meta.is_none() && page.error.is_none() && head_canonical_url.is_some())]
+pub(super) fn section_head_stands(
+    base_path: &str,
+    location: &JbotciRoute,
+    page: &CuktaAsyncPageState,
+    head_canonical_url: Option<&str>,
+) -> bool {
+    matches!(
+        &location.web_route,
+        WebRoute::Cukta(CuktaWebState {
+            view: CuktaWebView::Section { .. }
+        })
+    ) && page.meta.is_none()
+        && page.error.is_none()
+        && head_canonical_url.is_some_and(|url| {
+            url == absolute_href_for_client(
+                &route_document_meta(base_path, location)
+                    .into_data()
+                    .canonical_url,
+            )
+        })
 }
 
 #[requires(true)]
@@ -25,9 +58,9 @@ pub(super) fn document_title_from_meta(meta: &PageMeta) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn apply_document_meta(mut document_meta: Signal<PageMeta>, meta: PageMeta) {
+pub(super) fn apply_document_meta(mut document_meta: Signal<Option<PageMeta>>, meta: PageMeta) {
     sync_document_head(&meta);
-    document_meta.set(meta);
+    document_meta.set(Some(meta));
 }
 
 /// The metadata describing the document the browser is currently showing.
@@ -202,8 +235,16 @@ pub(super) fn AppShell() -> Element {
     // `use_signal` runs its initializer on the first render only. Building the
     // route's metadata inside it keeps that work off every later render, where
     // the signal already holds what `document_meta_for_route` derived.
-    let document_meta =
-        use_signal(move || route_document_meta(&initial_meta_base_path, &initial_meta_location));
+    // It holds nothing while the head that came with the document stands.
+    let document_meta = use_signal(move || {
+        let head_stands = section_head_stands(
+            &initial_meta_base_path,
+            &initial_meta_location,
+            &CuktaAsyncPageState::default(),
+            document_head_canonical_url().as_deref(),
+        );
+        (!head_stands).then(|| route_document_meta(&initial_meta_base_path, &initial_meta_location))
+    });
     let app_history = history();
     let settings = use_signal(load_settings);
     let initial_dialect_settings = load_dialect_settings();
@@ -358,7 +399,7 @@ pub(super) fn AppShell() -> Element {
         },
     ));
     let document_meta_value = document_meta.read().clone();
-    let document_title = document_title_from_meta(&document_meta_value);
+    let document_title = document_meta_value.as_ref().map(document_title_from_meta);
     let cukta_committed_state_value = cukta_committed_state.read().clone();
     let cukta_page_value = cukta_page.read().clone();
     let vlacku_committed_state_value = vlacku_committed_state.read().clone();
@@ -525,9 +566,22 @@ pub(super) fn AppShell() -> Element {
     ));
     let document_meta_route_location = current_route_location.clone();
     let document_meta_base_path = base_path.clone();
+    let cukta_failed = cukta_page_value.error.is_some();
     use_effect(use_reactive(
-        (&document_meta_route_location, &active_document_page_meta),
-        move |(location, page_meta)| {
+        (
+            &document_meta_route_location,
+            &active_document_page_meta,
+            &cukta_failed,
+        ),
+        move |(location, page_meta, _)| {
+            if section_head_stands(
+                &document_meta_base_path,
+                &location,
+                &cukta_page.peek(),
+                document_head_canonical_url().as_deref(),
+            ) {
+                return;
+            }
             apply_document_meta(
                 document_meta,
                 document_meta_for_route(&document_meta_base_path, &location, page_meta.as_ref()),
@@ -1163,7 +1217,9 @@ pub(super) fn AppShell() -> Element {
         static_asset_href_with_base_path(&base_path, APPLE_TOUCH_ICON_ASSET_PATH);
 
     rsx! {
-        document::Title { "{document_title}" }
+        if let Some(document_title) = document_title {
+            document::Title { "{document_title}" }
+        }
         style { "{font_face_css()}\n{critical_startup_css()}" }
         document::Stylesheet { href: MAIN_CSS }
         if cfg!(target_arch = "wasm32") {
