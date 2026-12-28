@@ -9,12 +9,25 @@
 //! unmapped variable). Glyph styling and final text rendering live in
 //! `jbotci-output`, which is implemented on top of these segments.
 //!
+//! Display and numbering are separate. A `$...$` block is shown as a place
+//! marker only when the whole block is a chain of one or more aliases
+//! (`$x_1$`, `$x_1=b_1$`, `$x_1 = $`), optionally ending in an open equals sign
+//! whose trailing text is preserved. Any other block — a formula such as
+//! `$x_1 + x_2$` or a malformed block such as `$j=1=s_1$` — is kept whole as
+//! literal [`DefinitionPlaceSegment::Text`] and is never scanned as prose.
+//!
+//! A kept-whole block still counts for numbering exactly as the old scanner
+//! did: it contributes the first variable that scanner found (and nothing if
+//! that scanner found none), and it reserves every explicit positive `x_N`
+//! index it contains, but it supplies no secondary aliases. A whole-marker
+//! block contributes all of its IDs. The first variable of a block leads its
+//! displayed place; a later block led by the same ID reuses that place.
+//!
 //! The two line kinds follow different alias rules, matching jbovlaste
-//! conventions: definition lines only resolve variables that lead a
-//! definition block (a later block led by the same ID can still establish its
-//! own displayed place), while notes lines resolve every ID in every
-//! definition block, with the first occurrence winning. Unmapped variables
-//! are preserved verbatim in definition lines but surface as
+//! conventions: definition lines resolve a marker through the leading IDs of
+//! definition blocks, while notes lines resolve every ID in every definition
+//! block, with the first occurrence winning. Unmapped variables are preserved
+//! verbatim in definition lines but surface as
 //! [`DefinitionPlaceSegment::UnmappedVariable`] in notes lines so callers can
 //! decide how to present them.
 
@@ -91,8 +104,8 @@ impl DefinitionPlaceMap {
     )]
     pub fn from_definition(definition: &str) -> Self {
         let normalized = normalize_place_block_separators(definition);
-        let blocks = collect_definition_place_blocks(&normalized);
-        build_definition_place_map(&blocks)
+        let (blocks, reserved_indices) = collect_definition_place_blocks(&normalized);
+        build_definition_place_map(&blocks, &reserved_indices)
     }
 
     #[requires(true)]
@@ -196,15 +209,20 @@ fn definition_place_segments_for_line(
             break;
         };
         let block_text = &after_open[..close_index];
-        if let Some((place_id, _)) = find_place_var(block_text) {
+        if let Some((ids, suffix)) = classify_marker(block_text) {
+            // A whole-marker block resolves through its leading ID. The open
+            // final equals sign, if any, is preserved as trailing text.
+            let first_id = ids
+                .first()
+                .expect("a classified marker holds at least one atom");
             let place = match line_kind {
-                DefinitionPlaceLineKind::Definition => place_map.definition_place_for(&place_id),
-                DefinitionPlaceLineKind::Notes => place_map.place_for(&place_id),
+                DefinitionPlaceLineKind::Definition => place_map.definition_place_for(first_id),
+                DefinitionPlaceLineKind::Notes => place_map.place_for(first_id),
             };
             if let Some(place) = place {
                 push_segment(&mut output, new!(DefinitionPlaceSegment::Place(place)));
             } else if line_kind == DefinitionPlaceLineKind::Notes {
-                let data = place_id.into_data();
+                let data = first_id.clone().into_data();
                 push_segment(
                     &mut output,
                     new!(DefinitionPlaceSegment::UnmappedVariable {
@@ -215,7 +233,11 @@ fn definition_place_segments_for_line(
             } else {
                 push_text_segment(&mut output, format!("${block_text}$"));
             }
+            if !suffix.is_empty() {
+                push_text_segment(&mut output, suffix.to_owned());
+            }
         } else {
+            // A formula or malformed block stays whole; its body is never prose.
             push_text_segment(&mut output, format!("${block_text}$"));
         }
         remaining = &after_open[close_index + 1..];
@@ -298,7 +320,7 @@ fn span_subscript_digits(input: &str) -> (&str, &str) {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_none_or(|value| value > 0))]
 fn decode_subscript_digits(input: &str) -> Option<usize> {
     if input.is_empty() {
         return None;
@@ -307,6 +329,10 @@ fn decode_subscript_digits(input: &str) -> Option<usize> {
     for character in input.chars() {
         let digit = subscript_digit_value(character)?;
         value = value.checked_mul(10)?.checked_add(digit)?;
+    }
+    // A zero subscript is not a one-based place; keep it as prose like overflow.
+    if value == 0 {
+        return None;
     }
     Some(value)
 }
@@ -345,9 +371,11 @@ fn normalize_place_block_separators(input: &str) -> String {
 }
 
 #[requires(true)]
-#[ensures(input.is_empty() -> ret.is_empty())]
-fn collect_definition_place_blocks(input: &str) -> Vec<DefinitionPlaceBlock> {
+#[ensures(input.is_empty() -> ret.0.is_empty() && ret.1.is_empty())]
+#[expensive_ensures(ret.1.iter().all(|index| *index > 0))]
+fn collect_definition_place_blocks(input: &str) -> (Vec<DefinitionPlaceBlock>, Vec<usize>) {
     let mut blocks = Vec::new();
+    let mut reserved_indices = Vec::new();
     let mut remaining = input;
     while !remaining.is_empty() {
         let Some(open_index) = remaining.find('$') else {
@@ -357,31 +385,66 @@ fn collect_definition_place_blocks(input: &str) -> Vec<DefinitionPlaceBlock> {
         let Some(close_index) = after_open.find('$') else {
             break;
         };
-        let ids = collect_place_ids_in_block(&after_open[..close_index]);
-        if !ids.is_empty() {
+        let body = &after_open[..close_index];
+        if let Some((ids, _suffix)) = classify_marker(body) {
             blocks.push(new!(DefinitionPlaceBlock { ids }));
+        } else {
+            // A kept-whole block reserves every explicit positive x_N index and
+            // counts only the first variable the old scanner found, if any. It
+            // supplies no secondary aliases.
+            for index in collect_x_reservations(body) {
+                if !reserved_indices.contains(&index) {
+                    reserved_indices.push(index);
+                }
+            }
+            if let Some((first_id, _rest)) = find_place_var(body) {
+                blocks.push(new!(DefinitionPlaceBlock {
+                    ids: vec![first_id],
+                }));
+            }
         }
         remaining = &after_open[close_index + 1..];
     }
-    blocks
+    (blocks, reserved_indices)
 }
 
 #[requires(true)]
-#[ensures(input.is_empty() -> ret.is_empty())]
-fn collect_place_ids_in_block(input: &str) -> Vec<PlaceId> {
-    let mut ids = Vec::new();
-    let mut remaining = input;
-    while let Some((id, rest)) = find_place_var(remaining) {
-        ids.push(id);
-        remaining = rest;
+#[ensures(ret.iter().all(|index| *index > 0))]
+#[expensive_ensures(ret.iter().enumerate().all(|(index, value)| {
+    ret[..index].iter().all(|earlier| earlier != value)
+}))]
+fn collect_x_reservations(body: &str) -> Vec<usize> {
+    let mut reserved = Vec::new();
+    let mut remaining = body;
+    while !remaining.is_empty() {
+        let (letters, after_letters) = span_ascii_letters(remaining);
+        if letters.is_empty() {
+            let mut chars = remaining.chars();
+            chars.next();
+            remaining = chars.as_str();
+            continue;
+        }
+        // Only a whole ASCII letter run of exactly `x` supplies a reservation:
+        // neither `ax_2` nor `\max_2` supplies `x_2`.
+        if letters == "x" {
+            if let Some((index, _rest)) = read_index(after_letters) {
+                if !reserved.contains(&index) {
+                    reserved.push(index);
+                }
+            }
+        }
+        remaining = after_letters;
     }
-    ids
+    reserved
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn build_definition_place_map(blocks: &[DefinitionPlaceBlock]) -> DefinitionPlaceMap {
-    let mut used_places = Vec::new();
+fn build_definition_place_map(
+    blocks: &[DefinitionPlaceBlock],
+    reserved_indices: &[usize],
+) -> DefinitionPlaceMap {
+    let mut used_places = reserved_indices.to_vec();
     for block in blocks {
         let first_id = block
             .ids
@@ -498,14 +561,156 @@ fn find_place_var(input: &str) -> Option<(PlaceId, &str)> {
 #[requires(!digits.is_empty())]
 #[ensures(ret.as_ref().is_none_or(|place_id| place_id.letter == letter))]
 fn place_id(letter: &str, digits: &str) -> Option<PlaceId> {
-    let index = digits.parse::<usize>().ok()?;
-    if index == 0 {
-        return None;
-    }
+    let index = parse_positive_index(digits)?;
     Some(new!(PlaceId {
         letter: letter.to_owned(),
         index,
     }))
+}
+
+/// The shared index reader: a complete ASCII digit run decoded to a positive
+/// `usize`. Zero and overflow both yield `None` so every path agrees.
+#[requires(true)]
+#[ensures(ret.is_none_or(|index| index > 0))]
+fn parse_positive_index(digits: &str) -> Option<usize> {
+    let index = digits.parse::<usize>().ok()?;
+    (index > 0).then_some(index)
+}
+
+/// Classify a normalized `$...$` body as a whole place marker.
+///
+/// The grammar is `ws atom (ws "=" ws atom)* (ws "=")? ws`, where an atom is an
+/// id or a braced `{ ws id ws }` and an id is `letter+ "_" (digits | "{" digits
+/// "}")`. The whole body must match; any residue rejects the block. On success
+/// the IDs are returned in source order together with a borrowed suffix: the
+/// text after the last atom when a final equals sign follows it, otherwise
+/// empty. A forward cursor is used, never a recursive retry at each letter.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|(ids, suffix)| !ids.is_empty() && body.ends_with(suffix)))]
+#[expensive_ensures(ret.as_ref().is_none_or(|(_, suffix)| {
+    suffix.is_empty()
+        || (suffix.chars().filter(|character| *character == '=').count() == 1
+            && suffix
+                .chars()
+                .all(|character| character == '=' || character.is_whitespace()))
+}))]
+fn classify_marker(body: &str) -> Option<(Vec<PlaceId>, &str)> {
+    let rest = skip_whitespace(body);
+    let (first_id, after_first) = parse_atom(rest)?;
+    let mut ids = vec![first_id];
+    let mut after_last_atom = after_first;
+    loop {
+        let rest = skip_whitespace(after_last_atom);
+        let Some(rest) = rest.strip_prefix('=') else {
+            break;
+        };
+        let rest = skip_whitespace(rest);
+        let Some((id, after_atom)) = parse_atom(rest) else {
+            break;
+        };
+        ids.push(id);
+        after_last_atom = after_atom;
+    }
+    let rest = skip_whitespace(after_last_atom);
+    if let Some(after_equals) = rest.strip_prefix('=') {
+        // An open final equals sign keeps everything after the last atom.
+        if !skip_whitespace(after_equals).is_empty() {
+            return None;
+        }
+        Some((ids, after_last_atom))
+    } else {
+        if !rest.is_empty() {
+            return None;
+        }
+        Some((ids, ""))
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|(_, rest)| rest.len() < input.len()))]
+fn parse_atom(input: &str) -> Option<(PlaceId, &str)> {
+    if let Some(after_open) = input.strip_prefix('{') {
+        let rest = skip_whitespace(after_open);
+        let (id, after_id) = parse_id(rest)?;
+        let rest = skip_whitespace(after_id);
+        let after_close = rest.strip_prefix('}')?;
+        Some((id, after_close))
+    } else {
+        parse_id(input)
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|(id, rest)| id.index > 0 && rest.len() < input.len()))]
+fn parse_id(input: &str) -> Option<(PlaceId, &str)> {
+    let (letters, rest) = span_var_letters(input);
+    if letters.is_empty() {
+        return None;
+    }
+    let (index, after_index) = read_index(rest)?;
+    Some((
+        new!(PlaceId {
+            letter: letters.to_owned(),
+            index,
+        }),
+        after_index,
+    ))
+}
+
+/// Read `"_" (digits | "{" digits "}")` and return the positive index with the
+/// unconsumed remainder. Missing braces, an empty digit run, zero and overflow
+/// all reject.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|(index, rest)| *index > 0 && rest.len() < input.len()))]
+fn read_index(input: &str) -> Option<(usize, &str)> {
+    let rest = input.strip_prefix('_')?;
+    if let Some(after_open) = rest.strip_prefix('{') {
+        let (digits, after_digits) = span_ascii_digits(after_open);
+        if digits.is_empty() {
+            return None;
+        }
+        let after_close = after_digits.strip_prefix('}')?;
+        let index = parse_positive_index(digits)?;
+        Some((index, after_close))
+    } else {
+        let (digits, after_digits) = span_ascii_digits(rest);
+        if digits.is_empty() {
+            return None;
+        }
+        let index = parse_positive_index(digits)?;
+        Some((index, after_digits))
+    }
+}
+
+#[requires(true)]
+#[ensures(input.ends_with(ret) && ret.len() <= input.len())]
+#[ensures(ret.is_empty() || !ret.starts_with(char::is_whitespace))]
+fn skip_whitespace(input: &str) -> &str {
+    let end = input
+        .char_indices()
+        .find_map(|(index, character)| (!character.is_whitespace()).then_some(index))
+        .unwrap_or(input.len());
+    &input[end..]
+}
+
+#[requires(true)]
+#[ensures(ret.0.chars().all(is_var_letter))]
+fn span_var_letters(input: &str) -> (&str, &str) {
+    let end = input
+        .char_indices()
+        .find_map(|(index, character)| (!is_var_letter(character)).then_some(index))
+        .unwrap_or(input.len());
+    input.split_at(end)
+}
+
+#[requires(true)]
+#[ensures(ret.0.chars().all(|character| character.is_ascii_alphabetic()))]
+fn span_ascii_letters(input: &str) -> (&str, &str) {
+    let end = input
+        .char_indices()
+        .find_map(|(index, character)| (!character.is_ascii_alphabetic()).then_some(index))
+        .unwrap_or(input.len());
+    input.split_at(end)
 }
 
 #[requires(true)]
@@ -859,6 +1064,322 @@ mod tests {
                 new!(DefinitionPlaceSegment::Place(1)),
                 new!(DefinitionPlaceSegment::Place(1)),
                 new!(DefinitionPlaceSegment::Text(" again.".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn keeps_a_whole_formula_block_as_text() {
+        let definition = r"$\frac{(x_1 - x_2)}{x_3}$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![new!(DefinitionPlaceSegment::Text(
+                r"$\frac{(x_1 - x_2)}{x_3}$".to_owned()
+            ))]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn keeps_multiplication_formulas_byte_for_byte() {
+        for definition in [
+            r"$x_1 = x_2 \times {x_3}^{x_4}$",
+            r"$x_1 = x_2 \times 10^{x_3}$",
+        ] {
+            let place_map = DefinitionPlaceMap::from_definition(definition);
+            assert_eq!(
+                definition_place_segments_for_definition_line(definition, &place_map),
+                vec![new!(DefinitionPlaceSegment::Text(definition.to_owned()))],
+                "{definition}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reciprocal_formula_reserves_its_explicit_index() {
+        let definition = "$a_1$ $(1/x_{2})$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" $(1/x_{2})$ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(3)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rejected_block_supplies_no_secondary_alias() {
+        let definition = "$a_1$ $x_3 = b_2 + x_{1}$ $c_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(2)),
+                new!(DefinitionPlaceSegment::Text(
+                    " $x_3 = b_2 + x_{1}$ ".to_owned()
+                )),
+                new!(DefinitionPlaceSegment::Place(4)),
+            ]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$b_2$", &place_map),
+            vec![new!(DefinitionPlaceSegment::UnmappedVariable {
+                letter: "b".to_owned(),
+                index: 2,
+            })]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn hidden_leader_and_explicit_index_both_count() {
+        let definition = "$a_1$ $ax_1 + x_0 + x_2$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(
+                    " $ax_1 + x_0 + x_2$ ".to_owned()
+                )),
+                new!(DefinitionPlaceSegment::Place(4)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn zero_index_ends_the_first_id_search() {
+        let definition = "$x_0 + a_1$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text("$x_0 + a_1$ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(1)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn malformed_block_keeps_its_number_in_the_map() {
+        let definition = "$c_1=d=1$ $d_2$ $d_3$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text("$c_1=d=1$ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(3)),
+            ]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$c_1$", &place_map),
+            vec![new!(DefinitionPlaceSegment::Place(1))]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn skipped_typo_block_does_not_shift_later_markers() {
+        let definition = "Computer $j=1=s_1$ is connected to computer $j_2=s_1$ via medium $j_3$.";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text(
+                    "Computer $j=1=s_1$ is connected to computer ".to_owned()
+                )),
+                new!(DefinitionPlaceSegment::Place(2)),
+                new!(DefinitionPlaceSegment::Text(" via medium ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(3)),
+                new!(DefinitionPlaceSegment::Text(".".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn repeated_rejected_leader_consumes_one_number() {
+        let definition = "$a_1 + a_2$ $(a_1)$ $b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text(
+                    "$a_1 + a_2$ $(a_1)$ ".to_owned()
+                )),
+                new!(DefinitionPlaceSegment::Place(2)),
+            ]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$a_2$", &place_map),
+            vec![new!(DefinitionPlaceSegment::UnmappedVariable {
+                letter: "a".to_owned(),
+                index: 2,
+            })]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn open_final_equals_suffix_is_preserved() {
+        let definition = "$x_1 = $ka$_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" = ka$_1$".to_owned())),
+            ]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$x_1 =$ A", &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" = A".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn notes_keep_comparison_and_unmapped_final_equals() {
+        let definition = "$b_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![new!(DefinitionPlaceSegment::Place(1))]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$ x_1 > 0 $ $b_1$ $z_3=$", &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text("$ x_1 > 0 $ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::UnmappedVariable {
+                    letter: "z".to_owned(),
+                    index: 3,
+                }),
+                new!(DefinitionPlaceSegment::Text("=".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn notes_formula_with_empty_map_stays_whole() {
+        let place_map = DefinitionPlaceMap::from_definition("");
+        assert_eq!(
+            definition_place_segments_for_notes_line("$1/|x_2|$", &place_map),
+            vec![new!(DefinitionPlaceSegment::Text("$1/|x_2|$".to_owned()))]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn prose_subscripts_zero_and_unmatched_tail() {
+        let definition = "x1 x_1 x₀ x₁ x₁₂ $x_0$ $x_{2$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text("x1 x_1 x₀ ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(12)),
+                new!(DefinitionPlaceSegment::Text(" $x_0$ $x_{2$".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn subtraction_formula_and_unmatched_dollar_tail() {
+        let definition = "$x_1 = x_2 - x_3$ $x_1=x_2$ $x_3";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Text(
+                    "$x_1 = x_2 - x_3$ ".to_owned()
+                )),
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" $x_3".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn secondary_x_resolves_without_reserving() {
+        let definition = "$b_1=x_2$ $c_1$ $d_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(3)),
+            ]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$b_1$ $x_2$", &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2)),
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn first_alias_and_later_leader_keep_distinct_places() {
+        let definition = "$ b_1 = xa_{1}=g_1 $ ${x_3}$ $xa_1$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            definition_place_segments_for_definition_line(definition, &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(3)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2)),
+            ]
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$xa_1$ $g_1$", &place_map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(1)),
             ]
         );
     }

@@ -397,6 +397,33 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn formula_endpoint_stays_whole_in_message_and_plain_text() {
+        let cards = cards("bi'oi");
+        let results = PagedResults::from_all(cards, PageNumber::first()).expect("page");
+        let rendered = render(
+            &VlackuOutcome::Results {
+                results,
+                diagnostics: Vec::new(),
+                outcome: SearchOutcome::Found,
+            },
+            &request("bi'oi"),
+        );
+        let body = rendered.body.join("\n");
+        assert!(
+            body.contains("interval between ⟨1⟩ and $x\\_1 + x\\_2$"),
+            "{body}"
+        );
+        assert!(!body.contains("interval between ⟨1⟩ and ⟨1⟩"), "{body}");
+        let plain = rendered.full_text.expect("a found card has plain text");
+        assert!(
+            plain.contains("interval between ⟨1⟩ and $x_1 + x_2$"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn synthesized_cards_are_labelled_not_defined() {
         let cards = cards("klabajra");
         assert!(
