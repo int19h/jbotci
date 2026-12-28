@@ -2086,6 +2086,52 @@ fn completion_repairs_a_word_after_a_deleted_letter() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn completion_after_a_statement_marker_joined_to_a_typo() {
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///joined-statement.jbo";
+        open_document_text(&mut client, uri, 1, "mi klma do");
+        let at = json!({ "line": 0, "character": 7 });
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "range": { "start": at, "end": at }, "text": ".i" }]
+            }),
+        );
+        let result = completion(&mut client, uri, 9);
+        client.shutdown();
+        assert_eq!(result["isIncomplete"], limit.is_some());
+        let applied = result["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter(|item| ["i", "mi"].contains(&item["label"].as_str().expect("label")))
+            .map(|item| {
+                let edit = &item["textEdit"];
+                assert_eq!(edit["range"]["start"]["line"], 0);
+                assert_eq!(edit["range"]["end"], json!({ "line": 0, "character": 9 }));
+                let start = edit["range"]["start"]["character"]
+                    .as_u64()
+                    .expect("column");
+                let mut text = "mi klma.i do".to_owned();
+                text.replace_range(start as usize..9, edit["newText"].as_str().expect("edit"));
+                text
+            })
+            .collect::<Vec<_>>();
+        for expected in ["mi klma.i do", "mi klma.i mi do"] {
+            assert!(
+                applied.iter().any(|text| text == expected),
+                "no {expected} in {applied:?} under {limit:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn completion_while_typing_a_selmaho_quote() {
     for limit in [None, Some(0)] {
         let mut client = LspClient::spawn();

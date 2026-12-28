@@ -192,6 +192,7 @@ Inside the spelling or at its end, an Extend edit replaces it.
 At the start and inside, the spelling must fill the text between two separators, apart from commas at its edges.
 It must contain only characters that can form a word, so a digit or an emoji in that text rules out the edit.
 The diagnostic can highlight only one character of the spelling, but the edit covers all of it.
+Text joined to a failed spelling by a separator, such as `.i` in `mi klma.i`, keeps its own completions.
 When the reader cannot establish one spelling or a gap, the query offers no items.
 
 Expected cmavo and selma'o expand to their words.

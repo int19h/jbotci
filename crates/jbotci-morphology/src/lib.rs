@@ -3830,10 +3830,14 @@ pub fn is_separator_character(value: char) -> bool {
 }
 
 /// Can this character be read as `pi` inside a digit sequence?
+///
+/// The digit reader takes a period only between two digits. In `mi.5`, the
+/// period is a pause, and `5` starts a new sequence.
 #[requires(true)]
-#[ensures(true)]
-pub fn is_digit_sequence_point(value: char, next: Option<char>) -> bool {
-    value == '.' && next.is_some_and(|next| next.is_ascii_digit())
+#[ensures(!ret || value == '.')]
+pub fn is_digit_sequence_point(previous: Option<char>, value: char, next: Option<char>) -> bool {
+    let is_digit = |value: Option<char>| value.is_some_and(|value| value.is_ascii_digit());
+    value == '.' && is_digit(previous) && is_digit(next)
 }
 
 /// Whether a character can follow a `fa'o` end marker as orthographic noise.

@@ -1126,12 +1126,13 @@ impl DocumentSnapshot {
             })
     }
 
-    /// A period that the digit reader can consume stays inside the window.
+    /// A period that the digit reader consumes stays inside the window.
     #[requires(self.text.get(byte_index..).is_some_and(|tail| tail.starts_with(value)))]
     #[ensures(true)]
     fn is_run_break(&self, byte_index: usize, value: char) -> bool {
         is_separator_character(value)
             && !is_digit_sequence_point(
+                self.text[..byte_index].chars().next_back(),
                 value,
                 self.text[byte_index + value.len_utf8()..].chars().next(),
             )
@@ -4749,6 +4750,98 @@ mod tests {
                 let result = result_at(source, limit);
                 if grammar_timed_out(&result) || !result_items(&result).is_empty() {
                     failed.push((source, limit));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn text_joined_to_a_typo_keeps_its_completions() {
+        use CompletionInterpretation::{Continue, Extend};
+
+        // Each edit has its kind, its span, its label, and the edited text.
+        let cases = [
+            ("mi klma.^i do", vec![(Continue, 8..9, "i", "mi klma.i do")]),
+            (
+                "mi klma.i^ do",
+                vec![
+                    (Extend, 8..9, "i", "mi klma.i do"),
+                    (Continue, 9..9, "mi", "mi klma.i mi do"),
+                ],
+            ),
+            (
+                "mi klma.i^",
+                vec![
+                    (Extend, 8..9, "i", "mi klma.i"),
+                    (Continue, 9..9, "mi", "mi klma.i mi"),
+                ],
+            ),
+            ("mi klma.^", vec![(Continue, 8..8, "i", "mi klma.i")]),
+            ("do klma?^", vec![(Continue, 8..8, "i", "do klma?i")]),
+            (
+                "la .djorddj.^ ca'o co'a ciska",
+                vec![(Continue, 12..12, "mi", "la .djorddj.mi ca'o co'a ciska")],
+            ),
+            (
+                "mi (klma)^ do",
+                vec![(Continue, 9..9, "mi", "mi (klma)mi do")],
+            ),
+            ("mi klma-^do", vec![(Continue, 8..10, "mi", "mi klma-mi")]),
+            ("mi klma-d^o", vec![(Extend, 8..10, "do", "mi klma-do")]),
+            (
+                "mi klma-do^",
+                vec![
+                    (Extend, 8..10, "do", "mi klma-do"),
+                    (Continue, 10..10, "mi", "mi klma-do mi"),
+                ],
+            ),
+            // The read continues after each typo in the same text.
+            (
+                "mi klma-klmb.d^o",
+                vec![(Extend, 13..15, "do", "mi klma-klmb.do")],
+            ),
+            // The parse never reads this `zoi`, so it cannot hide later text.
+            (
+                "mi klma.zoi do .i mi ^",
+                vec![(Continue, 21..21, "do", "mi klma.zoi do .i mi do")],
+            ),
+            // A period after a letter is a pause, so `kla` is the whole typo.
+            ("li k^la.5", vec![(Extend, 3..6, "ky", "li ky.5")]),
+            ("li kla.^5", vec![(Continue, 7..8, "pa", "li kla.pa")]),
+        ];
+        let mut failed = Vec::new();
+        for limit in [None, Some(Duration::ZERO)] {
+            for (source, edits) in &cases {
+                let result = result_at(source, limit);
+                let items = result_items(&result);
+                let matches_edit = |item: &CompletionItem, kind, span: &Range<usize>| {
+                    item.interpretation == kind
+                        && (item.replacement_span.char_start..item.replacement_span.char_end)
+                            == *span
+                };
+                let passed = items.iter().all(|item| {
+                    edits
+                        .iter()
+                        .any(|(kind, span, ..)| matches_edit(item, *kind, span))
+                }) && edits.iter().all(|(kind, span, label, edited)| {
+                    items.iter().any(|item| {
+                        item.label == *label
+                            && matches_edit(item, *kind, span)
+                            && apply_item(source, item) == *edited
+                    })
+                });
+                if !passed {
+                    failed.push((*source, limit, items.len()));
+                }
+            }
+            // This period is a decimal point, so `2` is not a separate word.
+            for source in ["li s1.^2", "li s1.2^"] {
+                let result = result_at(source, limit);
+                if grammar_timed_out(&result) || !result_items(&result).is_empty() {
+                    failed.push((source, limit, result_items(&result).len()));
                 }
             }
         }

@@ -1110,8 +1110,11 @@ impl<'a> Segmenter<'a> {
         Ok(words)
     }
 
-    /// A cursor read can skip an earlier error at the normal recovery point.
-    /// If an error covers the cursor, keep the words read before it.
+    /// Read the words before word operations.
+    ///
+    /// Without a cursor, the first error ends the read and is the result.
+    /// With a cursor, the read continues after an error that ends before it.
+    /// If an error covers the cursor, keep the words read before that error.
     #[requires(true)]
     #[ensures(acc.len() >= old(acc.len()))]
     fn read_display_words(
@@ -1136,14 +1139,9 @@ impl<'a> Segmenter<'a> {
                 Ok(segment) => segment,
                 Err(error) if error.is_interrupted() || cursor.is_none() => return Err(error),
                 Err(error) => {
-                    let resume = match error {
-                        MorphologyError::UnterminatedZoiQuote { .. } => None,
-                        _ => morphology_error_recovery_start(&error)
-                            .and_then(|start| self.recovery_resume_index(start)),
-                    };
                     skipped_errors += 1;
-                    if let Some(resume) = resume
-                        && cursor.is_some_and(|cursor| resume <= cursor)
+                    if let Some(cursor) = cursor
+                        && let Some(resume) = self.cursor_resume_index(&error, cursor)
                         && skipped_errors < self.options.max_recovery_errors.get()
                     {
                         self.index = resume;
@@ -1169,6 +1167,35 @@ impl<'a> Segmenter<'a> {
                 .as_ref()
                 .is_none_or(|end| cursor <= end.char_end)
         }))
+    }
+
+    /// Where a read for `cursor` continues after `error`.
+    ///
+    /// The normal recovery point comes first, so the read agrees with the
+    /// parse. If the cursor lies before that point, no reader covers the text
+    /// between the failed word and the cursor. The read then continues after
+    /// the first separator, as in `mi klma.i`. A comma is not a separator, and
+    /// a decimal point belongs to its number, so neither splits a word.
+    #[requires(cursor <= self.chars().len())]
+    #[ensures(ret.is_none_or(|resume| resume <= cursor))]
+    #[ensures(ret.is_none_or(|resume| {
+        morphology_error_recovery_start(error).is_some_and(|start| start < resume)
+    }))]
+    fn cursor_resume_index(&self, error: &MorphologyError, cursor: usize) -> Option<usize> {
+        if matches!(error, MorphologyError::UnterminatedZoiQuote { .. }) {
+            return None;
+        }
+        let start = morphology_error_recovery_start(error)?;
+        self.recovery_resume_index(start)
+            .filter(|resume| *resume <= cursor)
+            .or_else(|| {
+                ((start + 1)..cursor)
+                    .find(|index| {
+                        crate::is_separator_character(self.chars()[*index].value)
+                            && !self.is_digit_sequence_point_at(*index)
+                    })
+                    .map(|index| index + 1)
+            })
     }
 
     /// Read the words after a ZEI word in display mode.
@@ -4303,6 +4330,17 @@ impl<'a> Segmenter<'a> {
         }
     }
 
+    #[requires(index < self.chars().len())]
+    #[ensures(true)]
+    fn is_digit_sequence_point_at(&self, index: usize) -> bool {
+        let chars = &self.chars();
+        crate::is_digit_sequence_point(
+            index.checked_sub(1).map(|previous| chars[previous].value),
+            chars[index].value,
+            chars.get(index + 1).map(|next| next.value),
+        )
+    }
+
     #[requires(self.peek_char().is_some_and(|value| value.is_ascii_digit()))]
     #[ensures(ret.as_ref().is_ok_and(|words| !words.is_empty() && self.index > old(self.index)) || ret.is_err())]
     fn digit_sequence(&mut self) -> Result<SmallVec<[Word; 1]>, MorphologyError> {
@@ -4326,10 +4364,7 @@ impl<'a> Segmenter<'a> {
                     WordKind::Cmavo,
                     phonemes.to_owned(),
                 )?);
-            } else if crate::is_digit_sequence_point(
-                value,
-                self.chars().get(start + 1).map(|next| next.value),
-            ) {
+            } else if self.is_digit_sequence_point_at(start) {
                 self.index += 1;
                 words.push(self.build_word(start, self.index, WordKind::Cmavo, "pi".to_owned())?);
             } else if value == ','
@@ -9123,6 +9158,32 @@ mod tests {
                     .collect::<Vec<_>>(),
                 anchors,
                 "{source}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cursor_read_continues_after_a_separator_but_not_inside_a_word() {
+        use Cmavo::{Do, I, Li, Mi, Mu};
+
+        // The comma in `klma,do` and the decimal point in `s1.2` belong to the
+        // failed text. The period in `kla.5` is a pause, so `5` is a new word.
+        for (source, cursor, words, reached_cursor) in [
+            ("mi klma.i do", 9, vec![Mi, I], true),
+            ("mi klma-klmb-do", 15, vec![Mi, Do], true),
+            ("mi klma,do", 10, vec![Mi], false),
+            ("li s1.2", 7, vec![Li], false),
+            ("li s1.2.i", 9, vec![Li, I], true),
+            ("li kla.5", 8, vec![Li, Mu], true),
+        ] {
+            let display = crate::display_source_at(source, cursor).expect("a cursor read");
+            let read: Vec<_> = display.words.iter().filter_map(WordLike::cmavo).collect();
+            assert_eq!(
+                (read, display.reached_cursor),
+                (words, reached_cursor),
+                "{source}"
             );
         }
     }
