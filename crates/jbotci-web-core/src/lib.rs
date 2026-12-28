@@ -1745,20 +1745,22 @@ fn generated_reference_marker_with_tooltip(
         role,
         kind,
         label,
-        source,
+        sources,
         tooltip: _,
     } = marker;
     ReferenceMarker {
         role,
         kind,
         label,
-        source,
+        sources,
         tooltip,
     }
 }
 
+/// The card of a marker, from all the records that the marker carries. The
+/// target of a discourse edge has no card.
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(ret.as_ref().is_none_or(|tooltip| tooltip.rows.iter().enumerate().all(|(index, row)| !tooltip.rows[..index].contains(row))), "a card does not repeat a row")]
 fn generated_reference_tooltip_for_marker(
     marker: &BareReferenceMarker,
     analysis: &GeneratedReferenceAnalysis<'_>,
@@ -1767,88 +1769,85 @@ fn generated_reference_tooltip_for_marker(
     base_path: &str,
 ) -> Option<ReferenceTooltip> {
     let source = surface.source();
-    let marker_source = marker.source.as_ref()?;
-    match (marker.role, marker_source.as_data()) {
-        (
-            ReferenceMarkerRole::Referent,
-            data!(ReferenceMarkerSource::PlaceAssignment {
-                assignment,
-                lookup_word,
-                ..
-            }),
-        ) => {
-            let assignment = analysis
-                .place_analysis
-                .assignment(SumtiPlaceAssignmentId(*assignment))?;
-            Some(reference_tooltip_for_lookup_word(
-                base_path,
-                lookup_word,
-                numbered_slots_from_iter([assignment.slot]),
-                Vec::new(),
-            ))
+    // All the records of a marker have one source node, so they have one word.
+    let mut word = None;
+    let mut slots = Vec::new();
+    let mut rows = Vec::new();
+    let mut push_row = |label, target| {
+        let row = new!(ReferenceTooltipRow {
+            label,
+            target_text: generated_reference_target_text_for_node(analysis, target, surface),
+        });
+        if !rows.contains(&row) {
+            rows.push(row);
         }
-        (
-            ReferenceMarkerRole::Reference,
-            data!(ReferenceMarkerSource::PlaceFrame {
-                frame,
-                lookup_word,
-                ..
-            }),
-        ) => {
-            let assignment_ids = analysis
-                .place_analysis
-                .assignments_for_frame(SelbriPlaceFrameId(*frame));
-            let mut slots = Vec::new();
-            let mut rows = Vec::new();
-            for assignment_id in assignment_ids {
-                let Some(assignment) = analysis.place_analysis.assignment(*assignment_id) else {
-                    continue;
-                };
+    };
+    for marker_source in &marker.sources {
+        match (marker.role, marker_source.as_data()) {
+            (
+                ReferenceMarkerRole::Referent,
+                data!(ReferenceMarkerSource::PlaceAssignment {
+                    assignment,
+                    lookup_word,
+                    ..
+                }),
+            ) => {
+                let assignment = analysis
+                    .place_analysis
+                    .assignment(SumtiPlaceAssignmentId(*assignment))?;
+                word = Some(lookup_word);
                 slots.push(assignment.slot);
-                let slot = generated_reference_slot_label_for_place_slot(
-                    assignment.slot,
-                    analysis,
-                    source,
-                    options,
-                );
-                rows.push(new!(ReferenceTooltipRow {
-                    label: reference_label_with_slot(&marker.label, slot),
-                    target_text: generated_reference_target_text_for_node(
-                        analysis,
-                        assignment.sumti.0,
-                        surface,
-                    ),
-                }));
             }
-            Some(reference_tooltip_for_lookup_word(
-                base_path,
-                lookup_word,
-                numbered_slots_from_iter(slots),
-                rows,
-            ))
+            (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::PlaceFrame {
+                    frame,
+                    lookup_word,
+                    ..
+                }),
+            ) => {
+                word = Some(lookup_word);
+                let assignment_ids = analysis
+                    .place_analysis
+                    .assignments_for_frame(SelbriPlaceFrameId(*frame));
+                for assignment_id in assignment_ids {
+                    let Some(assignment) = analysis.place_analysis.assignment(*assignment_id)
+                    else {
+                        continue;
+                    };
+                    slots.push(assignment.slot);
+                    let slot = generated_reference_slot_label_for_place_slot(
+                        assignment.slot,
+                        analysis,
+                        source,
+                        options,
+                    );
+                    push_row(
+                        reference_label_with_slot(&marker.label, slot),
+                        assignment.sumti.0,
+                    );
+                }
+            }
+            (
+                ReferenceMarkerRole::Reference,
+                data!(ReferenceMarkerSource::DiscourseEdge {
+                    target_node,
+                    lookup_word,
+                    ..
+                }),
+            ) => {
+                word = Some(lookup_word);
+                push_row(marker.label.clone(), RawSyntaxNodeId(*target_node));
+            }
+            _ => {}
         }
-        (
-            ReferenceMarkerRole::Reference,
-            data!(ReferenceMarkerSource::DiscourseEdge {
-                target_node,
-                lookup_word,
-                ..
-            }),
-        ) => Some(reference_tooltip_for_lookup_word(
-            base_path,
-            lookup_word,
-            Vec::new(),
-            vec![new!(ReferenceTooltipRow {
-                label: marker.label.clone(),
-                target_text: generated_reference_target_text_for_node(
-                    analysis,
-                    RawSyntaxNodeId(*target_node),
-                    surface,
-                ),
-            })],
-        )),
-        _ => None,
     }
+    Some(reference_tooltip_for_lookup_word(
+        base_path,
+        word?,
+        numbered_slots_from_iter(slots),
+        rows,
+    ))
 }
 
 #[requires(true)]
@@ -8697,6 +8696,7 @@ mod tests {
         DictionaryUser, Rafsi, RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, WordType,
         build_owned_indexes,
     };
+    use jbotci_gentufa::ReferenceLinkEnd;
     use jbotci_morphology::{GlideMark, StressMark};
     use jbotci_search::vlacku::INVALID_LOJBAN_WORD_MESSAGE_PREFIX;
     use std::collections::{BTreeSet, HashSet};
@@ -11282,12 +11282,15 @@ mod tests {
                     .collect::<Vec<_>>();
                 assert_eq!(targets.len(), links, "{text}: {keys:?}");
                 for (target, target_key) in targets {
-                    let sources = keys.iter().filter(|key| key.points_to(*target_key)).count();
+                    let sources = keys.iter().filter(|key| key.points_to(target_key)).count();
                     assert_eq!(sources, 1, "{text}: {target_key}");
                     // Only the sumti end of a place assignment has a card.
                     assert_eq!(
                         target.tooltip.is_some(),
-                        matches!(target_key, ReferenceMarkerKey::Assignment { .. }),
+                        target_key
+                            .ends
+                            .iter()
+                            .all(|end| matches!(end, ReferenceLinkEnd::Assignment { .. })),
                         "{text}: {target_key}"
                     );
                 }
@@ -11417,7 +11420,7 @@ mod tests {
                         let key = source.key().expect("a generated marker has a source");
                         for target in markers
                             .iter()
-                            .filter(|target| key.points_to(target.key().unwrap()))
+                            .filter(|target| key.points_to(&target.key().unwrap()))
                         {
                             assert_eq!(drawn_label(&target.label, orthography), drawn);
                         }

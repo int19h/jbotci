@@ -7626,6 +7626,26 @@ fn gentufa_blocks_lengthen_equal_reference_stems() {
     }
 }
 
+/// The analysis has two links from `ri` to `lo zarci` here. The text tree and
+/// the image show the label once at each end.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_shows_one_label_for_several_links_of_one_word() {
+    let text = "la .alis. klama lo zarci .i ri goi ko'a blanu";
+    let tree = tree_with_references(&[], text);
+    assert_eq!(tree.matches("→ri₁").count(), 1, "{tree}");
+    assert_eq!(tree.matches("ri₁→").count(), 1, "{tree}");
+    let texts = svg_text_contents(&blocks_image(&[], text));
+    let labels = texts
+        .iter()
+        .filter(|text| text.contains("𝑟𝑖"))
+        .collect::<Vec<_>>();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels.contains(&&"→ 𝑟𝑖₁".to_owned()), "{labels:?}");
+    assert!(labels.contains(&&"𝑟𝑖₁".to_owned()), "{labels:?}");
+}
+
 /// The slot of a `fai` place names the cmavo `fai`, so both the text tree
 /// and the blocks image write it in the orthography, like the stem.
 #[test]

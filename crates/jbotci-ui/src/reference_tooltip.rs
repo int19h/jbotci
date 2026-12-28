@@ -49,7 +49,7 @@ pub(super) fn toggle_reference_cards_state(
         return false;
     }
     active.set(Some(ActiveReferenceTooltip {
-        marker: *marker,
+        marker: marker.clone(),
         tooltip,
         base_path: base_path.to_owned(),
     }));
@@ -57,7 +57,9 @@ pub(super) fn toggle_reference_cards_state(
     commit_reference_interaction(
         state,
         pointer_hovered,
-        ReferenceCardsOpen::LabelClick { marker: *marker },
+        ReferenceCardsOpen::LabelClick {
+            marker: marker.clone(),
+        },
     );
     true
 }
@@ -275,16 +277,10 @@ mod tests {
             rows: Vec::new(),
         }));
         let marker = HoveredReference {
-            key: ReferenceMarkerKey::Frame {
-                source_node: 1,
-                frame: 0,
-            },
+            key: "frame:1:0".parse().expect("a valid key"),
         };
         let other = HoveredReference {
-            key: ReferenceMarkerKey::Frame {
-                source_node: 2,
-                frame: 1,
-            },
+            key: "frame:2:1".parse().expect("a valid key"),
         };
         dom.in_scope(ScopeId::ROOT, || {
             // Closed is the start: pointer hover never writes cards.
@@ -328,7 +324,7 @@ mod tests {
                 ""
             ));
             let cards_open = state.peek().cards_open.clone();
-            commit_reference_interaction(state, Some(other), cards_open);
+            commit_reference_interaction(state, Some(other.clone()), cards_open);
             close_reference_cards(state, false);
             assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
             assert_eq!(state.peek().arrow_target(), Some(&other));
@@ -368,13 +364,10 @@ mod tests {
     #[ensures(true)]
     fn reference_card_stays_outside_the_panel_and_follows_open_state() {
         let marker = HoveredReference {
-            key: ReferenceMarkerKey::EdgeSource {
-                source_node: 1,
-                edge: 0,
-            },
+            key: "edge-source:1:0".parse().expect("a valid key"),
         };
         let presentation = ActiveReferenceTooltip {
-            marker,
+            marker: marker.clone(),
             tooltip: Rc::new(new!(ReferenceTooltip {
                 card: None,
                 missing_word: Some("klama".to_owned()),
@@ -394,16 +387,17 @@ mod tests {
         dom.insert_any_root_context(Box::new(state));
         dom.rebuild_in_place();
         for cards_open in [
-            ReferenceCardsOpen::LabelClick { marker },
+            ReferenceCardsOpen::LabelClick {
+                marker: marker.clone(),
+            },
             ReferenceCardsOpen::LabelClick {
                 marker: HoveredReference {
-                    key: ReferenceMarkerKey::EdgeTarget {
-                        source_node: 1,
-                        edge: 0,
-                    },
+                    key: "edge-target:1:0".parse().expect("a valid key"),
                 },
             },
-            ReferenceCardsOpen::LabelClick { marker },
+            ReferenceCardsOpen::LabelClick {
+                marker: marker.clone(),
+            },
             ReferenceCardsOpen::Closed,
         ] {
             let visible = cards_open.marker() == Some(&marker);

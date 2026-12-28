@@ -1039,11 +1039,12 @@ fn label_fixture_markers() -> (HoveredReference, HoveredReference) {
         .filter(|marker| marker.tooltip.is_some())
         .map(hovered_marker)
         .collect::<Vec<_>>();
-    let first = *with_cards.first().expect("a label with a card");
-    let second = *with_cards
+    let first = with_cards.first().expect("a label with a card").clone();
+    let second = with_cards
         .iter()
         .find(|marker| **marker != first)
-        .expect("a second label with a card");
+        .expect("a second label with a card")
+        .clone();
     (first, second)
 }
 
@@ -1310,7 +1311,7 @@ fn reference_selection_follows_the_source_and_not_the_label() {
                 source
                     .key()
                     .zip(target.key())
-                    .is_some_and(|(source, target)| source.points_to(target))
+                    .is_some_and(|(source, target)| source.points_to(&target))
             })
             .copied()
             .collect::<Vec<_>>();
@@ -1380,7 +1381,7 @@ fn reference_arrows_join_only_the_ends_of_one_link() {
         .map(|source| {
             let target = markers
                 .iter()
-                .find(|marker| source.key().unwrap().points_to(marker.key().unwrap()))
+                .find(|marker| source.key().unwrap().points_to(&marker.key().unwrap()))
                 .expect("each edge has a target");
             assert_eq!(source.label, target.label);
             arrow_between(
@@ -1427,6 +1428,105 @@ fn reference_arrows_join_only_the_ends_of_one_link() {
             marker_index(&markers, second),
         )]
     );
+}
+
+/// A word can have several references with the same label. Its box shows that
+/// label once, and the label carries every link.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn one_label_carries_all_the_links_of_its_source_and_slot() {
+    for (text, word, targets) in [
+        // Both links of `ri` go to `lo zarci`.
+        (
+            "la .alis. klama lo zarci .i ri goi ko'a blanu",
+            "ri",
+            vec!["lo zarci"],
+        ),
+        // The second `ko'a` names `le mlatu` and refers to `le gerku`.
+        (
+            "le gerku goi ko'a cu jersi le mlatu goi ko'a .i ko'a cu tatpi binxo",
+            "ko'a",
+            vec!["le gerku goi ko'a", "le mlatu goi ko'a"],
+        ),
+    ] {
+        let success = parsed_reference_fixture(text);
+        for boxes in [
+            success
+                .blocks_layout
+                .blocks
+                .iter()
+                .map(|block| block.ref_markers.clone())
+                .collect::<Vec<_>>(),
+            success
+                .tree_rows
+                .iter()
+                .map(|row| row.ref_markers.clone())
+                .collect::<Vec<_>>(),
+        ] {
+            for markers in &boxes {
+                let labels = markers
+                    .iter()
+                    .map(|marker| (marker.role == ReferenceMarkerRole::Reference, &marker.label))
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(labels.len(), markers.len(), "{text}: {markers:?}");
+            }
+            let markers = boxes.concat();
+            let sources = markers
+                .iter()
+                .filter(|marker| {
+                    marker.role == ReferenceMarkerRole::Reference && marker.sources.len() > 1
+                })
+                .collect::<Vec<_>>();
+            let [source] = sources.as_slice() else {
+                panic!("{text}: {} labels carry several links", sources.len());
+            };
+            assert_eq!(source.label.stem, word);
+            assert_eq!(source.sources.len(), 2);
+            let source_key = source.key().unwrap();
+            let ends = markers
+                .iter()
+                .filter(|marker| source_key.points_to(&marker.key().unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(ends.len(), targets.len(), "{text}");
+            assert!(ends.iter().all(|end| end.label == source.label));
+            let arrow_to = |end: &ReferenceMarker| {
+                arrow_between(
+                    &markers,
+                    marker_index(&markers, source),
+                    marker_index(&markers, end),
+                )
+            };
+
+            // The source shows one arrow for each target box.
+            assert_eq!(highlighted_keys(&markers, source).len(), 1 + ends.len());
+            assert_eq!(
+                measured_arrow_paths(&markers, source)
+                    .into_iter()
+                    .collect::<BTreeSet<_>>(),
+                ends.iter()
+                    .map(|end| arrow_to(end))
+                    .collect::<BTreeSet<_>>()
+            );
+            // Each target box shows its own links only.
+            for end in &ends {
+                let highlighted = highlighted_keys(&markers, end);
+                assert_eq!(highlighted.len(), 2, "{highlighted:?}");
+                assert!(highlighted.contains(&source_key));
+                assert!(highlighted.contains(&end.key().unwrap()));
+                assert_eq!(measured_arrow_paths(&markers, end), [arrow_to(end)]);
+            }
+
+            let rows = &source.tooltip.as_ref().expect("a source has a card").rows;
+            assert!(rows.iter().all(|row| row.label == source.label));
+            let mut row_targets = rows
+                .iter()
+                .map(|row| row.target_text.as_str())
+                .collect::<Vec<_>>();
+            row_targets.sort_unstable();
+            assert_eq!(row_targets, targets, "{text}");
+        }
+    }
 }
 
 /// The keys of the labels in `html` that `selected` accepts. The argument is
@@ -1504,15 +1604,19 @@ fn open_cards_belong_to_one_label_in_the_blocks_and_in_the_tree() {
         pointer_event("mouse"),
         host_of(&ri),
     );
-    for (step, open) in [ricpurdi, ri].into_iter().enumerate() {
+    for (step, open) in [&ricpurdi, &ri].into_iter().enumerate() {
         if step == 1 {
             click_label(&mut dom, state, host_of(&ri), &ri);
         }
         for view in views(&dom) {
-            assert_eq!(expanded_keys(&view), [open.key], "{view}");
+            assert_eq!(
+                expanded_keys(&view),
+                std::slice::from_ref(&open.key),
+                "{view}"
+            );
             let highlighted = rendered_keys(&view, |tag| tag.contains("ref-highlight"));
             assert_eq!(highlighted.len(), 2, "{highlighted:?}");
-            assert!(highlighted.iter().all(|key| open.key.selects(*key)));
+            assert!(highlighted.iter().all(|key| open.key.selects(key)));
         }
     }
 }

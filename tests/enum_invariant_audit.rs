@@ -2426,20 +2426,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "node frame delegates validity to GeneratedNodeFrame; node labels and reference markers are audited by the jbotci-gentufa block tests",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::Assignment",
-        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceLinkEnd::Assignment",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role an end has.",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::EdgeSource",
-        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceLinkEnd::EdgeSource",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role an end has.",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::EdgeTarget",
-        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceLinkEnd::EdgeTarget",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role an end has.",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKey::Frame",
-        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role a marker has.",
+        "crates/jbotci-gentufa/src/lib.rs:ReferenceLinkEnd::Frame",
+        "The numbers are opaque IDs of the reference analysis. The variant fixes which IDs and which role an end has.",
     ),
     (
         "crates/jbotci-gentufa/src/lib.rs:ReferenceSlotLabel::Fai",

@@ -524,7 +524,7 @@ impl ReferenceInteractionState {
 /// The marker that the user points at or opened. It holds the identity of
 /// the marker and not its text, because two references can have the same
 /// label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 struct HoveredReference {
     key: ReferenceMarkerKey,

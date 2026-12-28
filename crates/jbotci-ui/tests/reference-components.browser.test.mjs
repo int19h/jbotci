@@ -527,3 +527,50 @@ for (const [view, otherTab] of [["blocks", "Tree"], ["tree", "Blocks"]]) {
     assert.deepEqual(errors, []);
   });
 }
+
+// One label can carry several links. Each target box has one arrow.
+for (const { name, text, stem, arrows, rows } of [
+  { name: "one target", text: "la .alis. klama lo zarci .i ri goi ko'a blanu", stem: "𝑟𝑖", arrows: 1, rows: ["𝑟𝑖1→lozarci"] },
+  {
+    name: "two targets",
+    text: "le gerku goi ko'a cu jersi le mlatu goi ko'a .i ko'a cu tatpi binxo",
+    stem: "𝑘𝑜'𝑎",
+    arrows: 2,
+    rows: ["𝑘𝑜'𝑎2→legerkugoiko'a", "𝑘𝑜'𝑎2→lemlatugoiko'a"],
+  },
+]) {
+  test(`one label carries all the links of its word: ${name}`, { skip: !baseUrl }, async (t) => {
+    const page = await openProbePage(t, { viewport: { width: 1200, height: 800 } }, undefined, { text });
+    const { labels } = await readReferences(page);
+    // The label with several links has several parts in its key.
+    const sources = await page.$$('.parse-page .ref-var[data-ref-role="reference"][data-ref-key*=" "]');
+    assert.equal(sources.length, 1, "one label carries several links");
+    const label = await sources[0].evaluate((element) => element.textContent.replace(/\s/gu, ""));
+    assert.ok(label.startsWith(stem), label);
+    const same = labels.filter((item) => item.text === label);
+    assert.equal(same.filter((item) => item.role === "reference").length, 1);
+    assert.equal(same.filter((item) => item.role === "referent").length, arrows);
+
+    await sources[0].hover();
+    await page.waitForSelector(".parse-page .arrow-overlay path.arrow-path");
+    await page.waitForTimeout(300);
+    const hovered = await readReferences(page);
+    assert.equal(hovered.arrows.length, arrows);
+    assert.equal(hovered.labels.filter((item) => item.highlighted).length, 1 + arrows);
+    const target = same.find((item) => item.role === "referent");
+    await page.mouse.move(5, 5);
+    await (await page.$$(".parse-page .ref-var[data-ref-role]"))[target.index].hover();
+    await page.waitForSelector(".parse-page .arrow-overlay path.arrow-path");
+    await page.waitForTimeout(300);
+    const single = await readReferences(page);
+    assert.equal(single.arrows.length, 1);
+    assert.equal(single.labels.filter((item) => item.highlighted).length, 2);
+
+    await sources[0].click();
+    await page.waitForSelector("#reference-tooltip-overlay");
+    const texts = await page
+      .locator("#reference-tooltip-overlay .reference-resolution-tooltip")
+      .evaluateAll((elements) => elements.map((element) => element.textContent.replace(/\s/gu, "")));
+    assert.deepEqual(texts.sort(), rows);
+  });
+}

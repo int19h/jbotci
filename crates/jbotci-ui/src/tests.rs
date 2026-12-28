@@ -3063,10 +3063,7 @@ fn reference_hover_measurement_id_is_monotonic_and_saturating() {
 #[ensures(true)]
 fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
     let hovered = HoveredReference {
-        key: ReferenceMarkerKey::EdgeSource {
-            source_node: 1,
-            edge: 0,
-        },
+        key: "edge-source:1:0".parse().expect("a valid key"),
     };
     let overlay = new!(ArrowOverlay {
         width: 100.0,
@@ -3085,10 +3082,7 @@ fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
     );
 
     let other_hovered = HoveredReference {
-        key: ReferenceMarkerKey::EdgeTarget {
-            source_node: 1,
-            edge: 0,
-        },
+        key: "edge-target:1:0".parse().expect("a valid key"),
     };
     assert_eq!(
         reference_overlay_for_measurement_request(&state, &other_hovered, &None, true),
@@ -5899,13 +5893,13 @@ fn test_reference_marker(role: ReferenceMarkerRole, index: usize) -> ReferenceMa
         role,
         kind: ReferenceMarkerKind::Reference,
         label: ReferenceLabel::new("b", WordKind::Gismu, occurrence(index + 1), None),
-        source: Some(new!(ReferenceMarkerSource::DiscourseEdge {
+        sources: vec![new!(ReferenceMarkerSource::DiscourseEdge {
             edge: index,
             source_node: index,
             target_node: index + 1,
             display_word: "broda".to_owned(),
             lookup_word: "broda".to_owned(),
-        })),
+        })],
         tooltip: None,
     }
 }

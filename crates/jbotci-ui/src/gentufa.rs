@@ -890,7 +890,11 @@ pub(super) fn render_ref_marker(
             }
         };
     };
+    let attribute = key.to_string();
     let hovered = HoveredReference { key };
+    let enter_marker = hovered.clone();
+    let leave_marker = hovered.clone();
+    let move_marker = hovered.clone();
     let enter_hover = reference_hover;
     let leave_hover = reference_hover;
     let move_hover = reference_hover;
@@ -899,19 +903,20 @@ pub(super) fn render_ref_marker(
         let base_path = router_base_path();
         let click_state = reference_hover;
         let key_state = reference_hover;
+        let key_marker = hovered.clone();
         let click_tooltip = Rc::new(tooltip.clone());
         rsx! {
             span {
                 class: "{host_class}",
                 // Pointer hover shows only the arrows. It never opens the cards.
                 onpointerenter: move |event| {
-                    reference_label_pointer_enter(enter_hover, &hovered, &event.pointer_type());
+                    reference_label_pointer_enter(enter_hover, &enter_marker, &event.pointer_type());
                 },
                 onpointerleave: move |event| {
-                    reference_label_pointer_leave(leave_hover, &hovered, &event.pointer_type());
+                    reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
                 },
                 onpointermove: move |event| {
-                    reference_label_pointer_move(move_hover, &hovered, &event.pointer_type());
+                    reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
                 },
                 button {
                     r#type: "button",
@@ -927,7 +932,7 @@ pub(super) fn render_ref_marker(
                             event.prevent_default();
                             event.stop_propagation();
                             close_reference_cards(key_state, true);
-                        } else if event.key() == Key::ArrowDown && focus_reference_tooltip_card(&hovered) {
+                        } else if event.key() == Key::ArrowDown && focus_reference_tooltip_card(&key_marker) {
                             event.prevent_default();
                         }
                     },
@@ -939,7 +944,7 @@ pub(super) fn render_ref_marker(
                         class: "{class}",
                         "data-ref-role": "{role}",
                         "data-ref-kind": "{kind}",
-                        "data-ref-key": "{key}",
+                        "data-ref-key": "{attribute}",
                         { render_reference_label(&marker.label, orthography) }
                     }
                 }
@@ -951,15 +956,15 @@ pub(super) fn render_ref_marker(
                 class: "{class}",
                 "data-ref-role": "{role}",
                 "data-ref-kind": "{kind}",
-                "data-ref-key": "{key}",
+                "data-ref-key": "{attribute}",
                 onpointerenter: move |event| {
-                    reference_label_pointer_enter(enter_hover, &hovered, &event.pointer_type());
+                    reference_label_pointer_enter(enter_hover, &enter_marker, &event.pointer_type());
                 },
                 onpointerleave: move |event| {
-                    reference_label_pointer_leave(leave_hover, &hovered, &event.pointer_type());
+                    reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
                 },
                 onpointermove: move |event| {
-                    reference_label_pointer_move(move_hover, &hovered, &event.pointer_type());
+                    reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
                 },
                 { render_reference_label(&marker.label, orthography) }
             }
@@ -1358,7 +1363,7 @@ pub(super) fn reference_label_pointer_enter(
     pointer_type: &str,
 ) {
     if reference_pointer_hovers(pointer_type) {
-        set_reference_pointer_hover(state, *marker);
+        set_reference_pointer_hover(state, marker.clone());
     }
 }
 
@@ -1415,7 +1420,7 @@ pub(super) fn commit_reference_interaction(
 }
 
 #[requires(true)]
-#[ensures(state.peek().pointer_hovered == Some(hovered))]
+#[ensures(state.peek().pointer_hovered.as_ref() == Some(&old(hovered.clone())))]
 pub(super) fn set_reference_pointer_hover(
     state: Signal<ReferenceInteractionState>,
     hovered: HoveredReference,
@@ -1456,7 +1461,7 @@ pub(super) fn reference_label_pointer_move(
     if state.peek().pointer_hovered.as_ref() == Some(marker) {
         return;
     }
-    set_reference_pointer_hover(state, *marker);
+    set_reference_pointer_hover(state, marker.clone());
 }
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
@@ -1714,7 +1719,7 @@ pub(super) fn reference_matches_hover(
     state
         .arrow_target()
         .zip(marker.key())
-        .is_some_and(|(hovered, key)| hovered.key.selects(key))
+        .is_some_and(|(hovered, key)| hovered.key.selects(&key))
 }
 
 #[requires(true)]
@@ -1761,7 +1766,7 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         let Some(key) = element
             .get_attribute("data-ref-key")
             .and_then(|key| key.parse::<ReferenceMarkerKey>().ok())
-            .filter(|key| hovered.key.selects(*key))
+            .filter(|key| hovered.key.selects(key))
         else {
             continue;
         };
@@ -1863,7 +1868,7 @@ pub(super) fn reference_overlay_from_marker_metrics(
                 .key
                 .parse::<ReferenceMarkerKey>()
                 .ok()
-                .filter(|key| hovered.key.selects(*key))?;
+                .filter(|key| hovered.key.selects(key))?;
             let rect =
                 reference_rect_relative_to(marker.rect, metrics.overlay_left, metrics.overlay_top)?;
             Some(MeasuredReferenceMarker { key, rect })
@@ -1923,7 +1928,7 @@ pub(super) fn reference_rect_from_element(element: &web_sys::Element) -> Option<
 #[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 /// A selected marker with its rect in the space of the overlay.
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct MeasuredReferenceMarker {
     key: ReferenceMarkerKey,
     rect: ReferenceRect,
@@ -1941,7 +1946,7 @@ pub(super) fn reference_arrow_paths(markers: &[MeasuredReferenceMarker]) -> Vec<
         .flat_map(|source| {
             markers
                 .iter()
-                .filter(|target| source.key.points_to(target.key))
+                .filter(|target| source.key.points_to(&target.key))
                 .map(|target| reference_arrow_path(source.rect, target.rect))
         })
         .collect::<Vec<_>>();
