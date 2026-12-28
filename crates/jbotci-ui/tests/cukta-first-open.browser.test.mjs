@@ -4,11 +4,21 @@
 // the whole book and blocks the page (#1491). A test build counts the reads
 // in each Wasm instance:
 //
-//   dx build --web -p jbotci-app --features web-cll-site-probe-tests \
-//     --inject-loading-scripts false --base-path jbotci
+//   DIOXUS_ASSET_ROOT=/jbotci dx build --web -p jbotci-app \
+//     --features web-cll-site-probe-tests --inject-loading-scripts false \
+//     --base-path /jbotci
 //
-// Serve that build and set JBOTCI_TEST_URL to its root, with the base path if
-// it has one. Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its
+// The tests also check the head of the document. The server writes the first
+// title and metadata, and the page replaces them. So serve the build with
+// jbotci-server, not with a static file server. A release build of the server
+// takes its base path when it is compiled:
+//
+//   DIOXUS_ASSET_ROOT=/jbotci cargo build -r -p jbotci-server
+//   IP=127.0.0.1 PORT=18800 DIOXUS_PUBLIC_PATH=<the public folder of the build> \
+//     jbotci-server
+//
+// Set JBOTCI_TEST_URL to the root of the application, with the base path if it
+// has one. Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its
 // module path. Set JBOTCI_TEST_BROWSER (chromium, firefox or webkit) and, if
 // needed, JBOTCI_TEST_EXECUTABLE for the browser under test.
 import assert from "node:assert/strict";
@@ -75,8 +85,10 @@ class CuktaPage {
     this.page = page;
   }
 
+  // The result is the title in the HTML of the server.
   async open(path) {
-    await this.page.goto(new URL(`${basePath}${path}`, appUrl).href);
+    const response = await this.page.goto(new URL(`${basePath}${path}`, appUrl).href);
+    return /<title>([^<]*)<\/title>/.exec(await response.text())[1];
   }
 
   section() {
@@ -140,6 +152,37 @@ class CuktaPage {
     await this.page.waitForFunction((prefix) => document.title.startsWith(prefix), prefix, WAIT);
   }
 
+  // Waits until the head describes the page at `path`, and checks that it
+  // describes nothing else: one tag of each kind, and all of them agree.
+  async checkHead(path) {
+    await this.page.waitForFunction(
+      (url) =>
+        Array.from(document.querySelectorAll("link[rel=canonical]")).some((tag) => tag.href === url)
+        && Array.from(document.querySelectorAll("meta[property='og:title']")).some((tag) => tag.content === document.title),
+      new URL(`${basePath}${path}`, appUrl).href,
+      WAIT,
+    );
+    const head = await this.page.evaluate(() => {
+      const tags = {};
+      const selector = "link[rel=canonical], meta[name=description], meta[property^='og:'], meta[name^='twitter:']";
+      for (const tag of document.querySelectorAll(selector)) {
+        const key = tag.getAttribute("rel") ?? tag.getAttribute("name") ?? tag.getAttribute("property");
+        (tags[key] ??= []).push(tag.href ?? tag.content);
+      }
+      return { title: document.title, tags };
+    });
+    const { title, tags } = head;
+    for (const [key, values] of Object.entries(tags)) assert.equal(values.length, 1, `${path}: ${key}: ${values.join(" | ")}`);
+    const value = (key) => tags[key]?.[0];
+    for (const key of ["og:title", "twitter:title"]) assert.equal(value(key), title, `${path}: ${key}`);
+    for (const key of ["og:description", "twitter:description"]) assert.equal(value(key), value("description"), `${path}: ${key}`);
+    assert.ok(value("description"), path);
+    // `href` is always absolute, and `content` is the text of the tag.
+    assert.equal(new URL(value("og:url"), appUrl).href, value("canonical"), path);
+    assert.equal(value("og:image"), value("twitter:image"), path);
+    return { title, description: value("description") };
+  }
+
   // The table of contents stays while the next page loads.
   async clickContents(path) {
     await this.page.locator(`.cll-toc-scroll a[href="${basePath}${path}"]`).first().click();
@@ -189,9 +232,10 @@ test(`${engine}: a CLL page opens without the book on the page thread`, { skip: 
     await withCukta(browser, async (cukta) => {
       const { page } = cukta;
       await page.addInitScript(() => (window.__compute.mode = "hold"));
-      await cukta.open("/cukta/section/section-what-is-lojban");
+      const served = await cukta.open("/cukta/section/section-what-is-lojban");
+      assert.ok(served.startsWith(`${CHAPTER_TITLE} 1.`), `the title of the server: ${served}`);
       await checkWaitingPage(cukta);
-      assert.equal(await page.title(), PROVISIONAL_TITLE);
+      assert.equal(await page.title(), served);
       await cukta.waitForHeldReply();
       await cukta.answer();
       await cukta.section().waitFor(WAIT);
@@ -201,27 +245,82 @@ test(`${engine}: a CLL page opens without the book on the page thread`, { skip: 
     });
   });
 
-  await t.test("the title that the server sent stands until the answer or a failure", async () => {
-    const path = `${basePath}/cukta/section/section-what-is-lojban`;
-    for (const failure of [null, "forced failure"]) {
+  await t.test("the head that the server sent stands until the answer or a failure", async () => {
+    const path = "/cukta/section/section-bridi";
+    // A server that does not know its host writes URLs without an origin.
+    for (const origin of ["absolute", "none"]) {
+      for (const failure of [null, "forced failure"]) {
+        await withCukta(browser, async (cukta) => {
+          const { page } = cukta;
+          await page.addInitScript(() => (window.__compute.mode = "hold"));
+          if (origin === "none") {
+            await page.route(new URL(`${basePath}${path}`, appUrl).href, async (route) => {
+              const response = await route.fetch();
+              const html = (await response.text()).replaceAll(new URL(appUrl).origin, "");
+              await route.fulfill({ response, body: html });
+            });
+          }
+          const served = await cukta.open(path);
+          await checkWaitingPage(cukta);
+          const waiting = await cukta.checkHead(path);
+          assert.equal(waiting.title, served, origin);
+          assert.ok(served.startsWith(`${CHAPTER_TITLE} 2.`), served);
+          await cukta.waitForHeldReply();
+          if (failure === null) {
+            await cukta.answer();
+            await cukta.section().waitFor(WAIT);
+            assert.deepEqual(await cukta.checkHead(path), waiting);
+          } else {
+            await cukta.fail(failure);
+            await page.locator(".spa-error", { hasText: failure }).waitFor(WAIT);
+            await cukta.waitForTitle(PROVISIONAL_TITLE);
+            const failed = await cukta.checkHead(path);
+            assert.equal(failed.title, PROVISIONAL_TITLE);
+            assert.doesNotMatch(failed.description, /loading/i);
+          }
+        });
+      }
+    }
+  });
+
+  await t.test("the head describes only the page on the screen", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      const first = "/cukta/section/section-what-is-lojban";
+      await cukta.open(first);
+      await cukta.section().waitFor(WAIT);
+      const { title } = await cukta.checkHead(first);
+      // Another section.
+      const next = (await page.locator(".cll-section-pager-link-next").getAttribute("href")).slice(basePath.length);
+      const heading = await cukta.section().locator("h1").innerText();
+      await page.locator(".cll-section-pager-link-next").click();
+      await page.waitForFunction((old) => document.querySelector("article h1")?.innerText !== old, heading, WAIT);
+      await cukta.waitForTitle(CHAPTER_TITLE);
+      await cukta.checkHead(next);
+      // Another tool, and back.
+      await page.locator(`a[href="${basePath}/settings"]:visible`).first().click();
+      await page.locator(".settings-page").waitFor(WAIT);
+      assert.equal((await cukta.checkHead("/settings")).title, "Settings");
+      await page.goBack();
+      await page.goBack();
+      await cukta.waitForTitle(title);
+      await cukta.checkHead(first);
+    });
+
+    // A direct visit to another tool, and then a step to a page of the book.
+    for (const [path, ready, title] of [
+      ["/vlacku/klama", ".dictionary-result-card, .result-card", "klama - jbotci vlacku"],
+      ["/gentufa?text=mi+klama", ".gentufa-result-stack .block", "mi klama - jbotci gentufa"],
+    ]) {
       await withCukta(browser, async (cukta) => {
         const { page } = cukta;
-        await page.addInitScript(() => (window.__compute.mode = "hold"));
-        const canonical = new URL(path, appUrl).href;
-        await page.route(canonical, async (route) => {
-          const response = await route.fetch();
-          const html = (await response.text())
-            .replace(/<title>[^<]*<\/title>/, "<title>Title from the server</title>")
-            .replace("</head>", `<link data-jbotci-meta="1" rel="canonical" href="${canonical}"></head>`);
-          await route.fulfill({ response, body: html });
-        });
-        await cukta.open("/cukta/section/section-what-is-lojban");
-        await checkWaitingPage(cukta);
-        assert.equal(await page.title(), "Title from the server");
-        await cukta.waitForHeldReply();
-        if (failure === null) await cukta.answer();
-        else await cukta.fail(failure);
-        await cukta.waitForTitle(failure === null ? `${CHAPTER_TITLE} 1.` : PROVISIONAL_TITLE);
+        assert.equal(await cukta.open(path), title);
+        await page.locator(ready).first().waitFor(WAIT);
+        assert.equal((await cukta.checkHead(path)).title, title);
+        await page.locator(`nav a[href^="${basePath}/cukta"]`).first().click();
+        await cukta.section().waitFor(WAIT);
+        await cukta.waitForTitle(`${CHAPTER_TITLE} 1.`);
+        await cukta.checkHead("/cukta/section/section-what-is-lojban");
       });
     }
   });
@@ -313,7 +412,7 @@ test(`${engine}: a CLL page opens without the book on the page thread`, { skip: 
       const shown = () =>
         page.evaluate(() => ({
           title: document.title,
-          canonical: document.querySelector("link[rel=canonical][data-jbotci-meta]").href,
+          canonical: document.querySelector("link[rel=canonical]").href,
           content: document.querySelector("article.cll-section-content").innerHTML,
           scroll: document.querySelector("[data-app-scroll]").scrollTop + window.scrollY,
         }));

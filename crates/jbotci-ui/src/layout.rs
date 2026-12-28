@@ -7144,7 +7144,7 @@ pub(super) fn sync_document_head(meta: &PageMeta) {
         return;
     };
     let head_model = build_page_head(meta);
-    if let Ok(nodes) = document.query_selector_all("[data-jbotci-meta='1']") {
+    if let Ok(nodes) = document.query_selector_all(&format!("[{PAGE_HEAD_MARK_ATTRIBUTE}]")) {
         for index in 0..nodes.length() {
             if let Some(node) = nodes.item(index)
                 && let Some(parent) = node.parent_node()
@@ -7217,17 +7217,21 @@ pub(super) fn sync_document_head(meta: &PageMeta) {
     let _ = meta;
 }
 
-/// The canonical URL in the metadata block of the document head. The server
-/// and `sync_document_head` both write that block.
+/// The absolute canonical URL in the metadata of the document head. The
+/// server and `sync_document_head` both write that metadata. The server writes
+/// a URL without an origin if the request names no host.
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn document_head_canonical_url() -> Option<String> {
     web_sys::window()?
         .document()?
-        .query_selector("link[data-jbotci-meta='1'][rel='canonical']")
+        .query_selector(&format!(
+            "link[{PAGE_HEAD_MARK_ATTRIBUTE}][rel='canonical']"
+        ))
         .ok()??
         .get_attribute("href")
+        .map(|href| absolute_href_for_client(&href))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -7260,7 +7264,7 @@ pub(super) fn append_meta_name_with_extra(
     extra: &[(&str, &str)],
 ) {
     if let Ok(element) = document.create_element("meta") {
-        let _ = element.set_attribute("data-jbotci-meta", "1");
+        let _ = element.set_attribute(PAGE_HEAD_MARK_ATTRIBUTE, "");
         let _ = element.set_attribute("name", name);
         let _ = element.set_attribute("content", content);
         for (key, value) in extra {
@@ -7280,7 +7284,7 @@ pub(super) fn append_meta_property(
     content: &str,
 ) {
     if let Ok(element) = document.create_element("meta") {
-        let _ = element.set_attribute("data-jbotci-meta", "1");
+        let _ = element.set_attribute(PAGE_HEAD_MARK_ATTRIBUTE, "");
         let _ = element.set_attribute("property", property);
         let _ = element.set_attribute("content", content);
         let _ = head.append_child(&element);
@@ -7297,7 +7301,7 @@ pub(super) fn append_link(
     href: &str,
 ) {
     if let Ok(element) = document.create_element("link") {
-        let _ = element.set_attribute("data-jbotci-meta", "1");
+        let _ = element.set_attribute(PAGE_HEAD_MARK_ATTRIBUTE, "");
         let _ = element.set_attribute("rel", rel);
         let _ = element.set_attribute("href", href);
         let _ = head.append_child(&element);

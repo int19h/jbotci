@@ -66,7 +66,7 @@ use jbotci_web_core::{
 use jbotci_web_core::{ReferenceMarkerSource, ReferenceMarkerSourceData, ReferenceSlotLabel};
 
 #[cfg(target_arch = "wasm32")]
-use jbotci_web_core::build_page_head;
+use jbotci_web_core::{PAGE_HEAD_MARK_ATTRIBUTE, build_page_head};
 
 #[allow(unused_imports)]
 use bityzba::{

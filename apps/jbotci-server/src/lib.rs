@@ -5611,11 +5611,9 @@ mod tests {
 
         assert!(body.contains("<title>mi klama - jbotci gentufa</title>"));
         assert!(body.contains("name=\"description\""));
-        assert!(
-            body.contains("<link rel=\"manifest\" href=\"/jbotci/assets/manifest.webmanifest\">")
-        );
+        assert!(body.contains("rel=\"manifest\" href=\"/jbotci/assets/manifest.webmanifest\">"));
         assert!(body.contains(
-            "<link rel=\"apple-touch-icon\" href=\"/jbotci/assets/icons/apple-touch-icon.png\">"
+            "rel=\"apple-touch-icon\" href=\"/jbotci/assets/icons/apple-touch-icon.png\">"
         ));
         assert!(!body.contains("Parse succeeded:"));
         assert!(body.contains(

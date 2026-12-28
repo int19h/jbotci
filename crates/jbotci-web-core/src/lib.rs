@@ -2797,6 +2797,11 @@ pub struct PageHead {
 pub const FAVICON_ASSET_PATH: &str = "/assets/icons/jbotci-icon-192.png";
 pub const APPLE_TOUCH_ICON_ASSET_PATH: &str = "/assets/icons/apple-touch-icon.png";
 pub const MANIFEST_ASSET_PATH: &str = "/assets/manifest.webmanifest";
+/// The attribute that marks each tag of the page metadata in the document
+/// head. The server writes the first set of these tags, and the page writes
+/// each later one. A writer finds the tags to replace by this mark, so a tag
+/// without it would stay in the head with the metadata of an old page.
+pub const PAGE_HEAD_MARK_ATTRIBUTE: &str = "data-jbotci-meta";
 pub const META_BLOCK_START: &str = "<!-- jbotci-meta-start -->";
 pub const META_BLOCK_END: &str = "<!-- jbotci-meta-end -->";
 
@@ -5022,7 +5027,7 @@ fn build_cukta_provisional_page_meta(base_path: &str, state: &CuktaWebState) -> 
         }
         CuktaWebView::Section { .. } => page_meta(
             "jbotci CLL".to_owned(),
-            "Loading the requested CLL section.".to_owned(),
+            "The requested section of The Contemporary Lojban Language.".to_owned(),
             canonical_url,
             None,
         ),
@@ -6531,7 +6536,7 @@ fn meta_tag(name: &str, content: &str, scope: &jbotci_output::budget::TextScope)
 }
 
 #[requires(!name.is_empty())]
-#[ensures(scope.is_exceeded() || ret.contains("meta"))]
+#[ensures(scope.is_exceeded() || ret.starts_with("<meta ") && ret.contains(PAGE_HEAD_MARK_ATTRIBUTE))]
 fn meta_tag_with_extra(
     name: &str,
     content: &str,
@@ -6539,7 +6544,7 @@ fn meta_tag_with_extra(
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
     scope.format(format_args!(
-        "<meta name=\"{}\" content=\"{}\"{}>",
+        "<meta {PAGE_HEAD_MARK_ATTRIBUTE} name=\"{}\" content=\"{}\"{}>",
         escape_html_attr_in_scope(name, scope),
         escape_html_attr_in_scope(content, scope),
         extra_attributes
@@ -6547,14 +6552,14 @@ fn meta_tag_with_extra(
 }
 
 #[requires(!property.is_empty())]
-#[ensures(scope.is_exceeded() || ret.contains("meta"))]
+#[ensures(scope.is_exceeded() || ret.starts_with("<meta ") && ret.contains(PAGE_HEAD_MARK_ATTRIBUTE))]
 fn property_meta_tag(
     property: &str,
     content: &str,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
     scope.format(format_args!(
-        "<meta property=\"{}\" content=\"{}\">",
+        "<meta {PAGE_HEAD_MARK_ATTRIBUTE} property=\"{}\" content=\"{}\">",
         escape_html_attr_in_scope(property, scope),
         escape_html_attr_in_scope(content, scope),
     ))
@@ -6562,10 +6567,10 @@ fn property_meta_tag(
 
 #[requires(!rel.is_empty())]
 #[requires(scope.is_exceeded() || href.starts_with('/') || href.starts_with("http://") || href.starts_with("https://"))]
-#[ensures(scope.is_exceeded() || ret.contains("link"))]
+#[ensures(scope.is_exceeded() || ret.starts_with("<link ") && ret.contains(PAGE_HEAD_MARK_ATTRIBUTE))]
 fn link_tag(rel: &str, href: &str, scope: &jbotci_output::budget::TextScope) -> String {
     scope.format(format_args!(
-        "<link rel=\"{}\" href=\"{}\">",
+        "<link {PAGE_HEAD_MARK_ATTRIBUTE} rel=\"{}\" href=\"{}\">",
         escape_html_attr_in_scope(rel, scope),
         escape_html_attr_in_scope(href, scope),
     ))
@@ -13125,6 +13130,17 @@ mod tests {
             block.contains("content=\"https://example.test/jbotci/assets/social/image&quot;.png\"")
         );
         assert!(block.contains(META_BLOCK_END));
+
+        // Each tag except the title has the mark, so the page can replace it.
+        let tags = block
+            .lines()
+            .filter(|line| line.starts_with("<meta ") || line.starts_with("<link "))
+            .collect::<Vec<_>>();
+        assert_eq!(tags.len() + 3, block.trim().lines().count(), "{block}");
+        for tag in tags {
+            let mark = tag.split(' ').nth(1);
+            assert_eq!(mark, Some(PAGE_HEAD_MARK_ATTRIBUTE), "{tag}");
+        }
     }
 
     #[test]
@@ -13778,7 +13794,8 @@ mod tests {
             provisional(&view),
             new!(PageMeta {
                 title: "jbotci CLL".to_owned(),
-                description: "Loading the requested CLL section.".to_owned(),
+                description: "The requested section of The Contemporary Lojban Language."
+                    .to_owned(),
                 canonical_url: finished.canonical_url.clone(),
                 image: None,
             })
