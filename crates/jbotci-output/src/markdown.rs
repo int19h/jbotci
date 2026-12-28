@@ -669,4 +669,17 @@ mod tests {
             r"before `\sqrt{x}` and `N_{A}` after",
         );
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_detail_markdown_renders_formulas_not_single_places() {
+        let definition = r"$x_1 + x_2$ $\frac{(x_1 - x_2)}{x_3}$";
+        let place_map = DefinitionPlaceMap::from_definition(definition);
+
+        assert_eq!(
+            render_vlacku_detail_markdown(definition, &place_map, DEFAULT_MARKDOWN_LINK_BASE),
+            r"𝑥₁+𝑥₂ `\frac{(x_1 - x_2)}{x_3}`",
+        );
+    }
 }

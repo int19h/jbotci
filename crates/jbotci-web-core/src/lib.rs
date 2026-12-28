@@ -11163,6 +11163,48 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reference_tooltip_and_metadata_keep_formulas_whole() {
+        let dictionary = jbotci_dictionary_data::english();
+        let place_map = DefinitionPlaceMap::from_definition("$x_1 + x_2$");
+        for text_kind in [
+            ReferenceTooltipTextKind::Definition,
+            ReferenceTooltipTextKind::Notes,
+        ] {
+            let spans = parse_reference_tooltip_inline_text(
+                dictionary,
+                "$x_1 + x_2$",
+                &place_map,
+                text_kind,
+                &[1],
+            );
+            let math = spans
+                .iter()
+                .filter_map(|span| match span.as_data() {
+                    data!(ReferenceTooltipInline::Math(math)) => Some(math.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [math] = math.as_slice() else {
+                panic!("expected exactly one Math span, got {spans:?}");
+            };
+            assert_eq!(math.source, "x_1 + x_2");
+            assert!(
+                !spans.iter().any(|span| matches!(
+                    span.as_data(),
+                    data!(ReferenceTooltipInline::IndexedPlace { .. })
+                )),
+                "a formula must not become a highlighted place: {spans:?}"
+            );
+        }
+        assert_eq!(
+            vlacku_definition_metadata_description("$x_1 + x_2$"),
+            Some("x_1 + x_2".to_owned())
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn vlacku_full_cards_include_author_and_etymology() {
         let result = build_vlacku_web_result(&VlackuWebState {
             min_votes: Default::default(),

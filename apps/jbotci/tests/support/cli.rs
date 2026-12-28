@@ -5200,6 +5200,26 @@ fn vlacku_uses_one_definition_place_map_for_definitions_and_notes() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn vlacku_keeps_a_formula_endpoint_whole() {
+    let run = run_cli_capture(&["jbotci", "vlacku", "--valsi", "bi'oi"], false);
+
+    assert_eq!(run.status, CliStatus::Success, "{}", run.stderr);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    assert!(
+        run.stdout.contains("interval between ⟨1⟩ and $x_1 + x_2$"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("interval between ⟨1⟩ and ⟨1⟩"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn vlacku_glosses_reference_indexed_definition_places() {
     let run = run_cli_capture(&["jbotci", "vlacku", "--valsi", "seltictra"], false);
 
