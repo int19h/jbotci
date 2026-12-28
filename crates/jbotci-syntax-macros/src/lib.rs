@@ -50,6 +50,8 @@ use warnings::WarningCatalog;
 mod containment;
 use containment::Containment;
 
+mod start_set;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -272,6 +274,11 @@ impl SyntaxGrammar {
         } else {
             None
         };
+        let start_atoms = if self.generate_parsers {
+            start_set::expand_start_atoms(&self.rules)
+        } else {
+            TokenStream2::new()
+        };
         quote! {
             #warnings
             #tree_model
@@ -383,6 +390,7 @@ impl SyntaxGrammar {
             }
 
             pub(crate) const SYNTAX_GRAMMAR_ENV: &str = #env;
+            #start_atoms
             #(#parser_functions)*
             #(#recovery_checkpoint_parser_functions)*
             #(#recovered_parser_functions)*

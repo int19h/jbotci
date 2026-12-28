@@ -2522,6 +2522,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax macro parser AST delegates validity to typed syn and grammar payloads",
     ),
     (
+        "crates/jbotci-syntax-macros/src/start_set.rs:Prover",
+        "The scratch value holds the grammar, the memo, and the cycle stack. A name on the stack is unknown, so every combination of those fields is a valid scratch state.",
+    ),
+    (
         "crates/jbotci-syntax-macros/src/warnings.rs:WarningCatalog",
         "the declaration combines typed syntax fields and validated categories; parsing rejects duplicate names and codes before grammar analysis",
     ),

@@ -3474,6 +3474,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a rule run delegates validity to its bookkeeping snapshot",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:StartAtom::Cmavo",
+        "Every cmavo value is a valid exact first token. The check uses equality.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:StartAtom::Selmaho",
+        "Every selma'o value is a valid class test. The check uses Selmaho::contains.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/parser_core.rs:ProbeFailure::AtProbePosition",
         "a probe failure at the probe position delegates validity to the invariant of ProbePositionFailure",
     ),

@@ -6975,6 +6975,8 @@ pub mod generated_model {
                 .split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
             &mut state,
         );
+        #[cfg(test)]
+        crate::grammar::failure_tests::note_bound(state.observed_failure_upper_bound());
         let finish = state.finish();
         let result = result.map(|text| GeneratedParsedText {
             text: text.into_owned(),

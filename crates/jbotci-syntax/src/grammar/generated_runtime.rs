@@ -28,7 +28,7 @@ use super::{
 #[cfg(test)]
 use super::{
     MemoSite,
-    failure_tests::{Decision, record},
+    failure_tests::{self, Decision, PredictionMode, record},
 };
 use crate::{
     ExperimentalConstruct, ParseOptions, SyntaxExpectedToken, SyntaxExpectedTokenData,
@@ -292,6 +292,84 @@ fn record_rule_enter_branch<'tokens>(
         }));
 }
 
+/// One token class that can be the first token of a proved rule.
+#[invariant(::Cmavo(_) => true)]
+#[invariant(::Selmaho(_) => true)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartAtom {
+    Cmavo(Cmavo),
+    Selmaho(Selmaho),
+}
+
+impl StartAtom {
+    #[requires(true)]
+    #[ensures(true)]
+    fn matches(self, cmavo: Cmavo) -> bool {
+        match self {
+            Self::Cmavo(expected) => expected == cmavo,
+            Self::Selmaho(expected) => expected.contains(cmavo),
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn start_would_reject<'tokens, 'parse>(
+    input: &mut InputRef<'tokens, 'parse>,
+    name: &str,
+) -> Option<bool> {
+    let atoms = super::generated::generated_model::strict_start_atoms(name)?;
+    // End of input and a non-cmavo both fail every atom. The failure helper
+    // records the two extents separately.
+    let cmavo = input
+        .peek_token()
+        .and_then(|token| input.state().token_cmavo(token));
+    let matched = cmavo.is_some_and(|cmavo| atoms.iter().copied().any(|atom| atom.matches(cmavo)));
+    Some(!matched)
+}
+
+/// Fail a disposable rule whose first token is outside its proved set.
+///
+/// The check runs before memo frames and stores. A stop is still a stop: the
+/// caller gets the same one-token failure and stores nothing.
+#[requires(!name.is_empty())]
+#[ensures(true)]
+fn reject_impossible_start<'tokens, 'parse>(
+    input: &mut InputRef<'tokens, 'parse>,
+    name: &'static str,
+) -> Option<RuleEntry<'tokens, 'parse>> {
+    if !input.state().disposable() {
+        return None;
+    }
+    #[cfg(test)]
+    if failure_tests::prediction_mode() == PredictionMode::Off {
+        return None;
+    }
+    let Some(would_reject) = start_would_reject(input, name) else {
+        return None;
+    };
+    #[cfg(test)]
+    if failure_tests::prediction_mode() == PredictionMode::Audit {
+        failure_tests::arm_would(would_reject);
+        return None;
+    }
+    if !would_reject {
+        return None;
+    }
+    let stopped = {
+        let state = input.state();
+        !matches!(
+            super::parse_stop(&state.cancellation, state.continuation_time_limit),
+            super::ParseStop::Continue
+        )
+    };
+    #[cfg(test)]
+    failure_tests::note_rejection_outcome(stopped);
+    #[cfg(not(test))]
+    let _ = stopped;
+    Some(RuleEntry::Fail(expected_found_at_current(input, name)))
+}
+
 /// Memo lookup and entry bookkeeping shared by every generated rule wrapper.
 ///
 /// `output_type` is the rule's output type; a memoized value of another type is ignored
@@ -308,6 +386,9 @@ fn rule_enter<'tokens, 'parse>(
     context: Option<&'static str>,
     output_type: TypeId,
 ) -> RuleEntry<'tokens, 'parse> {
+    if let Some(rejected) = reject_impossible_start(input, name) {
+        return rejected;
+    }
     let checkpoint = input.save();
     let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
     let memo_context = input.state().syntax_memo_context();
@@ -443,6 +524,8 @@ fn rule_enter<'tokens, 'parse>(
             return RuleEntry::Fail(expected_found_at_current(input, name));
         }
         super::SyntaxMemoRuleEntry::Stopped => {
+            #[cfg(test)]
+            failure_tests::disarm_would();
             #[cfg(test)]
             input.state().record_rule_enter_stopped();
             // The parse is stopping, not replaying anything: no event.
