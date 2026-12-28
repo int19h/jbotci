@@ -357,6 +357,40 @@ impl MorphologyOptions {
     }
 }
 
+/// The quote that held one failed spelling.
+///
+/// `None` is an ordinary spelling. `UnfilteredWord` is the word after `zo` or `ma'oi`.
+/// `UnfilteredWords` is a word inside `lo'u`. `ForeignWord` is an absent
+/// operand of a single-word foreign quote. The scope starts after the marker.
+#[invariant(::None => true)]
+#[invariant(::UnfilteredWord => true)]
+#[invariant(::UnfilteredWords => true)]
+#[invariant(::ForeignWord => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LexicalAttemptQuote {
+    None,
+    UnfilteredWord,
+    UnfilteredWords,
+    ForeignWord,
+}
+
+/// The failed spelling and any words read before it.
+///
+/// `components` holds the words read before the failure, such as the `zo` marker.
+/// A failed spelling has the comma-trimmed candidate span. A missing operand has an empty span.
+/// `single_spelling` is false if the reader could not isolate one spelling.
+#[invariant(*quote != LexicalAttemptQuote::ForeignWord || span.char_start == span.char_end)]
+#[invariant(*quote == LexicalAttemptQuote::None || !components.is_empty())]
+#[bityzba::expensive_invariant(words_have_ordered_source_attribution(components)
+    && components.last().is_none_or(|word| word.byte_range().is_some_and(|range| range.end <= span.byte_start)))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LexicalAttempt {
+    pub components: Vec<WordLike>,
+    pub span: SourceSpan,
+    pub single_spelling: bool,
+    pub quote: LexicalAttemptQuote,
+}
+
 /// The words of a display segmentation.
 ///
 /// Display segmentation keeps every word that it reads, also the words that
@@ -416,6 +450,12 @@ pub struct RecoveredMorphologySegmentation {
     /// at diagnostic anchors. The regions remain ordered and disjoint.
     pub error_regions: Vec<SourceSpan>,
     pub warnings: Vec<MorphologyWarning>,
+    /// Failed spellings kept for an editor.
+    ///
+    /// The parser reads `words` only. An attempt records the candidate the
+    /// reader tried, the marker read before it, and the quote around it.
+    /// The words, the errors, and the error regions do not use this field.
+    pub lexical_attempts: Vec<LexicalAttempt>,
 }
 
 impl RecoveredMorphologySegmentation {
@@ -3162,6 +3202,31 @@ pub fn segment_words_with_modifiers_recovered_with_options_and_source_id_attempt
     grammar::segment_words_with_modifiers_recovered_attempt(input, options, source_id)
 }
 
+/// The words read before a cursor, including the word or quote at that cursor.
+#[bityzba::expensive_invariant(words_have_ordered_source_attribution(words))]
+#[derive(Debug)]
+pub struct DisplaySource {
+    pub words: Vec<WordLike>,
+    /// False if the cursor lies in text skipped after an error or after `fa'o`.
+    pub reached_cursor: bool,
+    /// The failed spellings on the way to the cursor.
+    ///
+    /// They include the ones in text that recovery skips, as in `klma.klma`.
+    pub lexical_attempts: Vec<LexicalAttempt>,
+}
+
+/// Read display words through a cursor, before word erasure.
+/// If a read fails at the cursor, keep the words read before that error.
+#[requires(cursor_char <= input.len())]
+#[bityzba::expensive_requires(cursor_char <= input.chars().count())]
+#[ensures(true)]
+pub fn display_source_at(
+    input: &str,
+    cursor_char: usize,
+) -> Result<DisplaySource, MorphologyError> {
+    grammar::display_source_at(input, cursor_char, &MorphologyOptions::default())
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub fn segment_words_for_display_with_options_and_source_id(
@@ -3766,6 +3831,17 @@ fn normalized_lojban_input_separator(value: char) -> char {
 #[ensures(true)]
 pub fn is_separator_character(value: char) -> bool {
     segment::is_separator(value)
+}
+
+/// Can this character be read as `pi` inside a digit sequence?
+///
+/// The digit reader takes a period only between two digits. In `mi.5`, the
+/// period is a pause, and `5` starts a new sequence.
+#[requires(true)]
+#[ensures(!ret || value == '.')]
+pub fn is_digit_sequence_point(previous: Option<char>, value: char, next: Option<char>) -> bool {
+    let is_digit = |value: Option<char>| value.is_some_and(|value| value.is_ascii_digit());
+    value == '.' && is_digit(previous) && is_digit(next)
 }
 
 /// Whether a character can follow a `fa'o` end marker as orthographic noise.

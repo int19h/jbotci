@@ -1338,6 +1338,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLI gimfihi scorer is a closed selector mapped directly to the typed scoring mode",
     ),
     (
+        "apps/jbotci/src/lsp.rs:BoundPoll::Pending",
+        "the pending look carries the subscription taken before the lock opens",
+    ),
+    (
+        "apps/jbotci/src/lsp.rs:BoundPoll::Ready",
+        "the ready look carries the confirmed snapshot and the subscription taken before the lock opens",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:DocumentWait::Ready",
         "the ready variant carries the stored document value",
     ),
@@ -2674,6 +2682,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "WordLike validates the complete word unit. The stream wrapper adds no fields.",
     ),
     (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::ForeignWord",
+        "The attempt invariant requires an empty operand for this scope.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::None",
+        "The tag records an ordinary spelling. The parser does not read it.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::UnfilteredWord",
+        "The tag records the word after zo. The marker word is a separate component.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::UnfilteredWords",
+        "The tag records a word inside lo'u. The marker word is a separate component.",
+    ),
+    (
         "crates/jbotci-morphology/src/lib.rs:MorphologyError::DialectExpansion",
         "DialectExpansionFailure validates the source span and the structured expansion violation.",
     ),
@@ -3644,6 +3668,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::Interrupted",
         "unit signal that the cancellation flag stopped a recovery parse before any tree was kept",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:SyntaxTextDepthStep::AtDepth",
+        "a token outside a text container is valid at any depth",
     ),
     (
         "crates/jbotci-syntax/src/tree.rs:WithIndicators::Plain",

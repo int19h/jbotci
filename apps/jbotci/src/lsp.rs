@@ -42,7 +42,7 @@ use jbotci_interrupt::{CancellationSource, CancellationToken, Interrupted};
 use jbotci_syntax::{SyntaxExpectationReason, SyntaxExpectationReasonData};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::AbortHandle;
 use tower::ServiceBuilder;
 
@@ -53,6 +53,7 @@ const DIAGNOSTIC_IDENTIFIER: &str = "jbotci";
 const SERVER_NAME: &str = "jbotci";
 const COMPLETION_DATA_WORD: &str = "jbotciWord";
 const ANALYSIS_FAILED_MESSAGE: &str = "document analysis failed";
+const CONTENT_MODIFIED_MESSAGE: &str = "document changed or closed";
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(200);
 const MIN_WORKER_PERMITS: usize = 2;
 const LEGACY_STRUCTURE_INLAYS_WARNING: &str = "initializationOptions.structureInlays is deprecated; use initializationOptions.inlays.structureBrackets instead";
@@ -231,16 +232,55 @@ struct AnalysisIdentity {
     generation: u64,
 }
 
+/// The open revision a feature request captured at dispatch.
+///
+/// The capture stores the address, the analysis identity, and the version.
+/// `None` from the capture means that no document was open.
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeatureTarget {
+    uri: Url,
+    identity: AnalysisIdentity,
+    version: i32,
+}
+
 /// The answer of a wait for one document.
 #[invariant(::Ready(_) => true)]
 #[derive(Debug)]
 enum DocumentWait<T> {
     /// The document is not open.
+    ///
+    /// Diagnostic waits use this when the document is gone.
+    /// A feature wait uses `Stale` for that case.
     Closed,
     /// This generation ended before confirmation.
     Failed,
+    /// The bound revision is gone or a newer revision replaced it.
+    Stale,
     /// The document has this value.
     Ready(T),
+}
+
+/// One locked look at the revision a feature request captured.
+#[invariant(::Ready { .. } => true)]
+#[invariant(::Pending(_) => true)]
+#[derive(Debug)]
+enum BoundPoll {
+    /// The bound revision is gone.
+    Stale,
+    /// This generation failed before confirmation.
+    Failed,
+    /// The confirmed tree is the captured version.
+    ///
+    /// `invalidation` is present when the caller subscribed before the unlock.
+    Ready {
+        snapshot: Arc<DocumentSnapshot>,
+        invalidation: Option<watch::Receiver<()>>,
+    },
+    /// The revision is still open and is not confirmed at the captured version.
+    ///
+    /// The receiver was subscribed before the lock was released.
+    Pending(watch::Receiver<()>),
 }
 
 #[invariant(true)]
@@ -400,6 +440,12 @@ struct DocumentState {
     confirmed: watch::Sender<()>,
     /// Wakes a diagnostic request. The value is only a signal.
     diagnostics: watch::Sender<()>,
+    /// Wakes the debounce of this generation.
+    ///
+    /// A feature request calls `notify_one`, even before preparation ends.
+    /// The analysis task races that signal against the 200 ms deadline.
+    /// The next edit, reopen, or close installs a new signal.
+    demand: Arc<Notify>,
     /// This generation ended before confirmation.
     ///
     /// A newer edit clears this flag.
@@ -634,6 +680,7 @@ impl DocumentStore {
                         confirmed_snapshot: None,
                         confirmed,
                         diagnostics,
+                        demand: Arc::new(Notify::new()),
                         analysis_failed: false,
                         pending_analysis: None,
                     }),
@@ -698,6 +745,9 @@ impl DocumentStore {
                     latest_diagnostics: None,
                 });
                 state.analysis_failed = false;
+                // A new generation has its own debounce signal.
+                // The previous task is already cancelled.
+                state.demand = Arc::new(Notify::new());
                 // `send_replace` wakes a waiter when the value is already the signal.
                 state.diagnostics.send_replace(());
                 state.confirmed.send_replace(());
@@ -770,7 +820,8 @@ impl DocumentStore {
         let confirm_cancellation = cancellation.token();
         let task = tokio::spawn(async move {
             let debounce_deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
-            let Some((line_index, version, confirmed)) = store.analysis_input(&task_uri, identity)
+            let Some((line_index, version, confirmed, demand)) =
+                store.analysis_input(&task_uri, identity)
             else {
                 return;
             };
@@ -802,10 +853,17 @@ impl DocumentStore {
                 {
                     return;
                 }
-                tokio::time::sleep_until(debounce_deadline).await;
+                // The permit from preparation is already released.
+                // This wait holds neither a permit nor the document lock.
+                // A feature request may have called `notify_one` before preparation ended.
+                tokio::select! {
+                    biased;
+                    () = demand.notified() => {}
+                    () = tokio::time::sleep_until(debounce_deadline) => {}
+                }
             }
             #[cfg(test)]
-            let confirmation_hook = if version == tests::SHUTDOWN_CONFIRMATION_VERSION {
+            let confirmation_hook = if version == tests::CONFIRMATION_HOOK_VERSION.get() {
                 tests::CONFIRMATION_HOOK.take()
             } else {
                 None
@@ -872,7 +930,7 @@ impl DocumentStore {
         &self,
         uri: &Url,
         identity: AnalysisIdentity,
-    ) -> Option<(LineIndex, i32, Option<Arc<DocumentSnapshot>>)> {
+    ) -> Option<(LineIndex, i32, Option<Arc<DocumentSnapshot>>, Arc<Notify>)> {
         let table = self.lock_documents();
         let document = table.documents.get(uri)?;
         (document.revision.identity == identity).then(|| {
@@ -880,6 +938,7 @@ impl DocumentStore {
                 document.text_index.clone(),
                 document.revision.version,
                 document.confirmed_snapshot.as_ref().map(Arc::clone),
+                Arc::clone(&document.demand),
             )
         })
     }
@@ -1023,41 +1082,131 @@ impl DocumentStore {
         });
     }
 
-    /// Return the last confirmed tree, waiting only when a document has never been confirmed.
+    /// Capture the open revision for one feature request.
     ///
-    /// `Failed` means this generation ended before confirmation.
-    /// `Closed` means the document is not open.
-    /// A later edit wakes this wait.
+    /// `None` means that the document is not open.
+    /// The caller stores that answer before the request future waits.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|target| target.uri == *uri))]
+    fn feature_target(&self, uri: &Url) -> Option<FeatureTarget> {
+        let table = self.lock_documents();
+        let document = table.documents.get(uri)?;
+        Some(FeatureTarget {
+            uri: uri.clone(),
+            identity: document.revision.identity,
+            version: document.revision.version,
+        })
+    }
+
+    /// Read the bound revision without waiting.
+    ///
+    /// Missing or different identity is stale.
+    /// Failure comes next.
+    /// Ready requires a confirmed tree at the captured version.
+    /// This read does not demand confirmation.
     #[requires(true)]
     #[ensures(true)]
-    async fn snapshot_for_features(&self, uri: &Url) -> DocumentWait<Arc<DocumentSnapshot>> {
-        let mut confirmed = {
-            let table = self.lock_documents();
-            let Some(document) = table.documents.get(uri) else {
-                return DocumentWait::Closed;
-            };
-            if let Some(snapshot) = &document.confirmed_snapshot {
-                return DocumentWait::Ready(Arc::clone(snapshot));
-            }
-            if document.analysis_failed {
-                return DocumentWait::Failed;
-            }
-            document.confirmed.subscribe()
-        };
+    fn classify_bound(&self, target: &FeatureTarget) -> DocumentWait<()> {
+        match self.inspect_bound(target, false, false) {
+            BoundPoll::Stale | BoundPoll::Pending(_) => DocumentWait::Stale,
+            BoundPoll::Failed => DocumentWait::Failed,
+            BoundPoll::Ready { .. } => DocumentWait::Ready(()),
+        }
+    }
 
-        loop {
-            if confirmed.changed().await.is_err() {
-                return DocumentWait::Closed;
-            }
-            let table = self.lock_documents();
-            let Some(document) = table.documents.get(uri) else {
-                return DocumentWait::Closed;
+    /// Inspect the bound revision under the document lock.
+    ///
+    /// `demand` calls `notify_one` only when the revision is still waiting.
+    /// `subscribe_when_ready` subscribes before the lock is released.
+    /// The caller waits only after this function returns.
+    #[requires(true)]
+    #[ensures(true)]
+    fn inspect_bound(
+        &self,
+        target: &FeatureTarget,
+        demand: bool,
+        subscribe_when_ready: bool,
+    ) -> BoundPoll {
+        let table = self.lock_documents();
+        let Some(document) = table.documents.get(&target.uri) else {
+            return BoundPoll::Stale;
+        };
+        if document.revision.identity != target.identity {
+            return BoundPoll::Stale;
+        }
+        if document.analysis_failed {
+            return BoundPoll::Failed;
+        }
+        if let Some(snapshot) = document.confirmed_snapshot.as_ref()
+            && snapshot.version == i64::from(target.version)
+        {
+            let invalidation = subscribe_when_ready.then(|| document.confirmed.subscribe());
+            return BoundPoll::Ready {
+                snapshot: Arc::clone(snapshot),
+                invalidation,
             };
-            if let Some(snapshot) = &document.confirmed_snapshot {
-                return DocumentWait::Ready(Arc::clone(snapshot));
+        }
+        if demand {
+            document.demand.notify_one();
+        }
+        BoundPoll::Pending(document.confirmed.subscribe())
+    }
+
+    /// Wait until the captured revision is confirmed.
+    ///
+    /// A missing document or a different identity is stale.
+    /// Failure wins over an older tree.
+    /// Ready is a tree at the captured version.
+    /// The wait demands confirmation and then subscribes.
+    /// It repeats after a wake or after the sender is dropped.
+    #[requires(true)]
+    #[ensures(true)]
+    async fn snapshot_for_features(
+        &self,
+        target: &FeatureTarget,
+    ) -> DocumentWait<Arc<DocumentSnapshot>> {
+        loop {
+            match self.inspect_bound(target, true, false) {
+                BoundPoll::Stale => return DocumentWait::Stale,
+                BoundPoll::Failed => return DocumentWait::Failed,
+                BoundPoll::Ready { snapshot, .. } => return DocumentWait::Ready(snapshot),
+                BoundPoll::Pending(mut confirmed) => {
+                    if confirmed.changed().await.is_err() {
+                        return DocumentWait::Stale;
+                    }
+                }
             }
-            if document.analysis_failed {
-                return DocumentWait::Failed;
+        }
+    }
+
+    /// Wait for the captured revision, then subscribe to the next invalidation.
+    ///
+    /// The subscription is taken under the same lock that observes Ready.
+    /// Completion races that subscription against the worker.
+    #[requires(true)]
+    #[ensures(true)]
+    async fn ready_for_completion(
+        &self,
+        target: &FeatureTarget,
+    ) -> Result<(Arc<DocumentSnapshot>, watch::Receiver<()>), ResponseError> {
+        loop {
+            match self.inspect_bound(target, true, true) {
+                BoundPoll::Stale => return Err(content_modified_response()),
+                BoundPoll::Failed => return Err(analysis_failed_response()),
+                BoundPoll::Ready {
+                    snapshot,
+                    invalidation,
+                } => {
+                    return Ok((
+                        snapshot,
+                        invalidation.expect("completion subscribes while the revision is ready"),
+                    ));
+                }
+                BoundPoll::Pending(mut confirmed) => {
+                    if confirmed.changed().await.is_err() {
+                        return Err(content_modified_response());
+                    }
+                }
             }
         }
     }
@@ -1340,23 +1489,31 @@ fn lsp_main_loop() -> async_lsp::MainLoop<
             .request::<request::HoverRequest, _>(|state, params| {
                 let documents = state.documents.clone();
                 let encoding = state.position_encoding;
-                async move { document_hover(documents, encoding, params).await }
+                let target = documents.feature_target(
+                    &params.text_document_position_params.text_document.uri,
+                );
+                async move { document_hover(documents, target, encoding, params).await }
             })
             .request::<request::SelectionRangeRequest, _>(|state, params| {
                 let documents = state.documents.clone();
                 let encoding = state.position_encoding;
-                async move { document_selection_ranges(documents, encoding, params).await }
+                let target = documents.feature_target(&params.text_document.uri);
+                async move { document_selection_ranges(documents, target, encoding, params).await }
             })
             .request::<request::FoldingRangeRequest, _>(|state, params| {
                 let documents = state.documents.clone();
-                async move { document_folding_ranges(documents, params).await }
+                let target = documents.feature_target(&params.text_document.uri);
+                async move { document_folding_ranges(documents, target, params).await }
             })
             .request::<request::Completion, _>(|state, params| {
                 let documents = state.documents.clone();
                 let encoding = state.position_encoding;
                 let grammar_time_limit = state.completion_grammar_time_limit;
+                let target =
+                    documents.feature_target(&params.text_document_position.text_document.uri);
                 async move {
-                    document_completion(documents, encoding, params, grammar_time_limit).await
+                    document_completion(documents, target, encoding, params, grammar_time_limit)
+                        .await
                 }
             })
             .request::<request::ResolveCompletionItem, _>(|_, item| async move {
@@ -1365,13 +1522,17 @@ fn lsp_main_loop() -> async_lsp::MainLoop<
             .request::<request::SemanticTokensFullRequest, _>(|state, params| {
                 let documents = state.documents.clone();
                 let encoding = state.position_encoding;
-                async move { document_semantic_tokens(documents, encoding, params).await }
+                let target = documents.feature_target(&params.text_document.uri);
+                async move { document_semantic_tokens(documents, target, encoding, params).await }
             })
             .request::<request::InlayHintRequest, _>(|state, params| {
                 let documents = state.documents.clone();
                 let encoding = state.position_encoding;
                 let options = state.inlay_options.clone();
-                async move { document_inlay_hints(documents, encoding, options, params).await }
+                let target = documents.feature_target(&params.text_document.uri);
+                async move {
+                    document_inlay_hints(documents, target, encoding, options, params).await
+                }
             })
             .notification::<notification::Initialized>(|state, _| {
                 state.initialized();
@@ -1674,15 +1835,44 @@ fn analysis_failed_response() -> ResponseError {
 }
 
 #[requires(true)]
+#[ensures(ret.code == ErrorCode::CONTENT_MODIFIED)]
+#[ensures(ret.message == CONTENT_MODIFIED_MESSAGE)]
+fn content_modified_response() -> ResponseError {
+    ResponseError::new(ErrorCode::CONTENT_MODIFIED, CONTENT_MODIFIED_MESSAGE)
+}
+
+/// Wait until the captured revision is confirmed.
+///
+/// A missing target is handled by the caller.
+/// Stale and closed are content modified.
+/// Failure is an internal error.
+#[requires(true)]
 #[ensures(true)]
-async fn ready_snapshot(
+async fn confirmed_snapshot(
     documents: &DocumentStore,
-    uri: &Url,
-) -> Result<Option<Arc<DocumentSnapshot>>, ResponseError> {
-    match documents.snapshot_for_features(uri).await {
-        DocumentWait::Closed => Ok(None),
+    target: &FeatureTarget,
+) -> Result<Arc<DocumentSnapshot>, ResponseError> {
+    match documents.snapshot_for_features(target).await {
+        DocumentWait::Ready(snapshot) => Ok(snapshot),
         DocumentWait::Failed => Err(analysis_failed_response()),
-        DocumentWait::Ready(snapshot) => Ok(Some(snapshot)),
+        DocumentWait::Stale | DocumentWait::Closed => Err(content_modified_response()),
+    }
+}
+
+/// Read the bound revision again before a handler returns.
+///
+/// The check uses the same order as the wait.
+/// Pending is not a confirmed tree, so it is content modified.
+#[requires(true)]
+#[ensures(true)]
+fn revision_still_ready(
+    documents: &DocumentStore,
+    target: &FeatureTarget,
+) -> Result<(), ResponseError> {
+    match documents.classify_bound(target) {
+        DocumentWait::Ready(()) => Ok(()),
+        DocumentWait::Failed => Err(analysis_failed_response()),
+        DocumentWait::Stale | DocumentWait::Closed => Err(content_modified_response()),
     }
 }
 
@@ -1690,26 +1880,29 @@ async fn ready_snapshot(
 #[ensures(true)]
 async fn document_hover(
     documents: DocumentStore,
+    target: Option<FeatureTarget>,
     encoding: ServerPositionEncoding,
     params: lsp_types::HoverParams,
 ) -> Result<Option<lsp_types::Hover>, ResponseError> {
-    let encoding = encoding.to_position_encoding();
-    let position = params.text_document_position_params.position;
-    let uri = params.text_document_position_params.text_document.uri;
-    let Some(snapshot) = ready_snapshot(&documents, &uri).await? else {
+    let Some(target) = target else {
         return Ok(None);
     };
+    let encoding = encoding.to_position_encoding();
+    let position = params.text_document_position_params.position;
+    let snapshot = confirmed_snapshot(&documents, &target).await?;
     let char_offset = snapshot.line_index.char_offset_for_position(
         Position::new(position.line as usize, position.character as usize),
         encoding,
     );
     let Some(hover) = snapshot.hover(char_offset) else {
+        revision_still_ready(&documents, &target)?;
         return Ok(None);
     };
     let hover = hover.into_data();
     let range = snapshot
         .line_index
         .positions_for_span(&hover.span, encoding);
+    revision_still_ready(&documents, &target)?;
     Ok(Some(lsp_types::Hover {
         contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
             kind: lsp_types::MarkupKind::Markdown,
@@ -1721,15 +1914,17 @@ async fn document_hover(
 
 #[requires(true)]
 #[ensures(ret.as_ref().ok().is_none_or(|ranges| ranges.as_ref().is_none_or(|ranges| ranges.len() == params.positions.len())))]
-#[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INTERNAL_ERROR))]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INTERNAL_ERROR || error.code == ErrorCode::CONTENT_MODIFIED))]
 async fn document_selection_ranges(
     documents: DocumentStore,
+    target: Option<FeatureTarget>,
     encoding: ServerPositionEncoding,
     params: lsp_types::SelectionRangeParams,
 ) -> Result<Option<Vec<lsp_types::SelectionRange>>, ResponseError> {
-    let Some(snapshot) = ready_snapshot(&documents, &params.text_document.uri).await? else {
+    let Some(target) = target else {
         return Ok(None);
     };
+    let snapshot = confirmed_snapshot(&documents, &target).await?;
     let offsets = params
         .positions
         .iter()
@@ -1740,13 +1935,13 @@ async fn document_selection_ranges(
             )
         })
         .collect::<Vec<_>>();
-    Ok(Some(
-        snapshot
-            .selection_ranges(&offsets)
-            .into_iter()
-            .map(|chain| selection_range_to_lsp(&snapshot, encoding, chain))
-            .collect(),
-    ))
+    let ranges = snapshot
+        .selection_ranges(&offsets)
+        .into_iter()
+        .map(|chain| selection_range_to_lsp(&snapshot, encoding, chain))
+        .collect();
+    revision_still_ready(&documents, &target)?;
+    Ok(Some(ranges))
 }
 
 #[requires(true)]
@@ -1773,44 +1968,46 @@ fn selection_range_to_lsp(
 
 #[requires(true)]
 #[ensures(ret.as_ref().ok().is_none_or(|ranges| ranges.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start_line < range.end_line))))]
-#[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INTERNAL_ERROR))]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INTERNAL_ERROR || error.code == ErrorCode::CONTENT_MODIFIED))]
 async fn document_folding_ranges(
     documents: DocumentStore,
-    params: lsp_types::FoldingRangeParams,
+    target: Option<FeatureTarget>,
+    _params: lsp_types::FoldingRangeParams,
 ) -> Result<Option<Vec<lsp_types::FoldingRange>>, ResponseError> {
-    let Some(snapshot) = ready_snapshot(&documents, &params.text_document.uri).await? else {
+    let Some(target) = target else {
         return Ok(None);
     };
-    Ok(Some(
-        snapshot
-            .folding_ranges()
-            .into_iter()
-            .map(|range| lsp_types::FoldingRange {
-                start_line: range.start_line as u32,
-                start_character: None,
-                end_line: range.end_line as u32,
-                end_character: None,
-                kind: None,
-                collapsed_text: None,
-            })
-            .collect(),
-    ))
+    let snapshot = confirmed_snapshot(&documents, &target).await?;
+    let ranges = snapshot
+        .folding_ranges()
+        .into_iter()
+        .map(|range| lsp_types::FoldingRange {
+            start_line: range.start_line as u32,
+            start_character: None,
+            end_line: range.end_line as u32,
+            end_character: None,
+            kind: None,
+            collapsed_text: None,
+        })
+        .collect();
+    revision_still_ready(&documents, &target)?;
+    Ok(Some(ranges))
 }
 
 #[requires(true)]
 #[ensures(true)]
 async fn document_completion(
     documents: DocumentStore,
+    target: Option<FeatureTarget>,
     encoding: ServerPositionEncoding,
     params: lsp_types::CompletionParams,
     grammar_time_limit: Option<Duration>,
 ) -> Result<Option<CompletionResponse>, ResponseError> {
-    let position = params.text_document_position.position;
-    let uri = params.text_document_position.text_document.uri;
-    let Some(snapshot) = ready_snapshot(&documents, &uri).await? else {
+    let Some(target) = target else {
         return Ok(None);
     };
-    let worker_permits = Arc::clone(&documents.worker_permits);
+    let (snapshot, mut invalidation) = documents.ready_for_completion(&target).await?;
+    let position = params.text_document_position.position;
     let char_offset = snapshot.line_index.char_offset_for_position(
         Position::new(position.line as usize, position.character as usize),
         encoding.to_position_encoding(),
@@ -1819,22 +2016,83 @@ async fn document_completion(
     let cancel_on_drop = CompletionCancellationGuard {
         cancellation: cancellation.clone(),
     };
-    let completion = run_with_worker_permit(worker_permits, move || {
+    let worker_permits = Arc::clone(&documents.worker_permits);
+    let permit = loop {
+        tokio::select! {
+            biased;
+            changed = invalidation.changed() => {
+                if changed.is_err() {
+                    drop(cancel_on_drop);
+                    return Err(content_modified_response());
+                }
+                match documents.classify_bound(&target) {
+                    DocumentWait::Ready(()) => {}
+                    DocumentWait::Failed => {
+                        drop(cancel_on_drop);
+                        return Err(analysis_failed_response());
+                    }
+                    DocumentWait::Stale | DocumentWait::Closed => {
+                        drop(cancel_on_drop);
+                        return Err(content_modified_response());
+                    }
+                }
+            }
+            permit = Arc::clone(&worker_permits).acquire_owned() => {
+                break permit.expect("LSP worker semaphore stays open");
+            }
+        }
+    };
+    // Take the hook on this thread. The blocking pool has its own thread local.
+    #[cfg(test)]
+    let completion_hook = tests::COMPLETION_JOB_HOOK.take();
+    let cancellation_for_job = cancellation.clone();
+    let mut job = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        #[cfg(test)]
+        if let Some(hook) = completion_hook {
+            hook();
+        }
         let result = snapshot.completions_with_grammar_time_limit_and_cancellation(
             char_offset,
             grammar_time_limit,
-            &cancellation,
+            &cancellation_for_job,
         );
-        if cancellation.is_cancelled() {
+        if cancellation_for_job.is_cancelled() {
             return None;
         }
         Some(completion_result_to_lsp(&snapshot, encoding, result))
-    })
-    .await
-    .ok()
-    .flatten();
-    drop(cancel_on_drop);
-    Ok(completion)
+    });
+    loop {
+        tokio::select! {
+            biased;
+            changed = invalidation.changed() => {
+                if changed.is_err() {
+                    drop(cancel_on_drop);
+                    drop(job);
+                    return Err(content_modified_response());
+                }
+                match documents.classify_bound(&target) {
+                    DocumentWait::Ready(()) => {}
+                    DocumentWait::Failed => {
+                        drop(cancel_on_drop);
+                        drop(job);
+                        return Err(analysis_failed_response());
+                    }
+                    DocumentWait::Stale | DocumentWait::Closed => {
+                        drop(cancel_on_drop);
+                        drop(job);
+                        return Err(content_modified_response());
+                    }
+                }
+            }
+            finished = &mut job => {
+                let completion = finished.ok().flatten();
+                drop(cancel_on_drop);
+                revision_still_ready(&documents, &target)?;
+                return Ok(completion);
+            }
+        }
+    }
 }
 
 #[requires(true)]
@@ -1962,24 +2220,27 @@ fn completion_reason_detail(reason: &SyntaxExpectationReason) -> String {
 #[ensures(true)]
 async fn document_semantic_tokens(
     documents: DocumentStore,
+    target: Option<FeatureTarget>,
     encoding: ServerPositionEncoding,
-    params: lsp_types::SemanticTokensParams,
+    _params: lsp_types::SemanticTokensParams,
 ) -> Result<Option<lsp_types::SemanticTokensResult>, ResponseError> {
-    let Some(snapshot) = ready_snapshot(&documents, &params.text_document.uri).await? else {
+    let Some(target) = target else {
         return Ok(None);
     };
-    Ok(Some(lsp_types::SemanticTokensResult::Tokens(
-        lsp_types::SemanticTokens {
-            result_id: None,
-            data: snapshot_semantic_tokens(&snapshot, encoding),
-        },
-    )))
+    let snapshot = confirmed_snapshot(&documents, &target).await?;
+    let tokens = lsp_types::SemanticTokensResult::Tokens(lsp_types::SemanticTokens {
+        result_id: None,
+        data: snapshot_semantic_tokens(&snapshot, encoding),
+    });
+    revision_still_ready(&documents, &target)?;
+    Ok(Some(tokens))
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INVALID_PARAMS || error.code == ErrorCode::INTERNAL_ERROR))]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INVALID_PARAMS || error.code == ErrorCode::INTERNAL_ERROR || error.code == ErrorCode::CONTENT_MODIFIED))]
 async fn document_inlay_hints(
     documents: DocumentStore,
+    target: Option<FeatureTarget>,
     encoding: ServerPositionEncoding,
     options: InlayOptions,
     params: lsp_types::InlayHintParams,
@@ -1999,10 +2260,10 @@ async fn document_inlay_hints(
             "textDocument/inlayHint range end precedes its start",
         ));
     }
-    let uri = params.text_document.uri;
-    let Some(snapshot) = ready_snapshot(&documents, &uri).await? else {
+    let Some(target) = target else {
         return Ok(None);
     };
+    let snapshot = confirmed_snapshot(&documents, &target).await?;
     let requested_positions = PositionRange::new(start, end);
     let requested_span =
         snapshot
@@ -2029,6 +2290,7 @@ async fn document_inlay_hints(
             }
         })
         .collect();
+    revision_still_ready(&documents, &target)?;
     Ok(Some(inlays))
 }
 
@@ -2112,7 +2374,11 @@ async fn document_diagnostic(
 ) -> Result<DocumentDiagnosticReportResult, ResponseError> {
     let uri = params.text_document.uri;
     let publication = match documents.diagnostics_for_current(&uri).await {
-        DocumentWait::Closed => return Ok(full_diagnostic_report(None, Vec::new())),
+        // A feature wait calls a gone revision stale.
+        // A diagnostic pull reports that case as an empty document.
+        DocumentWait::Closed | DocumentWait::Stale => {
+            return Ok(full_diagnostic_report(None, Vec::new()));
+        }
         DocumentWait::Failed => return Err(analysis_failed_response()),
         DocumentWait::Ready(publication) => publication,
     };
@@ -2250,9 +2516,33 @@ mod tests {
     type ConfirmationHook =
         Box<dyn FnOnce(ConfirmationJob) -> Result<DocumentSnapshot, Interrupted> + Send>;
 
+    /// A test blocks inside the completion worker after the permit is taken.
+    pub(super) type CompletionJobHook = Box<dyn FnOnce() + Send>;
+
     thread_local! {
+        /// Confirmation hooks apply only to this document version.
+        ///
+        /// The default is the shutdown test version, so that test is unchanged.
+        pub(super) static CONFIRMATION_HOOK_VERSION: std::cell::Cell<i32> =
+            const { std::cell::Cell::new(SHUTDOWN_CONFIRMATION_VERSION) };
         pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<ConfirmationHook>> =
             const { std::cell::Cell::new(None) };
+        pub(super) static COMPLETION_JOB_HOOK: std::cell::Cell<Option<CompletionJobHook>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Put the confirmation-hook version back when a test ends.
+    #[invariant(true)]
+    struct ConfirmationVersionGuard;
+
+    impl Drop for ConfirmationVersionGuard {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            CONFIRMATION_HOOK_VERSION.set(SHUTDOWN_CONFIRMATION_VERSION);
+            CONFIRMATION_HOOK.take();
+            COMPLETION_JOB_HOOK.take();
+        }
     }
 
     /// Serve the LSP on an in-memory test transport.
@@ -2511,6 +2801,7 @@ mod tests {
             confirmed_snapshot: snapshot,
             confirmed,
             diagnostics,
+            demand: Arc::new(Notify::new()),
             analysis_failed: false,
             pending_analysis: None,
         })
@@ -2606,6 +2897,7 @@ mod tests {
             confirmed_snapshot: snapshot,
             confirmed,
             diagnostics,
+            demand: Arc::new(Notify::new()),
             analysis_failed: false,
             pending_analysis: None,
         })
@@ -2982,6 +3274,7 @@ mod tests {
             DocumentWait::Ready(value) => value,
             DocumentWait::Closed => panic!("{failure}: the document is closed"),
             DocumentWait::Failed => panic!("{failure}: the analysis failed"),
+            DocumentWait::Stale => panic!("{failure}: the bound revision is gone"),
         }
     }
 
@@ -3056,7 +3349,10 @@ mod tests {
             assert!(document.confirmed_snapshot.is_none());
             assert!(document.revision.latest_diagnostics.is_none());
         }
-        let mut feature = std::pin::pin!(store.snapshot_for_features(&uri));
+        let target = store
+            .feature_target(&uri)
+            .expect("the document stays open during the held analysis");
+        let mut feature = std::pin::pin!(store.snapshot_for_features(&target));
         let mut diagnostics = std::pin::pin!(store.diagnostics_for_current(&uri));
         assert!(
             poll_now(feature.as_mut()).is_pending(),
@@ -3100,6 +3396,7 @@ mod tests {
         assert_empty_diagnostic_report(closed);
         let closed_hover = document_hover(
             store.clone(),
+            None,
             ServerPositionEncoding::Utf16,
             lsp_types::HoverParams {
                 text_document_position_params: position_params(&missing),
@@ -3150,8 +3447,12 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
+        let failed = store
+            .feature_target(&uri)
+            .expect("the failed document stays open");
         let hover = document_hover(
             store.clone(),
+            Some(failed.clone()),
             ServerPositionEncoding::Utf16,
             lsp_types::HoverParams {
                 text_document_position_params: position_params(&uri),
@@ -3164,6 +3465,7 @@ mod tests {
 
         let selection = document_selection_ranges(
             store.clone(),
+            Some(failed.clone()),
             ServerPositionEncoding::Utf16,
             lsp_types::SelectionRangeParams {
                 text_document: text_document(&uri),
@@ -3178,6 +3480,7 @@ mod tests {
 
         let folding = document_folding_ranges(
             store.clone(),
+            Some(failed.clone()),
             lsp_types::FoldingRangeParams {
                 text_document: text_document(&uri),
                 work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
@@ -3190,6 +3493,7 @@ mod tests {
 
         let completion = document_completion(
             store.clone(),
+            Some(failed.clone()),
             ServerPositionEncoding::Utf16,
             lsp_types::CompletionParams {
                 text_document_position: position_params(&uri),
@@ -3205,6 +3509,7 @@ mod tests {
 
         let tokens = document_semantic_tokens(
             store.clone(),
+            Some(failed.clone()),
             ServerPositionEncoding::Utf16,
             lsp_types::SemanticTokensParams {
                 work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
@@ -3218,6 +3523,7 @@ mod tests {
 
         let inlays = document_inlay_hints(
             store.clone(),
+            Some(failed),
             ServerPositionEncoding::Utf16,
             InlayOptions::default(),
             lsp_types::InlayHintParams {
@@ -3315,19 +3621,25 @@ mod tests {
         ));
         wait_for_signal(job_arrived_rx, "analysis did not reach the hold").await;
         {
-            // The edit cleared diagnostics. The previous tree is still stored.
-            // Remove that tree so the feature request has to wait.
-            store.edit_documents(|data| {
-                let document = data.documents.remove(&uri).expect("open document");
-                assert!(!document.analysis_failed);
-                assert!(document.revision.latest_diagnostics.is_none());
-                let document = document.edit(|state| {
-                    state.confirmed_snapshot = None;
-                });
-                data.documents.insert(uri.clone(), document);
-            });
+            // The edit cleared diagnostics. The previous tree stays.
+            // A feature bound to version 2 still waits, because that tree is version 1.
+            let table = store.documents.lock().expect("document store poisoned");
+            let document = table.documents.get(&uri).expect("open document");
+            assert!(!document.analysis_failed);
+            assert!(document.revision.latest_diagnostics.is_none());
+            assert_eq!(
+                document
+                    .confirmed_snapshot
+                    .as_ref()
+                    .expect("the previous tree stays")
+                    .version,
+                1
+            );
         }
-        let mut feature = std::pin::pin!(store.snapshot_for_features(&uri));
+        let target = store
+            .feature_target(&uri)
+            .expect("the edited document stays open");
+        let mut feature = std::pin::pin!(store.snapshot_for_features(&target));
         let mut diagnostics = std::pin::pin!(store.diagnostics_for_current(&uri));
         assert!(
             poll_now(feature.as_mut()).is_pending(),
@@ -3343,9 +3655,13 @@ mod tests {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
             assert!(!document.analysis_failed, "the failure has not happened");
-            assert!(
-                document.confirmed_snapshot.is_none(),
-                "the feature request has no tree"
+            assert_eq!(
+                document
+                    .confirmed_snapshot
+                    .as_ref()
+                    .expect("provisional publication keeps the previous tree")
+                    .version,
+                1
             );
             let published = document
                 .revision
@@ -3424,6 +3740,7 @@ mod tests {
         }
         let hover = document_hover(
             store.clone(),
+            store.feature_target(&uri),
             ServerPositionEncoding::Utf16,
             lsp_types::HoverParams {
                 text_document_position_params: position_params(&uri),
@@ -3431,7 +3748,7 @@ mod tests {
             },
         )
         .await
-        .expect_err("a publisher panic leaves no confirmed tree");
+        .expect_err("a publisher panic fails the bound revision");
         assert_analysis_failed(&hover);
 
         let other = Url::parse("file:///publisher-panic-other.jbo").expect("valid test URI");
@@ -3454,6 +3771,7 @@ mod tests {
         assert_eq!(other_report.phase, PublishedDiagnosticPhase::Confirmed);
         document_hover(
             store.clone(),
+            store.feature_target(&other),
             ServerPositionEncoding::Utf16,
             lsp_types::HoverParams {
                 text_document_position_params: position_params(&other),
@@ -3787,8 +4105,11 @@ mod tests {
             PreparedDocumentAnalysis::prepare_indexed,
         ));
 
+        let target = store
+            .feature_target(&uri)
+            .expect("the replacement document stays open");
         let snapshot = expect_ready(
-            store.snapshot_for_features(&uri).await,
+            store.snapshot_for_features(&target).await,
             "replacement snapshot must complete",
         );
         assert_eq!(snapshot.version, 2);
@@ -3897,10 +4218,13 @@ mod tests {
 
             match supersession {
                 Supersession::Edit | Supersession::Reopen => {
+                    let target = store
+                        .feature_target(&uri)
+                        .expect("the replacement document stays open");
                     let snapshot = expect_ready(
                         tokio::time::timeout(
                             Duration::from_secs(60),
-                            store.snapshot_for_features(&uri),
+                            store.snapshot_for_features(&target),
                         )
                         .await
                         .expect("the replacement analysis gets the released permit"),
@@ -3975,10 +4299,16 @@ mod tests {
             no_diagnostics_publisher(),
             PreparedDocumentAnalysis::prepare_indexed,
         );
+        let first_target = store
+            .feature_target(&uri)
+            .expect("the first document stays open");
         let first = expect_ready(
-            tokio::time::timeout(Duration::from_secs(60), store.snapshot_for_features(&uri))
-                .await
-                .expect("the first analysis completes"),
+            tokio::time::timeout(
+                Duration::from_secs(60),
+                store.snapshot_for_features(&first_target),
+            )
+            .await
+            .expect("the first analysis completes"),
             "the first analysis completes",
         );
         assert_eq!(first.version, 1);
@@ -4064,49 +4394,33 @@ mod tests {
         );
         assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
         assert!(provisional.result_id.ends_with(":2:provisional"));
-        let tree = expect_ready(
-            store.snapshot_for_features(&uri).await,
-            "last confirmed tree",
-        );
-        assert_eq!(tree.version, 1);
         {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
             assert_eq!(document.revision.version, 2);
+            assert_eq!(
+                document
+                    .confirmed_snapshot
+                    .as_ref()
+                    .expect("the previous tree stays during provisional publication")
+                    .version,
+                1,
+                "a feature must not receive the previous tree for the new revision"
+            );
         }
-
-        let mut confirmations = {
-            let table = store.documents.lock().expect("document store poisoned");
-            table
-                .documents
-                .get(&uri)
-                .expect("open document")
-                .confirmed
-                .subscribe()
-        };
-        tokio::time::advance(DEBOUNCE_DELAY).await;
-        xtask_common::stub_io::wait_for_worker("the version 2 confirmation", async {
-            loop {
-                let confirmed = {
-                    let table = store.documents.lock().expect("document store poisoned");
-                    table
-                        .documents
-                        .get(&uri)
-                        .expect("open document")
-                        .confirmed_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.version == 2)
-                };
-                if confirmed {
-                    break;
-                }
-                confirmations
-                    .changed()
-                    .await
-                    .expect("document remains open while confirmation runs");
-            }
-        })
-        .await;
+        // The feature wait demands confirmation, so the 200 ms sleep does not run.
+        let target = store
+            .feature_target(&uri)
+            .expect("the edited document stays open");
+        let tree = expect_ready(
+            xtask_common::stub_io::wait_for_worker(
+                "the version 2 feature tree",
+                store.snapshot_for_features(&target),
+            )
+            .await,
+            "the feature waits for version 2",
+        );
+        assert_eq!(tree.version, 2);
         let confirmed = expect_ready(
             store.diagnostics_for_current(&uri).await,
             "confirming diagnostics",
@@ -4213,5 +4527,1489 @@ mod tests {
                 },
             ]
         );
+    }
+
+    const BOUND_TEXT: &str = "mi klama\nni'o\ndo klama .i mi cadzu\nni'o\nmi klama";
+
+    /// The channels for a confirmation hook that waits for the test.
+    #[invariant(true)]
+    struct HeldConfirmation {
+        started: std::sync::mpsc::Receiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn arm_confirmation_hook(fail: bool) -> HeldConfirmation {
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        CONFIRMATION_HOOK.set(Some(Box::new(move |confirm: ConfirmationJob| {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            if fail { Err(Interrupted) } else { confirm() }
+        })));
+        HeldConfirmation {
+            started: started_rx,
+            release: release_tx,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_content_modified(error: &ResponseError) {
+        assert_eq!(error.code, ErrorCode::CONTENT_MODIFIED);
+        assert_eq!(error.message, CONTENT_MODIFIED_MESSAGE);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_at(uri: &Url, line: u32, character: u32) -> lsp_types::CompletionParams {
+        lsp_types::CompletionParams {
+            text_document_position: lsp_types::TextDocumentPositionParams {
+                text_document: text_document(uri),
+                position: lsp_types::Position::new(line, character),
+            },
+            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+            partial_result_params: lsp_types::PartialResultParams::default(),
+            context: None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn hover_at(uri: &Url, line: u32, character: u32) -> lsp_types::HoverParams {
+        lsp_types::HoverParams {
+            text_document_position_params: lsp_types::TextDocumentPositionParams {
+                text_document: text_document(uri),
+                position: lsp_types::Position::new(line, character),
+            },
+            work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+        }
+    }
+
+    #[requires(label == "cadzu" || label == "klama" || label == "barda")]
+    #[ensures(true)]
+    fn assert_labeled_edit(
+        result: Option<CompletionResponse>,
+        label: &str,
+        line: u32,
+        start: u32,
+        end: u32,
+    ) {
+        let Some(CompletionResponse::List(list)) = result else {
+            panic!("completion list for {label}");
+        };
+        let item = list
+            .items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+            panic!("{label} has no text edit");
+        };
+        assert_eq!(edit.new_text, label);
+        assert_eq!(edit.range.start, lsp_types::Position::new(line, start));
+        assert_eq!(edit.range.end, lsp_types::Position::new(line, end));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_missing_document_stays_null_after_a_later_open() {
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///later-open.jbo").expect("valid test URI");
+        let hover = document_hover(
+            store.clone(),
+            None,
+            ServerPositionEncoding::Utf16,
+            hover_at(&uri, 0, 0),
+        );
+        store.open(
+            uri,
+            "mi klama".to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let hover = hover
+            .await
+            .expect("a request captured with no document returns null");
+        assert!(hover.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_unpolled_completion_does_not_follow_a_reopen() {
+        let _guard = ConfirmationVersionGuard;
+        CONFIRMATION_HOOK_VERSION.set(1);
+        let held = arm_confirmation_hook(false);
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///reopen-epoch.jbo").expect("valid test URI");
+        store.open(
+            uri.clone(),
+            "mi klama".to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        wait_for_signal(held.started, "the first open did not reach confirmation").await;
+        let old = store
+            .feature_target(&uri)
+            .expect("the first open is the captured revision");
+        let stale = document_completion(
+            store.clone(),
+            Some(old.clone()),
+            ServerPositionEncoding::Utf16,
+            completion_at(&uri, 0, 5),
+            None,
+        );
+        assert!(store.close(&uri));
+        store.open(
+            uri.clone(),
+            "do cadzu".to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let error = stale
+            .await
+            .expect_err("the unpolled request keeps the first revision");
+        assert_content_modified(&error);
+        held.release
+            .send(())
+            .expect("release the first confirmation");
+        let new = store
+            .feature_target(&uri)
+            .expect("the second open is a new revision");
+        assert_eq!(old.version, new.version);
+        assert_eq!(old.identity.generation, new.identity.generation);
+        assert_ne!(old.identity.epoch, new.identity.epoch);
+        let completion = tokio::time::timeout(
+            Duration::from_secs(60),
+            document_completion(
+                store.clone(),
+                Some(new),
+                ServerPositionEncoding::Utf16,
+                completion_at(&uri, 0, 5),
+                None,
+            ),
+        )
+        .await
+        .expect("the second open completes")
+        .expect("the second open returns completion");
+        assert_labeled_edit(completion, "cadzu", 0, 3, 8);
+        let diagnostics = expect_ready(
+            store.diagnostics_for_current(&uri).await,
+            "the second open publishes diagnostics",
+        );
+        assert!(
+            diagnostics.result_id.starts_with("2:1:1:"),
+            "diagnostic id {}",
+            diagnostics.result_id
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_inverted_inlay_range_stays_invalid_params_when_the_document_is_closed() {
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///inverted-inlay.jbo").expect("valid test URI");
+        store.open(
+            uri.clone(),
+            "mi klama".to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let target = store.feature_target(&uri);
+        assert!(store.close(&uri));
+        let error = document_inlay_hints(
+            store,
+            target,
+            ServerPositionEncoding::Utf16,
+            InlayOptions::default(),
+            lsp_types::InlayHintParams {
+                work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+                text_document: text_document(&uri),
+                range: Range::new(
+                    lsp_types::Position::new(0, 4),
+                    lsp_types::Position::new(0, 1),
+                ),
+            },
+        )
+        .await
+        .expect_err("an inverted range is invalid");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    }
+
+    /// How a held revision is invalidated.
+    #[invariant(true)]
+    #[derive(Clone, Copy)]
+    enum BoundInvalidation {
+        Change,
+        Close,
+        CloseReopen,
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalidate_bound(store: &DocumentStore, uri: &Url, kind: BoundInvalidation) {
+        match kind {
+            BoundInvalidation::Change => {
+                assert!(store.change(
+                    uri,
+                    3,
+                    vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: "do cadzu".to_owned(),
+                    }],
+                    ServerPositionEncoding::Utf16,
+                    no_diagnostics_publisher(),
+                    PreparedDocumentAnalysis::prepare_indexed,
+                ));
+            }
+            BoundInvalidation::Close => {
+                assert!(store.close(uri));
+            }
+            BoundInvalidation::CloseReopen => {
+                assert!(store.close(uri));
+                store.open(
+                    uri.clone(),
+                    "do cadzu".to_owned(),
+                    2,
+                    no_diagnostics_publisher(),
+                    PreparedDocumentAnalysis::prepare_indexed,
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn unpolled_features_report_content_modified_before_confirmation_is_released() {
+        let _guard = ConfirmationVersionGuard;
+        for kind in [
+            BoundInvalidation::Change,
+            BoundInvalidation::Close,
+            BoundInvalidation::CloseReopen,
+        ] {
+            let held = arm_confirmation_hook(false);
+            let store = DocumentStore::new();
+            let uri = Url::parse("file:///unpolled-features.jbo").expect("valid test URI");
+            store.open(
+                uri.clone(),
+                BOUND_TEXT.to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            let _ = expect_ready(
+                tokio::time::timeout(Duration::from_secs(60), store.diagnostics_for_current(&uri))
+                    .await
+                    .expect("version 1 confirms"),
+                "version 1 confirms",
+            );
+            assert!(store.change(
+                &uri,
+                2,
+                vec![TextDocumentContentChangeEvent {
+                    range: Some(Range::new(
+                        lsp_types::Position::new(2, 3),
+                        lsp_types::Position::new(2, 8),
+                    )),
+                    range_length: None,
+                    text: "kl".to_owned(),
+                }],
+                ServerPositionEncoding::Utf16,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            ));
+            wait_for_signal(held.started, "version 2 confirmation did not start").await;
+            let target = store
+                .feature_target(&uri)
+                .expect("version 2 is open while confirmation is held");
+            let hover = document_hover(
+                store.clone(),
+                Some(target.clone()),
+                ServerPositionEncoding::Utf16,
+                hover_at(&uri, 2, 5),
+            );
+            let selection = document_selection_ranges(
+                store.clone(),
+                Some(target.clone()),
+                ServerPositionEncoding::Utf16,
+                lsp_types::SelectionRangeParams {
+                    text_document: text_document(&uri),
+                    positions: vec![lsp_types::Position::new(2, 5)],
+                    work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+                    partial_result_params: lsp_types::PartialResultParams::default(),
+                },
+            );
+            let folding = document_folding_ranges(
+                store.clone(),
+                Some(target.clone()),
+                lsp_types::FoldingRangeParams {
+                    text_document: text_document(&uri),
+                    work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+                    partial_result_params: lsp_types::PartialResultParams::default(),
+                },
+            );
+            let completion = document_completion(
+                store.clone(),
+                Some(target.clone()),
+                ServerPositionEncoding::Utf16,
+                completion_at(&uri, 2, 5),
+                None,
+            );
+            let tokens = document_semantic_tokens(
+                store.clone(),
+                Some(target.clone()),
+                ServerPositionEncoding::Utf16,
+                lsp_types::SemanticTokensParams {
+                    work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+                    partial_result_params: lsp_types::PartialResultParams::default(),
+                    text_document: text_document(&uri),
+                },
+            );
+            let inlays = document_inlay_hints(
+                store.clone(),
+                Some(target),
+                ServerPositionEncoding::Utf16,
+                InlayOptions::default(),
+                lsp_types::InlayHintParams {
+                    work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+                    text_document: text_document(&uri),
+                    range: Range::new(
+                        lsp_types::Position::new(2, 0),
+                        lsp_types::Position::new(2, 5),
+                    ),
+                },
+            );
+            invalidate_bound(&store, &uri, kind);
+            for error in [
+                hover.await.expect_err("hover"),
+                selection.await.expect_err("selection"),
+                folding.await.expect_err("folding"),
+                completion.await.expect_err("completion"),
+                tokens.await.expect_err("tokens"),
+                inlays.await.expect_err("inlays"),
+            ] {
+                assert_content_modified(&error);
+            }
+            held.release
+                .send(())
+                .expect("release version 2 after the errors");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_request_captured_while_closed_stays_null_after_reopen() {
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///closed-between.jbo").expect("valid test URI");
+        store.open(
+            uri.clone(),
+            BOUND_TEXT.to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let _ = expect_ready(
+            tokio::time::timeout(Duration::from_secs(60), store.diagnostics_for_current(&uri))
+                .await
+                .expect("the document confirms"),
+            "the document confirms",
+        );
+        assert!(store.close(&uri));
+        let hover = document_hover(
+            store.clone(),
+            None,
+            ServerPositionEncoding::Utf16,
+            hover_at(&uri, 2, 5),
+        );
+        store.open(
+            uri,
+            "do cadzu".to_owned(),
+            2,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let hover = hover.await.expect("a closed capture returns null");
+        assert!(hover.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn feature_demand_skips_the_debounce_and_silence_waits_for_200ms() {
+        let _guard = ConfirmationVersionGuard;
+        let clock = tokio::time::Instant::now();
+        for demand_before_prepare in [true, false] {
+            let store = DocumentStore::new();
+            let uri = Url::parse("file:///demand-debounce.jbo").expect("valid test URI");
+            store.open(
+                uri.clone(),
+                BOUND_TEXT.to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            let _ = expect_ready(
+                xtask_common::stub_io::wait_for_worker(
+                    "version 1 confirmation",
+                    store.diagnostics_for_current(&uri),
+                )
+                .await,
+                "version 1 confirmation",
+            );
+            let (prepare_tx, prepare_rx) = std::sync::mpsc::sync_channel(1);
+            let (prepare_release_tx, prepare_release_rx) = std::sync::mpsc::channel();
+            let held = arm_confirmation_hook(false);
+            assert!(store.change(
+                &uri,
+                2,
+                vec![TextDocumentContentChangeEvent {
+                    range: Some(Range::new(
+                        lsp_types::Position::new(2, 3),
+                        lsp_types::Position::new(2, 8),
+                    )),
+                    range_length: None,
+                    text: "kl".to_owned(),
+                }],
+                ServerPositionEncoding::Utf16,
+                no_diagnostics_publisher(),
+                move |confirmed, text, version, cancellation: &CancellationToken| {
+                    prepare_tx.send(()).expect("the test waits for preparation");
+                    prepare_release_rx
+                        .recv()
+                        .expect("the test releases preparation");
+                    PreparedDocumentAnalysis::prepare_indexed(
+                        confirmed,
+                        text,
+                        version,
+                        cancellation,
+                    )
+                },
+            ));
+            wait_for_signal(prepare_rx, "preparation did not start").await;
+            let target = store.feature_target(&uri).expect("version 2 is open");
+            if demand_before_prepare {
+                let mut hover = std::pin::pin!(document_hover(
+                    store.clone(),
+                    Some(target),
+                    ServerPositionEncoding::Utf16,
+                    hover_at(&uri, 2, 5),
+                ));
+                assert!(
+                    poll_now(hover.as_mut()).is_pending(),
+                    "the feature waits during preparation"
+                );
+                assert!(
+                    held.started.try_recv().is_err(),
+                    "confirmation does not start during preparation"
+                );
+                prepare_release_tx.send(()).expect("release preparation");
+                wait_for_signal(
+                    held.started,
+                    "demand before preparation did not start confirmation",
+                )
+                .await;
+                held.release.send(()).expect("release confirmation");
+                let hover = xtask_common::stub_io::wait_for_worker("demanded hover", hover).await;
+                assert!(hover.expect("hover").is_none());
+            } else {
+                prepare_release_tx.send(()).expect("release preparation");
+                let provisional = expect_ready(
+                    xtask_common::stub_io::wait_for_worker(
+                        "provisional diagnostics",
+                        store.diagnostics_for_current(&uri),
+                    )
+                    .await,
+                    "provisional diagnostics",
+                );
+                assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
+                tokio::task::yield_now().await;
+                assert!(
+                    held.started.try_recv().is_err(),
+                    "confirmation waits during the debounce"
+                );
+                let mut hover = std::pin::pin!(document_hover(
+                    store.clone(),
+                    Some(target),
+                    ServerPositionEncoding::Utf16,
+                    hover_at(&uri, 2, 5),
+                ));
+                assert!(
+                    poll_now(hover.as_mut()).is_pending(),
+                    "the feature waits during the debounce"
+                );
+                wait_for_signal(
+                    held.started,
+                    "demand during the debounce did not start confirmation",
+                )
+                .await;
+                held.release.send(()).expect("release confirmation");
+                let hover = xtask_common::stub_io::wait_for_worker("demanded hover", hover).await;
+                assert!(hover.expect("hover").is_none());
+            }
+            assert_eq!(clock.elapsed(), Duration::ZERO);
+        }
+
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///silent-debounce.jbo").expect("valid test URI");
+        store.open(
+            uri.clone(),
+            BOUND_TEXT.to_owned(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let _ = expect_ready(
+            xtask_common::stub_io::wait_for_worker(
+                "version 1 confirmation",
+                store.diagnostics_for_current(&uri),
+            )
+            .await,
+            "version 1 confirmation",
+        );
+        let held = arm_confirmation_hook(false);
+        assert!(store.change(
+            &uri,
+            2,
+            vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(
+                    lsp_types::Position::new(2, 3),
+                    lsp_types::Position::new(2, 8),
+                )),
+                range_length: None,
+                text: "kl".to_owned(),
+            }],
+            ServerPositionEncoding::Utf16,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        ));
+        let provisional = expect_ready(
+            xtask_common::stub_io::wait_for_worker(
+                "provisional diagnostics",
+                store.diagnostics_for_current(&uri),
+            )
+            .await,
+            "provisional diagnostics",
+        );
+        assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(199)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            held.started.try_recv().is_err(),
+            "confirmation does not start at 199 ms"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        wait_for_signal(held.started, "confirmation did not start at 200 ms").await;
+        held.release.send(()).expect("release confirmation");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn completion_invalidated_while_waiting_for_a_permit_is_content_modified() {
+        for kind in [
+            BoundInvalidation::Change,
+            BoundInvalidation::Close,
+            BoundInvalidation::CloseReopen,
+        ] {
+            let permits = Arc::new(Semaphore::new(1));
+            let store = DocumentStore::with_worker_permits(Arc::clone(&permits));
+            let uri = Url::parse("file:///permit-race.jbo").expect("valid test URI");
+            store.open(
+                uri.clone(),
+                "mi klama".to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            let target = store.feature_target(&uri).expect("the document is open");
+            let _ = expect_ready(
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    store.snapshot_for_features(&target),
+                )
+                .await
+                .expect("confirmation completes"),
+                "confirmation completes",
+            );
+            let held = permits
+                .acquire()
+                .await
+                .expect("the test takes the only permit");
+            let mut completion = std::pin::pin!(document_completion(
+                store.clone(),
+                Some(target),
+                ServerPositionEncoding::Utf16,
+                completion_at(&uri, 0, 5),
+                None,
+            ));
+            assert!(
+                poll_now(completion.as_mut()).is_pending(),
+                "completion waits for the permit"
+            );
+            invalidate_bound(&store, &uri, kind);
+            let error = tokio::time::timeout(Duration::from_secs(60), completion)
+                .await
+                .expect("the invalidated completion returns")
+                .expect_err("the closed revision is content modified");
+            assert_content_modified(&error);
+            assert_eq!(permits.available_permits(), 0);
+            drop(held);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn completion_invalidated_inside_the_worker_is_content_modified() {
+        let _guard = ConfirmationVersionGuard;
+        for kind in [
+            BoundInvalidation::Change,
+            BoundInvalidation::Close,
+            BoundInvalidation::CloseReopen,
+        ] {
+            let store = DocumentStore::new();
+            let uri = Url::parse("file:///worker-race.jbo").expect("valid test URI");
+            store.open(
+                uri.clone(),
+                "mi klama".to_owned(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            let target = store.feature_target(&uri).expect("the document is open");
+            let _ = expect_ready(
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    store.snapshot_for_features(&target),
+                )
+                .await
+                .expect("confirmation completes"),
+                "confirmation completes",
+            );
+            let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            COMPLETION_JOB_HOOK.set(Some(Box::new(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            })));
+            let completion = document_completion(
+                store.clone(),
+                Some(target),
+                ServerPositionEncoding::Utf16,
+                completion_at(&uri, 0, 5),
+                None,
+            );
+            let completion = tokio::spawn(completion);
+            wait_for_signal(started_rx, "the completion worker did not start").await;
+            invalidate_bound(&store, &uri, kind);
+            let error = tokio::time::timeout(Duration::from_secs(60), completion)
+                .await
+                .expect("the completion task returns")
+                .expect("the completion task does not panic")
+                .expect_err("invalidation inside the worker is content modified");
+            assert_content_modified(&error);
+            release_tx.send(()).expect("release the completion worker");
+        }
+    }
+
+    #[requires(message.is_object())]
+    #[ensures(true)]
+    async fn write_message(
+        writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+        message: serde_json::Value,
+    ) {
+        write_lsp_json(writer, message)
+            .await
+            .expect("write the LSP message");
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_object())]
+    async fn read_response(
+        reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    ) -> serde_json::Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let message = tokio::time::timeout_at(deadline, read_lsp_json(reader))
+                .await
+                .expect("an LSP response arrives")
+                .expect("the LSP stream stays open");
+            if message.get("id").is_some() {
+                return message;
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn assert_no_response_yet(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            match tokio::time::timeout_at(deadline, read_lsp_json(reader)).await {
+                Err(_) => return,
+                Ok(Some(message)) if message.get("id").is_none() => {}
+                Ok(message) => panic!("a feature replied before invalidation: {message:?}"),
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_json_error(message: &serde_json::Value, id: i64, code: i64, text: &str) {
+        assert!(message.get("result").is_none(), "{message}");
+        assert_eq!(message["id"], id);
+        assert_eq!(message["error"]["code"], code);
+        assert_eq!(message["error"]["message"], text);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn protocol_features_stay_on_the_captured_revision() {
+        // The server future is not Send. A local task runs it on this thread.
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+
+                let _guard = ConfirmationVersionGuard;
+                let (client, server) = tokio::io::duplex(256 * 1024);
+                let server = tokio::task::spawn_local(async move { serve_transport(server).await });
+                let (input, mut output) = tokio::io::split(client);
+                let mut input = tokio::io::BufReader::new(input);
+                const URI: &str = "file:///protocol-bound.jbo";
+
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {
+                            "capabilities": {"textDocument": {"diagnostic": {}}},
+                            "initializationOptions": {"completionGrammarTimeLimitMs": null}
+                        }
+                    }),
+                )
+                .await;
+                let initialized = read_response(&mut input).await;
+                assert_eq!(initialized["id"], 1);
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                        "params": {"textDocument": {
+                            "uri": URI, "languageId": "lojban", "version": 1, "text": BOUND_TEXT
+                        }}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
+                        "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                    }),
+                )
+                .await;
+                let initial = read_response(&mut input).await;
+                assert!(
+                    initial["result"]["resultId"]
+                        .as_str()
+                        .is_some_and(|id| id.ends_with(":1:confirmed"))
+                );
+
+                let held = arm_confirmation_hook(false);
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": URI, "version": 2},
+                            "contentChanges": [{
+                                "range": {
+                                    "start": {"line": 2, "character": 3},
+                                    "end": {"line": 2, "character": 8}
+                                },
+                                "text": "kl"
+                            }]
+                        }
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic",
+                        "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                    }),
+                )
+                .await;
+                let provisional = read_response(&mut input).await;
+                assert_eq!(provisional["result"]["resultId"], "1:2:2:provisional");
+                wait_for_signal(held.started, "version 2 confirmation did not start").await;
+
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 4, "method": "textDocument/hover",
+                        "params": {"textDocument": {"uri": URI}, "position": {"line": 2, "character": 5}}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 5, "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": URI}, "position": {"line": 2, "character": 5}}
+                    }),
+                )
+                .await;
+                assert_no_response_yet(&mut input).await;
+                held.release
+                    .send(())
+                    .expect("release version 2 confirmation");
+                let hover = read_response(&mut input).await;
+                let completion = read_response(&mut input).await;
+                let (hover, completion) = if hover["id"] == 5 {
+                    (completion, hover)
+                } else {
+                    (hover, completion)
+                };
+                assert_eq!(hover["id"], 4);
+                assert!(hover["result"].is_null(), "{hover}");
+                assert_eq!(completion["id"], 5);
+                let item = completion["result"]["items"]
+                    .as_array()
+                    .expect("completion items")
+                    .iter()
+                    .find(|item| item["label"] == "klama")
+                    .expect("klama");
+                assert_eq!(
+                    item["textEdit"],
+                    json!({
+                        "range": {
+                            "start": {"line": 2, "character": 3},
+                            "end": {"line": 2, "character": 5}
+                        },
+                        "newText": "klama"
+                })
+            );
+            write_message(
+                &mut output,
+                json!({
+                    "jsonrpc": "2.0", "id": 6, "method": "textDocument/diagnostic",
+                    "params": {
+                        "textDocument": {"uri": URI},
+                        "identifier": "jbotci",
+                        "previousResultId": "1:2:2:provisional"
+                    }
+                }),
+            )
+            .await;
+            let confirmed = read_response(&mut input).await;
+            assert_eq!(confirmed["result"]["resultId"], "1:2:2:confirmed");
+
+            write_message(
+                &mut output,
+                json!({"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null}),
+            )
+            .await;
+            let _ = read_response(&mut input).await;
+            write_message(
+                &mut output,
+                json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(30), server)
+                .await
+                .expect("the server stops")
+                .expect("the server task joins")
+                .expect("the server exits");
+        })
+        .await;
+    }
+
+    #[requires(!uri.is_empty())]
+    #[ensures(true)]
+    async fn write_features(
+        output: &mut (impl tokio::io::AsyncWrite + Unpin),
+        uri: &str,
+        first_id: i64,
+    ) {
+        let requests = [
+            (
+                "textDocument/hover",
+                json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 5}}),
+            ),
+            (
+                "textDocument/selectionRange",
+                json!({"textDocument": {"uri": uri}, "positions": [{"line": 2, "character": 5}]}),
+            ),
+            (
+                "textDocument/foldingRange",
+                json!({"textDocument": {"uri": uri}}),
+            ),
+            (
+                "textDocument/completion",
+                json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 5}}),
+            ),
+            (
+                "textDocument/semanticTokens/full",
+                json!({"textDocument": {"uri": uri}}),
+            ),
+            (
+                "textDocument/inlayHint",
+                json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 5}}}),
+            ),
+        ];
+        for (offset, (method, params)) in requests.into_iter().enumerate() {
+            write_message(
+                output,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": first_id + offset as i64,
+                    "method": method,
+                    "params": params
+                }),
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn protocol_invalidation_failure_and_cancel_use_the_lsp_error_codes() {
+        // The server future is not Send. A local task runs it on this thread.
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+
+                let _guard = ConfirmationVersionGuard;
+                const URI: &str = "file:///protocol-errors.jbo";
+
+                for kind in ["change", "close", "reopen"] {
+                    let (client, server) = tokio::io::duplex(256 * 1024);
+                    let server = tokio::task::spawn_local(async move { serve_transport(server).await });
+                    let (input, mut output) = tokio::io::split(client);
+                    let mut input = tokio::io::BufReader::new(input);
+                    write_message(
+                        &mut output,
+                        json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": {
+                                "capabilities": {"textDocument": {"diagnostic": {}}},
+                                "initializationOptions": {"completionGrammarTimeLimitMs": null}
+                            }
+                        }),
+                    )
+                    .await;
+                    assert_eq!(read_response(&mut input).await["id"], 1);
+                    write_message(
+                        &mut output,
+                        json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                    )
+                    .await;
+                    write_message(
+                        &mut output,
+                        json!({
+                            "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {
+                                "uri": URI, "languageId": "lojban", "version": 1, "text": BOUND_TEXT
+                            }}
+                        }),
+                    )
+                    .await;
+                    write_message(
+                        &mut output,
+                        json!({
+                            "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
+                            "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                        }),
+                    )
+                    .await;
+                    assert!(
+                        read_response(&mut input).await["result"]["resultId"]
+                            .as_str()
+                            .is_some_and(|id| id.ends_with(":1:confirmed"))
+                    );
+                    let held = arm_confirmation_hook(false);
+                    write_message(
+                        &mut output,
+                        json!({
+                            "jsonrpc": "2.0", "method": "textDocument/didChange",
+                            "params": {
+                                "textDocument": {"uri": URI, "version": 2},
+                                "contentChanges": [{
+                                    "range": {
+                                        "start": {"line": 2, "character": 3},
+                                        "end": {"line": 2, "character": 8}
+                                    },
+                                    "text": "kl"
+                                }]
+                            }
+                        }),
+                    )
+                    .await;
+                    wait_for_signal(held.started, "version 2 confirmation did not start").await;
+                    write_features(&mut output, URI, 10).await;
+                    assert_no_response_yet(&mut input).await;
+                    match kind {
+                        "change" => {
+                            write_message(
+                                &mut output,
+                                json!({
+                                    "jsonrpc": "2.0", "method": "textDocument/didChange",
+                                    "params": {
+                                        "textDocument": {"uri": URI, "version": 3},
+                                        "contentChanges": [{"text": "do cadzu"}]
+                                    }
+                                }),
+                            )
+                            .await;
+                        }
+                        "close" => {
+                            write_message(
+                                &mut output,
+                                json!({
+                                    "jsonrpc": "2.0", "method": "textDocument/didClose",
+                                    "params": {"textDocument": {"uri": URI}}
+                                }),
+                            )
+                            .await;
+                        }
+                        "reopen" => {
+                            write_message(
+                                &mut output,
+                                json!({
+                                    "jsonrpc": "2.0", "method": "textDocument/didClose",
+                                    "params": {"textDocument": {"uri": URI}}
+                                }),
+                            )
+                            .await;
+                            write_message(
+                                &mut output,
+                                json!({
+                                    "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                                    "params": {"textDocument": {
+                                        "uri": URI, "languageId": "lojban", "version": 2, "text": "do cadzu"
+                                    }}
+                                }),
+                            )
+                            .await;
+                        }
+                        _ => unreachable!("the loop lists the three invalidations"),
+                    }
+                    let mut seen = [false; 6];
+                    for _ in 0..6 {
+                        let message = read_response(&mut input).await;
+                        let id = message["id"].as_i64().expect("response id");
+                        assert!((10..16).contains(&id), "{message}");
+                        assert!(!seen[(id - 10) as usize], "duplicate {id}");
+                        seen[(id - 10) as usize] = true;
+                        assert_json_error(&message, id, -32801, CONTENT_MODIFIED_MESSAGE);
+                    }
+                    held.release.send(()).expect("release confirmation");
+                    write_message(
+                        &mut output,
+                        json!({"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null}),
+                    )
+                    .await;
+                    let _ = read_response(&mut input).await;
+                    write_message(
+                        &mut output,
+                        json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+                    )
+                    .await;
+                    tokio::time::timeout(Duration::from_secs(30), server)
+                        .await
+                        .expect("the server stops")
+                        .expect("the server task joins")
+                        .expect("the server exits");
+                }
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_rejected_edit_stays_pending_and_failure_keeps_provisional_diagnostics() {
+        // The server future is not Send. A local task runs it on this thread.
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _guard = ConfirmationVersionGuard;
+                const URI: &str = "file:///protocol-failure.jbo";
+                let (client, server) = tokio::io::duplex(256 * 1024);
+                let server = tokio::task::spawn_local(async move { serve_transport(server).await });
+                let (input, mut output) = tokio::io::split(client);
+                let mut input = tokio::io::BufReader::new(input);
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {
+                            "capabilities": {"textDocument": {"diagnostic": {}}},
+                            "initializationOptions": {"completionGrammarTimeLimitMs": null}
+                        }
+                    }),
+                )
+                .await;
+                assert_eq!(read_response(&mut input).await["id"], 1);
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                        "params": {"textDocument": {
+                            "uri": URI, "languageId": "lojban", "version": 1, "text": BOUND_TEXT
+                        }}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
+                        "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                    }),
+                )
+                .await;
+                assert!(
+                    read_response(&mut input).await["result"]["resultId"]
+                        .as_str()
+                        .is_some_and(|id| id.ends_with(":1:confirmed"))
+                );
+                let held = arm_confirmation_hook(true);
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": URI, "version": 2},
+                            "contentChanges": [{
+                                "range": {
+                                    "start": {"line": 2, "character": 3},
+                                    "end": {"line": 2, "character": 8}
+                                },
+                                "text": "kl"
+                            }]
+                        }
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic",
+                        "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                    }),
+                )
+                .await;
+                let provisional = read_response(&mut input).await;
+                assert_eq!(provisional["result"]["resultId"], "1:2:2:provisional");
+                wait_for_signal(held.started, "version 2 confirmation did not start").await;
+                write_features(&mut output, URI, 10).await;
+                assert_no_response_yet(&mut input).await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didSave",
+                        "params": {"textDocument": {"uri": URI}}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": URI, "version": 1},
+                            "contentChanges": [{"text": "coi"}]
+                        }
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": "file:///other-uri.jbo", "version": 2},
+                            "contentChanges": [{"text": "coi"}]
+                        }
+                    }),
+                )
+                .await;
+                assert_no_response_yet(&mut input).await;
+                held.release.send(()).expect("fail version 2 confirmation");
+                for _ in 0..6 {
+                    let message = read_response(&mut input).await;
+                    let id = message["id"].as_i64().expect("response id");
+                    assert_json_error(&message, id, -32603, ANALYSIS_FAILED_MESSAGE);
+                }
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 4, "method": "textDocument/diagnostic",
+                        "params": {
+                            "textDocument": {"uri": URI},
+                            "identifier": "jbotci",
+                            "previousResultId": "1:2:2:provisional"
+                        }
+                    }),
+                )
+                .await;
+                let again = read_response(&mut input).await;
+                assert_eq!(again["result"]["resultId"], "1:2:2:provisional");
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null}),
+                )
+                .await;
+                let _ = read_response(&mut input).await;
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+                )
+                .await;
+                tokio::time::timeout(Duration::from_secs(30), server)
+                    .await
+                    .expect("the server stops")
+                    .expect("the server task joins")
+                    .expect("the server exits");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn client_cancel_leaves_confirmation_running() {
+        // The server future is not Send. A local task runs it on this thread.
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+
+                let _guard = ConfirmationVersionGuard;
+                const URI: &str = "file:///protocol-cancel.jbo";
+                let (client, server) = tokio::io::duplex(256 * 1024);
+                let server = tokio::task::spawn_local(async move { serve_transport(server).await });
+                let (input, mut output) = tokio::io::split(client);
+                let mut input = tokio::io::BufReader::new(input);
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {
+                            "capabilities": {"textDocument": {"diagnostic": {}}},
+                            "initializationOptions": {"completionGrammarTimeLimitMs": null}
+                        }
+                    }),
+                )
+                .await;
+                assert_eq!(read_response(&mut input).await["id"], 1);
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                        "params": {"textDocument": {
+                            "uri": URI, "languageId": "lojban", "version": 1, "text": "mi klama"
+                        }}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic",
+                        "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                    }),
+                )
+                .await;
+                assert!(
+                    read_response(&mut input).await["result"]["resultId"]
+                        .as_str()
+                        .is_some_and(|id| id.ends_with(":1:confirmed"))
+                );
+                let held = arm_confirmation_hook(false);
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": URI, "version": 2},
+                            "contentChanges": [{"text": "do cadzu"}]
+                        }
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 4, "method": "textDocument/completion",
+                        "params": {"textDocument": {"uri": URI}, "position": {"line": 0, "character": 5}}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "$/cancelRequest",
+                        "params": {"id": 4}
+                    }),
+                )
+                .await;
+                let cancelled = read_response(&mut input).await;
+                assert_json_error(&cancelled, 4, -32800, "Client cancelled the request");
+                wait_for_signal(held.started, "cancel stopped confirmation").await;
+                held.release.send(()).expect("release confirmation");
+                // A pull can still return the stored provisional result.
+                // The confirmed result shows that cancel left the analysis running.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                loop {
+                    write_message(
+                        &mut output,
+                        json!({
+                            "jsonrpc": "2.0", "id": 5, "method": "textDocument/diagnostic",
+                            "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
+                        }),
+                    )
+                    .await;
+                    let message = tokio::time::timeout_at(deadline, read_response(&mut input))
+                        .await
+                        .expect("confirmation finishes after cancel");
+                    let result_id = message["result"]["resultId"].as_str().unwrap_or("");
+                    if result_id.ends_with(":2:confirmed") {
+                        break;
+                    }
+                    assert!(result_id.ends_with(":2:provisional"), "{message}");
+                    tokio::task::yield_now().await;
+                }
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null}),
+                )
+                .await;
+                let _ = read_response(&mut input).await;
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+                )
+                .await;
+                tokio::time::timeout(Duration::from_secs(30), server)
+                    .await
+                    .expect("the server stops")
+                    .expect("the server task joins")
+                    .expect("the server exits");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn an_issued_hover_is_not_sent_again_after_a_later_edit() {
+        // The server future is not Send. A local task runs it on this thread.
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+
+                const URI: &str = "file:///issued-reply.jbo";
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                let server = tokio::task::spawn_local(async move { serve_transport(server).await });
+                let (input, mut output) = tokio::io::split(client);
+                let mut input = tokio::io::BufReader::new(input);
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {"capabilities": {"textDocument": {"hover": {}}}}
+                    }),
+                )
+                .await;
+                assert_eq!(read_response(&mut input).await["id"], 1);
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                        "params": {"textDocument": {
+                            "uri": URI, "languageId": "lojban", "version": 1, "text": "mi klama"
+                        }}
+                    }),
+                )
+                .await;
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+                        "params": {"textDocument": {"uri": URI}, "position": {"line": 0, "character": 0}}
+                    }),
+                )
+                .await;
+                let hover = read_response(&mut input).await;
+                assert_eq!(hover["id"], 2);
+                assert!(hover.get("result").is_some(), "{hover}");
+                write_message(
+                    &mut output,
+                    json!({
+                        "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": {
+                            "textDocument": {"uri": URI, "version": 2},
+                            "contentChanges": [{"text": "do cadzu"}]
+                        }
+                    }),
+                )
+                .await;
+                assert_no_response_yet(&mut input).await;
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null}),
+                )
+                .await;
+                let shutdown = read_response(&mut input).await;
+                assert_eq!(shutdown["id"], 3);
+                write_message(
+                    &mut output,
+                    json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+                )
+                .await;
+                tokio::time::timeout(Duration::from_secs(30), server)
+                    .await
+                    .expect("the server stops")
+                    .expect("the server task joins")
+                    .expect("the server exits");
+        })
+        .await;
     }
 }
