@@ -1865,8 +1865,16 @@ fn completion_keeps_a_decimal_and_a_quoted_typing_sequence() {
 #[requires(true)]
 #[ensures(true)]
 fn completion_at_erased_shared_edges_edits_the_left_word() {
+    for limit in [None, Some(0)] {
+        assert_completion_at_erased_shared_edges(limit);
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_completion_at_erased_shared_edges(limit: Option<u64>) {
     let mut client = LspClient::spawn();
-    initialize_completion(&mut client, "utf-16", Some(0));
+    initialize_completion(&mut client, "utf-16", limit);
     let mut failed = Vec::new();
     for (index, (before, start, edited)) in [
         ("mi do klama", 3, "mi si'udo klama"),
@@ -1908,13 +1916,65 @@ fn completion_at_erased_shared_edges_edits_the_left_word() {
                 text.replace_range(start..end, replacement);
                 Some(text)
             });
-        let passed = valid_ranges && applied.as_deref() == Some(edited);
+        let passed = valid_ranges && (limit.is_none() || applied.as_deref() == Some(edited));
         eprintln!(
-            "{before} with si at {start}: {}",
+            "{before} with si at {start} {limit:?}: {}",
             if passed { "PASS" } else { "FAIL" }
         );
         if !passed {
             failed.push(before);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_while_typing_a_quoted_apostrophe_letter() {
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", None);
+    let uri = "file:///zo-apostrophe-typing.jbo";
+    open_document_text(&mut client, uri, 1, "zo ");
+    let mut failed = Vec::new();
+    for (index, text) in ["zo ", "zo y", "zo y'", "zo y'y"].into_iter().enumerate() {
+        if index > 0 {
+            client.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": index + 1 },
+                    "contentChanges": [{ "text": text }]
+                }),
+            );
+        }
+        // These inputs contain only ASCII, so UTF-16 columns are byte offsets.
+        let end = text.len();
+        let result = completion(&mut client, uri, end as u64);
+        let items = result["items"].as_array().expect("completion list");
+        let has_edit = |label, start, expected| {
+            let range = json!({
+                "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": end },
+            });
+            items.iter().any(|item| {
+                if item["label"] != label || item["textEdit"]["range"] != range {
+                    return false;
+                }
+                let mut applied = text.to_owned();
+                applied.replace_range(
+                    start..end,
+                    item["textEdit"]["newText"].as_str().expect("edit text"),
+                );
+                applied == expected
+            })
+        };
+        let passed = result["isIncomplete"] == false
+            && has_edit("y'y", 3, "zo y'y")
+            && (text != "zo y" || has_edit("klama", end, "zo y klama"));
+        eprintln!("{text:?}: {}", if passed { "PASS" } else { "FAIL" });
+        if !passed {
+            failed.push(text);
         }
     }
     assert!(failed.is_empty(), "{failed:?}");

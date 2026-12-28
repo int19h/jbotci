@@ -943,7 +943,7 @@ impl DocumentSnapshot {
                 .is_none_or(|cut| cut.span.char_start == cursor.char);
         let mut left_known = before_break;
         let mut right_known = after_break;
-        if reached_cursor
+        if (reached_cursor || evidence.gap_context != CursorCompletionContext::Grammar)
             && (missing_left || (following_separator && !after_break && !evidence.starts_word))
         {
             let window = self.completion_run_bytes(&gap);
@@ -968,7 +968,7 @@ impl DocumentSnapshot {
                     evidence.consider(self.extend_cut(
                         span,
                         cursor,
-                        CursorCompletionContext::Grammar,
+                        evidence.gap_context,
                         Some(left.canonical),
                     ));
                 }
@@ -4022,7 +4022,131 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn skipped_hesitation_keeps_completion_quote_scope() {
+        let mut failed = Vec::new();
+        for limit in [None, Some(Duration::ZERO)] {
+            for (marked, start, end) in [
+                ("zo ^", 3, 3),
+                ("zo y^", 3, 4),
+                ("zo y'^", 3, 5),
+                ("zo y'y^", 3, 6),
+                ("mi zo y^", 6, 7),
+                ("la .yvan. klama .i mi zo y^", 25, 26),
+                ("mi zo y^do", 6, 7),
+                ("mi lo'ai y^do sa'ai le'ai klama", 9, 10),
+            ] {
+                let result = result_at(marked, limit);
+                let items = result_items(&result);
+                let (source, cursor) = source_at_caret(marked);
+                let expected = format!("{}y'y{}", &source[..start], &source[end..]);
+                let unfiltered_at = |label: &str, byte_start, byte_end, edited: &str| {
+                    let interpretation = if byte_start == cursor {
+                        CompletionInterpretation::Continue
+                    } else {
+                        CompletionInterpretation::Extend
+                    };
+                    items.iter().any(|item| {
+                        item.label == label
+                            && item.interpretation == interpretation
+                            && item.replacement_span.byte_start == byte_start
+                            && item.replacement_span.byte_end == byte_end
+                            && (
+                                item.replacement_span.char_start,
+                                item.replacement_span.char_end,
+                            ) == (byte_start, byte_end)
+                            && matches!(
+                                item.provenance.as_data(),
+                                data!(CompletionProvenance::UnfilteredQuote)
+                            )
+                            && apply_item(marked, item) == edited
+                    })
+                };
+                let mut passed = unfiltered_at("y'y", start, end, &expected);
+                match marked {
+                    "zo y^" => passed &= unfiltered_at("klama", end, end, "zo y klama"),
+                    "la .yvan. klama .i mi zo y^" => {
+                        passed &= unfiltered_at("y", start, end, &source)
+                            && unfiltered_at("yvan", start, end, "la .yvan. klama .i mi zo yvan");
+                    }
+                    "mi zo y^do" | "mi lo'ai y^do sa'ai le'ai klama" => {
+                        passed &=
+                            items.iter().all(|item| {
+                                item.interpretation == CompletionInterpretation::Extend
+                                    && (
+                                        item.replacement_span.byte_start,
+                                        item.replacement_span.byte_end,
+                                    ) == (start, end)
+                                    && matches!(
+                                        item.provenance.as_data(),
+                                        data!(CompletionProvenance::UnfilteredQuote)
+                                    )
+                            }) && items.iter().any(|item| item.label == "y" && item.preselect);
+                    }
+                    _ => {}
+                }
+                eprintln!(
+                    "{marked} {limit:?}: {}",
+                    if passed { "PASS" } else { "FAIL" }
+                );
+                if !passed {
+                    failed.push((marked, limit));
+                }
+            }
+
+            for marked in ["zo'oi y^", "zoi gy. y^", "mi fa'o y^"] {
+                let result = result_at(marked, limit);
+                let passed = matches!(result.as_data(), data!(CompletionResult::Complete { items }) if items.is_empty());
+                eprintln!(
+                    "{marked} {limit:?}: {}",
+                    if passed { "PASS" } else { "FAIL" }
+                );
+                if !passed {
+                    failed.push((marked, limit));
+                }
+            }
+
+            let marked = "mi y^do";
+            let (text, cursor) = source_at_caret(marked);
+            let snapshot = DocumentSnapshot::new(text, 1);
+            let cuts = snapshot.completion_cuts(snapshot.line_index.offsets_for_char(cursor));
+            let result = snapshot.completions_with_grammar_time_limit(cursor, limit);
+            let passed = matches!(cuts.as_slice(), [cut]
+                if cut.context == CursorCompletionContext::Grammar
+                    && cut.interpretation == CompletionInterpretation::Extend
+                    && (cut.span.char_start, cut.span.char_end) == (3, 4))
+                && result_items(&result).iter().all(|item| {
+                    (
+                        item.replacement_span.char_start,
+                        item.replacement_span.char_end,
+                    ) == (3, 4)
+                        && !matches!(
+                            item.provenance.as_data(),
+                            data!(CompletionProvenance::UnfilteredQuote)
+                        )
+                });
+            eprintln!(
+                "{marked} {limit:?}: {}",
+                if passed { "PASS" } else { "FAIL" }
+            );
+            if !passed {
+                failed.push((marked, limit));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn shared_edges_keep_the_left_source_word() {
+        for limit in [None, Some(Duration::ZERO)] {
+            assert_shared_edges_keep_the_left_source_word(limit);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_shared_edges_keep_the_left_source_word(limit: Option<Duration>) {
         let cases = [
             ("mi si^do klama", 3..5, Some(("si'u", "mi si'udo klama"))),
             ("li 2 si^1", 5..7, Some(("si'u", "li 2 si'u1"))),
@@ -4044,7 +4168,7 @@ mod tests {
             let (text, cursor) = source_at_caret(marked);
             let snapshot = DocumentSnapshot::new(text, 1);
             let cuts = snapshot.completion_cuts(snapshot.line_index.offsets_for_char(cursor));
-            let result = snapshot.completions_with_grammar_time_limit(cursor, Some(Duration::ZERO));
+            let result = snapshot.completions_with_grammar_time_limit(cursor, limit);
             let items = result_items(&result);
             let correct_cut = cuts.len() == 1
                 && cuts[0].interpretation == CompletionInterpretation::Extend
@@ -4053,13 +4177,17 @@ mod tests {
                 item.interpretation == CompletionInterpretation::Extend
                     && (item.replacement_span.char_start..item.replacement_span.char_end) == span
             });
-            let named_edit = named.is_none_or(|(label, expected)| {
-                items
-                    .iter()
-                    .any(|item| item.label == label && apply_item(marked, item) == expected)
-            });
+            let named_edit = limit.is_none()
+                || named.is_none_or(|(label, expected)| {
+                    items
+                        .iter()
+                        .any(|item| item.label == label && apply_item(marked, item) == expected)
+                });
             let passed = correct_cut && correct_edits && named_edit;
-            eprintln!("{marked}: {}", if passed { "PASS" } else { "FAIL" });
+            eprintln!(
+                "{marked} {limit:?}: {}",
+                if passed { "PASS" } else { "FAIL" }
+            );
             if !passed {
                 eprintln!(
                     "  cuts {cuts:?}, {} items, named edit: {named_edit}",
@@ -4072,41 +4200,69 @@ mod tests {
             ("li 2 si ^1", 8..9, "re", "li 2 si re"),
             ("^do", 0..2, "mi", "mi"),
         ] {
-            let items = items_at(marked, Some(Duration::ZERO));
-            let passed = items.iter().all(|item| {
-                item.interpretation == CompletionInterpretation::Continue
-                    && (item.replacement_span.char_start..item.replacement_span.char_end) == span
-            }) && items
-                .iter()
-                .any(|item| item.label == label && apply_item(marked, item) == edited);
-            eprintln!("{marked}: {}", if passed { "PASS" } else { "FAIL" });
+            let (text, cursor) = source_at_caret(marked);
+            let snapshot = DocumentSnapshot::new(text, 1);
+            let cuts = snapshot.completion_cuts(snapshot.line_index.offsets_for_char(cursor));
+            let result = snapshot.completions_with_grammar_time_limit(cursor, limit);
+            let items = result_items(&result);
+            let passed = matches!(cuts.as_slice(), [cut]
+                if cut.interpretation == CompletionInterpretation::Continue
+                    && (cut.span.char_start..cut.span.char_end) == span)
+                && items.iter().all(|item| {
+                    item.interpretation == CompletionInterpretation::Continue
+                        && (item.replacement_span.char_start..item.replacement_span.char_end)
+                            == span
+                })
+                && (limit.is_none()
+                    || items
+                        .iter()
+                        .any(|item| item.label == label && apply_item(marked, item) == edited));
+            eprintln!(
+                "{marked} {limit:?}: {}",
+                if passed { "PASS" } else { "FAIL" }
+            );
             if !passed {
                 failed.push(marked);
             }
         }
         let marked = "mi si^";
-        let items = items_at(marked, Some(Duration::ZERO));
-        let passed = items.iter().all(|item| match item.interpretation {
-            CompletionInterpretation::Extend => {
-                (
-                    item.replacement_span.char_start,
-                    item.replacement_span.char_end,
-                ) == (3, 5)
-            }
-            CompletionInterpretation::Continue => {
-                (
-                    item.replacement_span.char_start,
-                    item.replacement_span.char_end,
-                ) == (5, 5)
-                    && item.replacement_text.starts_with(' ')
-            }
-        }) && items
-            .iter()
-            .any(|item| item.label == "si'u" && apply_item(marked, item) == "mi si'u")
-            && items
-                .iter()
-                .any(|item| item.label == "mi" && apply_item(marked, item) == "mi si mi");
-        eprintln!("{marked}: {}", if passed { "PASS" } else { "FAIL" });
+        let (text, cursor) = source_at_caret(marked);
+        let snapshot = DocumentSnapshot::new(text, 1);
+        let cuts = snapshot.completion_cuts(snapshot.line_index.offsets_for_char(cursor));
+        let result = snapshot.completions_with_grammar_time_limit(cursor, limit);
+        let items = result_items(&result);
+        let passed = matches!(cuts.as_slice(), [word, after]
+            if word.interpretation == CompletionInterpretation::Extend
+                && (word.span.char_start, word.span.char_end) == (3, 5)
+                && after.interpretation == CompletionInterpretation::Continue
+                && after.after_word
+                && (after.span.char_start, after.span.char_end) == (5, 5))
+            && items.iter().all(|item| match item.interpretation {
+                CompletionInterpretation::Extend => {
+                    (
+                        item.replacement_span.char_start,
+                        item.replacement_span.char_end,
+                    ) == (3, 5)
+                }
+                CompletionInterpretation::Continue => {
+                    (
+                        item.replacement_span.char_start,
+                        item.replacement_span.char_end,
+                    ) == (5, 5)
+                        && item.replacement_text.starts_with(' ')
+                }
+            })
+            && (limit.is_none()
+                || (items
+                    .iter()
+                    .any(|item| item.label == "si'u" && apply_item(marked, item) == "mi si'u")
+                    && items
+                        .iter()
+                        .any(|item| item.label == "mi" && apply_item(marked, item) == "mi si mi")));
+        eprintln!(
+            "{marked} {limit:?}: {}",
+            if passed { "PASS" } else { "FAIL" }
+        );
         if !passed {
             failed.push(marked);
         }
