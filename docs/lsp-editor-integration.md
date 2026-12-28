@@ -176,16 +176,18 @@ The prefix of that edit is empty.
 
 When the cursor is at the end of a complete word and a break follows, the query keeps the Extend edit.
 The end of the text counts as a break for this choice.
-The query also offers a Continue edit that inserts one leading space.
+The query also offers a Continue edit that inserts one leading space, including after a digit.
 In a gap, the query inserts at the cursor.
+Completion can still replace a word that `si` erased from the parse.
+The reader checks whether the cursor is in an erased quote before it offers an edit.
 Completed-word continuations rank before prefix extensions.
-When the replacement joins a neighboring word into a different word, the query drops that candidate.
+When the replacement changes the reading of a neighboring word, the query drops that candidate.
 
-A comma does not end that comparison.
-The comparison covers the separator-bounded run that contains the edit.
-When one failed spelling ends at the cursor, an Extend edit starts at the first character of that spelling.
-When that extent is uncertain, the query offers no items.
-When a suffix of the spelling stays unparsed, the query offers no items.
+The neighbor comparison includes commas and the periods in a digit sequence.
+For example, replacing the `1` in `1.2` with `pa` would remove the decimal point from the reading.
+When one failed spelling ends at the cursor, an Extend edit uses the full spelling the reader tried.
+The diagnostic can highlight only one character of that spelling.
+When the reader cannot establish one spelling or a gap, the query offers no items.
 
 Expected cmavo and selma'o expand to their words.
 Expected brivla and selbri words expand to dictionary brivla.

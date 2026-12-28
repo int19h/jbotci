@@ -1674,16 +1674,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "completion cancellation token is a shared atomic flag whose only valid state transition is enforced by cancel",
     ),
     (
-        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionDocumentWordCollector",
-        "private TreeVisitor accumulator whose word-set and current-word relationship is enforced by record and completion_document_words contracts",
+        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionDocumentWords",
+        "completion_document_words checks that names are a subset of the words",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionWordCollector",
-        "the visitor appends checked morphology units, and every list of those units is a valid collection",
-    ),
-    (
-        "crates/jbotci-ide/src/snapshot/completion.rs:DocumentCmevlaCollector",
-        "private TreeVisitor accumulator whose non-empty word set is enforced by enter_node and document_cmevla",
+        "the visitor borrows checked words and records quote scope for one cursor",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion/tree_context.rs:NodeFrame",

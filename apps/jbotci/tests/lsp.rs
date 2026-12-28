@@ -1759,6 +1759,111 @@ fn error_heavy_completion_returns_before_followup_diagnostics() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn completion_keeps_a_decimal_and_a_quoted_typing_sequence() {
+    let mut digits = LspClient::spawn();
+    initialize_completion(&mut digits, "utf-16", Some(0));
+    let digit_uri = "file:///decimal-completion.jbo";
+    open_document_text(&mut digits, digit_uri, 1, "li 1.2");
+    let first = completion(&mut digits, digit_uri, 3);
+    assert!(
+        first["items"].as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item["label"] != "pa"
+                    || item["textEdit"]["range"]["start"]["character"] != 3
+                    || item["textEdit"]["range"]["end"]["character"] != 4
+            })
+        }),
+        "li 1.2 offers pa across the decimal: {first}"
+    );
+    digits.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": digit_uri, "version": 2 },
+            "contentChanges": [{ "text": "li 1" }]
+        }),
+    );
+    let second = completion(&mut digits, digit_uri, 4);
+    let pa = second["items"]
+        .as_array()
+        .expect("completion list")
+        .iter()
+        .find(|item| item["label"] == "pa")
+        .expect("pa follows the digit");
+    assert_eq!(pa["textEdit"]["newText"], " pa");
+    assert_eq!(
+        pa["textEdit"]["range"],
+        json!({
+            "start": { "line": 0, "character": 4 },
+            "end": { "line": 0, "character": 4 }
+        })
+    );
+    let mut read_back = "li 1".to_owned();
+    read_back.insert_str(4, pa["textEdit"]["newText"].as_str().expect("edit text"));
+    assert_eq!(read_back, "li 1 pa");
+    digits.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": digit_uri, "version": 3 },
+            "contentChanges": [{ "text": read_back }]
+        }),
+    );
+    let confirmed = completion(&mut digits, digit_uri, 5);
+    assert!(
+        confirmed["items"].as_array().unwrap().iter().any(|item| {
+            item["label"] == "pa"
+                && item["textEdit"]["range"]
+                    == json!({
+                        "start": { "line": 0, "character": 5 },
+                        "end": { "line": 0, "character": 7 }
+                    })
+        }),
+        "{confirmed}"
+    );
+    digits.shutdown();
+
+    let mut typing = LspClient::spawn();
+    initialize_completion(&mut typing, "utf-16", None);
+    let quote_uri = "file:///zo-typing.jbo";
+    let versions = ["zo k", "zo kl", "zo kla", "zo klam", "zo klama"];
+    open_document_text(&mut typing, quote_uri, 1, versions[0]);
+    for (index, text) in versions.iter().enumerate() {
+        let version = (index + 1) as i32;
+        if index > 0 {
+            typing.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": quote_uri, "version": version },
+                    "contentChanges": [{ "text": text }]
+                }),
+            );
+        }
+        let result = completion(&mut typing, quote_uri, text.encode_utf16().count() as u64);
+        assert_eq!(result["isIncomplete"], false, "{text}");
+        let end = text.encode_utf16().count();
+        let range = json!({
+            "start": { "line": 0, "character": 3 },
+            "end": { "line": 0, "character": end }
+        });
+        let item = result["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .find(|item| item["label"] == "klama" && item["textEdit"]["range"] == range)
+            .unwrap_or_else(|| panic!("{text} has no klama at 3..{end}: {result}"));
+        let mut edited = text.to_string();
+        // The input contains only ASCII, so its UTF-16 columns are byte offsets.
+        edited.replace_range(
+            3..end,
+            item["textEdit"]["newText"].as_str().expect("edit text"),
+        );
+        assert_eq!(edited, "zo klama");
+    }
+    typing.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn zero_completion_limit_returns_an_incomplete_morphology_list() {
     const TEXT: &str = "mí klama le bar";
     let mut client = LspClient::spawn();
