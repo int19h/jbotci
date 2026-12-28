@@ -1212,7 +1212,7 @@ pub(crate) fn parse_block(
         {
             let label = title
                 .as_ref()
-                .map(|title| normalized_plain_text(&inline_plain_text(title)))
+                .map(|title| inline_plain_text(title))
                 .filter(|label| !label.is_empty())
                 .unwrap_or_else(|| normalized_plain_text(alt));
             if !label.is_empty() {
@@ -1258,8 +1258,7 @@ pub(crate) fn parse_block(
                 anchor_id,
                 new!(CllAnchor {
                     section_id: context.section_id.clone(),
-                    label: attr_string(anchor, "xreflabel")
-                        .unwrap_or_else(|| normalized_plain_text(&title)),
+                    label: attr_string(anchor, "xreflabel").unwrap_or_else(|| title.clone()),
                 }),
             ));
         }
@@ -1429,7 +1428,7 @@ fn flush_inline_nodes_as_paragraph(
     }
     let inlines = trim_inline_runs(parse_inline_nodes(inline_nodes));
     inline_nodes.clear();
-    let text = normalized_plain_text(&inline_plain_text(&inlines));
+    let text = inline_plain_text(&inlines);
     if !text.is_empty() {
         blocks.push(CllBlock::Paragraph {
             anchor_id,

@@ -213,7 +213,21 @@ pub(super) fn build_section_reference_index(site: &CllSite) -> BTreeMap<String, 
 #[ensures(true)]
 pub(super) fn build_example_reference_index(site: &CllSite) -> BTreeMap<String, String> {
     let mut index = BTreeMap::new();
+    // What can follow `Example ` in the label of an anchor, with the example
+    // that it names. The label and the number of an example share one map, so
+    // the first example that matches in either way keeps the text.
+    let mut example_ids_by_label_suffix: BTreeMap<&str, &str> = BTreeMap::new();
     for (id, example) in &site.examples_by_id {
+        for suffix in example
+            .label
+            .strip_prefix("Example ")
+            .into_iter()
+            .chain(example.reference.example_number.as_deref())
+        {
+            example_ids_by_label_suffix
+                .entry(suffix)
+                .or_insert(&example.anchor_id);
+        }
         insert_reference(&mut index, id, id);
         insert_reference(&mut index, &example.label, id);
         if let Some(example_number) = &example.reference.example_number {
@@ -224,17 +238,10 @@ pub(super) fn build_example_reference_index(site: &CllSite) -> BTreeMap<String, 
         }
     }
     for (anchor_id, anchor) in &site.anchors_by_id {
-        if let Some(example_label) = anchor.label.strip_prefix("Example ") {
-            if let Some(example) = site.examples_by_id.values().find(|example| {
-                example.label == anchor.label
-                    || example
-                        .reference
-                        .example_number
-                        .as_deref()
-                        .is_some_and(|number| number == example_label)
-            }) {
-                insert_reference(&mut index, anchor_id, &example.anchor_id);
-            }
+        if let Some(suffix) = anchor.label.strip_prefix("Example ")
+            && let Some(example_id) = example_ids_by_label_suffix.get(suffix)
+        {
+            insert_reference(&mut index, anchor_id, example_id);
         }
     }
     index
@@ -297,7 +304,7 @@ pub(super) fn resolve_site_links(site: CllSite) -> CllSite {
         })
         .collect();
     let site = CllSite::from_data(site_data);
-    let section_plain_texts = site
+    let mut section_plain_texts = site
         .sections_by_id
         .iter()
         .map(|(id, section)| (id.clone(), blocks_plain_text(&site, &section.blocks)))
@@ -308,8 +315,8 @@ pub(super) fn resolve_site_links(site: CllSite) -> CllSite {
         .into_iter()
         .map(|(id, section)| {
             let mut section_data = section.into_data();
-            if let Some(plain_text) = section_plain_texts.get(&id) {
-                section_data.plain_text = normalized_plain_text(plain_text);
+            if let Some(plain_text) = section_plain_texts.remove(&id) {
+                section_data.plain_text = plain_text;
             }
             (id, CllSection::from_data(section_data))
         })
@@ -403,11 +410,11 @@ impl CllBlockVisitor for LinkResolutionVisitor<'_> {
         match block {
             CllBlock::Paragraph { inlines, text, .. } => {
                 self.visit_inline_run_mut(inlines);
-                *text = normalized_plain_text(&inline_plain_text(inlines));
+                *text = inline_plain_text(inlines);
             }
             CllBlock::Heading { inlines, title, .. } => {
                 self.visit_inline_run_mut(inlines);
-                *title = normalized_plain_text(&inline_plain_text(inlines));
+                *title = inline_plain_text(inlines);
             }
             _ => walk_block_mut(self, block),
         }
@@ -533,4 +540,65 @@ fn normalize_reference(reference: &str) -> String {
         .trim()
         .trim_start_matches('#')
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// `example` with a new `label` and example number.
+    #[requires(!label.is_empty() && !number.is_empty())]
+    #[ensures(ret.anchor_id == example.anchor_id)]
+    fn relabelled(example: &CllExample, label: &str, number: &str) -> CllExample {
+        example.clone().with_data(data! {
+            label: label.to_owned(),
+            reference: example.reference.clone().with_data(data! {
+                example_number: Some(number.to_owned()),
+            }),
+        })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_example_anchor_names_the_first_example_with_its_label_or_number() {
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        let mut examples = site.examples_by_id.values();
+        let first = relabelled(examples.next().expect("an example"), "Example 7", "8");
+        let second = relabelled(examples.next().expect("two examples"), "Example 8", "7");
+        let (first_id, second_id) = (first.anchor_id.clone(), second.anchor_id.clone());
+        assert!(first_id < second_id, "the first example comes first");
+        let anchor = |label: &str| {
+            new!(CllAnchor {
+                section_id: first.reference.section_id.clone(),
+                label: label.to_owned(),
+            })
+        };
+        let anchors_by_id = BTreeMap::from([
+            ("fresh-7".to_owned(), anchor("Example 7")),
+            ("fresh-8".to_owned(), anchor("Example 8")),
+            ("fresh-9".to_owned(), anchor("Example 9")),
+            ("fresh-text".to_owned(), anchor("Examples 7")),
+            // The second example has this ID already.
+            (second_id.clone(), anchor("Example 7")),
+        ]);
+        let site = site.clone().with_data(data! {
+            examples_by_id: BTreeMap::from([
+                (first_id.clone(), first),
+                (second_id.clone(), second),
+            ]),
+            example_ids_by_normalized_reference: BTreeMap::new(),
+            anchors_by_id: anchors_by_id,
+            section_ids_by_normalized_reference: BTreeMap::new(),
+        });
+
+        let index = build_example_reference_index(&site);
+
+        // The first example matches both: by its label, and by its number.
+        assert_eq!(index.get("fresh-7"), Some(&first_id));
+        assert_eq!(index.get("fresh-8"), Some(&first_id));
+        assert_eq!(index.get("fresh-9"), None);
+        assert_eq!(index.get("fresh-text"), None);
+        assert_eq!(index.get(&second_id), Some(&second_id));
+    }
 }
