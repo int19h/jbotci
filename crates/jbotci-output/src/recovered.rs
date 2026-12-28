@@ -1615,6 +1615,7 @@ mod tests {
             errors,
             error_regions,
             warnings: Vec::new(),
+            lexical_attempts: Vec::new(),
         })
     }
 
@@ -1796,6 +1797,7 @@ mod tests {
             errors: vec![MorphologyError::Interrupted],
             error_regions: vec![SourceSpan::new(None, 0, 0, 0, 0).expect("empty span")],
             warnings: Vec::new(),
+            lexical_attempts: Vec::new(),
         });
         assert!(matches!(
             compact_recovered_morphology_json_string_with_limits(

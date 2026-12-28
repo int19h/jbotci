@@ -865,6 +865,30 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn folding_keeps_to_and_toi_parentheticals_around_niho() {
+        for opener in ["to", "to'i"] {
+            let source = format!("mi klama\n{opener}\ndo cadzu\nni'o mi tavla\ntoi\n.i do klama");
+            let snapshot = DocumentSnapshot::new(source, 1);
+            assert!(
+                snapshot.diagnostics.is_empty(),
+                "{opener} parenthetical is clean: {:?}",
+                snapshot.diagnostics
+            );
+            assert_eq!(
+                snapshot
+                    .folding_ranges()
+                    .iter()
+                    .map(|fold| (fold.start_line, fold.end_line))
+                    .collect::<Vec<_>>(),
+                vec![(0, 5), (0, 4), (1, 4)],
+                "{opener}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn quoted_boundaries_do_not_create_false_paragraph_or_quote_folds() {
         let source = concat!(
             "mi cusku lu\n",

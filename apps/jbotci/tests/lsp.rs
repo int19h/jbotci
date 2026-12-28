@@ -728,11 +728,17 @@ fn result_id_confirms_version(result_id: &str, version: i32) -> bool {
 #[requires(!uri.is_empty())]
 #[ensures(ret.is_null() || ret.is_object())]
 fn hover(client: &mut LspClient, uri: &str, character: u64) -> Value {
+    hover_at(client, uri, 0, character)
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_null() || ret.is_object())]
+fn hover_at(client: &mut LspClient, uri: &str, line: u64, character: u64) -> Value {
     client.request(
         "textDocument/hover",
         json!({
             "textDocument": { "uri": uri },
-            "position": { "line": 0, "character": character }
+            "position": { "line": line, "character": character }
         }),
     )
 }
@@ -767,11 +773,35 @@ fn completion(client: &mut LspClient, uri: &str, character: u64) -> Value {
 #[requires(!uri.is_empty())]
 #[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
 fn completion_until(client: &mut LspClient, uri: &str, character: u64, deadline: Instant) -> Value {
+    completion_at_until(client, uri, 0, character, deadline)
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
+fn completion_at(client: &mut LspClient, uri: &str, line: u64, character: u64) -> Value {
+    completion_at_until(
+        client,
+        uri,
+        line,
+        character,
+        Instant::now() + LSP_MESSAGE_TIMEOUT,
+    )
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
+fn completion_at_until(
+    client: &mut LspClient,
+    uri: &str,
+    line: u64,
+    character: u64,
+    deadline: Instant,
+) -> Value {
     client.request_until(
         "textDocument/completion",
         json!({
             "textDocument": { "uri": uri },
-            "position": { "line": 0, "character": character }
+            "position": { "line": line, "character": character }
         }),
         deadline,
     )
@@ -1268,6 +1298,88 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
     client.shutdown();
 }
 
+/// Shortening `klama` to `kl` must replace only those two letters.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_after_shortening_klama_replaces_only_the_typed_letters() {
+    const URI: &str = "file:///shorten-klama.jbo";
+    const OLD_TEXT: &str = "mi klama\nni'o\ndo klama .i mi cadzu\nni'o\nmi klama";
+
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", None);
+    open_document_text(&mut client, URI, 1, OLD_TEXT);
+    let initial = client.request(
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": { "uri": URI },
+            "identifier": "jbotci",
+            "previousResultId": null
+        }),
+    );
+    assert!(
+        initial["resultId"]
+            .as_str()
+            .is_some_and(|id| id.ends_with(":1:confirmed"))
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": URI, "version": 2 },
+            "contentChanges": [{
+                "range": {
+                    "start": { "line": 2, "character": 3 },
+                    "end": { "line": 2, "character": 8 }
+                },
+                "text": "kl"
+            }]
+        }),
+    );
+    let provisional = client.request(
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": { "uri": URI },
+            "identifier": "jbotci",
+            "previousResultId": initial["resultId"]
+        }),
+    );
+    assert!(
+        provisional["resultId"]
+            .as_str()
+            .is_some_and(|id| id == "1:2:2:provisional")
+    );
+    let result = completion_at(&mut client, URI, 2, 5);
+    let item = result["items"]
+        .as_array()
+        .expect("completion array")
+        .iter()
+        .find(|item| item["label"] == "klama")
+        .expect("kl extends to klama")
+        .clone();
+    assert_eq!(
+        item["textEdit"],
+        json!({
+            "range": {
+                "start": { "line": 2, "character": 3 },
+                "end": { "line": 2, "character": 5 }
+            },
+            "newText": "klama"
+        })
+    );
+    let mut line = "do kl .i mi cadzu".to_owned();
+    line.replace_range(3..5, "klama");
+    assert_eq!(line, "do klama .i mi cadzu");
+    assert!(hover_at(&mut client, URI, 2, 5).is_null());
+    let confirmed = pull_until_confirmed(
+        &mut client,
+        URI,
+        provisional["resultId"].as_str().expect("provisional id"),
+        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
+    );
+    assert_eq!(confirmed["resultId"], "1:2:2:confirmed");
+    client.shutdown();
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -1394,6 +1506,40 @@ fn folding_ranges_are_plain_encoding_independent_lines_on_recovered_text() {
     );
 }
 
+/// Both `to` and `to'i` fold through `toi`.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn folding_ranges_pair_to_and_toi_around_niho() {
+    for opener in ["to", "to'i"] {
+        let uri = format!("file:///fold-{}.jbo", opener.replace('\'', "-"));
+        let text = format!("mi klama\n{opener}\ndo cadzu\nni'o mi tavla\ntoi\n.i do klama");
+        let mut client = LspClient::spawn();
+        initialize(&mut client, "utf-16", true);
+        open_document_text(&mut client, &uri, 1, &text);
+        let diagnostics = client.request(
+            "textDocument/diagnostic",
+            json!({
+                "textDocument": { "uri": &uri },
+                "identifier": "jbotci",
+                "previousResultId": null
+            }),
+        );
+        assert_eq!(diagnostics["items"], json!([]), "{opener}");
+        let ranges = folding_ranges(&mut client, &uri);
+        assert_eq!(
+            ranges,
+            json!([
+                { "startLine": 0, "endLine": 5 },
+                { "startLine": 0, "endLine": 4 },
+                { "startLine": 1, "endLine": 4 }
+            ]),
+            "{opener}"
+        );
+        client.shutdown();
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -1437,6 +1583,97 @@ fn completion_uses_utf8_seed_edit_ranges_and_resolves_markdown() {
 #[ensures(true)]
 fn completion_uses_utf16_seed_edit_ranges_and_resolves_markdown() {
     assert_completion_encoding("utf-16");
+}
+
+/// A line inserted above the cursor must not keep the previous line index.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_after_a_prepended_line_uses_the_new_line_index() {
+    let cases = [
+        ("utf-16", "mi klama le bar", 14_u64, 12_u64, 15_u64),
+        ("utf-8", "mí klama le bar", 15, 13, 16),
+    ];
+    for (encoding, text, cursor, start, end) in cases {
+        let uri = format!("file:///prepended-line-{encoding}.jbo");
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, encoding, None);
+        open_document_text(&mut client, &uri, 1, text);
+        let deadline = Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT;
+        loop {
+            let report = client.request_until(
+                "textDocument/diagnostic",
+                json!({
+                    "textDocument": { "uri": &uri },
+                    "identifier": "jbotci",
+                    "previousResultId": null
+                }),
+                deadline,
+            );
+            if report["resultId"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(":1:confirmed"))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "version 1 did not confirm within the hang limit; last report: {report}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": &uri, "version": 2 },
+                "contentChanges": [{ "text": format!("\n{text}") }]
+            }),
+        );
+        let result = completion_at(&mut client, &uri, 1, cursor);
+        let item = result["items"]
+            .as_array()
+            .expect("completion array")
+            .iter()
+            .find(|item| item["label"] == "barda")
+            .expect("bar extends to barda")
+            .clone();
+        assert_eq!(
+            item["textEdit"],
+            json!({
+                "range": {
+                    "start": { "line": 1, "character": start },
+                    "end": { "line": 1, "character": end }
+                },
+                "newText": "barda"
+            })
+        );
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": &uri, "version": 3 },
+                "contentChanges": [{ "text": text }]
+            }),
+        );
+        let result = completion_at(&mut client, &uri, 0, cursor);
+        let item = result["items"]
+            .as_array()
+            .expect("completion array")
+            .iter()
+            .find(|item| item["label"] == "barda")
+            .expect("bar extends to barda on the restored line")
+            .clone();
+        assert_eq!(
+            item["textEdit"],
+            json!({
+                "range": {
+                    "start": { "line": 0, "character": start },
+                    "end": { "line": 0, "character": end }
+                },
+                "newText": "barda"
+            })
+        );
+        client.shutdown();
+    }
 }
 
 #[test]
@@ -1517,6 +1754,438 @@ fn error_heavy_completion_returns_before_followup_diagnostics() {
         "the server must answer diagnostics after error-heavy completion",
     );
     client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_keeps_a_decimal_and_a_quoted_typing_sequence() {
+    let mut digits = LspClient::spawn();
+    initialize_completion(&mut digits, "utf-16", Some(0));
+    let digit_uri = "file:///decimal-completion.jbo";
+    open_document_text(&mut digits, digit_uri, 1, "li 1.2");
+    let first = completion(&mut digits, digit_uri, 3);
+    assert!(
+        first["items"].as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item["label"] != "pa"
+                    || item["textEdit"]["range"]["start"]["character"] != 3
+                    || item["textEdit"]["range"]["end"]["character"] != 4
+            })
+        }),
+        "li 1.2 offers pa across the decimal: {first}"
+    );
+    digits.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": digit_uri, "version": 2 },
+            "contentChanges": [{ "text": "li 1" }]
+        }),
+    );
+    let second = completion(&mut digits, digit_uri, 4);
+    let pa = second["items"]
+        .as_array()
+        .expect("completion list")
+        .iter()
+        .find(|item| item["label"] == "pa")
+        .expect("pa follows the digit");
+    assert_eq!(pa["textEdit"]["newText"], " pa");
+    assert_eq!(
+        pa["textEdit"]["range"],
+        json!({
+            "start": { "line": 0, "character": 4 },
+            "end": { "line": 0, "character": 4 }
+        })
+    );
+    let mut read_back = "li 1".to_owned();
+    read_back.insert_str(4, pa["textEdit"]["newText"].as_str().expect("edit text"));
+    assert_eq!(read_back, "li 1 pa");
+    digits.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": digit_uri, "version": 3 },
+            "contentChanges": [{ "text": read_back }]
+        }),
+    );
+    let confirmed = completion(&mut digits, digit_uri, 5);
+    assert!(
+        confirmed["items"].as_array().unwrap().iter().any(|item| {
+            item["label"] == "pa"
+                && item["textEdit"]["range"]
+                    == json!({
+                        "start": { "line": 0, "character": 5 },
+                        "end": { "line": 0, "character": 7 }
+                    })
+        }),
+        "{confirmed}"
+    );
+    digits.shutdown();
+
+    let mut typing = LspClient::spawn();
+    initialize_completion(&mut typing, "utf-16", None);
+    let quote_uri = "file:///zo-typing.jbo";
+    let versions = ["zo k", "zo kl", "zo kla", "zo klam", "zo klama"];
+    open_document_text(&mut typing, quote_uri, 1, versions[0]);
+    for (index, text) in versions.iter().enumerate() {
+        let version = (index + 1) as i32;
+        if index > 0 {
+            typing.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": quote_uri, "version": version },
+                    "contentChanges": [{ "text": text }]
+                }),
+            );
+        }
+        let result = completion(&mut typing, quote_uri, text.encode_utf16().count() as u64);
+        assert_eq!(result["isIncomplete"], false, "{text}");
+        let end = text.encode_utf16().count();
+        let range = json!({
+            "start": { "line": 0, "character": 3 },
+            "end": { "line": 0, "character": end }
+        });
+        let item = result["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .find(|item| item["label"] == "klama" && item["textEdit"]["range"] == range)
+            .unwrap_or_else(|| panic!("{text} has no klama at 3..{end}: {result}"));
+        let mut edited = text.to_string();
+        // The input contains only ASCII, so its UTF-16 columns are byte offsets.
+        edited.replace_range(
+            3..end,
+            item["textEdit"]["newText"].as_str().expect("edit text"),
+        );
+        assert_eq!(edited, "zo klama");
+    }
+    typing.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_at_erased_shared_edges_edits_the_left_word() {
+    for limit in [None, Some(0)] {
+        assert_completion_at_erased_shared_edges(limit);
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_completion_at_erased_shared_edges(limit: Option<u64>) {
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", limit);
+    let mut failed = Vec::new();
+    for (index, (before, start, edited)) in [
+        ("mi do klama", 3, "mi si'udo klama"),
+        ("li 2 1", 5, "li 2 si'u1"),
+        ("li 2 1.2", 5, "li 2 si'u1.2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let uri = format!("file:///erased-shared-edge-{index}.jbo");
+        open_document_text(&mut client, &uri, 1, before);
+        let _ = completion(&mut client, &uri, start as u64);
+        let position = json!({ "line": 0, "character": start });
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": &uri, "version": 2 },
+                "contentChanges": [{
+                    "range": { "start": &position, "end": &position },
+                    "text": "si",
+                }]
+            }),
+        );
+        let end = start + 2;
+        let result = completion(&mut client, &uri, end as u64);
+        let items = result["items"].as_array().expect("completion list");
+        let range = json!({
+            "start": position,
+            "end": { "line": 0, "character": end }
+        });
+        let valid_ranges = items.iter().all(|item| item["textEdit"]["range"] == range);
+        let applied = items
+            .iter()
+            .find(|item| item["label"] == "si'u")
+            .and_then(|item| {
+                let replacement = item["textEdit"]["newText"].as_str()?;
+                let mut text = before.to_owned();
+                text.insert_str(start, "si");
+                text.replace_range(start..end, replacement);
+                Some(text)
+            });
+        let passed = valid_ranges && (limit.is_none() || applied.as_deref() == Some(edited));
+        eprintln!(
+            "{before} with si at {start} {limit:?}: {}",
+            if passed { "PASS" } else { "FAIL" }
+        );
+        if !passed {
+            failed.push(before);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_while_typing_a_quoted_apostrophe_letter() {
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", None);
+    let uri = "file:///zo-apostrophe-typing.jbo";
+    open_document_text(&mut client, uri, 1, "zo ");
+    let mut failed = Vec::new();
+    for (index, text) in ["zo ", "zo y", "zo y'", "zo y'y"].into_iter().enumerate() {
+        if index > 0 {
+            client.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": index + 1 },
+                    "contentChanges": [{ "text": text }]
+                }),
+            );
+        }
+        // These inputs contain only ASCII, so UTF-16 columns are byte offsets.
+        let end = text.len();
+        let result = completion(&mut client, uri, end as u64);
+        let items = result["items"].as_array().expect("completion list");
+        let has_edit = |label, start, expected| {
+            let range = json!({
+                "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": end },
+            });
+            items.iter().any(|item| {
+                if item["label"] != label || item["textEdit"]["range"] != range {
+                    return false;
+                }
+                let mut applied = text.to_owned();
+                applied.replace_range(
+                    start..end,
+                    item["textEdit"]["newText"].as_str().expect("edit text"),
+                );
+                applied == expected
+            })
+        };
+        let passed = result["isIncomplete"] == false
+            && has_edit("y'y", 3, "zo y'y")
+            && (text != "zo y" || has_edit("klama", end, "zo y klama"));
+        eprintln!("{text:?}: {}", if passed { "PASS" } else { "FAIL" });
+        if !passed {
+            failed.push(text);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_after_deleting_a_quoted_apostrophe() {
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///zo-apostrophe-deletion.jbo";
+        open_document_text(&mut client, uri, 1, "zo y'y klama");
+        let _ = completion(&mut client, uri, 4);
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{
+                    "range": {
+                        "start": { "line": 0, "character": 4 },
+                        "end": { "line": 0, "character": 5 },
+                    },
+                    "text": ""
+                }]
+            }),
+        );
+        let observed = [3, 4].map(|column| {
+            let result = completion(&mut client, uri, column);
+            has_quoted_edit(&result, "zo yy klama", 3..5, "y'y", "zo y'y klama")
+        });
+        client.shutdown();
+        assert_eq!(observed, [true, true], "{limit:?}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_repairs_a_word_after_a_deleted_letter() {
+    const BEFORE: &str = "ta cmalu (nixli bo ckule)";
+    const TYPO: &str = "ta cmau (nixli bo ckule)";
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///deleted-letter.jbo";
+        open_document_text(&mut client, uri, 1, BEFORE);
+        let _ = completion(&mut client, uri, 7);
+        let letter = json!({
+            "start": { "line": 0, "character": 6 },
+            "end": { "line": 0, "character": 7 },
+        });
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "range": letter, "text": "" }]
+            }),
+        );
+        let target = json!({
+            "start": { "line": 0, "character": 3 },
+            "end": { "line": 0, "character": 7 },
+        });
+        let mut edit = Value::Null;
+        for column in 3..=6 {
+            let result = completion(&mut client, uri, column);
+            assert_eq!(
+                result["isIncomplete"],
+                limit.is_some(),
+                "{column} {limit:?}"
+            );
+            let items = result["items"].as_array().expect("completion list");
+            assert!(
+                items.iter().all(|item| item["textEdit"]["range"] == target),
+                "{column} {limit:?}"
+            );
+            edit = items
+                .iter()
+                .find(|item| item["label"] == "cmalu")
+                .unwrap_or_else(|| panic!("no cmalu at {column} {limit:?}"))["textEdit"]
+                .clone();
+            let mut applied = TYPO.to_owned();
+            applied.replace_range(3..7, edit["newText"].as_str().expect("edit text"));
+            assert_eq!(applied, BEFORE);
+        }
+        // Accept the item. The repaired word is a complete word again.
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 3 },
+                "contentChanges": [{ "range": edit["range"], "text": edit["newText"] }]
+            }),
+        );
+        let repaired = completion(&mut client, uri, 6);
+        let preselected = repaired["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter(|item| item["preselect"] == true)
+            .map(|item| &item["label"])
+            .collect::<Vec<_>>();
+        client.shutdown();
+        assert_eq!(preselected, ["cmalu"], "{limit:?}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_after_a_statement_marker_joined_to_a_typo() {
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///joined-statement.jbo";
+        open_document_text(&mut client, uri, 1, "mi klma do");
+        let at = json!({ "line": 0, "character": 7 });
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "range": { "start": at, "end": at }, "text": ".i" }]
+            }),
+        );
+        let result = completion(&mut client, uri, 9);
+        client.shutdown();
+        assert_eq!(result["isIncomplete"], limit.is_some());
+        let applied = result["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter(|item| ["i", "mi"].contains(&item["label"].as_str().expect("label")))
+            .map(|item| {
+                let edit = &item["textEdit"];
+                assert_eq!(edit["range"]["start"]["line"], 0);
+                assert_eq!(edit["range"]["end"], json!({ "line": 0, "character": 9 }));
+                let start = edit["range"]["start"]["character"]
+                    .as_u64()
+                    .expect("column");
+                let mut text = "mi klma.i do".to_owned();
+                text.replace_range(start as usize..9, edit["newText"].as_str().expect("edit"));
+                text
+            })
+            .collect::<Vec<_>>();
+        for expected in ["mi klma.i do", "mi klma.i mi do"] {
+            assert!(
+                applied.iter().any(|text| text == expected),
+                "no {expected} in {applied:?} under {limit:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_while_typing_a_selmaho_quote() {
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///mahoi-typing.jbo";
+        open_document_text(&mut client, uri, 1, "ma'oi ");
+        let initial = completion(&mut client, uri, 6);
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "text": "ma'oi ku" }]
+            }),
+        );
+        let observed = [6, 7].map(|column| {
+            let result = completion(&mut client, uri, column);
+            has_quoted_edit(&result, "ma'oi ku", 6..8, "ku", "ma'oi ku")
+        });
+        client.shutdown();
+        assert!(
+            has_quoted_edit(&initial, "ma'oi ", 6..6, "ku", "ma'oi ku"),
+            "{limit:?}"
+        );
+        assert_eq!(observed, [true, true], "{limit:?}");
+    }
+}
+
+#[requires(span.start <= span.end && span.end <= text.len() && text.is_ascii())]
+#[ensures(true)]
+fn has_quoted_edit(
+    result: &Value,
+    text: &str,
+    span: std::ops::Range<usize>,
+    label: &str,
+    expected: &str,
+) -> bool {
+    let items = result["items"].as_array().expect("completion list");
+    let range = json!({
+        "start": { "line": 0, "character": span.start },
+        "end": { "line": 0, "character": span.end },
+    });
+    result["isIncomplete"] == false
+        && items.iter().all(|item| item["textEdit"]["range"] == range)
+        && items.iter().any(|item| {
+            if item["label"] != label {
+                return false;
+            }
+            let mut applied = text.to_owned();
+            applied.replace_range(
+                span.clone(),
+                item["textEdit"]["newText"].as_str().expect("edit text"),
+            );
+            applied == expected
+        })
 }
 
 #[test]

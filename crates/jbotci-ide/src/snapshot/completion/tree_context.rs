@@ -550,7 +550,10 @@ impl RecoveredSkippedTokenVisitor {
                 texts.pop();
                 continue;
             }
-            if let Some(closer) = token.cmavo().and_then(text_closer_for_opener) {
+            if let Some(closer) = token
+                .cmavo()
+                .and_then(jbotci_syntax::syntax_text_closer_for_opener)
+            {
                 texts.push(SkippedTextFrame {
                     closer: Some(closer),
                     restart_byte: Some(token_bounds.byte_end),
@@ -773,22 +776,6 @@ fn constructor_label(constructor: &str) -> &str {
         .unwrap_or("syntax construct")
 }
 
-#[requires(true)]
-#[ensures(ret == match opener {
-    Cmavo::Lu => Some(Cmavo::Lihu),
-    Cmavo::Tuhe => Some(Cmavo::Tuhu),
-    Cmavo::To => Some(Cmavo::Toi),
-    _ => None,
-})]
-fn text_closer_for_opener(opener: Cmavo) -> Option<Cmavo> {
-    match opener {
-        Cmavo::Lu => Some(Cmavo::Lihu),
-        Cmavo::Tuhe => Some(Cmavo::Tuhu),
-        Cmavo::To => Some(Cmavo::Toi),
-        _ => None,
-    }
-}
-
 /// The two ends of one token. The bounds cover the whole token, with
 /// its indicators and nai. The core end marks the end of the core word.
 /// Source coverage takes the bounds. A test that asks whether a written
@@ -815,4 +802,32 @@ fn token_ends(token: &Token) -> Option<TokenEnds> {
         }),
         core_byte_end: token.core_word().byte_range().map(|range| range.end),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::RecoveredSkippedTokenVisitor;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn skipped_toi_frame_keeps_the_outer_restart() {
+        let source = "i to'i mi ni'o do toi do";
+        let words = jbotci_morphology::segment_words_with_modifiers(source)
+            .expect("the skipped-token fixture has valid morphology");
+        let tokens = jbotci_syntax::syntax_tokens(&words).expect("ordered tokens");
+        let mut visitor = RecoveredSkippedTokenVisitor {
+            cut_byte: source.len(),
+            text_depth: 1,
+            anchors: Vec::new(),
+            suffix_consistent_cmavo: std::collections::BTreeSet::new(),
+        };
+        visitor.record_skipped_tokens(&tokens);
+        assert_eq!(visitor.anchors.len(), 1, "{:?}", visitor.anchors);
+        assert_eq!(visitor.anchors[0].depth, 1);
+        assert_eq!(visitor.anchors[0].restart_byte, 0);
+    }
 }
