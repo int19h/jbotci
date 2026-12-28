@@ -1984,6 +1984,97 @@ fn completion_while_typing_a_quoted_apostrophe_letter() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn completion_after_deleting_a_quoted_apostrophe() {
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///zo-apostrophe-deletion.jbo";
+        open_document_text(&mut client, uri, 1, "zo y'y klama");
+        let _ = completion(&mut client, uri, 4);
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{
+                    "range": {
+                        "start": { "line": 0, "character": 4 },
+                        "end": { "line": 0, "character": 5 },
+                    },
+                    "text": ""
+                }]
+            }),
+        );
+        let observed = [3, 4].map(|column| {
+            let result = completion(&mut client, uri, column);
+            has_quoted_edit(&result, "zo yy klama", 3..5, "y'y", "zo y'y klama")
+        });
+        client.shutdown();
+        assert_eq!(observed, [true, true], "{limit:?}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_while_typing_a_selmaho_quote() {
+    for limit in [None, Some(0)] {
+        let mut client = LspClient::spawn();
+        initialize_completion(&mut client, "utf-16", limit);
+        let uri = "file:///mahoi-typing.jbo";
+        open_document_text(&mut client, uri, 1, "ma'oi ");
+        let initial = completion(&mut client, uri, 6);
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "text": "ma'oi ku" }]
+            }),
+        );
+        let observed = [6, 7].map(|column| {
+            let result = completion(&mut client, uri, column);
+            has_quoted_edit(&result, "ma'oi ku", 6..8, "ku", "ma'oi ku")
+        });
+        client.shutdown();
+        assert!(
+            has_quoted_edit(&initial, "ma'oi ", 6..6, "ku", "ma'oi ku"),
+            "{limit:?}"
+        );
+        assert_eq!(observed, [true, true], "{limit:?}");
+    }
+}
+
+#[requires(span.start <= span.end && span.end <= text.len() && text.is_ascii())]
+#[ensures(true)]
+fn has_quoted_edit(
+    result: &Value,
+    text: &str,
+    span: std::ops::Range<usize>,
+    label: &str,
+    expected: &str,
+) -> bool {
+    let items = result["items"].as_array().expect("completion list");
+    let range = json!({
+        "start": { "line": 0, "character": span.start },
+        "end": { "line": 0, "character": span.end },
+    });
+    result["isIncomplete"] == false
+        && items.iter().all(|item| item["textEdit"]["range"] == range)
+        && items.iter().any(|item| {
+            if item["label"] != label {
+                return false;
+            }
+            let mut applied = text.to_owned();
+            applied.replace_range(
+                span.clone(),
+                item["textEdit"]["newText"].as_str().expect("edit text"),
+            );
+            applied == expected
+        })
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn zero_completion_limit_returns_an_incomplete_morphology_list() {
     const TEXT: &str = "mí klama le bar";
     let mut client = LspClient::spawn();

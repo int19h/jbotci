@@ -359,7 +359,7 @@ impl MorphologyOptions {
 
 /// The quote that held one failed spelling.
 ///
-/// `None` is an ordinary spelling. `UnfilteredWord` is the word after `zo`.
+/// `None` is an ordinary spelling. `UnfilteredWord` is the word after `zo` or `ma'oi`.
 /// `UnfilteredWords` is a word inside `lo'u`. `ForeignWord` is an absent
 /// operand of a single-word foreign quote. The scope starts after the marker.
 #[invariant(::None => true)]

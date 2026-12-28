@@ -377,16 +377,20 @@ impl<'tree> TreeVisitor<'tree> for CompletionWordCollector<'tree> {
                         (marker.span().char_end..payload.char_start).contains(&self.cursor);
                 }
             }
-            MorphologyNodeRef::WordLikeQuotedWord(word) => {
-                if let data!(WordLike::QuotedWord { zo, word }) = word.as_data() {
+            MorphologyNodeRef::WordLikeQuotedWord(quote)
+            | MorphologyNodeRef::WordLikeSelmahoQuotedWord(quote) => {
+                if let data!(WordLike::QuotedWord { zo: marker, word })
+                | data!(WordLike::SelmahoQuotedWord {
+                    mahoi: marker,
+                    word
+                }) = quote.as_data()
+                {
                     let quoted = word.span();
-                    if zo.is_cmavo(Cmavo::Zo) {
-                        if (quoted.char_start..=quoted.char_end).contains(&self.cursor) {
-                            self.quoted_word = Some(quoted);
-                        }
-                        self.quoted_word_gap |=
-                            (zo.span().char_end..=quoted.char_start).contains(&self.cursor);
+                    if (quoted.char_start..=quoted.char_end).contains(&self.cursor) {
+                        self.quoted_word = Some(quoted);
                     }
+                    self.quoted_word_gap |=
+                        (marker.span().char_end..=quoted.char_start).contains(&self.cursor);
                 }
             }
             MorphologyNodeRef::WordLikeQuotedWords(word) => {
@@ -485,6 +489,7 @@ fn touching_word_rank(span: &SourceSpan, cursor: usize) -> (bool, bool, usize) {
 #[invariant(true)]
 struct CompletionEvidence {
     target: Option<CompletionCut>,
+    position_known: bool,
     starts_word: bool,
     hidden: bool,
     hidden_gap: bool,
@@ -504,6 +509,30 @@ impl CompletionEvidence {
         }
     }
 
+    #[requires(span.byte_start < span.byte_end && span.byte_start <= cursor.byte && cursor.byte <= span.byte_end)]
+    #[requires(span.char_start < span.char_end && span.char_start <= cursor.char && cursor.char <= span.char_end)]
+    #[requires(span.byte_end <= snapshot.text.len() && span.char_end <= snapshot.line_index.char_len())]
+    #[requires((span.byte_start == cursor.byte) == (span.char_start == cursor.char))]
+    #[requires(!spelling.is_empty())]
+    #[ensures(self.target.is_some())]
+    #[ensures(!old(self.starts_word) || self.starts_word)]
+    fn consider_word(
+        &mut self,
+        snapshot: &DocumentSnapshot,
+        cursor: TextOffsets,
+        span: SourceSpan,
+        context: CursorCompletionContext,
+        spelling: String,
+    ) {
+        let candidate = if span.char_start == cursor.char {
+            self.starts_word = true;
+            snapshot.continue_cut(span, false, context, Some(spelling))
+        } else {
+            snapshot.extend_cut(span, cursor, context, Some(spelling))
+        };
+        self.consider(candidate);
+    }
+
     #[requires(source.cursor == cursor.char && gap.char_start == cursor.char && gap.char_end == cursor.char)]
     #[ensures(!old(self.starts_word) || self.starts_word)]
     fn observe(
@@ -513,6 +542,7 @@ impl CompletionEvidence {
         gap: &SourceSpan,
         source: &CompletionWordCollector<'_>,
     ) {
+        self.position_known |= source.quoted_word_gap || source.quoted_words.is_some();
         self.hidden |= source.hidden;
         self.hidden_gap |= source.hidden_gap;
         self.starts_word |= source.starts_word;
@@ -520,15 +550,13 @@ impl CompletionEvidence {
             self.gap_context = source.context_for(gap);
         }
         if let Some(word) = source.best {
-            let span = word.span().clone();
-            let context = source.context_for(&span);
-            let spelling = Some(word.canonical_phonemes());
-            let candidate = if span.char_start == cursor.char {
-                snapshot.continue_cut(span, false, context, spelling)
-            } else {
-                snapshot.extend_cut(span, cursor, context, spelling)
-            };
-            self.consider(candidate);
+            self.consider_word(
+                snapshot,
+                cursor,
+                word.span().clone(),
+                source.context_for(word.span()),
+                word.canonical_phonemes(),
+            );
         }
     }
 }
@@ -887,6 +915,7 @@ impl DocumentSnapshot {
         };
         let mut evidence = CompletionEvidence {
             target: None,
+            position_known: false,
             starts_word: false,
             hidden: false,
             hidden_gap: false,
@@ -909,14 +938,27 @@ impl DocumentSnapshot {
             }
             let mut source = CompletionWordCollector::read(&attempt.components, cursor.char);
             if let Some(marker) = marker {
-                let operand = marker.span().char_end..=span.char_start;
+                // An unterminated ZOI quote retains its opening delimiter.
+                // The interval before the operand ends at that word.
+                let operand_start = if marker.is_selmaho(Selmaho::Zoi) {
+                    attempt
+                        .components
+                        .get(1)
+                        .and_then(WordLike::bare_word)
+                        .map_or(span.char_start, |word| word.span().char_start)
+                } else {
+                    span.char_start
+                };
+                let operand = marker.span().char_end..=operand_start;
+                let before_operand = operand.contains(&cursor.char);
+                evidence.position_known |= before_operand;
                 match attempt.quote {
                     LexicalAttemptQuote::UnfilteredWord => {
-                        source.quoted_word_gap |= operand.contains(&cursor.char);
+                        source.quoted_word_gap |= before_operand;
                     }
                     LexicalAttemptQuote::UnfilteredWords => source.record_quoted_words(operand),
                     LexicalAttemptQuote::ForeignWord => {
-                        source.hidden_gap |= operand.contains(&cursor.char);
+                        source.hidden_gap |= before_operand;
                     }
                     LexicalAttemptQuote::None => {}
                 }
@@ -924,9 +966,8 @@ impl DocumentSnapshot {
             evidence.observe(self, cursor, &gap, &source);
         }
 
-        let mut reached_cursor = false;
         if display_needed && let Ok(display) = display_source_at(&self.text, cursor.char) {
-            reached_cursor = display.reached_cursor;
+            evidence.position_known |= display.reached_cursor;
             let source = CompletionWordCollector::read(&display.words, cursor.char);
             evidence.observe(self, cursor, &gap, &source);
         }
@@ -934,43 +975,46 @@ impl DocumentSnapshot {
             return Vec::new();
         }
 
-        // ZO can skip a Y word even in the display read. A decimal point can
-        // also belong to a word on the right. Read the same run as the join check.
+        // The display read can skip a hesitation. A decimal point can
+        // also belong to the word on the right. Read the run when the
+        // source readers leave either question open.
         let missing_left = !before_break
             && evidence
                 .target
                 .as_ref()
                 .is_none_or(|cut| cut.span.char_start == cursor.char);
+        let missing_target = evidence.target.is_none() && !after_break;
+        let missing_right = following_separator && !after_break && !evidence.starts_word;
         let mut left_known = before_break;
         let mut right_known = after_break;
-        if (reached_cursor || evidence.gap_context != CursorCompletionContext::Grammar)
-            && (missing_left || (following_separator && !after_break && !evidence.starts_word))
-        {
+        let can_use_gap = evidence.position_known && !evidence.hidden_gap && !failed_spelling;
+        if can_use_gap && (missing_left || missing_target || missing_right) {
             let window = self.completion_run_bytes(&gap);
             if let Some(units) = lexical_completion_units(&self.text[window.clone()]) {
                 left_known = true;
                 right_known = true;
                 let offset = cursor.byte - window.start;
-                evidence.starts_word |= units.iter().any(|unit| unit.byte_start == offset);
-                if missing_left
-                    && !failed_spelling
-                    && let Some(left) = units.into_iter().find(|unit| unit.byte_end == offset)
-                {
-                    let left = left.into_data();
+                let char_start = self.line_index.offsets_for_byte(window.start).char;
+                for unit in units {
+                    if !(unit.byte_start..=unit.byte_end).contains(&offset) {
+                        continue;
+                    }
+                    let unit = unit.into_data();
                     let span = SourceSpan::new(
                         None,
-                        window.start + left.byte_start,
-                        cursor.byte,
-                        cursor.char - (left.char_end - left.char_start),
-                        cursor.char,
+                        window.start + unit.byte_start,
+                        window.start + unit.byte_end,
+                        char_start + unit.char_start,
+                        char_start + unit.char_end,
                     )
-                    .expect("a lexical word ends at the cursor");
-                    evidence.consider(self.extend_cut(
-                        span,
+                    .expect("a lexical word has ordered bounds");
+                    evidence.consider_word(
+                        self,
                         cursor,
+                        span,
                         evidence.gap_context,
-                        Some(left.canonical),
-                    ));
+                        unit.canonical,
+                    );
                 }
             }
         }
@@ -993,11 +1037,7 @@ impl DocumentSnapshot {
             }
             return cuts;
         }
-        if !failed_spelling
-            && !evidence.hidden_gap
-            && before_break
-            && (reached_cursor || evidence.gap_context != CursorCompletionContext::Grammar)
-        {
+        if can_use_gap && left_known && right_known {
             return vec![self.continue_cut(gap, false, evidence.gap_context, None)];
         }
         Vec::new()
@@ -4130,6 +4170,114 @@ mod tests {
             );
             if !passed {
                 failed.push((marked, limit));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn source_positions_keep_their_completion_scope() {
+        use CompletionInterpretation::{Continue, Extend};
+
+        let quoted = [
+            ("zo ^y", 3..4, Continue, "y'y", "zo y'y"),
+            ("zo ^y do", 3..4, Continue, "y'y", "zo y'y do"),
+            ("zo ^y do si", 3..4, Continue, "y'y", "zo y'y do si"),
+            ("zo ^yy klama", 3..5, Continue, "y'y", "zo y'y klama"),
+            ("zo y^y klama", 3..5, Extend, "y'y", "zo y'y klama"),
+            (
+                "lo'ai ^y do le'ai",
+                6..7,
+                Continue,
+                "y'y",
+                "lo'ai y'y do le'ai",
+            ),
+            (
+                "lo'ai y^y do le'ai",
+                6..8,
+                Extend,
+                "y'y",
+                "lo'ai y'y do le'ai",
+            ),
+            (
+                "lo'ai ^yydo le'ai",
+                6..8,
+                Continue,
+                "y'y",
+                "lo'ai y'ydo le'ai",
+            ),
+            ("ma'oi ^", 6..6, Continue, "ku", "ma'oi ku"),
+            ("ma'oi ^ku", 6..8, Continue, "ku", "ma'oi ku"),
+            ("ma'oi k^u", 6..8, Extend, "ku", "ma'oi ku"),
+            ("zo ^  y do", 3..3, Continue, "y'y", "zo y'y  y do"),
+            ("zo y^do", 3..4, Extend, "y'y", "zo y'ydo"),
+        ];
+        let grammar_gaps = [
+            ("zoi ^", 4..4, "gy", "zoi gy"),
+            ("la'o ^", 5..5, "gy", "la'o gy"),
+            ("zoi ^  gy. payload", 4..4, "gy", "zoi gy  gy. payload"),
+            ("míkla,^", 6..6, "mi", "míkla,mi"),
+        ];
+        let mut failed = Vec::new();
+        for limit in [None, Some(Duration::ZERO)] {
+            for (source, span, interpretation, label, expected) in &quoted {
+                let result = result_at(source, limit);
+                let items = result_items(&result);
+                let passed = matches!(result.as_data(), data!(CompletionResult::Complete { .. }))
+                    && items.iter().all(|item| {
+                        item.interpretation == *interpretation
+                            && (item.replacement_span.char_start..item.replacement_span.char_end)
+                                == *span
+                            && matches!(
+                                item.provenance.as_data(),
+                                data!(CompletionProvenance::UnfilteredQuote)
+                            )
+                    })
+                    && items
+                        .iter()
+                        .any(|item| item.label == *label && apply_item(source, item) == *expected);
+                if !passed {
+                    failed.push((*source, limit, items.len()));
+                }
+            }
+            for (source, span, label, expected) in &grammar_gaps {
+                let (text, cursor) = source_at_caret(source);
+                let snapshot = DocumentSnapshot::new(text, 1);
+                let cuts = snapshot.completion_cuts(snapshot.line_index.offsets_for_char(cursor));
+                let result = snapshot.completions_with_grammar_time_limit(cursor, limit);
+                let items = result_items(&result);
+                let passed = matches!(cuts.as_slice(), [cut]
+                    if cut.context == CursorCompletionContext::Grammar
+                        && cut.interpretation == Continue
+                        && (cut.span.char_start..cut.span.char_end) == *span)
+                    && items.iter().all(|item| {
+                        item.interpretation == Continue
+                            && (item.replacement_span.char_start..item.replacement_span.char_end)
+                                == *span
+                            && !matches!(
+                                item.provenance.as_data(),
+                                data!(CompletionProvenance::UnfilteredQuote)
+                            )
+                    })
+                    && (limit.is_none()
+                        || grammar_timed_out(&result)
+                            && items.iter().any(|item| {
+                                item.label == *label && apply_item(source, item) == *expected
+                            }));
+                if !passed {
+                    failed.push((*source, limit, items.len()));
+                }
+            }
+            for source in ["zo'oi ^y", "zoi gy. ^y", "mi fa'o ^y"] {
+                let result = result_at(source, limit);
+                let items = result_items(&result);
+                if !matches!(result.as_data(), data!(CompletionResult::Complete { .. }))
+                    || !items.is_empty()
+                {
+                    failed.push((source, limit, items.len()));
+                }
             }
         }
         assert!(failed.is_empty(), "{failed:?}");

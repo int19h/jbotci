@@ -2719,28 +2719,26 @@ impl<'a> Segmenter<'a> {
             &marker_word_with_modifiers,
             MorphologyContextKind::QuotedWord,
         );
-        let scope = if marker_word_with_modifiers.is_cmavo(Cmavo::Zo) {
-            LexicalAttemptQuote::UnfilteredWord
-        } else {
-            LexicalAttemptQuote::None
-        };
         let quoted = match self.next_plain_non_y_word() {
-            Ok(quoted) => quoted,
-            Err(error) if is_expected_word_error(&error) => {
-                self.tag_attempt_marker(&marker_word_with_modifiers, scope);
-                return Err(self.invalid_span_with_detail(
-                    MorphologyErrorKind::ExpectedWord,
-                    after_marker,
-                    after_marker,
-                    quote_context,
-                    Some(new!(MorphologyErrorDetail::ExpectedWord {
-                        expected: ExpectedWordDetailKind::QuoteTarget,
-                    })),
-                ));
-            }
+            Ok(word) => word,
             Err(error) => {
-                self.tag_attempt_marker(&marker_word_with_modifiers, scope);
-                return Err(error_with_fallback_context(error, quote_context));
+                self.tag_attempt_marker(
+                    &marker_word_with_modifiers,
+                    LexicalAttemptQuote::UnfilteredWord,
+                );
+                return Err(if is_expected_word_error(&error) {
+                    self.invalid_span_with_detail(
+                        MorphologyErrorKind::ExpectedWord,
+                        after_marker,
+                        after_marker,
+                        quote_context,
+                        Some(new!(MorphologyErrorDetail::ExpectedWord {
+                            expected: ExpectedWordDetailKind::QuoteTarget,
+                        })),
+                    )
+                } else {
+                    error_with_fallback_context(error, quote_context)
+                });
             }
         };
         let Some(marker) = into_bare_word(marker_word_with_modifiers) else {
