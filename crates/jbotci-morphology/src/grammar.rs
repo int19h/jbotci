@@ -21,14 +21,14 @@ use crate::segment::{
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
 use crate::trace::MorphologyTraceLabel;
 use crate::{
-    Cmavo, DisplaySegmentAttempt, DisplaySegmentation, ExpectedWordDetailKind,
-    LexicalSegmentationAttempt, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
-    MorphologyError, MorphologyErrorDetail, MorphologyErrorDetailData, MorphologyErrorKind,
-    MorphologyOptions, MorphologySegmentAttempt, MorphologyWarning, MorphologyWarningKind,
-    Phonemes, RecoveredMorphologySegmentAttempt, RecoveredMorphologySegmentation,
-    ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, ValsiUnit, ValsiUnitData, Verbatim, Word,
-    WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind, canonical_text_eq, canonicalize_text,
-    morphology_error_recovery_start,
+    Cmavo, DisplaySegmentAttempt, DisplaySegmentation, DisplaySource, ExpectedWordDetailKind,
+    LexicalAttempt, LexicalAttemptQuote, LexicalSegmentationAttempt, ModifierSegmentation,
+    MorphologyContext, MorphologyContextKind, MorphologyError, MorphologyErrorDetail,
+    MorphologyErrorDetailData, MorphologyErrorKind, MorphologyOptions, MorphologySegmentAttempt,
+    MorphologyWarning, MorphologyWarningKind, Phonemes, RecoveredMorphologySegmentAttempt,
+    RecoveredMorphologySegmentation, ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, ValsiUnit,
+    ValsiUnitData, Verbatim, Word, WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind,
+    canonical_text_eq, canonicalize_text, morphology_error_recovery_start,
 };
 
 mod source_recognition_index;
@@ -251,6 +251,7 @@ pub(crate) fn segment_words_with_modifiers_recovered_attempt(
             errors: Vec::new(),
             error_regions: Vec::new(),
             warnings: strict_attempt.warnings,
+            lexical_attempts: Vec::new(),
         });
         return new!(RecoveredMorphologySegmentAttempt {
             result,
@@ -267,7 +268,7 @@ pub(crate) fn segment_words_with_modifiers_recovered_attempt(
 /// The empty span keeps the error count aligned with the region count.
 /// Callers match [`MorphologyError::is_interrupted`] before rendering.
 #[requires(true)]
-#[ensures(ret.words.is_empty() && ret.was_interrupted() && ret.error_regions.len() == 1)]
+#[ensures(ret.words.is_empty() && ret.was_interrupted() && ret.error_regions.len() == 1 && ret.lexical_attempts.is_empty())]
 fn interrupted_segmentation(source_id: Option<SourceId>) -> RecoveredMorphologySegmentation {
     let span = SourceSpan::new(source_id, 0, 0, 0, 0).expect("an empty span is ordered");
     new!(RecoveredMorphologySegmentation {
@@ -275,6 +276,7 @@ fn interrupted_segmentation(source_id: Option<SourceId>) -> RecoveredMorphologyS
         errors: vec![MorphologyError::Interrupted],
         error_regions: vec![span],
         warnings: Vec::new(),
+        lexical_attempts: Vec::new(),
     })
 }
 
@@ -287,6 +289,23 @@ pub(crate) fn segment_words_for_display_attempt(
 ) -> DisplaySegmentAttempt {
     let segmenter = Segmenter::new(input, options, source_id);
     segmenter.segment_display_attempt()
+}
+
+/// Read the source through a cursor, including words that erasure removes.
+#[requires(cursor_char <= input.len())]
+#[ensures(true)]
+pub(crate) fn display_source_at(
+    input: &str,
+    cursor_char: usize,
+    options: &MorphologyOptions,
+) -> Result<DisplaySource, MorphologyError> {
+    let mut segmenter = Segmenter::new(input, options, None);
+    let mut words = Vec::new();
+    let reached_cursor = segmenter.read_display_words(&mut words, Some(cursor_char))?;
+    Ok(new!(DisplaySource {
+        words,
+        reached_cursor
+    }))
 }
 
 /// A failed word operation stays erasable until the word pass ends.
@@ -445,6 +464,13 @@ struct Segmenter<'a> {
     /// The nucleus check starts the converter anew at a source position.
     /// The two maps keep strict and permissive word boundaries separate.
     pause_required_nuclei: [RefCell<HashMap<SourcePosition, bool>>; 2],
+    /// The spelling under the current failed read.
+    ///
+    /// A speculative read saves this value and restores it. A successful word
+    /// clears it. Recovery stores it beside the words.
+    pending_attempt: Option<crate::LexicalAttempt>,
+    /// Failed spellings for the recovery pass. Other reads do not record attempts.
+    lexical_attempts: Option<Vec<crate::LexicalAttempt>>,
 }
 
 #[invariant(expensive_snapshot.as_ref().is_none_or(|snapshot| {
@@ -773,6 +799,8 @@ impl<'a> Segmenter<'a> {
             retain_regions: false,
             word_region_depth: Cell::new(0),
             pause_required_nuclei: Default::default(),
+            pending_attempt: None,
+            lexical_attempts: None,
         }
     }
 
@@ -905,6 +933,7 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_words_recovered(&mut self) -> RecoveredMorphologySegmentation {
+        self.lexical_attempts = Some(Vec::new());
         let mut words = Vec::new();
         let mut errors = Vec::new();
         let mut error_regions = Vec::new();
@@ -912,6 +941,9 @@ impl<'a> Segmenter<'a> {
             "morphology.recover",
         ));
         loop {
+            // A handler can absorb a failed read and still return success.
+            // Keep that spelling. The next read must not inherit it.
+            self.retain_lexical_attempt();
             if self.options.cancellation.is_cancelled_entry() {
                 return interrupted_segmentation(self.source_id.clone());
             }
@@ -1002,6 +1034,10 @@ impl<'a> Segmenter<'a> {
             errors,
             error_regions,
             warnings: std::mem::take(&mut self.warnings),
+            lexical_attempts: self
+                .lexical_attempts
+                .take()
+                .expect("recovery records attempts"),
         })
     }
 
@@ -1069,35 +1105,70 @@ impl<'a> Segmenter<'a> {
     #[ensures(true)]
     #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
-        let mut acc = Vec::new();
-        {
-            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-                "morphology.display",
-            ));
-            loop {
-                if self.options.cancellation.is_cancelled_entry() {
-                    return Err(MorphologyError::Interrupted);
+        let mut words = Vec::new();
+        self.read_display_words(&mut words, None)?;
+        Ok(words)
+    }
+
+    /// A cursor read can skip an earlier error at the normal recovery point.
+    /// If an error covers the cursor, keep the words read before it.
+    #[requires(true)]
+    #[ensures(acc.len() >= old(acc.len()))]
+    fn read_display_words(
+        &mut self,
+        acc: &mut Vec<WordLike>,
+        cursor: Option<usize>,
+    ) -> Result<bool, MorphologyError> {
+        let stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "morphology.display",
+        ));
+        let mut skipped_errors = 0;
+        loop {
+            if self.options.cancellation.is_cancelled_entry() {
+                return Err(MorphologyError::Interrupted);
+            }
+            self.skip_separators();
+            if self.index == self.chars().len() || cursor.is_some_and(|cursor| self.index > cursor)
+            {
+                break;
+            }
+            let segment = match self.next_segment(SegmentMode::Display) {
+                Ok(segment) => segment,
+                Err(error) if error.is_interrupted() || cursor.is_none() => return Err(error),
+                Err(error) => {
+                    let resume = match error {
+                        MorphologyError::UnterminatedZoiQuote { .. } => None,
+                        _ => morphology_error_recovery_start(&error)
+                            .and_then(|start| self.recovery_resume_index(start)),
+                    };
+                    skipped_errors += 1;
+                    if let Some(resume) = resume
+                        && cursor.is_some_and(|cursor| resume <= cursor)
+                        && skipped_errors < self.options.max_recovery_errors.get()
+                    {
+                        self.index = resume;
+                        continue;
+                    }
+                    return Ok(false);
                 }
-                self.skip_separators();
-                if self.index == self.chars().len() {
-                    break;
-                }
-                let segment = self.next_segment(SegmentMode::Display)?;
-                let reads_zei_operand =
-                    matches!(segment.as_slice(), [word] if word.cmavo() == Some(Cmavo::Zei));
-                acc.extend(segment);
-                if reads_zei_operand {
-                    self.read_display_zei_operand(&mut acc)?;
-                }
+            };
+            let reads_zei_operand =
+                matches!(segment.as_slice(), [word] if word.cmavo() == Some(Cmavo::Zei));
+            acc.extend(segment);
+            if reads_zei_operand {
+                self.read_display_zei_operand(acc)?;
             }
         }
-        // The loop breaks once the index is at the end, after its own load.
-        // A flag set while the last segment was recognized is still clear at
-        // that load when the recognizer only returned a negative answer.
+
+        drop(stage);
         if self.options.cancellation.is_cancelled_exit() {
             return Err(MorphologyError::Interrupted);
         }
-        Ok(acc)
+        Ok(cursor.is_none_or(|cursor| {
+            self.faho_terminator
+                .as_ref()
+                .is_none_or(|end| cursor <= end.char_end)
+        }))
     }
 
     /// Read the words after a ZEI word in display mode.
@@ -1116,8 +1187,7 @@ impl<'a> Segmenter<'a> {
         match self.next_plain_word() {
             Ok(word) => acc.push(word),
             Err(error) if error.is_interrupted() => return Err(error),
-            // Morphology also finds no operand here, so the parse fails. The
-            // next pass of the display loop reads the text again.
+            // The next pass of the display loop reads the operand again.
             Err(_) => self.index = before_operand,
         }
         Ok(())
@@ -1150,6 +1220,7 @@ impl<'a> Segmenter<'a> {
         error_regions: &mut Vec<SourceSpan>,
         error: MorphologyError,
     ) -> bool {
+        self.retain_lexical_attempt();
         let checkpoint = checkpoint.into_data();
         let checkpoint_index = checkpoint.index;
         // No handler changes a unit before the checkpoint and then fails
@@ -1209,6 +1280,49 @@ impl<'a> Segmenter<'a> {
                 self.chars()[*index].value.is_whitespace()
             })
             .map(|index| index + 1)
+    }
+
+    #[requires(true)]
+    #[ensures(self.pending_attempt.is_none())]
+    fn retain_lexical_attempt(&mut self) {
+        if let Some(attempt) = self.pending_attempt.take() {
+            self.lexical_attempts
+                .as_mut()
+                .expect("recovery records attempts")
+                .push(attempt);
+        }
+    }
+
+    #[requires(start <= end && end <= self.chars().len())]
+    #[ensures(self.lexical_attempts.is_some() == self.pending_attempt.is_some())]
+    fn note_lexical_attempt(&mut self, start: usize, end: usize, single_spelling: bool) {
+        if self.lexical_attempts.is_some() {
+            self.pending_attempt = Some(new!(LexicalAttempt {
+                components: Vec::new(),
+                span: self.recovery_source_span(start, end),
+                single_spelling,
+                quote: LexicalAttemptQuote::None,
+            }));
+        }
+    }
+
+    #[requires(!components.is_empty())]
+    #[ensures(true)]
+    fn attach_attempt_components(&mut self, components: Vec<WordLike>, quote: LexicalAttemptQuote) {
+        if let Some(attempt) = self.pending_attempt.take() {
+            self.pending_attempt =
+                Some(attempt.with_data(data! { components: components, quote: quote }));
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn tag_attempt_marker(&mut self, marker: &WordLike, quote: LexicalAttemptQuote) {
+        if self.pending_attempt.is_some()
+            && let Some(word) = marker.bare_word()
+        {
+            self.attach_attempt_components(vec![WordLike::bare(word.clone())], quote);
+        }
     }
 
     #[requires(start <= end && end <= self.chars().len())]
@@ -1678,6 +1792,7 @@ impl<'a> Segmenter<'a> {
     fn read_lexical_word(&mut self, candidate_end: usize) -> Result<Word, MorphologyError> {
         let start = self.index;
         if start == candidate_end {
+            self.note_lexical_attempt(start, start, true);
             return Err(self.invalid_span(MorphologyErrorKind::ExpectedWord, start, start, None));
         }
         let normalized_candidate = self.checked_normalized_candidate(start, candidate_end);
@@ -1699,7 +1814,17 @@ impl<'a> Segmenter<'a> {
                 end,
                 || Some(raw.to_owned()),
             );
-            return self.build_word(start, end, kind, phonemes);
+            // A later check can still reject this candidate. Keep that spelling.
+            return match self.build_word(start, end, kind, phonemes) {
+                Ok(word) => {
+                    self.pending_attempt = None;
+                    Ok(word)
+                }
+                Err(error) => {
+                    self.note_lexical_attempt(start, end, true);
+                    Err(error)
+                }
+            };
         }
         // A cancelled search returns no candidate. That is not an unrecognized word.
         if self.options.cancellation.is_cancelled_exit() {
@@ -1708,6 +1833,7 @@ impl<'a> Segmenter<'a> {
 
         let error_end = self.trim_trailing_commas(start, candidate_end);
         if start == error_end {
+            self.note_lexical_attempt(start, start, true);
             return Err(self.invalid_span(MorphologyErrorKind::ExpectedWord, start, start, None));
         }
         let raw = self.slice(start, error_end);
@@ -1720,6 +1846,14 @@ impl<'a> Segmenter<'a> {
                 invalid_index + 1,
                 || Some(format!("unsupported character `{invalid_char}`")),
             );
+            // A word character after the bad character is a separate suffix.
+            // The highlight stays on the bad character.
+            if self.lexical_attempts.is_some() {
+                let single_spelling = !self.chars()[invalid_index + 1..error_end]
+                    .iter()
+                    .any(|source| crate::is_word_forming_character(source.value));
+                self.note_lexical_attempt(start, error_end, single_spelling);
+            }
             return Err(self.invalid_span_with_detail(
                 MorphologyErrorKind::InvalidCharacter,
                 invalid_index,
@@ -1733,6 +1867,7 @@ impl<'a> Segmenter<'a> {
             self.trace_failure(MorphologyTraceLabel::Failure, start, error_end, || {
                 Some("no valid morphology characters".to_owned())
             });
+            self.note_lexical_attempt(start, error_end, true);
             return Err(self.invalid_span(
                 MorphologyErrorKind::UnrecognizedWord,
                 start,
@@ -1749,6 +1884,9 @@ impl<'a> Segmenter<'a> {
         } else {
             start
         };
+        // The diagnostic can start later. The attempt keeps the whole candidate.
+        // A later start means a suffix stayed unread.
+        self.note_lexical_attempt(start, error_end, error_start == start);
         // `error_end` is already the trimmed candidate. `failed_at` is `start`
         // or an index strictly inside that span, so the span cannot be empty.
         let error = self.invalid_word_error(error_start, error_end);
@@ -2581,9 +2719,15 @@ impl<'a> Segmenter<'a> {
             &marker_word_with_modifiers,
             MorphologyContextKind::QuotedWord,
         );
+        let scope = if marker_word_with_modifiers.is_cmavo(Cmavo::Zo) {
+            LexicalAttemptQuote::UnfilteredWord
+        } else {
+            LexicalAttemptQuote::None
+        };
         let quoted = match self.next_plain_non_y_word() {
             Ok(quoted) => quoted,
             Err(error) if is_expected_word_error(&error) => {
+                self.tag_attempt_marker(&marker_word_with_modifiers, scope);
                 return Err(self.invalid_span_with_detail(
                     MorphologyErrorKind::ExpectedWord,
                     after_marker,
@@ -2594,7 +2738,10 @@ impl<'a> Segmenter<'a> {
                     })),
                 ));
             }
-            Err(error) => return Err(error_with_fallback_context(error, quote_context)),
+            Err(error) => {
+                self.tag_attempt_marker(&marker_word_with_modifiers, scope);
+                return Err(error_with_fallback_context(error, quote_context));
+            }
         };
         let Some(marker) = into_bare_word(marker_word_with_modifiers) else {
             return Err(self.invalid_span(
@@ -2692,6 +2839,7 @@ impl<'a> Segmenter<'a> {
         let opening_word_with_modifiers = match self.next_plain_word() {
             Ok(opening_word_with_modifiers) => opening_word_with_modifiers,
             Err(error) if is_expected_word_error(&error) => {
+                self.tag_attempt_marker(&zoi_word_with_modifiers, LexicalAttemptQuote::None);
                 return Err(self.invalid_span_with_detail(
                     MorphologyErrorKind::InvalidZoiDelimiter,
                     after_marker,
@@ -2702,7 +2850,10 @@ impl<'a> Segmenter<'a> {
                     })),
                 ));
             }
-            Err(error) => return Err(error_with_fallback_context(error, quote_context)),
+            Err(error) => {
+                self.tag_attempt_marker(&zoi_word_with_modifiers, LexicalAttemptQuote::None);
+                return Err(error_with_fallback_context(error, quote_context));
+            }
         };
         if zoi_word_with_modifiers.bare_word().is_none() {
             return Err(self.invalid_span(
@@ -2759,6 +2910,19 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled_exit() {
                 return Err(MorphologyError::Interrupted);
             }
+            if self.lexical_attempts.is_some() {
+                self.note_lexical_attempt(quoted_start, quoted_start, true);
+                let marker = zoi_word_with_modifiers
+                    .bare_word()
+                    .expect("a checked ZOI marker");
+                self.attach_attempt_components(
+                    vec![
+                        WordLike::bare(marker.clone()),
+                        WordLike::bare(opening_delimiter.clone()),
+                    ],
+                    LexicalAttemptQuote::None,
+                );
+            }
             return Err(MorphologyError::UnterminatedZoiQuote {
                 char_offset: quoted_start,
                 delimiter: opening_delimiter.phonemes().into_string(),
@@ -2814,6 +2978,11 @@ impl<'a> Segmenter<'a> {
         let start = self.index;
         let end = self.candidate_end(start);
         if start == end {
+            self.note_lexical_attempt(start, end, true);
+            self.tag_attempt_marker(
+                &marker_word_with_modifiers,
+                LexicalAttemptQuote::ForeignWord,
+            );
             return Err(self.invalid_span(
                 MorphologyErrorKind::ExpectedWord,
                 start,
@@ -2856,12 +3025,15 @@ impl<'a> Segmenter<'a> {
         let saved_index = self.index;
         let saved_warnings = self.warnings.len();
         let saved_span_count = self.source_span_count();
+        let saved_attempt = self.pending_attempt.take();
         self.ignored_probe = Some(Vec::new());
         let quote = self.read_replacement_quote(&marker);
         let ignored = self.ignored_probe.take().expect("replacement read journal");
         if let Some(quote) = quote {
+            self.pending_attempt = None;
             return quote;
         }
+        self.pending_attempt = saved_attempt;
         self.index = saved_index;
         self.warnings.truncate(saved_warnings);
         if let Some(spans) = self.source_spans.as_mut() {
@@ -2933,12 +3105,14 @@ impl<'a> Segmenter<'a> {
         let index = self.index;
         let warnings = self.warnings.len();
         let source_span_count = self.source_span_count();
+        let saved_attempt = self.pending_attempt.take();
         self.ignored_probe = Some(Vec::new());
         let result = self.skip_magic_noise(true).is_ok()
             && self
                 .next_plain_word()
                 .ok()
                 .is_some_and(|word| word.is_one_of_cmavo(&[Cmavo::Bu, Cmavo::Zei]));
+        self.pending_attempt = saved_attempt;
         self.index = index;
         self.warnings.truncate(warnings);
         if let Some(spans) = self.source_spans.as_mut() {
@@ -2976,7 +3150,21 @@ impl<'a> Segmenter<'a> {
                 words.extend(quoted_words.into_iter().map(WordLike::bare));
                 return Ok(words);
             }
-            let word = self.next_plain_word()?;
+            let word = match self.next_plain_word() {
+                Ok(word) => word,
+                Err(error) if error.is_interrupted() => return Err(error),
+                Err(error) => {
+                    if self.pending_attempt.is_some() {
+                        let mut components = vec![WordLike::bare(lohu)];
+                        components.extend(quoted_words.into_iter().map(WordLike::bare));
+                        self.attach_attempt_components(
+                            components,
+                            LexicalAttemptQuote::UnfilteredWords,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             if word.cmavo() == Some(Cmavo::Lehu) {
                 let lehu_context = word_like_context(&word, MorphologyContextKind::QuotedWords);
                 let lehu = into_bare_word(word).ok_or_else(|| {
@@ -3142,6 +3330,9 @@ impl<'a> Segmenter<'a> {
         // contract of `previous_word_skipping_y_index`). The order of reads
         // from the source does not change, because the scan reads only `acc`.
         let next = self.next_plain_word();
+        if next.is_err() {
+            self.tag_attempt_marker(&zei_word_with_modifiers, LexicalAttemptQuote::None);
+        }
         if !acc.is_empty()
             && let Err(error) = &next
             && !is_expected_word_error(error)
@@ -3304,9 +3495,11 @@ impl<'a> Segmenter<'a> {
         self.index = cursor;
         let warning_count = self.warnings.len();
         let previous_boundary_mode = self.boundary_mode;
+        let saved_attempt = self.pending_attempt.take();
         self.boundary_mode = BoundaryMode::Strict;
         let maybe_word = self.next_plain_word();
         self.boundary_mode = previous_boundary_mode;
+        self.pending_attempt = saved_attempt;
         self.warnings.truncate(warning_count);
         self.index = saved;
         if let Ok(word_with_modifiers) = maybe_word
@@ -3341,14 +3534,17 @@ impl<'a> Segmenter<'a> {
             self.skip_separators();
             let saved = self.index;
             let warning_count = self.warnings.len();
+            let saved_attempt = self.pending_attempt.take();
             match self.next_plain_word() {
                 Ok(word) if is_y_word(&word) => {
+                    self.pending_attempt = saved_attempt;
                     self.record_word_like_spans(&word);
                     if let Some(kept) = kept.as_deref_mut() {
                         kept.push(word);
                     }
                 }
                 _ => {
+                    self.pending_attempt = saved_attempt;
                     self.index = saved;
                     self.warnings.truncate(warning_count);
                     break;
@@ -3367,11 +3563,16 @@ impl<'a> Segmenter<'a> {
     fn read_bu_after_y(&mut self) -> Result<Option<Word>, MorphologyError> {
         let after_y = self.index;
         let warning_count = self.warnings.len();
+        let saved_attempt = self.pending_attempt.take();
         let result = match self.next_raw_word() {
-            Ok(word) if word.is_cmavo(Cmavo::Bu) => return Ok(Some(word)),
+            Ok(word) if word.is_cmavo(Cmavo::Bu) => {
+                self.pending_attempt = saved_attempt;
+                return Ok(Some(word));
+            }
             Err(error) if error.is_interrupted() => Err(error),
             _ => Ok(None),
         };
+        self.pending_attempt = saved_attempt;
         self.index = after_y;
         self.warnings.truncate(warning_count);
         result
@@ -3400,7 +3601,10 @@ impl<'a> Segmenter<'a> {
             self.skip_separators();
             let saved = self.index;
             let word_warning_count = self.warnings.len();
-            match self.next_plain_word() {
+            let saved_attempt = self.pending_attempt.take();
+            let word = self.next_plain_word();
+            self.pending_attempt = saved_attempt;
+            match word {
                 Ok(word) if is_y_word(&word) => {
                     self.record_word_like_spans(&word);
                     let after_y = self.index;
@@ -4107,12 +4311,10 @@ impl<'a> Segmenter<'a> {
                     WordKind::Cmavo,
                     phonemes.to_owned(),
                 )?);
-            } else if value == '.'
-                && self
-                    .chars()
-                    .get(start + 1)
-                    .is_some_and(|next| next.value.is_ascii_digit())
-            {
+            } else if crate::is_digit_sequence_point(
+                value,
+                self.chars().get(start + 1).map(|next| next.value),
+            ) {
                 self.index += 1;
                 words.push(self.build_word(start, self.index, WordKind::Cmavo, "pi".to_owned())?);
             } else if value == ','
@@ -8908,6 +9110,26 @@ mod tests {
                 "{source}",
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_retains_the_failed_operand_without_speculative_reads() {
+        let source = "zo kla .i li 12 ";
+        let recovered = crate::segment_words_with_modifiers_recovered(source);
+        assert_eq!(recovered.errors.len(), 1);
+        let [failed] = recovered.lexical_attempts.as_slice() else {
+            panic!(
+                "expected one failed read, got {:?}",
+                recovered.lexical_attempts
+            );
+        };
+        assert_eq!(&source[failed.span.byte_start..failed.span.byte_end], "kla");
+        assert_eq!(failed.quote, LexicalAttemptQuote::UnfilteredWord);
+        assert!(failed.components[0].is_cmavo(Cmavo::Zo));
+        let cmavo: Vec<_> = recovered.words.iter().filter_map(WordLike::cmavo).collect();
+        assert!(cmavo.ends_with(&[Cmavo::Pa, Cmavo::Re]), "{cmavo:?}");
     }
 
     #[test]

@@ -2666,6 +2666,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "WordLike validates the complete word unit. The stream wrapper adds no fields.",
     ),
     (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::ForeignWord",
+        "The attempt invariant requires an empty operand for this scope.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::None",
+        "The tag records an ordinary spelling. The parser does not read it.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::UnfilteredWord",
+        "The tag records the word after zo. The marker word is a separate component.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:LexicalAttemptQuote::UnfilteredWords",
+        "The tag records a word inside lo'u. The marker word is a separate component.",
+    ),
+    (
         "crates/jbotci-morphology/src/lib.rs:MorphologyError::DialectExpansion",
         "DialectExpansionFailure validates the source span and the structured expansion violation.",
     ),
