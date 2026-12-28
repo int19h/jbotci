@@ -1864,6 +1864,66 @@ fn completion_keeps_a_decimal_and_a_quoted_typing_sequence() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn completion_at_erased_shared_edges_edits_the_left_word() {
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", Some(0));
+    let mut failed = Vec::new();
+    for (index, (before, start, edited)) in [
+        ("mi do klama", 3, "mi si'udo klama"),
+        ("li 2 1", 5, "li 2 si'u1"),
+        ("li 2 1.2", 5, "li 2 si'u1.2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let uri = format!("file:///erased-shared-edge-{index}.jbo");
+        open_document_text(&mut client, &uri, 1, before);
+        let _ = completion(&mut client, &uri, start as u64);
+        let position = json!({ "line": 0, "character": start });
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": &uri, "version": 2 },
+                "contentChanges": [{
+                    "range": { "start": &position, "end": &position },
+                    "text": "si",
+                }]
+            }),
+        );
+        let end = start + 2;
+        let result = completion(&mut client, &uri, end as u64);
+        let items = result["items"].as_array().expect("completion list");
+        let range = json!({
+            "start": position,
+            "end": { "line": 0, "character": end }
+        });
+        let valid_ranges = items.iter().all(|item| item["textEdit"]["range"] == range);
+        let applied = items
+            .iter()
+            .find(|item| item["label"] == "si'u")
+            .and_then(|item| {
+                let replacement = item["textEdit"]["newText"].as_str()?;
+                let mut text = before.to_owned();
+                text.insert_str(start, "si");
+                text.replace_range(start..end, replacement);
+                Some(text)
+            });
+        let passed = valid_ranges && applied.as_deref() == Some(edited);
+        eprintln!(
+            "{before} with si at {start}: {}",
+            if passed { "PASS" } else { "FAIL" }
+        );
+        if !passed {
+            failed.push(before);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn zero_completion_limit_returns_an_incomplete_morphology_list() {
     const TEXT: &str = "mí klama le bar";
     let mut client = LspClient::spawn();

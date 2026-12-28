@@ -1678,8 +1678,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "completion_document_words checks that names are a subset of the words",
     ),
     (
+        "crates/jbotci-ide/src/snapshot/completion.rs:CompletionEvidence",
+        "the visitor adds independent evidence about the cursor, and the cut validates its own span",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionWordCollector",
-        "the visitor borrows checked words and records quote scope for one cursor",
+        "the visitor selects a touching word and records quote scope for one cursor",
+    ),
+    (
+        "crates/jbotci-ide/src/snapshot/completion.rs:LeafWordCollector",
+        "the test visitor collects validated word references",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion/tree_context.rs:NodeFrame",
