@@ -764,7 +764,7 @@ pub(super) fn embedding_settings_view(
         state
             .last_setup_failure
             .as_deref()
-            .filter(|_| state.status == "needs-update")
+            .filter(|_| !state.phase.is_busy())
             .map_or_else(
                 || page_find_seq(Vec::new()),
                 |reason| {
@@ -1020,7 +1020,6 @@ pub(super) fn remove_selected_embedding_model(
     }
     let Some(token) = embedding_settings.with_mut(|state| {
         let token = begin_embedding_run(state, EmbeddingSettingsPhase::Remove)?;
-        state.last_setup_failure = None;
         state.detail = "Removing selected embedding model and index.".to_owned();
         state.progress_kind = None;
         state.progress_label = None;

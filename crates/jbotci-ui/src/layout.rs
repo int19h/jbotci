@@ -2243,8 +2243,12 @@ pub(super) async fn setup_embeddings(
                         accept_embedding_final(state, token, &json, Some(&error))
                     });
                 }
-                Err(_) => {
-                    settings.with_mut(|state| accept_embedding_error(state, token, "error", error));
+                Err(status_error) => {
+                    settings.with_mut(|state| {
+                        if accept_embedding_error(state, token, "unavailable", status_error) {
+                            state.last_setup_failure = Some(error);
+                        }
+                    });
                 }
             }
         }
@@ -3172,6 +3176,14 @@ pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<S
         .ok()
         .and_then(|(pack_dir, _)| directory_size(pack_dir).ok())
         .unwrap_or(0);
+    let current_corpora = corpora
+        .values()
+        .filter(|state| **state == jbotci_embeddings::CorpusAvailability::VerifiedCurrent)
+        .count();
+    let requires_update = current_corpora == 1
+        || corpora
+            .values()
+            .any(|state| *state == jbotci_embeddings::CorpusAvailability::Stale);
     let setup_progress = native_embedding_setup_progress();
     let (status, detail) = if let Some(progress) = &setup_progress {
         ("preparing", progress.detail.clone())
@@ -3191,18 +3203,12 @@ pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<S
                 model_bytes, spec.native_size_bytes
             ),
         )
-    } else if corpora
-        .values()
-        .any(|state| *state == jbotci_embeddings::CorpusAvailability::Stale)
-    {
+    } else if requires_update {
         (
             "needs-update",
             "Semantic search data is out of date. Press Update.".to_owned(),
         )
-    } else if !corpora
-        .values()
-        .any(|state| *state == jbotci_embeddings::CorpusAvailability::VerifiedCurrent)
-    {
+    } else if current_corpora == 0 {
         (
             "missing-index",
             "Update the embedding corpora before searching.".to_owned(),
@@ -3238,6 +3244,8 @@ pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<S
 #[requires(!model_key.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) fn native_embedding_setup_json_result(model_key: String) -> Result<String, String> {
+    let failure_key = native_embedding_failure_key(&model_key);
+    storage_set(&failure_key, "");
     let options = jbotci_embeddings::SetupOptions {
         model_key,
         force: false,
@@ -3252,7 +3260,11 @@ pub(super) fn native_embedding_setup_json_result(model_key: String) -> Result<St
     let setup_result =
         jbotci_embeddings::native::setup_embeddings_with_progress(&options, &mut progress);
     clear_native_embedding_setup_progress();
-    setup_result.map_err(|error| error.to_string())?;
+    if let Err(error) = setup_result {
+        let reason = error.to_string();
+        storage_set(&failure_key, &reason);
+        return Err(reason);
+    }
     native_clear_embedding_search_service()?;
     native_embedding_status_json_result(options.model_key)
 }
@@ -3269,6 +3281,7 @@ pub(super) fn native_embedding_remove_json_result(model_key: String) -> Result<S
     let index_root = jbotci_embeddings::default_index_root().map_err(|error| error.to_string())?;
     jbotci_embeddings::remove_cached_embedding_setup(&index_root, Some(&model_root), &spec)
         .map_err(|error| error.to_string())?;
+    storage_set(&native_embedding_failure_key(&model_key), "");
     native_embedding_status_json_result(model_key)
 }
 
@@ -3852,6 +3865,13 @@ pub(super) fn save_embedding_model_key(model_key: &str) {
     storage_set(EMBEDDING_MODEL_STORAGE_KEY, model_key);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(!model_key.is_empty())]
+#[ensures(!ret.is_empty())]
+fn native_embedding_failure_key(model_key: &str) -> String {
+    format!("jbotci.embedding-setup-failure.{model_key}")
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn is_supported_embedding_model_key(model_key: &str) -> bool {
@@ -3915,18 +3935,23 @@ pub(super) fn accept_embedding_final(
     if decoded.webgpu_available.is_none() {
         decoded.webgpu_available = previous_webgpu;
     }
-    if token.phase.is_setup() && setup_error.is_none() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(reason) = storage_get(&native_embedding_failure_key(&decoded.effective_model_key))
+        .filter(|reason| !reason.is_empty())
+    {
+        decoded.last_setup_failure = Some(reason);
+    }
+    if decoded.last_setup_failure.is_none() {
+        decoded.last_setup_failure = setup_error
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned);
+    }
+    if token.phase.is_setup() && decoded.last_setup_failure.is_none() {
         if let Some(detail) = embedding_partial_ready_detail(&decoded.corpora) {
             decoded.detail = detail.to_owned();
         }
     } else if token.phase == EmbeddingSettingsPhase::Refresh || setup_error.is_some() {
         apply_embedding_refresh_advice(&mut decoded);
-        if let Some(error) = setup_error {
-            decoded.last_setup_failure = Some(error.to_owned());
-            if decoded.status != "needs-update" && !error.is_empty() {
-                decoded.detail = error.to_owned();
-            }
-        }
     }
     if decoded.webgpu_available == Some(false)
         && decoded.selected_model_key != F2LLM_80M_MODEL_KEY

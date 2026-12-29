@@ -6829,6 +6829,51 @@ fn embedding_partial_failure_keeps_the_advice_and_reason() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn desktop_embedding_refresh_keeps_the_failure_for_the_same_model() {
+    let model = F2LLM_NATIVE_160M_MODEL_KEY;
+    let key = format!("jbotci.embedding-setup-failure.{model}");
+    let reason = "Could not read remote catalog: HTTP 503.";
+    let json = serde_json::json!({
+        "selectedModelKey": model,
+        "effectiveModelKey": model,
+        "status": "ready",
+        "detail": "Native embeddings are ready for semantic search.",
+        "corpora": {
+            "vlacku-en": "verified-current",
+            "cukta-cll": "verified-current"
+        }
+    });
+    storage_set(&key, reason);
+    let mut state = EmbeddingSettingsState::default();
+    let refresh = begin_embedding_run(&mut state, EmbeddingSettingsPhase::Refresh).unwrap();
+    assert!(accept_embedding_final(
+        &mut state,
+        refresh,
+        &json.to_string(),
+        None
+    ));
+    storage_set(&key, "");
+    assert_eq!(state.effective_model_key, model);
+    assert_eq!(state.status, "ready");
+    assert_eq!(
+        state.detail,
+        "Native embeddings are ready for semantic search."
+    );
+    assert_eq!(state.last_setup_failure.as_deref(), Some(reason));
+    let refresh = begin_embedding_run(&mut state, EmbeddingSettingsPhase::Refresh).unwrap();
+    assert!(accept_embedding_final(
+        &mut state,
+        refresh,
+        &json.to_string(),
+        None
+    ));
+    assert_eq!(state.last_setup_failure, None);
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

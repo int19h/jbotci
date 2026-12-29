@@ -390,7 +390,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     }
   });
 
-  await t.test("a failed Update stays offline after its late poll", async () => {
+  await t.test("a status error stays visible after a failed Update and its late poll", async () => {
     const { context, page, errors } = await openSettings(browser);
     try {
       await page.getByRole("button", { name: "Update", exact: true }).click();
@@ -398,13 +398,11 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const poll = await waitCall(page, { type: "status", setupActive: true });
       await release(page, setup.index, { error: "offline" });
       const follow = await waitCall(page, { type: "status", after: poll.index + 1, setupActive: false });
-      await release(page, follow.index, {
-        value: statusValue("error", "status failed", "absent", "absent"),
-      });
-      await page.getByText("offline", { exact: true }).waitFor();
+      await release(page, follow.index, { error: "status failed" });
+      await page.getByText("The last download failed: offline", { exact: true }).waitFor();
       const failed = await readSettings(page);
-      assert.equal(failed.status, "error");
-      assert.equal(failed.detail, "offline");
+      assert.equal(failed.status, "unavailable");
+      assert.equal(failed.detail, "status failed");
       assertControls(failed, true);
       const before = await counts(page);
       await release(page, poll.index, {
@@ -412,13 +410,34 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       });
       await renderTurn(page);
       const after = await readSettings(page);
-      assert.equal(after.status, "error");
-      assert.equal(after.detail, "offline");
+      assert.equal(after.status, "unavailable");
+      assert.equal(after.detail, "status failed");
       assertControls(after, true);
       const later = await counts(page);
       assert.equal(later.status, before.status);
       assert.equal(later.setup, before.setup);
       assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("Working clears after the last manual setup poll ends", async () => {
+    const { context, page } = await openSettings(browser);
+    try {
+      const before = await callCount(page);
+      await page.getByRole("button", { name: "Update", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup", after: before, modelKey: MODEL_330 });
+      const poll = await waitCall(page, { type: "status", after: setup.index + 1, modelKey: MODEL_330, setupActive: true });
+      const activity = page.locator(WORKING).filter({ hasText: /^Working$/ });
+      await activity.waitFor();
+      const value = readyValue("verified-current", "verified-current");
+      await release(page, setup.index, { value });
+      await page.getByText("setup finished", { exact: true }).waitFor();
+      assert.equal(await activity.isVisible(), true);
+      await release(page, poll.index, { value });
+      await activity.waitFor({ state: "hidden" });
+      assert.deepEqual(await callsSince(page, before), ["setup", "status"]);
     } finally {
       await context.close();
     }
@@ -1327,4 +1346,74 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await context.close();
     }
   });
+
+  for (const installed of [true, false]) {
+    const action = installed ? "Update" : "Download";
+    await t.test(`a failed ${action} keeps the installed state through a cold search and retry`, async () => {
+      const { context, page, errors, entry } = await openSettings(browser, {
+        modelKey: MODEL_330,
+        holdEntry: true,
+      });
+      const corpus = installed ? "verified-current" : "absent";
+      const status = installed ? "ready" : "not-installed";
+      const detail = installed
+        ? "Using cached vector pack with local query embeddings."
+        : "No browser embedding index is installed.";
+      const reason = "Could not read remote catalog: HTTP 503.";
+      const sentence = `The last download failed: ${reason}`;
+      const failure = page.getByText(sentence, { exact: true });
+      const idle = statusValue(status, detail, corpus, corpus);
+      const failed = { ...idle, lastSetupFailure: reason };
+      const expectFailure = async () => {
+        await failure.waitFor();
+        const view = await readSettings(page);
+        assert.equal(view.status, status);
+        assert.equal(view.detail, detail);
+        const paragraphs = await page.locator(".embeddings-settings p.settings-help-text").allTextContents();
+        assert.deepEqual(paragraphs.slice(0, 2), [detail, sentence]);
+        assert.equal(await failure.count(), 1);
+      };
+      try {
+        await release(page, entry.index, { value: idle });
+        await page.getByText(detail, { exact: true }).waitFor();
+        const before = await callCount(page);
+        await page.getByRole("button", { name: action, exact: true }).click();
+        const setup = await waitCall(page, { type: "setup", after: before, modelKey: MODEL_330 });
+        await release(page, setup.index, { error: reason });
+        const follow = await waitCall(page, { type: "status", after: setup.index + 1, modelKey: MODEL_330, setupActive: false });
+        await release(page, follow.index, { value: failed });
+        await expectFailure();
+
+        // A full document navigation starts a new app and worker before searching.
+        await page.goto(new URL(basePath + DICTIONARY_PATH, origin).href, {
+          waitUntil: "domcontentloaded",
+          timeout: STARTUP_WAIT,
+        });
+        const search = await waitCall(page, { type: "search", modelKey: MODEL_330 });
+        await release(page, search.index, { value: installed ? hitsValue() : noPackValue() });
+        if (installed) {
+          await page.locator(".dictionary-results .result-card").first().waitFor();
+        } else {
+          await page.getByRole("link", { name: "Download", exact: true }).waitFor();
+        }
+        const beforeRefresh = await callCount(page);
+        await leaveForSettings(page);
+        const refresh = await waitCall(page, { type: "status", after: beforeRefresh, modelKey: MODEL_330, setupActive: false });
+        await release(page, refresh.index, { value: failed });
+        await expectFailure();
+        assert.deepEqual(await callsSince(page, 0), ["search", "status"]);
+
+        const beforeRetry = await callCount(page);
+        await page.getByRole("button", { name: action, exact: true }).click();
+        const retry = await waitCall(page, { type: "setup", after: beforeRetry, modelKey: MODEL_330 });
+        await failure.waitFor({ state: "hidden" });
+        await release(page, retry.index, { value: readyValue("verified-current", "verified-current") });
+        await page.getByText("setup finished", { exact: true }).waitFor();
+        assert.equal(await failure.count(), 0);
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });

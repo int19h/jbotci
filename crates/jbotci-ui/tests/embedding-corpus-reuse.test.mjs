@@ -34,6 +34,11 @@ export function countVectorHashes() {
 export function stubEmbeddings(embed) {
   ensureModel = async () => ({ embedTexts: embed });
 }
+export function loadModelOnSearch() {
+  ensureModel = async () => {
+    await updateStatus("loading-model", "Opening the stored model.");
+  };
+}
 export function takeLocalBuildCount() {
   let count = 0;
   const original = buildLocalPack;
@@ -568,6 +573,55 @@ test("an interrupted remote CLL download retries only that corpus", async () => 
     "https://fixture.invalid/packs/new/cukta-cll/vectors.f32",
   ].sort());
 });
+
+for (const installed of [true, false]) {
+  const availability = installed ? "ready" : "not-installed";
+  test(`failed setup preserves ${availability} through a cold search and retry`, async () => {
+    const db = new Database();
+    const data = [corpus("vlacku-en"), corpus("cukta-cll")];
+    const remote = remoteFixture(data);
+    const installer = await worker();
+    installer.configureTestStore(db);
+    const payload = JSON.stringify(remote.doc);
+    const base = "https://fixture.invalid";
+    const live = installer.corpusIdentityFromCorpus(installer.normalizeCorpus(remote.doc));
+    const reason = "Could not read remote catalog: HTTP 503.";
+    const previousFetch = globalThis.fetch;
+    try {
+      if (installed) {
+        globalThis.fetch = remote.fetch;
+        assertReadyPair(await installer.setup(payload, base, false));
+      }
+      const before = await installer.status(live);
+      assert.equal(before.status, availability);
+      globalThis.fetch = async () => new Response(null, { status: 503 });
+      await assert.rejects(installer.setup(payload, base, false), { message: reason });
+      const assertFailedStatus = async (worker) => {
+        const status = await worker.status(live);
+        assert.equal(status.status, availability);
+        assert.equal(status.detail, before.detail);
+        assert.deepEqual(status.corpora, before.corpora);
+        assert.equal(status.lastSetupFailure, reason);
+      };
+      await assertFailedStatus(installer);
+
+      const cold = await worker();
+      cold.configureTestStore(db);
+      cold.loadModelOnSearch();
+      const result = await cold.search(live, "vlacku-en", "query", 1, "[]", false);
+      assert.equal(result.hits.length, Number(installed));
+      assert.equal(result.error?.code, installed ? undefined : "embedding-pack-absent");
+      await assertFailedStatus(cold);
+
+      globalThis.fetch = remote.fetch;
+      const ready = await cold.setup(payload, base, false);
+      assertReadyPair(ready);
+      assert.equal(ready.lastSetupFailure, null);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+}
 
 test("an interrupted CLL download keeps the committed dictionary and does not build locally", async () => {
   const w = await worker();

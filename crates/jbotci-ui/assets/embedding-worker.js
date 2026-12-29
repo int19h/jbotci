@@ -397,10 +397,11 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
     return status(corpusIdentity);
   }
   setupInProgress = true;
+  let corpusIdentity;
   try {
     await deleteModelMeta("lastSetupFailure");
     const corpus = normalizeCorpus(JSON.parse(corpusJson));
-    const corpusIdentity = corpusIdentityFromCorpus(corpus);
+    corpusIdentity = corpusIdentityFromCorpus(corpus);
     logInfo("setup started", {
       modelKey: spec.modelKey,
       modelLabel: spec.label,
@@ -429,17 +430,10 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
       pack: packSummary(pack),
     });
     await deleteModelMeta("lastSetupFailure");
-    await updateStatus("ready", pack?.source === "remote"
-      ? "Using cached vector pack with local query embeddings."
-      : "Using a browser-built vector pack with local query embeddings.");
-    return status(corpusIdentity);
   } catch (error) {
     const reason = errorMessage(error);
     try {
       await putModelMeta("lastSetupFailure", { reason });
-      if (error?.fatal !== true) {
-        await updateStatus("error", `Embedding setup failed: ${reason}`);
-      }
     } catch (storageError) {
       logWarn("could not save the setup failure", errorMessage(storageError));
     }
@@ -447,6 +441,7 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
   } finally {
     setupInProgress = false;
   }
+  return status(corpusIdentity);
 }
 
 async function status(corpusIdentityJson = null, setupActive = false) {
@@ -467,9 +462,6 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   const requiresUpdate = compatibilityIssue !== null || Object.values(states).includes("stale");
   const display = statusDisplay(meta, pack, setupActive, requiresUpdate);
   const lastSetupFailure = await getModelMeta("lastSetupFailure");
-  if (display.rewriteStoredStatus) {
-    await updateStatus(display.status, display.detail, display.progress);
-  }
   return {
     status: display.status,
     corpora: states,
@@ -499,58 +491,25 @@ function statusDisplay(meta, pack, setupActive = false, requiresUpdate = false) 
       status: meta.status,
       detail: meta.detail || "Embeddings are being prepared.",
       progress: meta.progress || null,
-      rewriteStoredStatus: false,
     };
   }
-  if (pack && requiresUpdate) {
-    return {
-      status: NEEDS_UPDATE_STATUS,
-      detail: NEEDS_UPDATE_DETAIL,
-      progress: null,
-      rewriteStoredStatus: meta?.status !== NEEDS_UPDATE_STATUS
-        || meta?.detail !== NEEDS_UPDATE_DETAIL
-        || meta?.progress !== null,
-    };
-  }
-  if (ACTIVE_SETUP_STATUSES.has(meta?.status)) {
-    if (pack) {
-      return {
-        status: "ready",
-        detail: "Embedding index is cached in this browser.",
-        progress: null,
-        rewriteStoredStatus: true,
-      };
-    }
+  if (!pack) {
     return {
       status: "not-installed",
-      detail: "Previous embedding setup was interrupted. Click Download to restart indexing; cached model files will be reused.",
+      detail: meta?.status === "not-installed" && meta.detail
+        ? meta.detail
+        : "No browser embedding index is installed.",
       progress: null,
-      rewriteStoredStatus: true,
-    };
-  }
-  if (pack && meta?.status === NEEDS_UPDATE_STATUS) {
-    return {
-      status: "ready",
-      detail: "Embedding index is cached in this browser.",
-      progress: null,
-      rewriteStoredStatus: true,
-    };
-  }
-  if (!pack && meta?.status === "ready") {
-    return {
-      status: "not-installed",
-      detail: "No browser embedding index is installed for the selected model.",
-      progress: null,
-      rewriteStoredStatus: true,
     };
   }
   return {
-    status: pack ? (meta?.status || "ready") : (meta?.status === "error" ? "error" : "not-installed"),
-    detail: meta?.detail || (pack
-      ? "Embedding index is cached in this browser."
-      : "No browser embedding index is installed."),
-    progress: meta?.progress || null,
-    rewriteStoredStatus: false,
+    status: requiresUpdate ? NEEDS_UPDATE_STATUS : "ready",
+    detail: requiresUpdate
+      ? NEEDS_UPDATE_DETAIL
+      : pack.source === "remote"
+        ? "Using cached vector pack with local query embeddings."
+        : "Using a browser-built vector pack with local query embeddings.",
+    progress: null,
   };
 }
 
