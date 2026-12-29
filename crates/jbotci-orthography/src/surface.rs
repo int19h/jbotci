@@ -116,9 +116,10 @@ pub fn render_lojban_text_for_orthography_with_options(
 /// range is never segmented alone, because the words of a range can depend
 /// on the text around it, for example through quotes and erasure.
 ///
-/// The display segmentation reads the same words as morphology, and it also
-/// keeps the words that erasure removes. It stops at `fa'o`. The text after
-/// `fa'o` is not Lojban, so the surface copies it as it is.
+/// The display segmentation reads the same words as morphology. It also keeps
+/// the words that erasure removes, and the hesitation words that a quote
+/// reader skips. It stops at `fa'o`. The text after `fa'o` is not Lojban, so
+/// the surface copies it as it is.
 #[invariant(*orthography == LojbanOrthography::Latin -> spans.is_empty(), "a Latin surface needs no word spans")]
 #[expensive_invariant(
     spans.windows(2).all(|pair| pair[0].byte_range().start <= pair[1].byte_range().start),
@@ -149,6 +150,9 @@ impl<'source> SourceSurface<'source> {
                 None,
             )?;
             collect_display_spans(&segmentation.words, &mut spans);
+            for word in &segmentation.noise_words {
+                push_word_display_span(&mut spans, word);
+            }
             spans.sort_by_key(|span| {
                 let range = span.byte_range();
                 (range.start, range.end)
@@ -592,6 +596,102 @@ mod tests {
                 "{source:?} gives {rendered:?}"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn surface_writes_a_hesitation_that_a_quote_reader_skips() {
+        for (source, cyrillic) in [
+            ("zo .y. valsi", "зо .ъ. ва\u{301}лси"),
+            ("ma'oi .y. si", "маой .ъ. си"),
+            ("zo y y si", "зо ъ ъ си"),
+            ("zo .ybu", "зо .ъбу"),
+            (
+                "lo'ai y broda sa'ai y brode le'ai",
+                "лоай ъ бро\u{301}да саай ъ бро\u{301}де леай",
+            ),
+            ("sa'ai y le'ai", "саай ъ леай"),
+            ("lo'ai y bu y le'ai", "лоай ъ бу ъ леай"),
+            ("lo'ai y zei broda", "лоай ъ зей бро\u{301}да"),
+            (
+                "lo broda zei y zoi cu klama",
+                "ло бро\u{301}да зей ъ зой шу кла\u{301}ма",
+            ),
+            ("zo y si si", "зо ъ си си"),
+            ("zoi gy. y .gy. fa'o y", "зой гъ. y .гъ. фао y"),
+        ] {
+            assert_eq!(
+                surface(source, LojbanOrthography::Cyrillic).render(),
+                cyrillic,
+                "{source:?}"
+            );
+            assert_eq!(surface(source, LojbanOrthography::Latin).render(), source);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn surface_range_can_be_a_skipped_hesitation() {
+        let source = "zo .y. valsi";
+        assert_eq!(
+            surface(source, LojbanOrthography::Cyrillic)
+                .render_range(4, 5)
+                .as_deref(),
+            Some("ъ")
+        );
+        assert_eq!(
+            surface(source, LojbanOrthography::Zbalermorna)
+                .render_range(3, 6)
+                .as_deref(),
+            Some("\u{ed89}\u{eda5}\u{ed89}")
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_dialect_changes_the_hesitation_after_zei_and_no_skipped_one() {
+        let options = MorphologyOptions::default()
+            .try_with_dialect_definition(
+                &jbotci_dialect::parse_dialect_definition("((y -> mi))").expect("a dialect"),
+            )
+            .expect("a dialect");
+        for (source, cyrillic) in [
+            (
+                "lo broda zei y zoi cu klama",
+                "ло бро\u{301}да зей ми зой шу кла\u{301}ма",
+            ),
+            ("zo .y. valsi", "зо .ъ. ва\u{301}лси"),
+        ] {
+            assert_eq!(
+                render_lojban_text_for_orthography_with_options(
+                    source,
+                    LojbanOrthography::Cyrillic,
+                    &options,
+                    PhonemeRenderOptions::default(),
+                )
+                .as_deref(),
+                Ok(cyrillic),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_view_surface_of_a_quote_without_a_target_keeps_the_typed_text() {
+        let source = "zo y";
+        let surface = SourceSurface::new_or_latin(
+            source,
+            LojbanOrthography::Cyrillic,
+            &MorphologyOptions::default(),
+            PhonemeRenderOptions::default(),
+        )
+        .expect("no interrupt");
+        assert_eq!(surface.render(), "zo y");
     }
 
     #[test]

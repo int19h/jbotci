@@ -397,11 +397,34 @@ pub struct LexicalAttempt {
 /// erasure removes. It stops at `fa'o` as morphology does, and
 /// `faho_terminator` is then the span of that `fa'o` word. The text after it
 /// is not Lojban.
+///
+/// `noise_words` holds the hesitation words that a quote reader skipped, such
+/// as the `y` of `zo y valsi`. The quote does not contain them, and the parse
+/// does not have them. A view of the source text still writes them, so each
+/// one is here once, in source order. The span of the quote can enclose them,
+/// but no part of the quote has their text. A dialect does not change them.
+/// Other hesitation words are in `words`.
 #[invariant(faho_terminator.as_ref().is_none_or(|terminator| words.last().and_then(WordLike::byte_range).is_none_or(|range| range.end <= terminator.byte_end)), "no word follows the fa'o terminator")]
+#[invariant(faho_terminator.as_ref().is_none_or(|terminator| noise_words.last().is_none_or(|word| word.span().byte_end <= terminator.byte_start)), "no skipped hesitation follows the fa'o terminator")]
 #[expensive_invariant(words_have_ordered_source_attribution(words))]
+#[expensive_invariant(noise_words.iter().all(|word| word.is_hesitation() && word.span().byte_len() > 0), "a skipped word is a hesitation with text")]
+#[expensive_invariant(noise_words.windows(2).all(|pair| pair[0].span().byte_end <= pair[1].span().byte_start), "skipped hesitations are in source order")]
+#[expensive_invariant({
+    let mut attributions: Vec<_> = noise_words.iter().map(|word| (word.span(), None)).collect();
+    for word in words {
+        word.visit_source_attributions(&mut |span, origin| attributions.push((span, origin)));
+    }
+    attributions.sort_by_key(|(span, _)| (span.byte_start, span.byte_end));
+    let mut order = SourceAttributionOrder::new();
+    for (span, origin) in attributions {
+        order.observe(span, origin);
+    }
+    order.conflict().is_none()
+}, "no part of a word has the text of a skipped hesitation")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplaySegmentation {
     pub words: Vec<WordLike>,
+    pub noise_words: Vec<Word>,
     pub faho_terminator: Option<SourceSpan>,
 }
 
@@ -3243,6 +3266,7 @@ pub fn segment_words_for_display_with_options_and_source_id(
 #[requires(true)]
 #[ensures(ret.trace.is_some() == options.trace.includes(TracePhase::Morphology))]
 #[ensures(ret.trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
+#[bityzba::expensive_ensures(ret.result.as_ref().map_or(true, |segmentation| segmentation.noise_words.iter().all(|word| input.get(word.span().byte_start..word.span().byte_end).is_some())), "a skipped hesitation is a slice of the input")]
 pub fn segment_words_for_display_with_options_and_source_id_attempt(
     input: &str,
     options: &MorphologyOptions,
@@ -3256,6 +3280,7 @@ pub fn segment_words_for_display_with_options_and_source_id_attempt(
             apply_compiled_dialect_entries(segmentation.words, &options.compiled_dialect, input)?;
         Ok(new!(DisplaySegmentation {
             words,
+            noise_words: segmentation.noise_words,
             faho_terminator: segmentation.faho_terminator,
         }))
     });
@@ -5479,6 +5504,150 @@ mod tests {
         )
         .expect("valid display morphology");
         assert_eq!(base_phoneme_texts(&zei_words.words), vec!["zeĭ"]);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_skipped_hesitations(
+        source: &str,
+        options: &MorphologyOptions,
+        words: &[&str],
+        skipped: &[(usize, usize)],
+    ) {
+        let segmentation =
+            segment_words_for_display_with_options_and_source_id(source, options, None)
+                .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        let actual: Vec<_> = segmentation.words.iter().map(WordLike::to_string).collect();
+        assert_eq!(actual, words, "{source:?}");
+        let actual: Vec<_> = segmentation
+            .noise_words
+            .iter()
+            .map(|word| {
+                assert_eq!(word.canonical_phonemes(), "y", "{source:?}");
+                (word.span().byte_start, word.span().byte_end)
+            })
+            .collect();
+        assert_eq!(actual, skipped, "{source:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn display_segmentation_keeps_each_hesitation_that_a_quote_skips() {
+        let options = MorphologyOptions::default();
+        for (source, words, skipped) in [
+            (
+                "zo .y. valsi",
+                &["cmavo:zo-<<gismu:válsi>>"][..],
+                &[(4, 5)][..],
+            ),
+            ("ma'oi .y. si", &["cmavo:ma'oĭ-<<cmavo:si>>"], &[(7, 8)]),
+            ("zo y y si", &["cmavo:zo-<<cmavo:si>>"], &[(3, 4), (5, 6)]),
+            // The letter-word rule does not apply after `zo`, so the target is BU.
+            ("zo .ybu", &["cmavo:zo-<<cmavo:bu>>"], &[(4, 5)]),
+            (
+                "lo'ai y broda sa'ai y brode le'ai",
+                &["cmavo:lo'aĭ-<<gismu:bróda>>-cmavo:sa'aĭ-<<gismu:bróde>>-cmavo:le'aĭ"],
+                &[(6, 7), (20, 21)],
+            ),
+            (
+                "sa'ai y le'ai",
+                &["cmavo:sa'aĭ-<<>>-cmavo:le'aĭ"],
+                &[(6, 7)],
+            ),
+            // The first Y belongs to the letter word, and the last one is skipped.
+            (
+                "lo'ai y bu y le'ai",
+                &["cmavo:lo'aĭ-<<cmavo:y-cmavo:bu>>-cmavo:le'aĭ"],
+                &[(11, 12)],
+            ),
+        ] {
+            assert_skipped_hesitations(source, &options, words, skipped);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn display_segmentation_writes_no_hesitation_twice() {
+        let options = MorphologyOptions::default();
+        for (source, words) in [
+            // The replacement quote has no end, so its reader goes back.
+            (
+                "lo'ai y zei broda",
+                &["cmavo:lo'aĭ", "cmavo:y", "cmavo:zeĭ", "gismu:bróda"][..],
+            ),
+            // The Y after `zei` is a word of the display read.
+            (
+                "lo broda zei y zoi cu klama",
+                &[
+                    "cmavo:lo",
+                    "gismu:bróda",
+                    "cmavo:zeĭ",
+                    "cmavo:y",
+                    "cmavo:zoĭ",
+                    "cmavo:cu",
+                    "gismu:kláma",
+                ],
+            ),
+            // Y is part of the foreign text, and also of the text after `fa'o`.
+            (
+                "zoi gy. y .gy. fa'o y",
+                &["cmavo:zoĭ-cmavo:gy-\"y\"-cmavo:gy", "cmavo:fa'o"],
+            ),
+        ] {
+            assert_skipped_hesitations(source, &options, words, &[]);
+        }
+
+        let options = options
+            .try_with_dialect_definition(
+                &jbotci_dialect::parse_dialect_definition("((y -> mi))").expect("a dialect"),
+            )
+            .expect("a dialect");
+        // A dialect changes the Y after `zei`, because it is a word. It does
+        // not change a skipped Y.
+        assert_skipped_hesitations(
+            "lo broda zei y zoi cu klama",
+            &options,
+            &[
+                "cmavo:lo",
+                "gismu:bróda",
+                "cmavo:zeĭ",
+                "cmavo:mi",
+                "cmavo:zoĭ",
+                "cmavo:cu",
+                "gismu:kláma",
+            ],
+            &[],
+        );
+        assert_skipped_hesitations(
+            "zo .y. valsi",
+            &options,
+            &["cmavo:zo-<<gismu:válsi>>"],
+            &[(4, 5)],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn display_segmentation_keeps_a_skipped_hesitation_of_an_erased_quote() {
+        let source = "zo y si si";
+        assert_skipped_hesitations(
+            source,
+            &MorphologyOptions::default(),
+            &["cmavo:zo-<<cmavo:si>>", "cmavo:si"],
+            &[(3, 4)],
+        );
+        assert_eq!(segment_words_with_modifiers(source), Ok(Vec::new()));
+        assert!(
+            segment_words_for_display_with_options_and_source_id(
+                "zo y",
+                &MorphologyOptions::default(),
+                None,
+            )
+            .is_err()
+        );
     }
 
     #[test]
