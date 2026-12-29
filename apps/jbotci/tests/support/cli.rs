@@ -7200,6 +7200,44 @@ fn indentation_eight_renders_json_and_tree_through_the_cli() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_dialect_matches_stressed_spellings() {
+    let outputs = ["ce .klama", "cE .klama", "cé .klama"].map(|input| {
+        let run = run_cli_capture(
+            &["jbotci", "gentufa", "--dialect", "ce-ki-tau", input],
+            false,
+        );
+        assert_eq!(run.status, CliStatus::Success, "{input}: {}", run.stderr);
+        run.stdout
+    });
+    assert_eq!(
+        outputs.map(|output| output.trim().to_owned()),
+        ["(ce'u kláma)"; 3]
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlasei_dialect_matches_stressed_spellings() {
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "vlasei",
+            "--format",
+            "brackets",
+            "--dialect",
+            "((mi -> do) (klama -> cadzu))",
+            "mí klama",
+        ],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::Success, "{}", run.stderr);
+    assert_eq!(run.stdout.trim(), "(do cádzu)");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn cli_checks_dialect_limits_at_configuration_and_expansion() {
     // Without the guard, twelve entries produce only 4,096 words.
     let chain = format!("({})", "(mi -> mi mi) ".repeat(12).trim_end());
