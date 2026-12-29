@@ -5,10 +5,10 @@ use dioxus::prelude::*;
 
 use super::{
     CuktaEditionFitClaim, CuktaEditionReleaseFit, CuktaEditionReleaseFitState, DesktopBridgeSlot,
-    DesktopShellMount, GentufaToolbarLayout, ReferenceInteractionState, TopbarNavLayout,
-    TopbarSettingsLayout, VlackuControlsLayout, VlackuControlsState, mount_bridge,
-    use_desktop_bridge_slot, use_desktop_mount_id, use_desktop_page_observer,
-    use_shell_dom_handlers, use_vlacku_filters_dismissal,
+    DesktopShellMount, GentufaToolbarLayout, ReferenceInteractionState, TopbarLayout,
+    VlackuControlsLayout, VlackuControlsState, mount_bridge, use_desktop_bridge_slot,
+    use_desktop_mount_id, use_desktop_page_observer, use_shell_dom_handlers,
+    use_vlacku_filters_dismissal,
 };
 
 #[requires(true)]
@@ -111,9 +111,8 @@ fn BridgeProbe() -> Element {
     let mut mount_shell = use_shell_dom_handlers(
         mount,
         use_signal(|| false),
-        use_signal(|| TopbarSettingsLayout::BothInline),
+        use_signal(|| TopbarLayout::FullBoth),
         use_signal(|| false),
-        use_signal(|| TopbarNavLayout::Full),
         use_signal(|| false),
         CuktaEditionReleaseFitState {
             verdict: use_signal(|| {

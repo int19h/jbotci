@@ -1190,25 +1190,30 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn topbar_layout_resolver_prefers_full_nav_then_compact_settings_then_carousel() {
-    let layout =
-        topbar_layout_from_probe_fits(|selector| selector == ".app-topbar-fit-probe-both-full");
-    assert_eq!(layout.settings, TopbarSettingsLayout::BothInline);
-    assert_eq!(layout.nav, TopbarNavLayout::Full);
-
-    let layout =
-        topbar_layout_from_probe_fits(|selector| selector == ".app-topbar-fit-probe-theme-full");
-    assert_eq!(layout.settings, TopbarSettingsLayout::ThemeInline);
-    assert_eq!(layout.nav, TopbarNavLayout::Full);
-
-    let layout =
-        topbar_layout_from_probe_fits(|selector| selector == ".app-topbar-fit-probe-both-carousel");
-    assert_eq!(layout.settings, TopbarSettingsLayout::BothInline);
-    assert_eq!(layout.nav, TopbarNavLayout::Carousel);
-
-    let layout = topbar_layout_from_probe_fits(|_selector| false);
-    assert_eq!(layout.settings, TopbarSettingsLayout::NoneInline);
-    assert_eq!(layout.nav, TopbarNavLayout::Carousel);
+fn topbar_layout_uses_the_first_measured_fit() {
+    for (index, expected) in [
+        TopbarLayout::FullBoth,
+        TopbarLayout::FullTheme,
+        TopbarLayout::FullMenu,
+        TopbarLayout::TightFull,
+        TopbarLayout::TightCompact,
+        TopbarLayout::TightNoLogo,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut measured = Vec::new();
+        let layout = topbar_layout_from_probe_fits(|candidate| {
+            measured.push(candidate);
+            candidate == expected
+        });
+        assert_eq!(layout, expected);
+        assert_eq!(measured, TopbarLayout::MEASURED[..=index]);
+    }
+    assert_eq!(
+        topbar_layout_from_probe_fits(|_| false),
+        TopbarLayout::Carousel
+    );
 }
 
 #[test]
@@ -7080,29 +7085,22 @@ fn gentufa_text_tabs_use_roving_tabindex_and_arrow_navigation() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_toolbar_fit_comparison_is_exact() {
-    let metrics = |available_width, one_row_required_width, two_rows_required_width| {
-        new!(GentufaToolbarMetrics {
+    for (available_width, expected) in [
+        (688.0, GentufaToolbarLayout::OneRow),
+        (687.99, GentufaToolbarLayout::IconsInline),
+        (500.0, GentufaToolbarLayout::IconsInline),
+        (499.99, GentufaToolbarLayout::IconsControlsBelow),
+        (300.0, GentufaToolbarLayout::IconsControlsBelow),
+        (299.99, GentufaToolbarLayout::IconsStacked),
+    ] {
+        let metrics = new!(GentufaToolbarMetrics {
             available_width,
-            one_row_required_width,
-            two_rows_required_width,
-        })
-    };
-    assert_eq!(
-        gentufa_toolbar_layout_from_metrics(metrics(688.0, 688.0, 300.0)),
-        GentufaToolbarLayout::OneRow
-    );
-    assert_eq!(
-        gentufa_toolbar_layout_from_metrics(metrics(687.99, 688.0, 300.0)),
-        GentufaToolbarLayout::TwoRows
-    );
-    assert_eq!(
-        gentufa_toolbar_layout_from_metrics(metrics(687.99, 688.0, 687.99)),
-        GentufaToolbarLayout::TwoRows
-    );
-    assert_eq!(
-        gentufa_toolbar_layout_from_metrics(metrics(299.99, 688.0, 300.0)),
-        GentufaToolbarLayout::ThreeRows
-    );
+            one_row_required_width: 688.0,
+            icons_inline_required_width: 500.0,
+            icons_min_required_width: 300.0,
+        });
+        assert_eq!(gentufa_toolbar_layout_from_metrics(metrics), expected);
+    }
 }
 
 /// Opens `/cukta/section/section-what-is-lojban` in the application and gives
