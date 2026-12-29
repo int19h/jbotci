@@ -7105,6 +7105,120 @@ fn gentufa_toolbar_fit_comparison_is_exact() {
     );
 }
 
+/// Opens `/cukta/section/section-what-is-lojban` in the application and gives
+/// `body` two functions. The first one opens a path, does all work of the
+/// page, and returns the channels of the compute requests that it sent. The
+/// second one returns the HTML.
+#[requires(true)]
+#[ensures(true)]
+fn with_recorded_compute_steps(
+    body: impl FnOnce(&mut dyn FnMut(&str) -> Vec<String>, &dyn Fn() -> String),
+) {
+    start_recording_compute_channels();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let navigator_slot = Rc::new(Cell::new(None::<Navigator>));
+        let history: Rc<dyn History> = Rc::new(dioxus::history::MemoryHistory::with_initial_path(
+            "/cukta/section/section-what-is-lojban",
+        ));
+        let dom = std::cell::RefCell::new(
+            VirtualDom::new(App)
+                .with_root_context(history)
+                .with_root_context(navigator_slot.clone()),
+        );
+        let settle = || {
+            for _ in 0..12 {
+                dom.borrow_mut().render_immediate_to_vec();
+            }
+        };
+        dom.borrow_mut().rebuild_in_place();
+        settle();
+        assert_eq!(recorded_compute_channels(), [COMPUTE_CHANNEL_CUKTA]);
+        let mut open = |path: &str| {
+            let sent_before = recorded_compute_channels().len();
+            let navigator = navigator_slot.get().expect("mounted navigator");
+            let target = parse_test_route("", path);
+            dom.borrow()
+                .in_scope(ScopeId::ROOT, || navigator.push(target));
+            settle();
+            recorded_compute_channels().split_off(sent_before)
+        };
+        body(&mut open, &|| dioxus::ssr::render(&dom.borrow()));
+    }));
+    stop_recording_compute_channels();
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// A second request for a page cancels the first one and ends its worker. The
+/// next worker then imports the whole book again (#1498).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_step_to_another_page_sends_one_compute_request() {
+    with_recorded_compute_steps(|open, html| {
+        for step in 1..=6 {
+            let page = html();
+            let href = page
+                .split("<a ")
+                .find(|tag| tag.contains("cll-section-pager-link-next"))
+                .and_then(|tag| tag.split("href=\"").nth(1))
+                .and_then(|tail| tail.split('"').next())
+                .expect("a link to the next section");
+            assert_eq!(open(href), [COMPUTE_CHANNEL_CUKTA], "step {step}: {href}");
+        }
+        for (path, channel) in [
+            ("/cukta/index", COMPUTE_CHANNEL_CUKTA),
+            ("/cukta/search?mode=valsi&q=klama", COMPUTE_CHANNEL_CUKTA),
+            ("/vlacku?q=klama", COMPUTE_CHANNEL_VLACKU),
+            ("/vlacku?q=gerku", COMPUTE_CHANNEL_VLACKU),
+            ("/cukta/section/section-bridi", COMPUTE_CHANNEL_CUKTA),
+        ] {
+            assert_eq!(open(path), [channel], "{path}");
+        }
+    });
+}
+
+/// A meaning search sends a request for the waiting page and one for the
+/// result. In this build the result is always the message about the setup.
+/// The desktop build would start a real search on another thread.
+///
+/// Dioxus wakes the effects of a change in a random order. The rounds make it
+/// very likely that both orders of the two search effects occur.
+#[cfg(not(feature = "desktop"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_meaning_search_does_not_repeat_an_open_compute_request() {
+    with_recorded_compute_steps(|open, _| {
+        leave_compute_requests_open();
+        for round in 1..=12 {
+            for (path, channels) in [
+                (
+                    "/cukta/search?q=first",
+                    [COMPUTE_CHANNEL_CUKTA; 2].as_slice(),
+                ),
+                ("/cukta/search?q=second", &[COMPUTE_CHANNEL_CUKTA; 2]),
+                ("/cukta/section/section-bridi", &[COMPUTE_CHANNEL_CUKTA]),
+                ("/vlacku?mode=smuni&q=gerku", &[COMPUTE_CHANNEL_VLACKU]),
+                ("/vlacku?q=gerku", &[COMPUTE_CHANNEL_VLACKU]),
+            ] {
+                assert_eq!(open(path), channels, "round {round}: {path}");
+            }
+        }
+    });
+    with_recorded_compute_steps(|open, html| {
+        for query in ["first", "second"] {
+            open(&format!("/cukta/search?q={query}"));
+            let html = html();
+            assert!(
+                html.contains(SEMANTIC_SEARCH_SETUP_LINK_SUFFIX),
+                "{query}: {html}"
+            );
+        }
+    });
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
