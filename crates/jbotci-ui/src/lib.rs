@@ -4,9 +4,12 @@ use dioxus::router::Navigator;
 use jbotci_cll::{
     CllBlock, CllCmavoListCell, CllEbnfEntry, CllEbnfToken, CllEdition, CllIndexPath, CllInline,
     CllInterlinearLine, CllInterlinearNoteKind, CllLanguage, CllLanguageScope, CllLineComment,
-    CllLinkKind, CllSimpleListOrientation, CllTableCell, cll_language_span_classes, cll_link_href,
-    display_cmavo_word, embedded_cll_site, wrap_ebnf_choice_lines,
+    CllLinkKind, CllPageReferences, CllSimpleListOrientation, CllTableCell,
+    cll_language_span_classes, display_cmavo_word, wrap_ebnf_choice_lines,
 };
+// The browser page reads no book. The compute worker returns complete pages.
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "desktop")))]
+use jbotci_cll::embedded_cll_site;
 #[cfg(test)]
 use jbotci_cll::{CllLanguageSpanKind, CllPhraseRole};
 use jbotci_diagnostics::{
@@ -51,10 +54,10 @@ use jbotci_web_core::{
     VlackuWebResult, VlackuWebState, VlackuWordTypeOption, VlackuWordTypeSection,
     WebComputeRequest, WebComputeResponse, WebFeatureAvailability, WebRoute, all_presets,
     build_gentufa_page_meta_from_result, build_gimfihi_page_meta_from_output,
-    build_route_page_meta, build_vlacku_jvozba_output, check_gimfihi_source_row,
-    dictionary_tooltip_for_entry, dictionary_tooltip_for_rafsi, dictionary_tooltip_for_word,
-    gentufa_web_url, gimfihi_source_word_preview, gimfihi_web_url, normalize_gimfihi_state,
-    normalize_vlacku_state, parse_web_route, reference_slot_display_text,
+    build_provisional_page_meta, build_route_page_meta, build_vlacku_jvozba_output,
+    check_gimfihi_source_row, dictionary_tooltip_for_entry, dictionary_tooltip_for_rafsi,
+    dictionary_tooltip_for_word, gentufa_web_url, gimfihi_source_word_preview, gimfihi_web_url,
+    normalize_gimfihi_state, normalize_vlacku_state, parse_web_route, reference_slot_display_text,
     reference_stem_display_text, toggle_cukta_target_selection, toggle_vlacku_word_type_selection,
     vlacku_brivla_filter_indeterminate, vlacku_rafsi_allows_jvozba,
     vlacku_semantic_entry_eligibility, vlacku_web_url, vlacku_word_type_options, web_route_url,
@@ -63,7 +66,7 @@ use jbotci_web_core::{
 use jbotci_web_core::{ReferenceMarkerSource, ReferenceMarkerSourceData, ReferenceSlotLabel};
 
 #[cfg(target_arch = "wasm32")]
-use jbotci_web_core::build_page_head;
+use jbotci_web_core::{PAGE_HEAD_MARK_ATTRIBUTE, build_page_head};
 
 #[allow(unused_imports)]
 use bityzba::{

@@ -22,11 +22,12 @@ use bityzba::{
     requires,
 };
 use jbotci_cll::{
-    CllBlock, CllIndexEntryData, CllIndexPath, CllParagraphRole, CllSearchChunkKind,
-    CuktaSearchMode, CuktaSearchWindow, CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID,
-    DEFAULT_CUKTA_WEB_RESULT_COUNT, MAX_CUKTA_RESULT_COUNT, chrestomathy_section_parse_href,
-    cll_first_section_id, cll_index_entries, cll_index_entry_id, cll_index_see_position,
-    cll_lookup_section, cll_next_section_id, cll_numbered_title, cll_previous_section_id,
+    CllBlock, CllError, CllExample, CllIndexEntryData, CllIndexPath, CllPageReferenceCollector,
+    CllPageReferences, CllParagraphRole, CllSearchChunkKind, CuktaSearchMode, CuktaSearchWindow,
+    CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID, DEFAULT_CUKTA_WEB_RESULT_COUNT,
+    MAX_CUKTA_RESULT_COUNT, chrestomathy_section_parse_href, cll_first_section_id,
+    cll_index_entries, cll_index_entry_id, cll_index_see_position, cll_lookup_section,
+    cll_next_section_id, cll_numbered_title, cll_previous_section_id,
     cll_resolve_section_reference, cll_search_all_chunks, cll_search_chunk_href,
     cll_section_chapter_title, cll_section_prelude_blocks, cukta_search, embedded_cll_site,
     format_section_display_title, truncate_preview,
@@ -2395,13 +2396,98 @@ pub enum CuktaPageKind {
     },
 }
 
-#[invariant(true)]
+/// One complete cukta page. A reader draws it without the book: `references`
+/// holds the examples and the link hrefs that the page takes from it.
+#[invariant(
+    matches!(page_kind, CuktaPageKind::Section { .. } | CuktaPageKind::Index { .. }) || references.is_empty(),
+    "only a section and the index show text of the book"
+)]
+#[expensive_invariant(
+    cukta_page_reference_names(references.examples(), page_kind).names_exactly(references),
+    "the references are exactly the examples and the link targets that the page names"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CuktaPageData {
     pub toc: Vec<CuktaTocNode>,
     pub current_section_id: Option<String>,
     pub page_kind: CuktaPageKind,
+    #[serde(default)]
+    pub references: CllPageReferences,
+}
+
+impl CuktaPageData {
+    /// A page of `site`, with the references that `page_kind` needs. If the
+    /// book does not hold one of them, this is an error.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn from_site(
+        site: &jbotci_cll::CllSite,
+        toc: Vec<CuktaTocNode>,
+        current_section_id: Option<String>,
+        page_kind: CuktaPageKind,
+    ) -> Result<Self, CllError> {
+        let references =
+            cukta_page_reference_names(&site.examples_by_id, &page_kind).resolve(site)?;
+        Ok(new!(CuktaPageData {
+            toc: toc,
+            current_section_id: current_section_id,
+            page_kind: page_kind,
+            references: references,
+        }))
+    }
+
+    /// A page that shows only `message`: an error, or that the page loads.
+    #[requires(true)]
+    #[ensures(matches!(ret.page_kind, CuktaPageKind::Error { .. }))]
+    pub fn message(toc: Vec<CuktaTocNode>, message: String) -> Self {
+        new!(CuktaPageData {
+            toc: toc,
+            current_section_id: None,
+            page_kind: CuktaPageKind::Error { message },
+            references: CllPageReferences::default(),
+        })
+    }
+}
+
+/// Collects what `page_kind` names in the book. It reads every part of the
+/// page that shows text of the book: the heading, the chapter prelude and the
+/// blocks of a section, and the terms of the index. A search card holds plain
+/// text and its own href.
+#[requires(true)]
+#[ensures(true)]
+fn cukta_page_reference_names<'a>(
+    examples: &'a BTreeMap<String, CllExample>,
+    page_kind: &CuktaPageKind,
+) -> CllPageReferenceCollector<'a> {
+    let mut names = CllPageReferenceCollector::new(examples);
+    match page_kind {
+        CuktaPageKind::Section {
+            section_heading,
+            chapter_prelude_blocks,
+            blocks,
+            ..
+        } => {
+            names.add_inlines(&section_heading.title_inlines);
+            names.add_blocks(chapter_prelude_blocks);
+            names.add_blocks(blocks);
+        }
+        CuktaPageKind::Index { entries } => {
+            for entry in entries {
+                let see_path = match entry.target.as_data() {
+                    data!(CuktaIndexTarget::See { path, .. }) => Some(path),
+                    data!(CuktaIndexTarget::References { .. }) => None,
+                };
+                for path in std::iter::once(&entry.path).chain(see_path) {
+                    for term in &path.terms {
+                        names.add_inlines(&term.inlines);
+                    }
+                }
+            }
+        }
+        CuktaPageKind::Search { .. } | CuktaPageKind::Error { .. } => {}
+    }
+    names
 }
 
 #[invariant(::Word => true)]
@@ -2711,6 +2797,11 @@ pub struct PageHead {
 pub const FAVICON_ASSET_PATH: &str = "/assets/icons/jbotci-icon-192.png";
 pub const APPLE_TOUCH_ICON_ASSET_PATH: &str = "/assets/icons/apple-touch-icon.png";
 pub const MANIFEST_ASSET_PATH: &str = "/assets/manifest.webmanifest";
+/// The attribute that marks each tag of the page metadata in the document
+/// head. The server writes the first set of these tags, and the page writes
+/// each later one. A writer finds the tags to replace by this mark, so a tag
+/// without it would stay in the head with the metadata of an old page.
+pub const PAGE_HEAD_MARK_ATTRIBUTE: &str = "data-jbotci-meta";
 pub const META_BLOCK_START: &str = "<!-- jbotci-meta-start -->";
 pub const META_BLOCK_END: &str = "<!-- jbotci-meta-end -->";
 
@@ -3674,35 +3765,22 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
     let normalized_state = normalize_cukta_state(state);
     let site = match embedded_cll_site() {
         Ok(site) => site,
-        Err(error) => {
-            return CuktaPageData {
-                toc: Vec::new(),
-                current_section_id: None,
-                page_kind: CuktaPageKind::Error {
-                    message: error.to_string(),
-                },
-            };
-        }
+        Err(error) => return CuktaPageData::message(Vec::new(), error.to_string()),
     };
-    match normalized_state.view {
+    let (current_section_id, page_kind) = match normalized_state.view {
         CuktaWebView::Section { reference } => {
             let section_id = cll_resolve_section_reference(site, &reference)
                 .or_else(|| cll_first_section_id(site).map(str::to_owned))
                 .unwrap_or_else(|| DEFAULT_CUKTA_SECTION_ID.to_owned());
             let Some(section) = cll_lookup_section(site, &section_id) else {
-                return CuktaPageData {
-                    toc: build_cukta_toc(site, base_path, None),
-                    current_section_id: None,
-                    page_kind: CuktaPageKind::Error {
-                        message: "CLL section not found.".to_owned(),
-                    },
-                };
+                return CuktaPageData::message(
+                    build_cukta_toc(site, base_path, None),
+                    "CLL section not found.".to_owned(),
+                );
             };
-            let chapter_prelude_blocks = cll_section_prelude_blocks(site, section).to_vec();
-            CuktaPageData {
-                toc: build_cukta_toc(site, base_path, Some(&section.section_id)),
-                current_section_id: Some(section.section_id.clone()),
-                page_kind: CuktaPageKind::Section {
+            (
+                Some(section.section_id.clone()),
+                CuktaPageKind::Section {
                     section_heading: new!(CuktaSectionHeading {
                         number: section.number,
                         title_inlines: section.title_inlines.clone(),
@@ -3715,18 +3793,17 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
                     next_section: cll_next_section_id(site, &section.section_id).and_then(
                         |section_id| build_cukta_section_link(site, base_path, section_id),
                     ),
-                    chapter_prelude_blocks,
+                    chapter_prelude_blocks: cll_section_prelude_blocks(site, section).to_vec(),
                     blocks: section.blocks.clone(),
                 },
-            }
+            )
         }
-        CuktaWebView::Index => CuktaPageData {
-            toc: build_cukta_toc(site, base_path, None),
-            current_section_id: None,
-            page_kind: CuktaPageKind::Index {
+        CuktaWebView::Index => (
+            None,
+            CuktaPageKind::Index {
                 entries: build_cukta_index_entries(site, base_path),
             },
-        },
+        ),
         CuktaWebView::Search(search_state) => {
             let output = cukta_search(
                 site,
@@ -3757,10 +3834,9 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
                 })
                 .collect::<Vec<_>>();
             let has_more = output.has_more;
-            CuktaPageData {
-                toc: build_cukta_toc(site, base_path, None),
-                current_section_id: None,
-                page_kind: CuktaPageKind::Search {
+            (
+                None,
+                CuktaPageKind::Search {
                     state: search_state.clone(),
                     mode_options: cukta_mode_options(search_state.mode),
                     target_options: cukta_target_options(&search_state.targets),
@@ -3780,9 +3856,13 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
                         None
                     },
                 },
-            }
+            )
         }
-    }
+    };
+    let toc = build_cukta_toc(site, base_path, current_section_id.as_deref());
+    CuktaPageData::from_site(site, toc, current_section_id, page_kind).unwrap_or_else(|error| {
+        CuktaPageData::message(build_cukta_toc(site, base_path, None), error.to_string())
+    })
 }
 
 #[requires(true)]
@@ -3801,15 +3881,7 @@ pub fn build_cukta_semantic_web_page_with_loading(
     };
     let site = match embedded_cll_site() {
         Ok(site) => site,
-        Err(error) => {
-            return CuktaPageData {
-                toc: Vec::new(),
-                current_section_id: None,
-                page_kind: CuktaPageKind::Error {
-                    message: error.to_string(),
-                },
-            };
-        }
+        Err(error) => return CuktaPageData::message(Vec::new(), error.to_string()),
     };
     let targets = cukta_target_filter(&search_state.targets);
     let chunks = cll_search_all_chunks(site);
@@ -3846,7 +3918,7 @@ pub fn build_cukta_semantic_web_page_with_loading(
         (!loading && results.is_empty() && !search_state.query.trim().is_empty())
             .then(|| "No matches found.".to_owned())
     });
-    CuktaPageData {
+    new!(CuktaPageData {
         toc: build_cukta_toc(site, base_path, None),
         current_section_id: None,
         page_kind: CuktaPageKind::Search {
@@ -3869,7 +3941,8 @@ pub fn build_cukta_semantic_web_page_with_loading(
                 None
             },
         },
-    }
+        references: CllPageReferences::default(),
+    })
 }
 
 #[requires(true)]
@@ -3905,20 +3978,35 @@ pub fn web_route_url(base_path: &str, route: &WebRoute) -> String {
     }
 }
 
-/// Page metadata that follows from the route alone.
+/// Page metadata for a UI thread that waits for the compute worker.
+///
+/// It never reads the book: the first read imports the whole book, and that
+/// blocks the page (#1491). The metadata of a CLL section names no section
+/// until the worker returns the finished metadata next to the page.
+#[requires(true)]
+#[ensures(ret.image.is_none(), "only the finished metadata of a chapter names an image")]
+pub fn build_provisional_page_meta(base_path: &str, route: &WebRoute) -> PageMeta {
+    match route {
+        WebRoute::Cukta(state) => build_cukta_provisional_page_meta(base_path, state),
+        WebRoute::Gentufa(_) | WebRoute::Gimfihi(_) | WebRoute::Vlacku(_) | WebRoute::Settings => {
+            build_route_page_meta(base_path, route)
+        }
+    }
+}
+
+/// Page metadata that follows from the route and the embedded book.
 ///
 /// Gentufa metadata is derived from a parse, gimfi'i metadata from a generation
 /// run, and the vlacku description from a dictionary search. None of that work
 /// belongs on a UI thread, and none of it is needed there: the compute worker
 /// returns the finished metadata next to the result it already computed, so the
-/// UI renders this provisional metadata and adopts the worker's once it lands.
-/// Callers that can afford to run the parser, the generator and the search
-/// inline - server-side rendering on a blocking task - use
+/// UI renders [`build_provisional_page_meta`] and adopts the worker's once it
+/// lands. Callers that can afford to run the parser, the generator and the
+/// search inline - server-side rendering on a blocking task - use
 /// [`blocking::build_computed_page_meta`] instead.
 ///
-/// Cukta metadata is the one route-derived exception that touches embedded
-/// data: resolving a section reference initializes the embedded CLL site, which
-/// the UI thread loads for rendering the page anyway.
+/// The metadata of a CLL section is finished here. It reads the embedded book,
+/// so only the worker and the server can call this for a cukta route.
 #[requires(true)]
 #[ensures(
     matches!(route, WebRoute::Gentufa(_) | WebRoute::Gimfihi(_) | WebRoute::Vlacku(_))
@@ -4905,22 +4993,14 @@ fn diagnostic_styled_note_is_hidden(note: &jbotci_diagnostics::DiagnosticStyledN
             .starts_with("expected one of:")
 }
 
+/// Cukta metadata that follows from the route alone, without the book. For the
+/// index and a search it is final. For a section it stands until the finished
+/// metadata arrives.
 #[requires(true)]
-#[ensures(true)]
-fn build_cukta_page_meta(base_path: &str, state: &CuktaWebState) -> PageMeta {
+#[ensures(ret.image.is_none())]
+fn build_cukta_provisional_page_meta(base_path: &str, state: &CuktaWebState) -> PageMeta {
     let state = normalize_cukta_state(state);
     let canonical_url = cukta_web_url(base_path, &state);
-    let site = match embedded_cll_site() {
-        Ok(site) => site,
-        Err(error) => {
-            return page_meta(
-                "jbotci CLL - missing section".to_owned(),
-                format!("The requested CLL section was not found: {error}."),
-                canonical_url,
-                None,
-            );
-        }
-    };
     match &state.view {
         CuktaWebView::Index => page_meta(
             "jbotci CLL - CLL index".to_owned(),
@@ -4945,36 +5025,55 @@ fn build_cukta_page_meta(base_path: &str, state: &CuktaWebState) -> PageMeta {
                 None,
             )
         }
-        CuktaWebView::Section { reference } => {
-            let Some(section_id) = cll_resolve_section_reference(site, reference) else {
-                return page_meta(
-                    "jbotci CLL - missing section".to_owned(),
-                    "The requested CLL section was not found.".to_owned(),
-                    canonical_url,
-                    None,
-                );
-            };
-            let Some(section) = cll_lookup_section(site, &section_id) else {
-                return page_meta(
-                    "jbotci CLL - missing section".to_owned(),
-                    "The requested CLL section was not found.".to_owned(),
-                    canonical_url,
-                    None,
-                );
-            };
-            let title = format!(
-                "{} - {}",
-                site.metadata.edition.title,
-                cll_section_chapter_display_title(site, section)
-            );
-            page_meta(
-                title,
-                format!("Section {}", format_section_display_title(section)),
-                canonical_url,
-                cukta_section_social_image(base_path, site, section),
-            )
-        }
+        CuktaWebView::Section { .. } => page_meta(
+            "jbotci CLL".to_owned(),
+            "The requested section of The Contemporary Lojban Language.".to_owned(),
+            canonical_url,
+            None,
+        ),
     }
+}
+
+/// The finished cukta metadata. For a section it reads the embedded book.
+#[requires(true)]
+#[ensures(true)]
+fn build_cukta_page_meta(base_path: &str, state: &CuktaWebState) -> PageMeta {
+    let state = normalize_cukta_state(state);
+    let CuktaWebView::Section { reference } = &state.view else {
+        return build_cukta_provisional_page_meta(base_path, &state);
+    };
+    let canonical_url = cukta_web_url(base_path, &state);
+    let site = match embedded_cll_site() {
+        Ok(site) => site,
+        Err(error) => {
+            return page_meta(
+                "jbotci CLL - missing section".to_owned(),
+                format!("The requested CLL section was not found: {error}."),
+                canonical_url,
+                None,
+            );
+        }
+    };
+    let Some(section) = cll_resolve_section_reference(site, reference)
+        .and_then(|section_id| cll_lookup_section(site, &section_id))
+    else {
+        return page_meta(
+            "jbotci CLL - missing section".to_owned(),
+            "The requested CLL section was not found.".to_owned(),
+            canonical_url,
+            None,
+        );
+    };
+    page_meta(
+        format!(
+            "{} - {}",
+            site.metadata.edition.title,
+            cll_section_chapter_display_title(site, section)
+        ),
+        format!("Section {}", format_section_display_title(section)),
+        canonical_url,
+        cukta_section_social_image(base_path, site, section),
+    )
 }
 
 /// Vlacku metadata for a route whose search has not run yet. The description
@@ -6437,7 +6536,7 @@ fn meta_tag(name: &str, content: &str, scope: &jbotci_output::budget::TextScope)
 }
 
 #[requires(!name.is_empty())]
-#[ensures(scope.is_exceeded() || ret.contains("meta"))]
+#[ensures(scope.is_exceeded() || ret.starts_with("<meta ") && ret.contains(PAGE_HEAD_MARK_ATTRIBUTE))]
 fn meta_tag_with_extra(
     name: &str,
     content: &str,
@@ -6445,7 +6544,7 @@ fn meta_tag_with_extra(
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
     scope.format(format_args!(
-        "<meta name=\"{}\" content=\"{}\"{}>",
+        "<meta {PAGE_HEAD_MARK_ATTRIBUTE} name=\"{}\" content=\"{}\"{}>",
         escape_html_attr_in_scope(name, scope),
         escape_html_attr_in_scope(content, scope),
         extra_attributes
@@ -6453,14 +6552,14 @@ fn meta_tag_with_extra(
 }
 
 #[requires(!property.is_empty())]
-#[ensures(scope.is_exceeded() || ret.contains("meta"))]
+#[ensures(scope.is_exceeded() || ret.starts_with("<meta ") && ret.contains(PAGE_HEAD_MARK_ATTRIBUTE))]
 fn property_meta_tag(
     property: &str,
     content: &str,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
     scope.format(format_args!(
-        "<meta property=\"{}\" content=\"{}\">",
+        "<meta {PAGE_HEAD_MARK_ATTRIBUTE} property=\"{}\" content=\"{}\">",
         escape_html_attr_in_scope(property, scope),
         escape_html_attr_in_scope(content, scope),
     ))
@@ -6468,10 +6567,10 @@ fn property_meta_tag(
 
 #[requires(!rel.is_empty())]
 #[requires(scope.is_exceeded() || href.starts_with('/') || href.starts_with("http://") || href.starts_with("https://"))]
-#[ensures(scope.is_exceeded() || ret.contains("link"))]
+#[ensures(scope.is_exceeded() || ret.starts_with("<link ") && ret.contains(PAGE_HEAD_MARK_ATTRIBUTE))]
 fn link_tag(rel: &str, href: &str, scope: &jbotci_output::budget::TextScope) -> String {
     scope.format(format_args!(
-        "<link rel=\"{}\" href=\"{}\">",
+        "<link {PAGE_HEAD_MARK_ATTRIBUTE} rel=\"{}\" href=\"{}\">",
         escape_html_attr_in_scope(rel, scope),
         escape_html_attr_in_scope(href, scope),
     ))
@@ -13052,6 +13151,17 @@ mod tests {
             block.contains("content=\"https://example.test/jbotci/assets/social/image&quot;.png\"")
         );
         assert!(block.contains(META_BLOCK_END));
+
+        // Each tag except the title has the mark, so the page can replace it.
+        let tags = block
+            .lines()
+            .filter(|line| line.starts_with("<meta ") || line.starts_with("<link "))
+            .collect::<Vec<_>>();
+        assert_eq!(tags.len() + 3, block.trim().lines().count(), "{block}");
+        for tag in tags {
+            let mark = tag.split(' ').nth(1);
+            assert_eq!(mark, Some(PAGE_HEAD_MARK_ATTRIBUTE), "{tag}");
+        }
     }
 
     #[test]
@@ -13426,6 +13536,305 @@ mod tests {
         assert!(image.height > 0);
     }
 
+    /// The IDs of the examples and the targets of the section and example links
+    /// in `value`, the JSON of a part of a page. This reads every value of the
+    /// JSON, so it finds a name that a walk over the model could miss.
+    #[requires(true)]
+    #[ensures(true)]
+    fn collect_json_page_names(
+        value: &serde_json::Value,
+        example_ids: &mut BTreeSet<String>,
+        link_targets: &mut BTreeSet<String>,
+    ) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if let Some(example_id) = fields
+                    .get("example")
+                    .and_then(|example| example.get("example_id"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    example_ids.insert(example_id.to_owned());
+                }
+                if let Some(link) = fields.get("link")
+                    && matches!(link["kind"].as_str(), Some("section" | "example"))
+                {
+                    let target = link["target"].as_str().expect("a link has a target");
+                    link_targets.insert(target.to_owned());
+                }
+                for field in fields.values() {
+                    collect_json_page_names(field, example_ids, link_targets);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect_json_page_names(item, example_ids, link_targets);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The cukta page that the compute worker returns for `view`, after its
+    /// round trip through JSON.
+    #[requires(true)]
+    #[ensures(true)]
+    fn cukta_page_of_the_worker(base_path: &str, view: CuktaWebView) -> (CuktaPageData, PageMeta) {
+        let request = serde_json::to_string(&WebComputeRequest::CuktaPage {
+            base_path: base_path.to_owned(),
+            state: CuktaWebState { view },
+        })
+        .expect("the request serializes");
+        let response = run_web_compute_request_json(&request).expect("the worker answers");
+        match serde_json::from_str(&response).expect("the response reads back") {
+            WebComputeResponse::CuktaPage { page, meta } => (page, meta),
+            other => panic!("expected a cukta page, got {other:?}"),
+        }
+    }
+
+    #[requires(!reference.is_empty())]
+    #[ensures(true)]
+    fn cukta_section_view(reference: &str) -> CuktaWebView {
+        CuktaWebView::Section {
+            reference: reference.to_owned(),
+        }
+    }
+
+    /// The reply for each page of the book holds what a reader with the whole
+    /// book would look up: each example, and the href of each link to a place
+    /// in the book. It holds nothing else.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn each_cukta_reply_holds_every_example_and_internal_href_of_its_page() {
+        let site = embedded_cll_site().expect("embedded CLL site");
+        let mut shown_examples = BTreeSet::new();
+        let mut linked_targets = BTreeSet::new();
+        let views = site
+            .section_order
+            .iter()
+            .map(|section_id| cukta_section_view(section_id))
+            .chain([CuktaWebView::Index]);
+        for view in views {
+            let direct = build_cukta_web_page("/jbotci", &CuktaWebState { view: view.clone() });
+            let (page, _) = cukta_page_of_the_worker("/jbotci", view.clone());
+            assert_eq!(page, direct, "{view:?}: the round trip changes the page");
+
+            let content = serde_json::to_value(&page.page_kind).expect("the page serializes");
+            let mut example_ids = BTreeSet::new();
+            let mut link_targets = BTreeSet::new();
+            collect_json_page_names(&content, &mut example_ids, &mut link_targets);
+            let mut unread = example_ids.iter().cloned().collect::<Vec<_>>();
+            while let Some(example_id) = unread.pop() {
+                let example = &site.examples_by_id[&example_id];
+                let blocks = serde_json::to_value(&example.blocks).expect("the blocks serialize");
+                let mut nested = BTreeSet::new();
+                collect_json_page_names(&blocks, &mut nested, &mut link_targets);
+                unread.extend(
+                    nested
+                        .into_iter()
+                        .filter(|id| example_ids.insert(id.clone())),
+                );
+            }
+            let expected_examples = example_ids
+                .iter()
+                .map(|id| (id.clone(), site.examples_by_id[id].clone()))
+                .collect::<BTreeMap<_, _>>();
+            let expected_hrefs = link_targets
+                .iter()
+                .map(|target| {
+                    let kind = jbotci_cll::CllLinkKind::Example;
+                    (
+                        target.clone(),
+                        jbotci_cll::cll_link_href(site, kind, target),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(page.references.examples(), &expected_examples, "{view:?}");
+            assert_eq!(
+                page.references.internal_hrefs(),
+                &expected_hrefs,
+                "{view:?}"
+            );
+            shown_examples.extend(example_ids);
+            linked_targets.extend(link_targets);
+        }
+        assert!(
+            shown_examples.iter().eq(site.examples_by_id.keys()),
+            "every example of the book is on a page"
+        );
+        assert!(!linked_targets.is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cukta_reply_holds_the_example_and_the_alias_that_its_page_names() {
+        let (page, _) =
+            cukta_page_of_the_worker("/jbotci", cukta_section_view("section-mi-series"));
+        assert_eq!(page.references.examples()["c7e2d1"].label, "Example 7.5");
+
+        let (page, _) = cukta_page_of_the_worker("/jbotci", cukta_section_view("section-sets"));
+        assert_eq!(
+            page.references.internal_hrefs()["example-random-id-x6Ca"],
+            "section/section-sets#c6e4d5"
+        );
+    }
+
+    /// A title and an index term can hold a link, although the book has no such
+    /// link now.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cukta_page_names_the_links_in_its_heading_and_its_index_terms() {
+        let site = embedded_cll_site().expect("embedded CLL site");
+        let link = |target: &str| jbotci_cll::CllInline::Link {
+            target: target.to_owned(),
+            inlines: vec![jbotci_cll::CllInline::Text(target.to_owned())],
+            kind: jbotci_cll::CllLinkKind::Section,
+        };
+        let path = |target: &str| {
+            new!(CllIndexPath {
+                terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                    inlines: vec![link(target)],
+                    language: None,
+                    sort_text: target.to_owned(),
+                })],
+            })
+        };
+        let heading = CuktaPageKind::Section {
+            section_heading: new!(CuktaSectionHeading {
+                number: None,
+                title_inlines: vec![link("section-sets")],
+            }),
+            section_parse_href: None,
+            chapter_title: None,
+            previous_section: None,
+            next_section: None,
+            chapter_prelude_blocks: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let index = CuktaPageKind::Index {
+            entries: vec![new!(CuktaIndexEntry {
+                anchor_id: None,
+                path: path("section-bridi"),
+                target: new!(CuktaIndexTarget::See {
+                    path: path("section-mi-series"),
+                    href: None,
+                }),
+            })],
+        };
+        for (page_kind, targets) in [
+            (heading, vec!["section-sets"]),
+            (index, vec!["section-bridi", "section-mi-series"]),
+        ] {
+            let page = CuktaPageData::from_site(site, Vec::new(), None, page_kind)
+                .expect("the book has each target");
+            let expected = targets
+                .into_iter()
+                .map(|target| (target.to_owned(), format!("section/{target}")))
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(page.references.internal_hrefs(), &expected);
+        }
+    }
+
+    /// Search results and messages show no text of the book, so they take
+    /// nothing from it. A page without the field has none either.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cukta_page_without_book_text_has_no_references() {
+        let search = CuktaWebState {
+            view: CuktaWebView::Search(CuktaWebSearchState {
+                mode: CuktaWebMode::Word,
+                query: "lojban".to_owned(),
+                ..CuktaWebSearchState::default()
+            }),
+        };
+        let hit = CuktaSemanticSearchHit {
+            chunk_index: 0,
+            score: 0.75,
+        };
+        let pages = [
+            build_cukta_web_page("", &search),
+            build_cukta_semantic_web_page_with_loading("", &search, &[hit], None, false),
+            CuktaPageData::message(Vec::new(), "Loading CLL page.".to_owned()),
+        ];
+        for page in &pages {
+            assert!(page.references.is_empty());
+            let mut json = serde_json::to_value(page).expect("the page serializes");
+            let fields = json.as_object_mut().expect("a page is an object");
+            fields
+                .remove("references")
+                .expect("the reply has the field");
+            assert_eq!(
+                &serde_json::from_value::<CuktaPageData>(json).expect("the field has a default"),
+                page
+            );
+        }
+
+        // A search page with an example is not a valid reply.
+        let (section, _) = cukta_page_of_the_worker("", cukta_section_view("section-mi-series"));
+        let mut json = serde_json::to_value(&pages[0]).expect("the page serializes");
+        json["references"] = serde_json::to_value(&section.references).expect("they serialize");
+        assert!(serde_json::from_value::<CuktaPageData>(json).is_err());
+    }
+
+    /// The metadata before the worker answers names the same URL as the finished
+    /// metadata. For the index and a search it is already finished. A reference
+    /// that the book does not have shows the first section, and its finished
+    /// metadata still says that the section is missing.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn provisional_cukta_metadata_waits_only_for_the_section() {
+        let provisional = |view: &CuktaWebView| {
+            build_provisional_page_meta(
+                "/jbotci",
+                &WebRoute::Cukta(CuktaWebState { view: view.clone() }),
+            )
+        };
+        let search = CuktaWebView::Search(CuktaWebSearchState {
+            query: " klama ".to_owned(),
+            ..CuktaWebSearchState::default()
+        });
+        for view in [CuktaWebView::Index, search] {
+            let (_, finished) = cukta_page_of_the_worker("/jbotci", view.clone());
+            assert_eq!(provisional(&view), finished);
+        }
+
+        let view = cukta_section_view(" section-what-is-lojban ");
+        let (_, finished) = cukta_page_of_the_worker("/jbotci", view.clone());
+        assert!(
+            finished
+                .title
+                .starts_with("The Contemporary Lojban Language - Chapter 1."),
+            "{}",
+            finished.title
+        );
+        assert_eq!(
+            provisional(&view),
+            new!(PageMeta {
+                title: "jbotci CLL".to_owned(),
+                description: "The requested section of The Contemporary Lojban Language."
+                    .to_owned(),
+                canonical_url: finished.canonical_url.clone(),
+                image: None,
+            })
+        );
+
+        let missing = cukta_section_view("no-such-section");
+        let (page, finished) = cukta_page_of_the_worker("/jbotci", missing);
+        assert_eq!(
+            page.current_section_id.as_deref(),
+            Some(DEFAULT_CUKTA_SECTION_ID)
+        );
+        assert_eq!(finished.title, "jbotci CLL - missing section");
+        assert_eq!(
+            finished.canonical_url,
+            "/jbotci/cukta/section/no-such-section"
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -13453,7 +13862,7 @@ mod tests {
             message,
             has_more,
             ..
-        } = word_page.page_kind
+        } = word_page.into_data().page_kind
         else {
             panic!("expected word search page");
         };
@@ -13480,7 +13889,7 @@ mod tests {
             results,
             message,
             ..
-        } = cyrillic_word_page.page_kind
+        } = cyrillic_word_page.into_data().page_kind
         else {
             panic!("expected Cyrillic word search page");
         };
@@ -13516,7 +13925,7 @@ mod tests {
             results,
             message,
             ..
-        } = zbalermorna_word_page.page_kind
+        } = zbalermorna_word_page.into_data().page_kind
         else {
             panic!("expected zbalermorna word search page");
         };
@@ -13550,7 +13959,7 @@ mod tests {
             message,
             mode_options,
             ..
-        } = meaning_page.page_kind
+        } = meaning_page.into_data().page_kind
         else {
             panic!("expected meaning search page");
         };
@@ -13567,7 +13976,7 @@ mod tests {
             build_cukta_semantic_web_page_with_loading("", &meaning_state, &[], None, true);
         let CuktaPageKind::Search {
             results, message, ..
-        } = loading_meaning_page.page_kind
+        } = loading_meaning_page.into_data().page_kind
         else {
             panic!("expected loading meaning search page");
         };
@@ -13578,7 +13987,7 @@ mod tests {
             build_cukta_semantic_web_page_with_loading("", &meaning_state, &[], None, false);
         let CuktaPageKind::Search {
             results, message, ..
-        } = empty_meaning_page.page_kind
+        } = empty_meaning_page.into_data().page_kind
         else {
             panic!("expected empty meaning search page");
         };
@@ -13633,7 +14042,7 @@ mod tests {
         );
         let CuktaPageKind::Search {
             results, has_more, ..
-        } = section_only_page.page_kind
+        } = section_only_page.into_data().page_kind
         else {
             panic!("expected section-only meaning search page");
         };

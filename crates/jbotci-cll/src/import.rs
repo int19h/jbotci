@@ -47,6 +47,31 @@ pub(crate) struct EmbeddedCllEditionAncestor {
 
 static EMBEDDED_SITE: ProcessTable<Result<CllSite, CllError>> =
     ProcessTable::new(load_embedded_cll_site);
+
+#[cfg(feature = "site_access_probe")]
+thread_local! {
+    static SITE_ACCESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read or imported the embedded book.
+///
+/// A count of zero shows that the code on this thread needs no book. That holds
+/// also when another thread imported the book first.
+#[cfg(feature = "site_access_probe")]
+#[requires(true)]
+#[ensures(true)]
+pub fn embedded_site_access_count() -> usize {
+    SITE_ACCESSES.with(std::cell::Cell::get)
+}
+
+/// Counts one read or one import of the embedded book, in a test build.
+#[requires(true)]
+#[ensures(true)]
+fn record_site_access() {
+    #[cfg(feature = "site_access_probe")]
+    SITE_ACCESSES.with(|count| count.set(count.get() + 1));
+}
+
 static EDITION: ProcessTable<CllEdition> = ProcessTable::new(|| {
     new!(CllEdition {
         title: EMBEDDED_CLL_EDITION.title.to_owned(),
@@ -130,12 +155,14 @@ pub fn cll_edition() -> &'static CllEdition {
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|site| !site.chapters.is_empty()) || ret.is_err())]
 pub fn embedded_cll_site() -> Result<&'static CllSite, CllError> {
+    record_site_access();
     EMBEDDED_SITE.as_ref().map_err(Clone::clone)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|site| !site.chapters.is_empty()) || ret.is_err())]
 pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
+    record_site_access();
     let mut chapters = Vec::new();
     let mut sections_by_id = BTreeMap::new();
     let mut section_order = Vec::new();
@@ -1212,7 +1239,7 @@ pub(crate) fn parse_block(
         {
             let label = title
                 .as_ref()
-                .map(|title| normalized_plain_text(&inline_plain_text(title)))
+                .map(|title| inline_plain_text(title))
                 .filter(|label| !label.is_empty())
                 .unwrap_or_else(|| normalized_plain_text(alt));
             if !label.is_empty() {
@@ -1258,8 +1285,7 @@ pub(crate) fn parse_block(
                 anchor_id,
                 new!(CllAnchor {
                     section_id: context.section_id.clone(),
-                    label: attr_string(anchor, "xreflabel")
-                        .unwrap_or_else(|| normalized_plain_text(&title)),
+                    label: attr_string(anchor, "xreflabel").unwrap_or_else(|| title.clone()),
                 }),
             ));
         }
@@ -1429,7 +1455,7 @@ fn flush_inline_nodes_as_paragraph(
     }
     let inlines = trim_inline_runs(parse_inline_nodes(inline_nodes));
     inline_nodes.clear();
-    let text = normalized_plain_text(&inline_plain_text(&inlines));
+    let text = inline_plain_text(&inlines);
     if !text.is_empty() {
         blocks.push(CllBlock::Paragraph {
             anchor_id,

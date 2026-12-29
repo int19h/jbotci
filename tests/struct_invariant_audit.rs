@@ -1174,6 +1174,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "site metadata pairs a validated CllEdition with a chapter count that CllSite already ties to the loaded chapters",
     ),
     (
+        "crates/jbotci-cll/src/page_references.rs:CllPageReferenceCollector",
+        "The collector holds the names seen so far. A page can name an example that the book does not have, and then resolve returns an error.",
+    ),
+    (
         "crates/jbotci-cll/src/search.rs:CllSearchMatch",
         "CLL search matches are ranked only by cukta_word_search_matches after target filtering",
     ),
@@ -3796,10 +3800,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaModeOption",
         "web Cukta mode options are fixed UI selector DTOs built by cukta_mode_options",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:CuktaPageData",
-        "web Cukta page data is a presentation DTO produced by build_cukta_web_page",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaSectionLink",

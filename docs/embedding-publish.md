@@ -42,9 +42,10 @@ The same 180-second limit covers credentials, metadata, and body download.
 The request advertises `br` for a Brotli upload and `identity` for an uncompressed upload.
 Node keeps the response bytes encoded when the server returns `Content-Encoding: br`.
 
-The publisher lists the exact object to read its stored size, MD5 ETag, and Content-Encoding.
+The publisher lists the exact object to read its stored size, MD5 ETag, Content-Encoding, Content-Type, and Cache-Control.
 The stored size and plain MD5 must equal those of the local upload file.
 The stored encoding must also match, with no encoding field for an uncompressed upload.
+The stored Content-Type and Cache-Control must equal the values of the planned upload.
 A missing metadata object, missing size or ETag, malformed value, or multipart ETag fails the comparison.
 
 The publisher compares the listing ETag with the body's quoted MD5 after removing one optional `W/` prefix.
@@ -64,9 +65,11 @@ Wrangler's fetch client decodes compressed responses, so `r2 object get` does no
 The [Cloudflare compression guide](https://developers.cloudflare.com/speed/optimization/content/compression/) describes response transformations and content negotiation.
 The [R2 object API](https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/objects/) describes metadata and body reads.
 
-A failed command, timeout, or different digest retries the upload and read-back together.
-The publisher makes at most three attempts, with waits of two and four seconds.
+If a command fails or times out, or if a read-back is incomplete, the publisher tries again.
+It makes at most three attempts, with waits of two and four seconds.
+For a data object or a manifest, each new attempt starts with a check of the stored object, because a failed upload command can still store the object.
 A final failure names the object and stops publication.
+A stored data object or manifest that differs stops publication without another attempt.
 
 Read-back errors include a diagnostic from stderr.
 The publisher accepts known diagnostic codes and bounded ASCII ETag fields.
@@ -81,9 +84,87 @@ A timeout kills the entire command process group and reaps the child.
 
 Read-back files use `CARGO_TARGET_DIR/r2-readback`, or `target/r2-readback` when the environment variable is absent.
 The publisher removes each temporary directory after success or failure.
-Four data uploads can run together.
-Manifests and catalogs run in order after all required data comparisons pass.
-A failed batch prevents its later manifests and catalogs from publication.
+Four data objects can run together.
+The manifests and then the catalog run in order after all required data comparisons pass.
+A failed batch prevents the later manifests and the catalog from publication.
+
+## Each key is written once
+
+Clients keep a data object for one year, and each manifest names the digests of its data objects.
+A new object under an old key gives a client a mixture of two releases.
+For this reason, the publisher never replaces a stored data object or manifest.
+This rule applies with and without `--skip-unchanged`.
+
+Before each write, the publisher checks the key in R2:
+
+- If the key is absent, the publisher uploads the object and reads it back.
+- If the stored object is equal, the publisher reuses it and uploads nothing.
+- If the stored object differs, or if the check is still incomplete after three attempts, the publication stops.
+
+An equal object has the same stored bytes, encoding, Content-Type, and Cache-Control.
+The stored bytes of a Brotli object are the bytes of the `.br` file.
+The same content in a different Brotli stream is therefore a different object.
+A key is absent only when the exact listing omits it and the object request returns HTTP 404.
+
+Only the catalog of a family, such as `embeddings/gguf/v1/catalog.json`, changes in place.
+It is always the last write.
+A stop before the catalog leaves the published release as it was.
+The stopped run can leave new objects in R2, but no catalog names them.
+Do not delete them.
+
+Run one publisher at a time.
+The check and the write are two requests, so the publisher does not protect a key against a second publisher.
+Keep the exported files, their `.br` files, and the model files unchanged until the publication finishes.
+
+Each key and each prefix consists of parts with single slashes between them.
+A part contains only the characters `A-Z a-z 0-9 . _ -`, and it is never `.` or `..`.
+The read-back and Wrangler treat other characters, such as `#` and `%`, in different ways, so they could address two different objects.
+The publisher refuses such a prefix when it reads the command line.
+It refuses such a file name before the first request to R2.
+The error names the key.
+
+### When a publication stops
+
+The message `already exists and differs from the local file` names the key, the local file, and each difference.
+The local file is not the file that R2 stores under that key.
+A usual cause is a new build between two runs, because a new build can keep the pack name and change the bytes.
+Do one of these:
+
+- If the stored object belongs to a release or to an interrupted run, restore the exact files of that run. Then run the same command again. The publisher reuses the objects that R2 already holds.
+- If you want to publish the new files, build them under a new version, so that every changed object gets a new key. The clients must use the same new version.
+
+Treat a new version as a release change. Do not change one constant and retry the upload.
+
+- For native packs, coordinate the pack ID with native setup in `crates/jbotci-embeddings/src/lib.rs`. Older clients can reject a new ID. The 330M input format in `crates/jbotci-embedding-inputs/src/lib.rs` also affects web packs.
+- For web packs, change `ARTIFACT_VERSION` together in `tools/embedding-pack/f2llm/build-vector-pack.py` and `validate-vector-pack.py`. If the vector space changes, update both scripts, `xtask-full` and the browser together.
+- For model files, update the R2 prefixes and local output paths in `xtask-full/src/main.rs` together. Update the corresponding WebGPU and ONNX URLs in `crates/jbotci-ui/src/lib.rs`, and the WebGPU URL in `.github/workflows/render-image.yml`. Keep the old files available for older clients.
+
+Before publication, make sure that the target clients accept the new packs and use the intended models.
+
+Do not delete the stored object, and do not edit a pack ID in the exported files.
+Clients can still hold the old object under that key.
+
+### Releases that change only the dictionary or the book
+
+Keep the model files of the last release, and do not publish rebuilt ones.
+The manifest of a WebGPU model contains the full path of the ONNX file that the build read.
+A build from another directory therefore gives a different manifest for the same model, and the publication stops at that manifest.
+Use `--skip-build`, and give the kept model files and the new vector packs:
+
+```sh
+cargo xtask publish-f2llm-webgpu-r2 --skip-build \
+  --model-out-root LAST_RELEASE_MODELS --vector-out-dir NEW_VECTOR_PACKS
+```
+
+### Other stop messages
+
+The message `has no complete proof after 3 attempts` means that the publisher did not get a complete answer about the named object.
+The cause at the end of the message names the request that failed.
+Correct that cause, and then run the same command again with the same files.
+
+The message `R2 catalog ... failed after 3 attempts` comes from the last write.
+All data objects and manifests are complete at that time.
+Run the same command again with the same files.
 
 ## Pre-publish live check
 
@@ -97,6 +178,9 @@ Use the built `xtask-full` binary for these examples.
 Replace the uppercase arguments with the selected bucket, keys, and local paths.
 `--file` names the original uncompressed file.
 The command selects its valid `.br` sibling when present, exactly as the publish planner does.
+The command expects the headers that a publication sets, and it knows the default catalogs of both families.
+If you check the catalog of a custom prefix, add `--catalog-prefix PREFIX`.
+Without this option, the command treats that file as a data object and reports a different cache policy.
 `--brotli-file` requires that exact sibling, so a missing sibling cannot silently select an unencoded file.
 A different path or an invalid Brotli pair fails before R2 access.
 
@@ -112,9 +196,9 @@ Run the positive Brotli check with the original file and its valid sibling:
 xtask-full verify-r2-object --bucket BUCKET --key BROTLI_KEY --file BROTLI_FILE --brotli-file BROTLI_FILE.br
 ```
 
-Each JSON report includes the selected upload file and four facts: stored size, stored MD5, encoding, and body SHA-256.
+Each JSON report includes the selected upload file and six facts: stored size, stored MD5, encoding, content type, cache policy, and body SHA-256.
 Each fact reports `matched` or `mismatched`.
-Both positive checks must report four matches and exit zero.
+Both positive checks must report six matches and exit zero.
 An unavailable read-back reports mismatches with a reason that the proof is unavailable.
 Any mismatch exits nonzero without changing R2.
 The Brotli proof compares the encoded bytes with the local `.br` file.
@@ -128,17 +212,19 @@ A malformed local Brotli pair fails local validation before the read-back and do
 
 ## Skip unchanged data
 
-The default mode uploads and reads back every object, as before.
-Add `--skip-unchanged` to any R2 publish command to reuse matching data objects.
-This mode still uploads and reads back every manifest and catalog.
-The order is data objects, their sampled comparison, manifests, and then catalogs.
-A failed data upload or sample prevents the later manifests and catalogs.
+The default mode downloads every stored object that it reuses, and compares all bytes.
+Add `--skip-unchanged` to any R2 publish command to reuse matching data objects by their metadata.
+This mode downloads only a sample of the reused data objects.
+It still makes the full comparison for every manifest and for the catalog.
+The order is data objects, their sampled comparison, manifests, and then the catalog.
+A failed data object or sample prevents the later manifests and the catalog.
 
-The publisher obtains a fresh REST listing for each target prefix before its data uploads.
+The publisher obtains a fresh REST listing for each target prefix before its data objects.
 It requests up to 1,000 entries per page and follows the returned cursors.
 The [R2 listing API](https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/objects/methods/list/) can include size, ETag, and HTTP metadata.
 This lets one listing supply the proof fields without a separate request for each object.
-A listing error discards the prefix receipt and uses the normal upload path.
+The listing only shortens the work, and it never permits a write.
+If the listing fails or omits an object, the publisher makes the full check of that object.
 No cached listing or earlier publication receipt can authorize a skip.
 
 A skip requires the stored size, content-type, cache-control, and content-encoding to equal the intended upload values.
@@ -152,11 +238,12 @@ The publisher does not replace absence with `identity`.
 
 A missing HTTP metadata object, content-type, or cache-control still prevents a skip.
 The publisher always sets content-type and cache-control, so their absence cannot prove a match.
-A multipart ETag, malformed value, other missing proof field, or mismatch uses the normal upload and read-back path.
+A multipart ETag, malformed value, other missing proof field, or mismatch leads to the full check of that object.
+The full check then decides between an upload, a reuse, and a stop.
 
-After the data uploads, the publisher reads back a random sample of the skipped objects.
+After the data objects, the publisher reads back a random sample of the skipped objects.
 For each prefix batch, it samples the larger of 20 objects and 1% rounded up, limited to the skipped count.
-It compares these downloads with the local files through the existing size, encoding, and SHA-256 comparison.
+It compares these downloads with the local files through the same full comparison.
 A different body or a failed read stops the publish.
 The sampler never repairs a mismatch by silently uploading that object.
 
@@ -164,9 +251,10 @@ The publisher prints its random seed and the sample size for each prefix batch.
 Use `--skip-unchanged --skip-sample-seed NUMBER` to reproduce a sample with the same publisher build and object plan.
 The sampler sorts keys before it shuffles them, so listing and filesystem order do not change the sample.
 The seed option requires `--skip-unchanged`.
-A command without the flag keeps the established full comparison.
+A command without the flag makes the full comparison of every object.
 
-Each object emits a JSON status line for `skipped` or `uploaded-verified`.
+Each object emits a JSON status line for `skipped`, `reused-verified`, or `uploaded-verified`.
+A `reused-verified` object was equal in the full check, so the publisher did not upload it.
 A skipped line includes the matching live metadata.
 Sampled objects also emit `sample-verified` after the full comparison succeeds.
 At command exit, the publisher prints totals by prefix and corpus, including partial totals after a failed publish.

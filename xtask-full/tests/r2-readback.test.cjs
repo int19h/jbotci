@@ -171,6 +171,63 @@ for (const behavior of ['identity-changed', 'identity-double-weak', 'identity-mi
     });
 }
 
+// Start a stub that holds at most one object, and read that object back.
+async function readStub({ listed, status = 200, encoding = 'identity', listingStatus = 200 }) {
+    const requests = [];
+    const etag = createHash('md5').update(original).digest('hex');
+    const stub = http.createServer((request, response) => {
+        const listing = new URL(request.url, 'http://localhost').pathname.endsWith('/objects');
+        requests.push(listing ? 'list' : 'get');
+        response.statusCode = listing ? listingStatus : status;
+        if (!listing) response.setHeader('ETag', `W/"${etag}"`);
+        response.end(listing ? JSON.stringify({ success: true, result: listed ?? [] }) : original);
+    });
+    await listenStub(stub);
+    const downloaded = path.join(fs.mkdtempSync(path.join(root, 'read-stub-')), 'object');
+    const metadata = `${downloaded}.json`;
+    try {
+        await readback({ account: 'stub-account', bucket: 'stub-bucket', key, encoding, downloaded, metadata,
+            headers: { Authorization: 'Bearer stub-token' }, apiBase: `http://127.0.0.1:${stub.address().port}` });
+        return { requests, receipt: JSON.parse(fs.readFileSync(metadata)), body: fs.existsSync(downloaded) };
+    } catch (error) {
+        assert.equal(fs.existsSync(metadata), false);
+        return { requests, code: error.code };
+    } finally { await new Promise(resolve => stub.close(resolve)); }
+}
+
+function listedObject(change = {}) {
+    return { key, size: original.length, etag: createHash('md5').update(original).digest('hex'),
+        http_metadata: { contentType: 'application/octet-stream', cacheControl: 'immutable' }, ...change };
+}
+
+test('a key is absent only when the listing and the object request both say so', async () => {
+    assert.deepEqual(await readStub({ status: 404 }), { requests: ['list', 'get'], receipt: { absent: key }, body: false });
+    // A longer key with the same start is another object.
+    const longer = await readStub({ listed: [listedObject({ key: `${key}.br` })], status: 404 });
+    assert.deepEqual(longer.receipt, { absent: key });
+    // The listing omits an object that exists.
+    assert.deepEqual(await readStub({ status: 200 }), { requests: ['list', 'get'], code: 'metadata' });
+    // Another failure says nothing about the key.
+    for (const status of [403, 500, 503]) assert.equal((await readStub({ status })).code, 'http');
+    for (const listingStatus of [403, 404, 503]) {
+        assert.deepEqual(await readStub({ listingStatus, status: 404 }), { requests: ['list'], code: 'http' });
+    }
+    assert.equal((await readStub({ listed: [listedObject()], status: 404 })).code, 'http');
+});
+
+test('a listed object without a size or HTTP metadata is an incomplete proof', async () => {
+    for (const change of [{ size: undefined }, { http_metadata: undefined }]) {
+        assert.deepEqual(await readStub({ listed: [listedObject(change)] }), { requests: ['list'], code: 'metadata' });
+    }
+});
+
+test('an object that is stored without Brotli gives its receipt to a Brotli check', async () => {
+    const { receipt, body } = await readStub({ listed: [listedObject()], encoding: 'br' });
+    assert.equal(body, true);
+    assert.equal(receipt.body_encoding, null);
+    assert.equal(Object.hasOwn(receipt.stored.http_metadata, 'contentEncoding'), false);
+});
+
 test('ETag diagnostics retain raw ASCII values with bounds and omit every non-ASCII value', () => {
     const raw = 'W/W/"unmodified"';
     assert.equal(etagDiagnostic(raw), raw);

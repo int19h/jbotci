@@ -29,9 +29,11 @@ mod quote;
 use quote::QuoteDepth;
 
 mod xml_space;
-use xml_space::{is_all_xml_space, split_plain_space};
+use xml_space::{is_all_xml_space, plain_text_projection, split_plain_space};
 
 mod import;
+#[cfg(feature = "site_access_probe")]
+pub use import::embedded_site_access_count;
 #[cfg(test)]
 use import::{
     BlockParseState, EMBEDDED_CLL_CHAPTERS, chrestomathy_area_no_parse_rows, decode_chapter_xml,
@@ -78,6 +80,9 @@ pub use links::{
     cll_link_href, cll_resolve_example_reference, cll_resolve_section_reference,
     cll_search_chunk_href, section_href,
 };
+
+mod page_references;
+pub use page_references::{CllPageReferenceCollector, CllPageReferences};
 
 mod search;
 #[cfg(test)]
@@ -304,7 +309,7 @@ fn chrestomathy_table_group_texts(
 #[ensures(ret.as_ref().is_none_or(|text| !is_all_xml_space(text)))]
 fn chrestomathy_table_source_cell_text(site: &CllSite, row: &[CllTableCell]) -> Option<String> {
     row.first()
-        .map(|cell| normalized_plain_text(&blocks_plain_text(site, &cell.blocks)))
+        .map(|cell| blocks_plain_text(site, &cell.blocks))
         .filter(|text| !is_all_xml_space(text))
 }
 
@@ -1065,15 +1070,6 @@ pub fn cll_section_chapter_title(site: &CllSite, section_id: &str) -> Option<Str
         .map(|chapter| chapter.chapter_title.clone())
 }
 
-/// The plain text of `inlines`: search text and embedding input. Each run
-/// of XML whitespace and U+00A0 becomes one space, because plain text
-/// writes U+00A0 as an ordinary space. Plain text keeps the book's letters.
-#[requires(true)]
-#[ensures(true)]
-fn inline_plain_text_in_scope(inlines: &[CllInline], scope: &jbotci_budget::TextScope) -> String {
-    inline_text_in_scope(inlines, CllTextContext::latin(), scope)
-}
-
 /// The text of `inlines` in `context`: the plain text, with each text node
 /// in the letters that `context` gives it. Table cells in Markdown use it.
 #[requires(true)]
@@ -1096,13 +1092,27 @@ fn inline_text_at_depth(
     quote_depth: QuoteDepth,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    let output = unjoined_inline_text(inlines, context, quote_depth, scope);
+    scope.join(split_plain_space(&output), " ")
+}
+
+/// The text of `inlines` in `context` with the whitespace of the source. The
+/// caller joins the words.
+#[requires(true)]
+#[ensures(true)]
+fn unjoined_inline_text(
+    inlines: &[CllInline],
+    context: CllTextContext,
+    quote_depth: QuoteDepth,
+    scope: &jbotci_budget::TextScope,
+) -> jbotci_budget::TextBuffer {
     let mut visitor = InlineTextVisitor {
         output: scope.buffer(),
         quote_depth,
         context,
     };
     visitor.visit_inline_run(inlines);
-    scope.join(split_plain_space(&visitor.output), " ")
+    visitor.output
 }
 
 /// The letters of adjacent valsi parts in `context`, with no space added
@@ -1252,17 +1262,6 @@ impl CllBlockVisitor for InlineTextVisitor {
     }
 }
 
-/// The plain text of `blocks`, with the spaces of `inline_plain_text_in_scope`.
-#[requires(true)]
-#[ensures(true)]
-fn blocks_plain_text_in_scope(
-    site: &CllSite,
-    blocks: &[CllBlock],
-    scope: &jbotci_budget::TextScope,
-) -> String {
-    blocks_text_in_scope(site, blocks, CllTextContext::latin(), scope)
-}
-
 /// The text of `blocks` in `context`, with the spaces of
 /// `inline_text_in_scope`. Table cells in Markdown use it.
 #[requires(true)]
@@ -1273,13 +1272,27 @@ fn blocks_text_in_scope(
     context: CllTextContext,
     scope: &jbotci_budget::TextScope,
 ) -> String {
+    let output = unjoined_blocks_text(site, blocks, context, scope);
+    scope.join(split_plain_space(&output), " ")
+}
+
+/// The text of `blocks` in `context`, with a line break after each piece. The
+/// caller joins the words.
+#[requires(true)]
+#[ensures(true)]
+fn unjoined_blocks_text(
+    site: &CllSite,
+    blocks: &[CllBlock],
+    context: CllTextContext,
+    scope: &jbotci_budget::TextScope,
+) -> jbotci_budget::TextBuffer {
     let mut visitor = BlockTextVisitor {
         site,
         output: scope.buffer(),
         context,
     };
     visitor.visit_blocks(blocks);
-    scope.join(split_plain_space(&visitor.output), " ")
+    visitor.output
 }
 
 #[invariant(true)]
@@ -6230,6 +6243,47 @@ mod tests {
         }
     }
 
+    /// The unrestricted plain text and a bounded text have the same words. The
+    /// unrestricted text joins them outside the byte account, and a bounded
+    /// text charges its join.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_text_joins_words_and_a_bounded_text_charges_the_join() {
+        let inlines = [CllInline::Text("  mi\t\n\u{a0}do  ".to_owned())];
+        assert_eq!(inline_plain_text(&inlines), "mi do");
+        let paragraph = CllBlock::Paragraph {
+            anchor_id: None,
+            role: None,
+            language: None,
+            text: "  mi\t\n\u{a0}do  ".to_owned(),
+            inlines: inlines.to_vec(),
+        };
+        let site = embedded_cll_site().expect("embedded CLL should load");
+        assert_eq!(blocks_plain_text(site, &[paragraph]), "mi do");
+
+        let scope_of = |bytes| {
+            jbotci_budget::TextScope::new(
+                jbotci_budget::ByteLimit::new(bytes).expect("a positive limit"),
+            )
+        };
+        let scope = scope_of(4);
+        let joined = scope.join(["mi", "do"], " ");
+        assert!(scope.finish(joined).is_err(), "`mi do` has five bytes");
+
+        // The source text and the joined text are both live at the join.
+        let inlines = [CllInline::Text("mi do".to_owned())];
+        for (bytes, expected) in [(9, None), (10, Some("mi do".to_owned()))] {
+            let scope = scope_of(bytes);
+            let text = inline_text_in_scope(&inlines, CllTextContext::latin(), &scope);
+            assert_eq!(
+                scope.finish_intermediate(text).ok(),
+                expected,
+                "{bytes} bytes"
+            );
+        }
+    }
+
     /// The book's quotations read with their marks in every plain text: a
     /// nested quotation from the book takes single marks inside double
     /// ones, both in an example line and in a paragraph, and an index term
@@ -6764,14 +6818,35 @@ pub fn render_cukta_request_with_limit(
         .map_err(|_| CllError::OutputLimit { limit })
 }
 
+/// A scope for plain text that no output limit bounds.
+#[requires(true)]
+#[ensures(ret.limit().get() == usize::MAX)]
+fn unlimited_text_scope() -> jbotci_budget::TextScope {
+    jbotci_budget::TextScope::new(
+        jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+    )
+}
+
+/// The plain text of `inlines`: search text and embedding input. Each run
+/// of XML whitespace and U+00A0 becomes one space, because plain text
+/// writes U+00A0 as an ordinary space. Plain text keeps the book's letters.
+///
+/// The import calls this for every paragraph. No limit bounds this text, so
+/// `plain_text_projection` joins the words in one pass, and only the pieces
+/// that the visitor writes are charged to the scope.
 #[requires(true)]
 #[ensures(true)]
+#[expensive_ensures(ret == inline_text_in_scope(inlines, CllTextContext::latin(), &unlimited_text_scope()))]
 fn inline_plain_text(inlines: &[CllInline]) -> String {
-    let scope = jbotci_budget::TextScope::new(
-        jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+    let scope = unlimited_text_scope();
+    let output = unjoined_inline_text(
+        inlines,
+        CllTextContext::latin(),
+        QuoteDepth::OUTSIDE,
+        &scope,
     );
     scope
-        .finish(inline_plain_text_in_scope(inlines, &scope))
+        .finish(plain_text_projection(&output))
         .expect("unrestricted plain text")
 }
 
@@ -6779,9 +6854,7 @@ fn inline_plain_text(inlines: &[CllInline]) -> String {
 #[requires(true)]
 #[ensures(true)]
 fn cmavo_cell_plain_text(inlines: &[CllInline]) -> String {
-    let scope = jbotci_budget::TextScope::new(
-        jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
-    );
+    let scope = unlimited_text_scope();
     let text = if let Some(parts) = cmavo_table::cmavo_word_parts(inlines) {
         if parts.is_empty() {
             String::new()
@@ -6797,16 +6870,19 @@ fn cmavo_cell_plain_text(inlines: &[CllInline]) -> String {
     };
     scope.finish(text).expect("unrestricted plain text")
 }
+
+/// The plain text of `blocks`, with the spaces of `inline_plain_text`.
 #[requires(true)]
 #[ensures(true)]
+#[expensive_ensures(ret == blocks_text_in_scope(site, blocks, CllTextContext::latin(), &unlimited_text_scope()))]
 fn blocks_plain_text(site: &CllSite, blocks: &[CllBlock]) -> String {
-    let scope = jbotci_budget::TextScope::new(
-        jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
-    );
+    let scope = unlimited_text_scope();
+    let output = unjoined_blocks_text(site, blocks, CllTextContext::latin(), &scope);
     scope
-        .finish(blocks_plain_text_in_scope(site, blocks, &scope))
+        .finish(plain_text_projection(&output))
         .expect("unrestricted plain text")
 }
+
 #[requires(true)]
 #[ensures(true)]
 fn escape_html_in_scope(input: &str, scope: &jbotci_budget::TextScope) -> String {
