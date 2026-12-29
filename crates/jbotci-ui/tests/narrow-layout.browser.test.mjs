@@ -1,0 +1,519 @@
+// Serve a debug web build at JBOTCI_TEST_URL, as for gentufa-output.browser.test.mjs.
+// For classic Chromium scrollbars, run the suite with JBOTCI_HEADED=1 and a display.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+
+const url = process.env.JBOTCI_TEST_URL;
+const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+const headed = process.env.JBOTCI_HEADED === "1";
+const shots = process.env.JBOTCI_SCREENSHOTS_DIR;
+const widths = [320, 360, 393, 423, 600, 1000];
+const tabNames = ["Blocks", "Tree", "groups", "plain", "mekso", "IPA"];
+const toolbar = "#gentufa-view-toolbar";
+const nav = ".app-topbar-left nav";
+
+async function launch(t) {
+  const require = createRequire(import.meta.url);
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const browser = await drivers[engine].launch({
+    headless: !headed,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  t.after(() => browser.close());
+  return browser;
+}
+
+async function open(context, text = "le cabna jbobau", dialect = "(jboponei)", options = {}) {
+  const page = await context.newPage();
+  const target = new URL("gentufa", url.endsWith("/") ? url : url + "/");
+  target.search = new URLSearchParams({ text, dialect, ...options });
+  await page.goto(target.href);
+  await page.waitForSelector(toolbar, { timeout: 120_000 });
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await painted(page);
+  return page;
+}
+
+async function painted(page) {
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+  });
+}
+
+async function snapshot(page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector(".app-topbar");
+    const left = bar.querySelector(".app-topbar-left");
+    const pane = document.querySelector(".spa-main");
+    const tools = document.querySelector("#gentufa-view-toolbar");
+    const rect = (element) => element.getBoundingClientRect().toJSON();
+    const boxes = (selectors) => Array.from(document.querySelectorAll(selectors), (el) => rect(el).width);
+    const brand = left.querySelector(".app-topbar-brand-logo");
+    const divider = tools.querySelector(".view-toolbar-divider");
+    return {
+      width: innerWidth,
+      gutter: pane.offsetWidth - pane.clientWidth,
+      gutterMode: getComputedStyle(pane).scrollbarGutter,
+      paneColor: getComputedStyle(pane).backgroundColor,
+      pageColor: getComputedStyle(document.querySelector(".app-page")).backgroundColor,
+      overflow: pane.scrollHeight > pane.clientHeight,
+      bar: rect(bar),
+      left: rect(left),
+      find: rect(bar.querySelector(".app-topbar-right .page-find-control")),
+      top: {
+        theme: !!left.querySelector(".app-topbar-theme-mode"),
+        script: !!left.querySelector(".app-topbar-orthography"),
+        logoWidth: brand ? rect(brand).width : 0,
+        tight: bar.classList.contains("is-tight"),
+        carousel: !!left.querySelector(".app-topbar-nav-carousel"),
+      },
+      tools: rect(tools),
+      views: rect(tools.querySelector(".view-tabs")),
+      output: rect(tools.querySelector(".text-tabs")),
+      checks: rect(tools.querySelector(".controls")),
+      field: rect(document.querySelector(".brackets-output")),
+      divider: divider && { ...rect(divider), row: getComputedStyle(divider).gridRowStart },
+      toolsClass: tools.className,
+      topClass: bar.className,
+      topProbes: boxes(".app-topbar-fit-probe"),
+      toolProbes: boxes(".gentufa-toolbar-fit-probe"),
+      tabs: Array.from(tools.querySelectorAll("button"), (button) => ({
+        width: rect(button).width,
+        height: rect(button).height,
+        top: rect(button).top,
+        group: button.classList.contains("view-tab") ? "view" : "output",
+        icon: button.querySelector('svg[aria-hidden="true"]')?.getAttribute("viewBox"),
+        label: button.getAttribute("aria-label"),
+        title: button.title,
+        visibleLabel: !!button.querySelector(".tab-label")?.getClientRects().length,
+      })),
+    };
+  });
+}
+
+function near(a, b, message) {
+  assert.ok(Math.abs(a - b) <= 1, `${message}: ${a} vs. ${b}`);
+}
+
+function toolState(layout) {
+  if (layout.toolsClass.includes("is-three-rows")) return 4;
+  if (layout.toolsClass.includes("is-two-rows")) return 3;
+  return layout.toolsClass.includes("is-icons") ? 2 : 1;
+}
+
+function barState({ theme, script, logoWidth, tight, carousel }, fullWidth) {
+  if (carousel) return 7;
+  if (tight) return logoWidth === 0 ? 6 : logoWidth < fullWidth - 1 ? 5 : 4;
+  return script ? 1 : theme ? 2 : 3;
+}
+
+function checkToolbar(layout, expected) {
+  assert.equal(toolState(layout), expected);
+  assert.deepEqual(layout.tabs.map((tab) => tab.label).sort(), tabNames.toSorted());
+  assert.ok(layout.tabs.every((tab) => tab.icon === "0 0 16 16"));
+  assert.ok(layout.tabs.every((tab) => tab.title.startsWith(tab.label + ": ")));
+  assert.ok(layout.tabs.every((tab) => tab.visibleLabel === (expected === 1)));
+  for (const group of ["view", "output"]) {
+    const row = layout.tabs.filter((tab) => tab.group === group);
+    assert.ok(row.every((tab) => tab.top === row[0].top), `${group} tabs share one row`);
+  }
+  assert.ok(layout.divider, "divider is a toolbar grid item");
+  assert.equal(layout.divider.row, expected === 4 ? "2" : "1");
+  near(layout.divider.left, 0, "divider left edge");
+  near(layout.divider.right, layout.width, "divider right edge");
+  near(layout.views.bottom, layout.divider.bottom, "view tabs touch the divider");
+  near(layout.field.bottom, layout.output.top, "output tabs touch the field");
+  if (expected <= 2) {
+    assert.ok(layout.checks.top < layout.views.bottom);
+    assert.ok(layout.views.right <= layout.checks.left && layout.checks.right <= layout.output.left);
+  } else {
+    assert.ok(layout.views.bottom <= layout.checks.top);
+    if (expected === 3) assert.ok(layout.views.right < layout.output.left);
+    else assert.ok(layout.output.bottom <= layout.views.top);
+  }
+}
+
+test("all measured states are stable on a one-pixel sweep", { skip: !url, timeout: 240_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 1000, height: 410 } });
+  const page = await open(context);
+  const initial = await snapshot(page);
+  assert.equal(initial.topProbes.length, 6);
+  assert.equal(initial.toolProbes.length, 3);
+  assert.ok(initial.top.logoWidth > 0);
+  if (headed && engine === "chromium") assert.ok(initial.gutter > 0, "classic scrollbar takes width");
+
+  await page.evaluate(() => {
+    const bar = document.querySelector(".app-topbar");
+    const tools = document.querySelector("#gentufa-view-toolbar");
+    window.layoutChanges = [0, 0];
+    new MutationObserver((changes) => {
+      for (const [index, target] of [bar, tools].entries()) {
+        const values = changes.filter((change) => change.target === target).map((change) => change.oldValue);
+        values.push(target.className);
+        window.layoutChanges[index] += values.slice(1).filter((value, i) => value !== values[i]).length;
+      }
+    }).observe(document.querySelector(".app-page"), {
+      attributes: true, attributeFilter: ["class"], attributeOldValue: true, subtree: true,
+    });
+  });
+
+  const seen = new Map();
+  const barStates = new Set();
+  const toolsStates = new Set();
+  let at578;
+  for (const sequence of [
+    Array.from({ length: 681 }, (_, index) => 1000 - index),
+    Array.from({ length: 680 }, (_, index) => 321 + index),
+  ]) {
+    for (const width of sequence) {
+      await page.evaluate(() => { window.layoutChanges = [0, 0]; });
+      await page.setViewportSize({ width, height: 410 });
+      await painted(page);
+      const current = await snapshot(page);
+      const mutations = await page.evaluate(() => window.layoutChanges);
+      assert.ok(mutations.every((count) => count <= 1), `layout changes at ${width}: ${mutations}`);
+      const top = barState(current.top, initial.top.logoWidth);
+      const tools = toolState(current);
+      assert.equal(current.gutterMode, "stable");
+      assert.equal(current.gutter, initial.gutter);
+      assert.equal(current.paneColor, current.pageColor);
+      near(current.bar.width, width, "bar is outside the scroll pane");
+      assert.ok(current.left.right <= current.find.left + 1, `bar overlaps at ${width}`);
+      checkToolbar(current, tools);
+      // The CSS changes sizing rules at 760px. The widths of the probes
+      // stay fixed on either side of it, even when the active state changes.
+      const key = width > 760 ? "wide probes" : "narrow probes";
+      const probes = [...current.topProbes, ...current.toolProbes];
+      if (seen.has(key)) assert.deepEqual(probes, seen.get(key), `probe widths at ${width}`);
+      else seen.set(key, probes);
+      if (seen.has(width)) assert.deepEqual([top, tools], seen.get(width), `states at ${width}`);
+      else seen.set(width, [top, tools]);
+      barStates.add(top);
+      toolsStates.add(tools);
+      if (width === 578) {
+        const answer = [top, tools, current.gutter, current.tools.width];
+        if (at578) assert.deepEqual(answer, at578);
+        at578 = answer;
+      }
+    }
+  }
+  assert.deepEqual([...barStates].sort(), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual([...toolsStates].sort(), [1, 2, 3]);
+  await page.evaluate(() => { window.layoutChanges = [0, 0]; });
+  await painted(page);
+  assert.deepEqual(await page.evaluate(() => window.layoutChanges), [0, 0]);
+
+  const width = 578;
+  await page.setViewportSize({ width, height: 600 });
+  await painted(page);
+  const tall = await snapshot(page);
+  checkToolbar(tall, toolState(tall));
+  assert.equal(tall.overflow, false, "large pane has an empty scrollbar gutter");
+  assert.deepEqual([barState(tall.top, initial.top.logoWidth), toolState(tall), tall.gutter, tall.tools.width], at578);
+  await context.close();
+});
+
+test("the real results, tab names, and search work in narrow layouts", { skip: !url, timeout: 120_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 1000, height: 760 } });
+  const otherHosts = new Set();
+  const origin = new URL(url).origin;
+  context.on("request", (request) => {
+    const requested = new URL(request.url());
+    if (["http:", "https:"].includes(requested.protocol) && requested.origin !== origin) {
+      otherHosts.add(requested.origin);
+    }
+  });
+  const page = await open(context, undefined, undefined, { glosses: "true" });
+  const toolbarLocator = page.locator(toolbar);
+  assert.ok(await page.locator(".blocks-view").isVisible());
+  assert.ok(await page.locator(".gentufa-dialect-control").isVisible());
+
+  for (const theme of ["light", "dark"]) {
+    if (shots) await mkdir(shots, { recursive: true });
+    await page.setViewportSize({ width: 1000, height: 760 });
+    await page.getByRole("button", { name: `Use ${theme} theme` }).click();
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 760 });
+      await painted(page);
+      const current = await snapshot(page);
+      checkToolbar(current, toolState(current));
+      assert.ok(await page.locator(".blocks-view").isVisible());
+      assert.ok(await page.locator(".gentufa-dialect-control").isVisible());
+      if (shots) await page.screenshot({ path: join(shots, `${width}-${theme}.png`), animations: "disabled" });
+    }
+  }
+
+  for (const width of [1000, 393]) {
+    await page.setViewportSize({ width, height: 760 });
+    await painted(page);
+    const before = await snapshot(page);
+    const blocks = toolbarLocator.getByRole("button", { name: "Blocks", exact: true });
+    const tree = toolbarLocator.getByRole("button", { name: "Tree", exact: true });
+    await blocks.focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await tree.evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    assert.equal(await tree.getAttribute("aria-current"), "page");
+    assert.ok(await page.locator(".table-view").isVisible());
+    await blocks.click();
+    const groups = toolbarLocator.getByRole("tab", { name: "groups", exact: true });
+    await groups.click();
+    for (const name of ["plain", "mekso", "IPA", "groups"]) {
+      await page.keyboard.press("ArrowRight");
+      const selected = toolbarLocator.getByRole("tab", { name, exact: true });
+      assert.equal(await selected.getAttribute("aria-selected"), "true");
+      assert.equal(await selected.evaluate((el) => el === document.activeElement), true);
+    }
+    assert.deepEqual((await snapshot(page)).toolProbes, before.toolProbes);
+    const find = page.getByRole("searchbox", { name: "Find on this page" });
+    await find.fill("cábna");
+    assert.ok(await page.locator(".page-find-hit").count() > 0);
+    assert.equal(await toolbarLocator.locator("mark").count(), 0);
+    if (await page.evaluate(() => typeof window.find === "function")) {
+      const matches = await page.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        let count = 0;
+        while (window.find("mekso") && count < 10) count++;
+        return count;
+      });
+      assert.equal(matches, width === 1000 ? 1 : 0);
+    }
+  }
+
+  await page.setViewportSize({ width: 1000, height: 760 });
+  for (const script of ["Cyrillic", "Zbalermorna", "Latin"]) {
+    await page.getByRole("button", { name: `${script} orthography` }).click();
+    assert.ok(await page.locator(`.orthography-${script.toLowerCase()}`).isVisible());
+    await page.setViewportSize({ width: 423, height: 760 });
+    await painted(page);
+    const current = await snapshot(page);
+    checkToolbar(current, toolState(current));
+    await page.setViewportSize({ width: 1000, height: 760 });
+    await painted(page);
+  }
+
+  for (const [percent, width, state] of [[150, 393, 3], [200, 320, 4]]) {
+    await page.evaluate((percent) => { document.documentElement.style.fontSize = percent + "%"; }, percent);
+    await page.setViewportSize({ width, height: 760 });
+    await painted(page);
+    checkToolbar(await snapshot(page), state);
+    assert.ok(await page.locator(".blocks-view").isVisible());
+    if (percent < 200) assert.ok(await page.locator(".gentufa-dialect-control").isVisible());
+  }
+  assert.deepEqual([...otherHosts], []);
+  await context.close();
+});
+
+test("the six icon tabs reach their measured least width together", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 393, height: 760 } });
+  const page = await open(context);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+  await painted(page);
+  const minimum = await page.evaluate(() => {
+    const container = document.querySelector(".spa-gentufa-page .page-container");
+    const probe = document.getElementById("gentufa-toolbar-icons-min-probe");
+    const style = getComputedStyle(container);
+    return probe.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+  });
+  const container = page.locator(".spa-gentufa-page .page-container");
+  await container.evaluate((el, width) => { el.style.width = `${width}px`; }, minimum);
+  await painted(page);
+  const tight = await snapshot(page);
+  checkToolbar(tight, 3);
+  assert.ok(Math.abs(tight.output.left - tight.views.right - 0.35 * 24) < 0.1);
+  assert.ok(tight.tabs.every((tab) => Math.abs(tab.width - (1.65 * 24 + 2)) < 0.1));
+  await container.evaluate((el, width) => { el.style.width = `${width}px`; }, minimum - 1);
+  await painted(page);
+  checkToolbar(await snapshot(page), 4);
+  await context.close();
+});
+
+test("coarse pointers can use the free space around Gentufa tabs", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 393, height: 760 }, hasTouch: true });
+  const page = await open(context);
+  assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true);
+  const current = await snapshot(page);
+  assert.ok(current.tabs.every((tab) => tab.height >= 32));
+  for (const [percent, width] of [[100, 393], [200, 320]]) {
+    await page.evaluate((percent) => { document.documentElement.style.fontSize = percent + "%"; }, percent);
+    await page.setViewportSize({ width, height: 760 });
+    await painted(page);
+    for (const [selector, edge, offset, selected] of [
+      [".view-tab", "y", -7, ["aria-current", "page"]],
+      [".text-tab", "bottom", 7, ["aria-selected", "true"]],
+    ]) {
+      const tabs = page.locator(`${toolbar} ${selector}`);
+      // Use a different tab after the resize so the hit still has to select it.
+      const index = percent === 100 ? 1 : 0;
+      const button = tabs.nth(index);
+      await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await painted(page);
+      const target = await button.boundingBox();
+      const y = edge === "bottom" ? target.y + target.height : target.y;
+      const point = { x: target.x + target.width / 2, y: y + offset };
+      assert.equal(await button.evaluate((el, point) =>
+        document.elementFromPoint(point.x, point.y) === el, point), true);
+      await page.touchscreen.tap(point.x, point.y);
+      await page.waitForFunction(({ selector, index, selected }) =>
+        document.querySelectorAll(selector)[index]?.getAttribute(selected[0]) === selected[1],
+      { selector: `${toolbar} ${selector}`, index, selected });
+    }
+  }
+  await context.close();
+});
+
+test("a long find count fits beside the tight links", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 393, height: 760 } });
+  const page = await open(context, "mi klama .i ".repeat(128) + "mi klama", "()");
+  const before = await snapshot(page);
+  assert.equal(before.top.tight, true);
+  const search = page.getByRole("searchbox", { name: "Find on this page" });
+  await search.fill("kláma");
+  const counter = page.locator(".page-find-count");
+  await page.waitForFunction(() => /\d+\/\d{3,}/.test(document.querySelector(".page-find-count")?.textContent));
+  for (let step = 0; step < 10; step++) {
+    await page.getByRole("button", { name: "Next page find match" }).click();
+  }
+  assert.match(await counter.textContent(), /^10\/\d{3,}$/);
+  const after = await snapshot(page);
+  assert.deepEqual(after.top, before.top);
+  assert.ok(after.left.right <= after.find.left + 1);
+  const next = page.getByRole("button", { name: "Next page find match" });
+  const bounds = await next.boundingBox();
+  assert.ok(bounds.y + bounds.height <= after.find.bottom + 1);
+  await context.close();
+});
+
+// Only this test controls the completion of a compute request. The application
+// still starts and finishes its normal Gentufa activity.
+const timedClient = `
+import * as original from "./worker-client.js?original";
+export const jbotciWorkerClientAssetPin = original.jbotciWorkerClientAssetPin;
+export function createWorkerClient(options) {
+  const client = original.createWorkerClient(options);
+  return {
+    ...client,
+    request(channel, payload) {
+      const timing = globalThis.testActivity;
+      if (options.label !== "compute" || !timing?.durations.length ||
+          JSON.parse(payload).type !== "gentufa-page") return client.request(channel, payload);
+      const duration = timing.durations.shift();
+      const event = { start: performance.now() };
+      timing.jobs.push(event);
+      return new Promise((_, reject) => setTimeout(() => {
+        event.end = performance.now();
+        reject(new Error("Controlled compute reply"));
+      }, duration));
+    },
+  };
+}
+`;
+
+async function activityRun(page, durations, text) {
+  return page.evaluate(async ({ durations, text }) => {
+    const line = document.querySelector(".app-topbar-activity-line");
+    const header = document.querySelector(".app-topbar");
+    const status = header.querySelector('[role="status"]');
+    const input = document.querySelector("#gentufa-text");
+    const parse = document.querySelector(".btn-parse");
+    const frames = [];
+    const timing = { durations, jobs: [] };
+    window.testActivity = timing;
+    const dispatch = (text) => {
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      parse.click();
+    };
+    const sample = () => {
+      const style = getComputedStyle(line);
+      frames.push({
+        time: performance.now(),
+        visible: style.display !== "none" && Number(style.opacity) > 0,
+        opacity: Number(style.opacity),
+        height: line.getBoundingClientRect().height,
+        pageTop: document.querySelector(".spa-main").getBoundingClientRect().top,
+        working: status.textContent.trim() === "Working",
+        animation: getComputedStyle(line, "::after").animationName,
+      });
+    };
+    sample();
+    const count = durations.length;
+    dispatch(text);
+    let secondSent = false;
+    const started = performance.now();
+    while (performance.now() - started < 1500) {
+      await new Promise(requestAnimationFrame);
+      sample();
+      if (count === 2 && timing.jobs[0]?.end && !secondSent) {
+        dispatch(text + " .i mi klama");
+        secondSent = true;
+      }
+      if (timing.jobs.length === count && performance.now() - timing.jobs.at(-1).end > 460) break;
+    }
+    return { jobs: timing.jobs, frames };
+  }, { durations, text });
+}
+
+test("the activity line delays, fades, and stops drawing when idle", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 1000, height: 760 }, serviceWorkers: "block" });
+  await context.route(/\/worker-client\.js$/, (route) =>
+    route.fulfill({ contentType: "text/javascript", body: timedClient }));
+  const page = await open(context);
+  const header = page.locator(".app-topbar");
+  const line = header.locator(".app-topbar-activity-line");
+  assert.equal(await line.count(), 1);
+  assert.equal(await header.locator(".is-loading, .app-topbar-link-dots, .app-topbar-activity-dots").count(), 0);
+  await line.waitFor({ state: "hidden" });
+
+  const short = await activityRun(page, [50], "mi klama");
+  assert.equal(short.jobs.length, 1);
+  assert.ok(short.frames.some((frame) => frame.working));
+  assert.ok(short.frames.every((frame) => !frame.visible));
+
+  for (const [width, durations, text, motion] of [
+    [1000, [150], "mi cadzu", "no-preference"],
+    [320, [150, 150], "do tavla", "no-preference"],
+    [393, [150], "mi tavla", "reduce"],
+  ]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.emulateMedia({ reducedMotion: motion });
+    const { jobs, frames } = await activityRun(page, durations, text);
+    assert.equal(jobs.length, durations.length);
+    const shown = frames.filter((frame) => frame.visible);
+    assert.ok(shown.length > 0);
+    const first = shown[0];
+    const last = shown.at(-1);
+    const end = jobs.at(-1).end;
+    assert.ok(first.time - jobs[0].start >= 95 && first.time - jobs[0].start < 150,
+      `starts after ${first.time - jobs[0].start}ms`);
+    assert.ok(last.time - end >= 360 && last.time - end <= 430, `ends after ${last.time - end}ms`);
+    assert.ok(shown.every((frame) => frame.height === 3));
+    assert.ok(frames.every((frame) => frame.pageTop === frames[0].pageTop));
+    assert.ok(frames.filter((frame) => frame.time > first.time && frame.time < last.time).every((frame) => frame.visible));
+    assert.ok(shown.some((frame) => frame.time > end + 80 && !frame.working && frame.opacity === 1));
+    assert.ok(shown.some((frame) => frame.opacity > 0 && frame.opacity < 1));
+    assert.equal(first.animation, motion === "reduce" ? "app-topbar-activity-pulse" : "app-topbar-activity-move");
+    assert.equal(await line.evaluate((el) => el.getAnimations({ subtree: true }).length), 0);
+  }
+
+  if (engine === "chromium") {
+    const session = await context.newCDPSession(page);
+    let paints = 0;
+    session.on("LayerTree.layerPainted", () => paints++);
+    await session.send("LayerTree.enable");
+    await page.waitForTimeout(100);
+    paints = 0;
+    await page.waitForTimeout(300);
+    assert.equal(paints, 0, "idle page paints no layers");
+  }
+  await context.close();
+});
