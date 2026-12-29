@@ -14,7 +14,7 @@ const READBACK_MESSAGES = {
     io: 'R2 read-back failed (untrusted details redacted)',
 };
 class ReadbackError extends Error {
-    constructor(code, bodyETag, storedETag) {
+    constructor(code, bodyETag, storedETag, httpStatus) {
         const etags = code === 'changed' ? {
             body_etag: etagDiagnostic(bodyETag), stored_etag: etagDiagnostic(storedETag),
         } : undefined;
@@ -22,6 +22,7 @@ class ReadbackError extends Error {
             ? `; body ETag=${JSON.stringify(etags.body_etag)}; stored ETag=${JSON.stringify(etags.stored_etag)}` : ''));
         this.code = code;
         this.etags = etags;
+        this.httpStatus = httpStatus;
     }
 }
 function etagDiagnostic(value) {
@@ -83,7 +84,7 @@ function request(url, headers) {
         const outgoing = client.get(url, { headers }, response => {
             if (response.statusCode !== 200) {
                 response.destroy();
-                reject(new ReadbackError('http'));
+                reject(new ReadbackError('http', undefined, undefined, response.statusCode));
             } else resolve(response);
         });
         outgoing.on('error', reject);
@@ -132,7 +133,17 @@ async function objectMetadata(base, key, headers) {
         const object = objects.find(object => object.key === key);
         if (object) return object;
     }
-    throw new ReadbackError('metadata');
+    return undefined;
+}
+
+async function objectExists(url, headers) {
+    try {
+        (await request(url, headers)).destroy();
+        return true;
+    } catch (error) {
+        if (error instanceof ReadbackError && error.httpStatus === 404) return false;
+        throw error;
+    }
 }
 
 async function listMetadata({ account, bucket, prefix, headers, apiBase = API_BASE }) {
@@ -164,12 +175,23 @@ async function readback({ account, bucket, key, encoding, downloaded, metadata, 
     const base = `${apiBase}/accounts/${encodeURIComponent(account)}/r2/buckets/${encodeURIComponent(bucket)}/objects`;
     const stored = await objectMetadata(base, key, headers);
     const objectUrl = new URL(`${base}/${key.split('/').map(encodeURIComponent).join('/')}`);
+    const objectHeaders = { ...headers, Accept: 'application/octet-stream', 'Accept-Encoding': encoding };
+    if (!stored) {
+        // The publisher writes only where this receipt says that the key is absent, so one source is not enough.
+        // The listing answered, so the account, the bucket and the credentials work. A 404 then means a missing key.
+        // A body that the listing omits is an incomplete proof.
+        if (await objectExists(objectUrl, objectHeaders)) throw new ReadbackError('metadata');
+        fs.writeFileSync(metadata, JSON.stringify({ absent: key }), { flag: 'wx' });
+        return;
+    }
+    if (!Number.isSafeInteger(stored.size) || !stored.http_metadata) throw new ReadbackError('metadata');
     // Measured Cloudflare behavior, 2026-10-31: identity GET returns W/"<md5>", without Content-Length or Content-Encoding.
     // A br GET with Accept-Encoding: br returns raw stored bytes, a strong ETag, Content-Encoding: br, and Content-Length.
     // List Objects uses snake_case http_metadata with camelCase keys, an unquoted plain-MD5 etag,
     // and no contentEncoding for uncompressed objects.
-    const response = await request(objectUrl, { ...headers, Accept: 'application/octet-stream', 'Accept-Encoding': encoding });
-    if (encoding === 'br' && (response.headers['content-encoding'] === undefined || response.headers['content-encoding'] === 'identity')) {
+    const response = await request(objectUrl, objectHeaders);
+    // An object that is stored without Brotli has no encoded bytes to lose. The caller reports the other encoding.
+    if (encoding === 'br' && stored.http_metadata.contentEncoding === 'br' && (response.headers['content-encoding'] === undefined || response.headers['content-encoding'] === 'identity')) {
         response.destroy();
         throw new ReadbackError('decoded');
     }
