@@ -1157,6 +1157,23 @@ fn spawn_latest_tracked(
     task
 }
 
+/// Whether `task` still waits for the answer to `request`. `sent` is the last
+/// request that its slot sent.
+///
+/// A second request for the same page would cancel the first one. The cancel
+/// ends the worker, with the book or the dictionary that it holds (#1498). A
+/// meaning search needs this check: a change of the search wakes the page
+/// effect directly and through the search result, in no fixed order.
+#[requires(true)]
+#[ensures(!ret || task.peek().is_some())]
+fn compute_request_is_open(
+    task: Signal<Option<LatestAsyncTask>>,
+    sent: Signal<Option<WebComputeRequest>>,
+    request: &WebComputeRequest,
+) -> bool {
+    task.peek().is_some() && sent.peek().as_ref() == Some(request)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[invariant(true)]
 struct VlackuSemanticResultState {

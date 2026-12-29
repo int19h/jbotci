@@ -2881,12 +2881,18 @@ pub(super) fn vlacku_compute_request(
     }
 }
 
+/// Build the request for the CLL page of `state`.
+///
+/// Only a meaning search reads `semantic`, so an effect that calls this
+/// function runs again for a new value only if its page shows that value. A
+/// run without need cancels a request and ends the worker that holds the
+/// imported book (#1498).
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn cukta_compute_request(
     base_path: &str,
     state: &CuktaWebState,
-    semantic: &CuktaSemanticResultState,
+    semantic: Signal<CuktaSemanticResultState>,
 ) -> WebComputeRequest {
     let CuktaWebView::Search(search_state) = &state.view else {
         return WebComputeRequest::CuktaPage {
@@ -2900,6 +2906,7 @@ pub(super) fn cukta_compute_request(
             state: state.clone(),
         };
     }
+    let semantic = semantic.read();
     let loading = !search_state.query.trim().is_empty()
         && (semantic.state.as_ref() != Some(search_state) || semantic.loading);
     let message = if semantic.state.as_ref() == Some(search_state) {
@@ -3658,6 +3665,7 @@ pub(super) async fn compute_request_json(
 thread_local! {
     static RECORDED_COMPUTE_CHANNELS: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
+    static COMPUTE_REQUESTS_STAY_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -3667,6 +3675,15 @@ pub(super) fn start_recording_compute_channels() {
     RECORDED_COMPUTE_CHANNELS.with(|channels| {
         *channels.borrow_mut() = Some(Vec::new());
     });
+}
+
+/// Until the end of the recording, no request gets an answer. A request is
+/// then open until the application cancels it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn leave_compute_requests_open() {
+    COMPUTE_REQUESTS_STAY_OPEN.set(true);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -3680,6 +3697,7 @@ pub(super) fn recorded_compute_channels() -> Vec<String> {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn stop_recording_compute_channels() {
+    COMPUTE_REQUESTS_STAY_OPEN.set(false);
     RECORDED_COMPUTE_CHANNELS.with(|channels| {
         *channels.borrow_mut() = None;
     });
@@ -3699,6 +3717,10 @@ pub(super) async fn compute_request_json(
             channels.push(channel.to_owned());
         }
     });
+    #[cfg(test)]
+    if COMPUTE_REQUESTS_STAY_OPEN.get() {
+        std::future::pending::<()>().await;
+    }
     let _ = channel;
     jbotci_web_core::run_web_compute_request_json(request_json).map_err(|error| error.to_string())
 }

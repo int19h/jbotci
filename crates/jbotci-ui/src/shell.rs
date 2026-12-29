@@ -318,6 +318,7 @@ pub(super) fn AppShell() -> Element {
     let vlacku_semantic_result = use_signal(VlackuSemanticResultState::default);
     let vlacku_result = use_signal(VlackuAsyncResultState::default);
     let vlacku_result_task = use_signal(|| None::<LatestAsyncTask>);
+    let mut vlacku_result_request = use_signal(|| None::<WebComputeRequest>);
     let vlacku_semantic_task = use_signal(|| None::<LatestAsyncTask>);
     let initial_gimfihi = initial_gimfihi_state(&current_route_location);
     let initial_gimfihi_source_words = initial_gimfihi.clone();
@@ -339,6 +340,7 @@ pub(super) fn AppShell() -> Element {
     let cukta_semantic_result = use_signal(CuktaSemanticResultState::default);
     let cukta_page = use_signal(CuktaAsyncPageState::default);
     let cukta_page_task = use_signal(|| None::<LatestAsyncTask>);
+    let mut cukta_page_request = use_signal(|| None::<WebComputeRequest>);
     let cukta_semantic_task = use_signal(|| None::<LatestAsyncTask>);
     let initial_pending_cukta_scroll = current_cukta_pending_scroll(&current_route_location);
     let pending_cukta_scroll = use_signal(move || initial_pending_cukta_scroll.clone());
@@ -836,7 +838,15 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let state = vlacku_committed_state.read().clone();
-        let semantic = vlacku_semantic_result.read().clone();
+        // Only a meaning search depends on the search result. The effect above
+        // writes that result for the other pages too. A second run would then
+        // cancel the request and end its worker, which can hold the imported
+        // book (#1498).
+        let semantic = if state.mode == VlackuWebMode::Meaning {
+            vlacku_semantic_result.read().clone()
+        } else {
+            VlackuSemanticResultState::default()
+        };
         let mut page_signal = vlacku_result;
         if vlacku_semantic_result_is_pending(&state, &semantic) {
             cancel_compute_channel(COMPUTE_CHANNEL_VLACKU);
@@ -847,6 +857,10 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let request = vlacku_compute_request(&vlacku_page_base_path, &state, &semantic);
+        if compute_request_is_open(vlacku_result_task, vlacku_result_request, &request) {
+            return;
+        }
+        vlacku_result_request.set(Some(request.clone()));
         page_signal.with_mut(|page| {
             page.state = Some(state.clone());
             page.loading = true;
@@ -1030,8 +1044,11 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let state = cukta_committed_state.read().clone();
-        let semantic = cukta_semantic_result.read().clone();
-        let request = cukta_compute_request(&cukta_page_base_path, &state, &semantic);
+        let request = cukta_compute_request(&cukta_page_base_path, &state, cukta_semantic_result);
+        if compute_request_is_open(cukta_page_task, cukta_page_request, &request) {
+            return;
+        }
+        cukta_page_request.set(Some(request.clone()));
         let mut page_signal = cukta_page;
         page_signal.with_mut(|page| {
             page.state = Some(state.clone());
