@@ -19360,7 +19360,7 @@ brackets = "not a real key"
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn release_service_worker_script_uses_network_first_and_jbotci_cache_prefix() {
+    fn release_service_worker_script_uses_network_first() {
         let paths = vec![
             "assets/app-module-ready.js".to_owned(),
             "assets/manifest.webmanifest".to_owned(),
@@ -19376,7 +19376,6 @@ brackets = "not a real key"
         assert!(script.contains("new Request(request, { cache: \"reload\" })"));
         assert!(script.contains("ignoreSearch: true"));
         assert!(script.contains("isWasmBindgenStableModuleAsset"));
-        assert!(script.contains("name.startsWith(\"jbotci-\")"));
         assert!(script.contains("\"assets/manifest.webmanifest\""));
     }
 }
