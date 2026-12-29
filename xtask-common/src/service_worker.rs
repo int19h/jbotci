@@ -1,8 +1,10 @@
 use bityzba::requires;
 
 pub const RELEASE_SERVICE_WORKER_TEMPLATE: &str = r#"const CACHE_VERSION = __CACHE_VERSION_JSON__;
-const STATIC_CACHE_NAME = `jbotci-static-${CACHE_VERSION}`;
-const RUNTIME_CACHE_NAME = `jbotci-runtime-${CACHE_VERSION}`;
+const STATIC_CACHE_PREFIX = "jbotci-static-";
+const RUNTIME_CACHE_PREFIX = "jbotci-runtime-";
+const STATIC_CACHE_NAME = `${STATIC_CACHE_PREFIX}${CACHE_VERSION}`;
+const RUNTIME_CACHE_NAME = `${RUNTIME_CACHE_PREFIX}${CACHE_VERSION}`;
 const CURRENT_CACHE_NAMES = new Set([STATIC_CACHE_NAME, RUNTIME_CACHE_NAME]);
 const PRECACHE_PATHS = __PRECACHE_PATHS_JSON__;
 const PRECACHE_PATHS_SET = new Set(PRECACHE_PATHS);
@@ -44,12 +46,11 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const cacheNames = await caches.keys();
-    await Promise.all(cacheNames.map((name) => {
-      if (name.startsWith("jbotci-") && !CURRENT_CACHE_NAMES.has(name)) {
-        return caches.delete(name);
-      }
-      return Promise.resolve(false);
-    }));
+    const oldAppCaches = cacheNames.filter((name) =>
+      (name.startsWith(STATIC_CACHE_PREFIX) || name.startsWith(RUNTIME_CACHE_PREFIX))
+      && !CURRENT_CACHE_NAMES.has(name),
+    );
+    await Promise.all(oldAppCaches.map((name) => caches.delete(name)));
     await self.clients.claim();
   })());
 });
@@ -209,4 +210,66 @@ pub fn render_release_service_worker(
     Ok(RELEASE_SERVICE_WORKER_TEMPLATE
         .replace("__CACHE_VERSION_JSON__", &cache_version_json)
         .replace("__PRECACHE_PATHS_JSON__", &precache_paths_json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    #[requires(true)]
+    #[bityzba::ensures(true)]
+    fn release_service_worker_activation_keeps_the_model_cache() {
+        let script = render_release_service_worker("new", &["index.html".to_owned()]).unwrap();
+        let output = Command::new("node")
+            .args([
+                "--input-type=module",
+                "--eval",
+                r#"
+import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
+
+const cacheNames = new Set([
+  "jbotci-static-old",
+  "jbotci-runtime-old",
+  "jbotci-static-new",
+  "jbotci-runtime-new",
+  "jbotci-f2llm-models-v1",
+  "other",
+]);
+const handlers = new Map();
+runInNewContext(process.argv[1], {
+  URL,
+  caches: {
+    keys: async () => [...cacheNames],
+    delete: async (name) => cacheNames.delete(name),
+  },
+  self: {
+    registration: { scope: "https://example.test/jbotci/" },
+    addEventListener: (name, handler) => handlers.set(name, handler),
+    clients: { claim: async () => {} },
+  },
+});
+let activation;
+handlers.get("activate")({ waitUntil: (pending) => { activation = pending; } });
+await activation;
+assert.deepEqual([...cacheNames], [
+  "jbotci-static-new",
+  "jbotci-runtime-new",
+  "jbotci-f2llm-models-v1",
+  "other",
+]);
+"#,
+                "--",
+                &script,
+            ])
+            .output()
+            .expect("Node.js must run the release service worker");
+        assert!(
+            output.status.success(),
+            "release service worker activation failed:\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
 }
