@@ -8,6 +8,7 @@ use jbotci_source::SourceSpan;
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
+use crate::diacritics::stripped_lojban_diacritics_eq;
 use crate::{Phonemes, Word, WordKey, WordKind};
 
 /// The fixed maximum output from one source word after all dialect entries.
@@ -285,18 +286,33 @@ impl CompiledDialectEntry {
     #[ensures(ret.as_ref().is_none_or(|words| !words.is_empty()))]
     pub(crate) fn replacement_for(&self, key: &WordKey) -> Option<&[CompiledDialectWord]> {
         match self.as_data() {
-            data!(CompiledDialectEntry::Swap { left, right }) if &left.key == key => {
+            data!(CompiledDialectEntry::Swap { left, right })
+                if dialect_keys_match(&left.key, key) =>
+            {
                 Some(std::slice::from_ref(right))
             }
-            data!(CompiledDialectEntry::Swap { left, right }) if &right.key == key => {
+            data!(CompiledDialectEntry::Swap { left, right })
+                if dialect_keys_match(&right.key, key) =>
+            {
                 Some(std::slice::from_ref(left))
             }
             data!(CompiledDialectEntry::Expansion {
                 source,
                 replacement,
-            }) if &source.key == key => Some(replacement.as_slice()),
+            }) if dialect_keys_match(&source.key, key) => Some(replacement.as_slice()),
             _ => None,
         }
+    }
+}
+
+#[requires(true)]
+#[ensures(!ret || a.kind == b.kind)]
+#[ensures((a.kind == WordKind::Cmavo && b.kind == WordKind::Cmavo) || ret == (a == b))]
+fn dialect_keys_match(a: &WordKey, b: &WordKey) -> bool {
+    if a.kind == WordKind::Cmavo && b.kind == WordKind::Cmavo {
+        stripped_lojban_diacritics_eq(a.phonemes.as_str(), b.phonemes.as_str())
+    } else {
+        a == b
     }
 }
 
@@ -411,6 +427,124 @@ mod tests {
                 &jbotci_dialect::parse_dialect_definition(formula).unwrap(),
             )
             .unwrap()
+    }
+
+    #[bityzba::expensive_requires(words.iter().all(|word| word.bare_word().is_some()))]
+    #[ensures(ret.len() == words.len())]
+    fn plain_phonemes(words: &[crate::WordLike]) -> Vec<String> {
+        words
+            .iter()
+            .map(|word| {
+                word.bare_word()
+                    .expect("plain word")
+                    .phonemes()
+                    .into_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_cmavo_follow_swaps_in_both_directions_and_later_rules() {
+        let options = options("((mi <-> do) (do -> ti) (mi -> ta))");
+        let words =
+            segment_words_with_modifiers_with_options_and_source_id("mi mí do dO", &options, None)
+                .unwrap();
+        assert_eq!(plain_phonemes(&words), ["ti", "ti", "ta", "ta"]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_cmavo_expansion_uses_target_stress_and_original_span() {
+        let options = options("((mi -> do ti))");
+        let words =
+            segment_words_with_modifiers_with_options_and_source_id("mí", &options, None).unwrap();
+        assert_eq!(plain_phonemes(&words), ["do", "ti"]);
+        let expected = SourceSpan::new(None, 0, 3, 0, 2).unwrap();
+        for word in &words {
+            let word = word.bare_word().unwrap();
+            assert_eq!(word.span(), &expected);
+            assert_eq!(word.dialect_origin(), Some(&expected));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_cmavo_replacements_do_not_run_word_operations() {
+        let options = options("(ce-ki-tau)");
+        let source = "do sú'o ti";
+        let recovered = segment_words_with_modifiers_recovered_with_options_and_source_id(
+            source, &options, None,
+        );
+        assert!(recovered.errors.is_empty(), "{:?}", recovered.errors);
+        assert_eq!(plain_phonemes(&recovered.words), ["do", "su", "ti"]);
+        let strict =
+            segment_words_with_modifiers_with_options_and_source_id(source, &options, None)
+                .unwrap();
+        assert_eq!(plain_phonemes(&strict), ["do", "su", "ti"]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_su_erases_for_parsing_and_swaps_for_display() {
+        let options = options("(ce-ki-tau)");
+        let source = "do sú ti";
+        let parse = segment_words_with_modifiers_with_options_and_source_id(source, &options, None)
+            .unwrap();
+        assert_eq!(plain_phonemes(&parse), ["ti"]);
+        let display =
+            segment_words_for_display_with_options_and_source_id(source, &options, None).unwrap();
+        assert_eq!(plain_phonemes(&display.words), ["do", "su'o", "ti"]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_cmavo_expand_as_plain_words_and_keep_stress_in_quotes() {
+        let options = options("((mi -> do))");
+        let words =
+            segment_words_with_modifiers_with_options_and_source_id("zo mí", &options, None)
+                .unwrap();
+        let [quote] = words.as_slice() else {
+            panic!("expected one unit");
+        };
+        let data!(crate::WordLike::QuotedWord { zo, word }) = quote.as_data() else {
+            panic!("expected a ZO quote");
+        };
+        assert_eq!(zo.phonemes().as_str(), "zo");
+        assert_eq!(word.phonemes().as_str(), "mí");
+
+        let plain =
+            segment_words_with_modifiers_with_options_and_source_id("mí", &options, None).unwrap();
+        assert_eq!(plain_phonemes(&plain), ["do"]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dialect_key_matching_ignores_only_cmavo_stress() {
+        for (kind, left, right, expected) in [
+            (WordKind::Cmavo, "coĭ", "coi", false),
+            (WordKind::Cmavo, "taŭ", "tau", false),
+            (WordKind::Cmevla, "máris", "marís", false),
+            (WordKind::Cmavo, "mi", "mí", true),
+        ] {
+            let key = |text: &str| {
+                new!(WordKey {
+                    kind,
+                    phonemes: Phonemes::from_canonical(text.to_owned()).unwrap(),
+                })
+            };
+            assert_eq!(
+                dialect_keys_match(&key(left), &key(right)),
+                expected,
+                "{left}/{right}"
+            );
+        }
     }
 
     #[test]

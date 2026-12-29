@@ -63,7 +63,6 @@ pub fn fold_lojban_diacritics(text: &str) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-#[cfg(test)]
 pub fn stripped_lojban_diacritics_eq(left: &str, right: &str) -> bool {
     left.chars()
         .filter_map(strip_lojban_diacritic)
