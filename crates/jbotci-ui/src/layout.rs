@@ -3191,6 +3191,14 @@ pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<S
                 model_bytes, spec.native_size_bytes
             ),
         )
+    } else if corpora
+        .values()
+        .any(|state| *state == jbotci_embeddings::CorpusAvailability::Stale)
+    {
+        (
+            "needs-update",
+            "Semantic search data is out of date. Press Update.".to_owned(),
+        )
     } else if !corpora
         .values()
         .any(|state| *state == jbotci_embeddings::CorpusAvailability::VerifiedCurrent)
@@ -3337,26 +3345,24 @@ pub(super) fn native_embedding_vlacku_search_json(
     count: usize,
     entry_eligibility: Option<&VlackuSemanticEligibility>,
 ) -> Result<String, String> {
-    let hits = rank(query, count, &mut |index| {
+    let hits = match rank(query, count, &mut |index| {
         entry_eligibility.is_none_or(|filter| filter.eligible.contains(&index))
-    })
-    .map_err(native_embedding_search_setup_error)?;
-    let probe = if hits.is_empty() {
-        if let Some(filter) =
-            entry_eligibility.filter(|filter| !filter.without_vote_filter.is_empty())
-        {
-            rank(query, 1, &mut |index| {
-                filter.without_vote_filter.contains(&index)
-            })
-            .map_err(native_embedding_search_setup_error)?
-            .into_iter()
-            .next()
-        } else {
-            None
-        }
-    } else {
-        None
+    }) {
+        Ok(hits) => hits,
+        Err(error) => return native_embedding_search_error_response(error),
     };
+    let mut probe = None;
+    if hits.is_empty()
+        && let Some(filter) =
+            entry_eligibility.filter(|filter| !filter.without_vote_filter.is_empty())
+    {
+        probe = match rank(query, 1, &mut |index| {
+            filter.without_vote_filter.contains(&index)
+        }) {
+            Ok(hits) => hits.into_iter().next(),
+            Err(error) => return native_embedding_search_error_response(error),
+        };
+    }
     let hits = hits
         .into_iter()
         .map(|hit| serde_json::json!({ "id": hit.entry_index, "score": hit.score }))
@@ -3378,14 +3384,15 @@ pub(super) fn native_embedding_cukta_search_json(
     let site = embedded_cll_site().map_err(|error| error.to_string())?;
     let chunks = jbotci_cll::cll_search_all_chunks(site);
     let targets = native_cukta_target_filter(kind_filters);
-    let output = service
-        .semantic_cukta_output(
-            chunks,
-            query,
-            jbotci_cll::CuktaSearchWindow::first(count),
-            targets,
-        )
-        .map_err(native_embedding_search_setup_error)?;
+    let output = match service.semantic_cukta_output(
+        chunks,
+        query,
+        jbotci_cll::CuktaSearchWindow::first(count),
+        targets,
+    ) {
+        Ok(output) => output,
+        Err(error) => return native_embedding_search_error_response(error),
+    };
     let hits = output
         .matches
         .into_iter()
@@ -3497,10 +3504,12 @@ pub(super) fn native_embedding_search_worker_command(
         .as_ref()
         .is_none_or(|service| service.model_key() != model_key)
     {
-        *service = Some(
-            jbotci_embeddings::native::NativeEmbeddingSearchService::load(model_key, None, None)
-                .map_err(native_embedding_search_setup_error)?,
-        );
+        *service = match jbotci_embeddings::native::NativeEmbeddingSearchService::load(
+            model_key, None, None,
+        ) {
+            Ok(service) => Some(service),
+            Err(error) => return native_embedding_search_error_response(error),
+        };
     }
     let service = service
         .as_mut()
@@ -3544,17 +3553,19 @@ pub(super) fn native_cukta_target_filter(kind_filters: &[String]) -> jbotci_cll:
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn native_embedding_search_setup_error(
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+pub(super) fn native_embedding_search_error_response(
     error: jbotci_embeddings::EmbeddingError,
-) -> String {
-    match error {
-        jbotci_embeddings::EmbeddingError::MissingCompatiblePack { .. }
-        | jbotci_embeddings::EmbeddingError::InvalidModel { .. } => {
-            SEMANTIC_SEARCH_SETUP_MESSAGE.to_owned()
+) -> Result<String, String> {
+    use jbotci_embeddings::EmbeddingError;
+    let code = match error {
+        EmbeddingError::MissingCompatiblePack { .. } | EmbeddingError::InvalidModel { .. } => {
+            EMBEDDING_PACK_ABSENT_CODE
         }
-        other => other.to_string(),
-    }
+        EmbeddingError::InvalidIndex { .. } => EMBEDDING_INDEX_NEEDS_UPDATE_CODE,
+        other => return Err(other.to_string()),
+    };
+    Ok(serde_json::json!({ "hits": [], "error": { "code": code } }).to_string())
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]

@@ -7136,3 +7136,44 @@ fn switching_gentufa_output_alone_sends_no_compute_request_and_keeps_meta_in_ste
         std::panic::resume_unwind(payload);
     }
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn native_semantic_search_distinguishes_stale_indexes_from_other_failures() {
+    use jbotci_embeddings::EmbeddingError;
+    for corpus in [EMBEDDING_CORPUS_VLACKU, EMBEDDING_CORPUS_CUKTA] {
+        let stale = || EmbeddingError::InvalidIndex {
+            message: format!("corpus `{corpus}` fingerprint mismatch"),
+        };
+        let book = native_embedding_search_error_response(stale()).unwrap();
+        let dictionary =
+            native_embedding_vlacku_search_json(|_, _, _| Err(stale()), "test", 1, None).unwrap();
+        for (during_setup, expected) in [
+            (false, SEMANTIC_SEARCH_UPDATE_MESSAGE),
+            (true, SEMANTIC_SEARCH_DURING_SETUP_MESSAGE),
+        ] {
+            let (book_hits, book_message) = parse_cukta_semantic_search_json(&book, during_setup);
+            let (dictionary_hits, dictionary_message) =
+                parse_vlacku_semantic_search_json(&dictionary, during_setup);
+            assert!(book_hits.is_empty());
+            assert!(dictionary_hits.is_empty());
+            assert_eq!(book_message.as_deref(), Some(expected));
+            assert_eq!(dictionary_message.as_deref(), Some(expected));
+        }
+    }
+    let json = native_embedding_search_error_response(EmbeddingError::MissingCompatiblePack {
+        model_key: "test".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(
+        parse_cukta_semantic_search_json(&json, false).1.as_deref(),
+        Some(SEMANTIC_SEARCH_SETUP_MESSAGE),
+    );
+    let error = EmbeddingError::DimensionMismatch {
+        expected: 4,
+        actual: 2,
+    };
+    let cause = error.to_string();
+    assert_eq!(native_embedding_search_error_response(error), Err(cause));
+}

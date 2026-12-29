@@ -5347,33 +5347,22 @@ fn cukta_toc_outputs_table_of_contents() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn cukta_semantic_search_reports_missing_setup() {
-    let run = run_cli_capture_with_embedding_dirs(
-        &["jbotci", "cukta", "lojban"],
-        false,
-        &unique_embedding_test_path("cukta-model-missing"),
-        &unique_embedding_test_path("cukta-index-missing"),
-    );
+fn semantic_search_reports_missing_setup_without_installing() {
+    for args in [
+        ["jbotci", "cukta", "lojban"],
+        ["jbotci", "vlacku", "language"],
+    ] {
+        let model_dir = tempfile::tempdir().unwrap();
+        let index_dir = tempfile::tempdir().unwrap();
+        let run =
+            run_cli_capture_with_embedding_dirs(&args, false, model_dir.path(), index_dir.path());
 
-    assert_eq!(run.status, CliStatus::InvalidInput);
-    assert!(run.stdout.is_empty(), "{}", run.stdout);
-    assert!(run.stderr.contains("jbotci setup --embedding"));
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn vlacku_semantic_search_reports_missing_setup() {
-    let run = run_cli_capture_with_embedding_dirs(
-        &["jbotci", "vlacku", "language"],
-        false,
-        &unique_embedding_test_path("vlacku-model-missing"),
-        &unique_embedding_test_path("vlacku-index-missing"),
-    );
-
-    assert_eq!(run.status, CliStatus::InvalidInput);
-    assert!(run.stdout.is_empty(), "{}", run.stdout);
-    assert!(run.stderr.contains("jbotci setup --embedding"));
+        assert_eq!(run.status, CliStatus::InvalidInput);
+        assert!(run.stdout.is_empty(), "{}", run.stdout);
+        assert_eq!(run.stderr.matches("jbotci setup --embedding").count(), 1);
+        assert!(model_dir.path().read_dir().unwrap().next().is_none());
+        assert!(index_dir.path().read_dir().unwrap().next().is_none());
+    }
 }
 
 #[test]
