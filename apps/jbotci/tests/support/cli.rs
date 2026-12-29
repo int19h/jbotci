@@ -7937,6 +7937,51 @@ fn blocks_render_a_quote_opener_after_zei() {
     }
 }
 
+/// The parse leaves out a hesitation that a quote reader skips, so the views
+/// of the parsed words do not write it. Only a view of the source text does.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn views_of_parsed_words_leave_out_a_skipped_hesitation() {
+    let gentufa = |format| {
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            format,
+            "zo .y. valsi cu klama",
+        ])
+    };
+    let words = "зо ва\u{301}лси шу кла\u{301}ма";
+    assert_eq!(gentufa("plain"), format!("{words}\n"));
+    let svg_texts = svg_text_contents(&gentufa("blocks"));
+    for word in words.split(' ') {
+        assert_eq!(
+            svg_texts.iter().filter(|text| *text == word).count(),
+            1,
+            "{word:?}: {svg_texts:?}"
+        );
+    }
+    assert!(
+        !svg_texts.iter().any(|text| text.contains(['y', 'ъ'])),
+        "{svg_texts:?}"
+    );
+
+    let vlasei = |options: &[&str]| {
+        let mut args = vec!["jbotci", "vlasei"];
+        args.extend_from_slice(options);
+        args.push("zo .y. valsi");
+        orthography_stdout(&args)
+    };
+    assert_eq!(
+        vlasei(&["--orthography", "cyrillic"]),
+        "(зо ва\u{301}лси)\n"
+    );
+    assert_eq!(vlasei(&["--format", "ipa"]), "zo ˈval.si\n");
+}
+
 /// The font family and the text content of each `<text>` element.
 #[requires(true)]
 #[ensures(true)]
