@@ -2,7 +2,6 @@ use super::*;
 pub(crate) use crate::page_find_fixtures::{gentufa_outputs_success, test_diagnostic};
 use jbotci_cll::CllCmavoListCellData;
 use jbotci_gentufa::WordKind;
-use std::future::Future;
 use std::num::NonZeroUsize;
 
 const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
@@ -2681,28 +2680,21 @@ fn embedding_settings_parse_native_progress_payload() {
 #[requires(true)]
 #[ensures(true)]
 fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
-    let runs = EmbeddingRunLedger::default();
     let mut state = EmbeddingSettingsState::default();
-    let refresh = begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::Refresh)
-        .expect("refresh starts");
+    let refresh =
+        begin_embedding_run(&mut state, EmbeddingSettingsPhase::Refresh).expect("refresh starts");
     assert_eq!(refresh.generation, 1);
     assert_eq!(state.phase, EmbeddingSettingsPhase::Refresh);
     assert!(!state.is_busy());
-    assert!(runs.latest().is_none());
 
     state.remove_confirmation_open = true;
-    let manual = begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::ManualSetup)
+    let manual = begin_embedding_run(&mut state, EmbeddingSettingsPhase::ManualSetup)
         .expect("a user action replaces refresh");
     assert_eq!(manual.generation, 2);
     assert!(state.is_busy());
     assert!(!state.remove_confirmation_open);
-    let record = runs.latest().expect("manual setup writes one record");
-    assert_eq!(record.generation, manual.generation);
-    assert_eq!(record.outcome, EmbeddingSetupOutcome::Running);
-    assert!(!runs.begin_setup(manual.generation + 1, &state.effective_model_key));
-
     let busy = state.clone();
-    assert!(begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::Remove).is_none());
+    assert!(begin_embedding_run(&mut state, EmbeddingSettingsPhase::Remove).is_none());
     assert_eq!(state, busy);
 
     let json = embedding_owner_status_json(
@@ -2712,9 +2704,7 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
         "verified-current",
         true,
     );
-    assert!(!accept_embedding_final(
-        &mut state, refresh, &json, None, false
-    ));
+    assert!(!accept_embedding_final(&mut state, refresh, &json, None));
     assert_eq!(state, busy);
 
     let mut progress = state.clone();
@@ -2728,9 +2718,7 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
     assert_eq!(progress.corpora, busy.corpora);
     assert!(!accept_embedding_progress(&mut progress, refresh, &late));
 
-    assert!(accept_embedding_final(
-        &mut state, manual, &json, None, true
-    ));
+    assert!(accept_embedding_final(&mut state, manual, &json, None));
     assert_eq!(state.phase, EmbeddingSettingsPhase::Idle);
     assert_eq!(state.generation, manual.generation);
     assert_eq!(state.detail, "setup finished");
@@ -2787,9 +2775,7 @@ fn embedding_status_json_does_not_save_the_webgpu_fallback() {
         generation: 4,
         phase: EmbeddingSettingsPhase::Refresh,
     });
-    assert!(accept_embedding_final(
-        &mut owned, token, &json, None, false
-    ));
+    assert!(accept_embedding_final(&mut owned, token, &json, None));
     assert_eq!(owned.selected_model_key, key);
     assert_eq!(owned.effective_model_key, key);
     assert_eq!(owned.phase, EmbeddingSettingsPhase::Idle);
@@ -2835,9 +2821,7 @@ fn removal_shows_the_model_the_worker_kept() {
         },
     })
     .to_string();
-    assert!(accept_embedding_final(
-        &mut state, token, &json, None, false
-    ));
+    assert!(accept_embedding_final(&mut state, token, &json, None));
     assert_eq!(state.selected_model_key, active);
     assert_eq!(state.selected_model_label, embedding_model_label(active));
     assert_eq!(state.effective_model_key, active);
@@ -2853,87 +2837,6 @@ fn removal_shows_the_model_the_worker_kept() {
     assert_eq!(
         native_storage_get(EMBEDDING_MODEL_STORAGE_KEY).as_deref(),
         Some(active)
-    );
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn embedding_setup_record_keeps_the_latest_setup() {
-    let runs = EmbeddingRunLedger::default();
-    let mut state = EmbeddingSettingsState::default();
-    assert!(!state.effective_model_key.is_empty());
-    let refresh = begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::Refresh)
-        .expect("refresh starts");
-    assert!(runs.latest().is_none());
-    assert_ne!(refresh.generation, 0);
-
-    state.phase = EmbeddingSettingsPhase::Idle;
-    let manual = begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::ManualSetup)
-        .expect("setup starts");
-    let running = runs.latest().expect("one running record");
-    assert_eq!(running.generation, manual.generation);
-    assert_eq!(running.model_key, state.effective_model_key);
-    assert_eq!(running.outcome, EmbeddingSetupOutcome::Running);
-    assert!(!runs.begin_setup(manual.generation + 1, &state.effective_model_key));
-    assert!(
-        begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::AutomaticSetup).is_none()
-    );
-
-    {
-        let mut wait = std::pin::pin!(runs.corpus_becomes_current(
-            manual.generation,
-            &state.effective_model_key,
-            EMBEDDING_CORPUS_VLACKU,
-        ));
-        let waker = std::task::Waker::noop();
-        let mut context = std::task::Context::from_waker(&waker);
-        assert!(matches!(
-            wait.as_mut().poll(&mut context),
-            std::task::Poll::Pending
-        ));
-        runs.note_verified(manual.generation, EMBEDDING_CORPUS_VLACKU);
-        assert!(matches!(
-            wait.as_mut().poll(&mut context),
-            std::task::Poll::Ready(true)
-        ));
-    }
-    runs.finish_setup(manual.generation, false, true, true);
-    let finished = runs.latest().expect("the record stays");
-    assert!(finished.vlacku_verified);
-    assert!(finished.cukta_verified);
-    assert_eq!(finished.outcome, EmbeddingSetupOutcome::Succeeded);
-    assert_eq!(runs.ignored_generation(), manual.generation);
-
-    runs.finish_setup(manual.generation + 9, true, true, false);
-    assert_eq!(
-        runs.latest().expect("late finish is ignored").generation,
-        manual.generation
-    );
-
-    state.phase = EmbeddingSettingsPhase::Idle;
-    let next = begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::AutomaticSetup)
-        .expect("a finished record can be replaced");
-    assert_eq!(
-        runs.latest().expect("replacement").generation,
-        next.generation
-    );
-    assert_eq!(
-        runs.latest().expect("replacement").outcome,
-        EmbeddingSetupOutcome::Running
-    );
-    runs.finish_setup(next.generation, true, true, true);
-    state.phase = EmbeddingSettingsPhase::Idle;
-    state.remove_confirmation_open = true;
-    let kept = runs.latest().expect("finished setup").generation;
-    let removal = begin_embedding_run(&mut state, &runs, EmbeddingSettingsPhase::Remove)
-        .expect("removal starts");
-    assert_ne!(removal.generation, kept);
-    assert_eq!(
-        runs.latest()
-            .expect("removal does not replace the setup")
-            .generation,
-        kept
     );
 }
 
@@ -3100,19 +3003,19 @@ fn semantic_search_surfaces_typed_worker_error_message() {
         "message": "fallback",
         "error": {
             "code": "embedding-index-needs-update",
-            "message": "Semantic search index is outdated. Open Settings and click Update.",
+            "message": "old",
         },
     })
     .to_string();
 
-    let (vlacku_hits, vlacku_message) = parse_vlacku_semantic_search_json(&json);
-    let (cukta_hits, cukta_message) = parse_cukta_semantic_search_json(&json);
+    let (vlacku_hits, vlacku_message) = parse_vlacku_semantic_search_json(&json, false);
+    let (cukta_hits, cukta_message) = parse_cukta_semantic_search_json(&json, false);
 
     assert!(vlacku_hits.is_empty());
     assert!(cukta_hits.is_empty());
     assert_eq!(
         vlacku_message.as_deref(),
-        Some("Semantic search index is outdated. Open Settings and click Update.")
+        Some("Semantic search data is out of date. Open Settings and press Update.")
     );
     assert_eq!(cukta_message, vlacku_message);
 }
@@ -5271,7 +5174,7 @@ fn vlacku_semantic_result_is_pending_for_stale_or_loading_results() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn vlacku_semantic_pending_page_preserves_existing_result() {
+fn vlacku_semantic_pending_page_clears_previous_notice() {
     let previous_state = VlackuWebState {
         min_votes: Default::default(),
         mode: VlackuWebMode::Meaning,
@@ -5288,7 +5191,7 @@ fn vlacku_semantic_pending_page_preserves_existing_result() {
     };
     let mut page = VlackuAsyncResultState {
         state: Some(previous_state.clone()),
-        result: vlacku_loading_result(&previous_state, "Previous result remains visible."),
+        result: vlacku_loading_result(&previous_state, SEMANTIC_SEARCH_SETUP_MESSAGE),
         meta: None,
         loading: false,
         error: None,
@@ -5300,63 +5203,11 @@ fn vlacku_semantic_pending_page_preserves_existing_result() {
     assert_eq!(page.state.as_ref(), Some(&state));
     assert!(page.loading);
     assert!(page.error.is_none());
-    assert_eq!(
-        page.result.message.as_deref(),
-        Some("Previous result remains visible.")
-    );
+    assert_eq!(page.result.message, None);
     assert_eq!(
         page.meta.as_ref().map(|meta| meta.title.as_str()),
         Some("klama! - jbotci vlacku")
     );
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn vlacku_semantic_pending_page_shows_explicit_loading_message() {
-    let state = VlackuWebState {
-        min_votes: Default::default(),
-        mode: VlackuWebMode::Meaning,
-        query: "klama".to_owned(),
-        count: 20,
-        word_types: Vec::new(),
-    };
-    let mut page = VlackuAsyncResultState {
-        state: Some(state.clone()),
-        result: vlacku_loading_result(&state, "Previous result remains visible."),
-        meta: None,
-        loading: false,
-        error: None,
-    };
-    let mut semantic = VlackuSemanticResultState {
-        state: Some(state.clone()),
-        hits: Vec::new(),
-        message: Some("Loading semantic search model.".to_owned()),
-        loading: true,
-    };
-
-    apply_vlacku_semantic_pending_page(&mut page, "/jbotci", &state, &semantic);
-
-    assert_eq!(
-        page.result.message.as_deref(),
-        Some("Loading semantic search model.")
-    );
-
-    semantic.message = Some(SEMANTIC_UPDATE_RUNNING_MESSAGE.to_owned());
-    apply_vlacku_semantic_pending_page(&mut page, "/jbotci", &state, &semantic);
-    assert!(page.loading);
-    assert_eq!(
-        page.result.message.as_deref(),
-        Some(SEMANTIC_UPDATE_RUNNING_MESSAGE)
-    );
-    assert_ne!(
-        page.result.message.as_deref(),
-        Some(SEMANTIC_SEARCH_SETUP_MESSAGE)
-    );
-
-    semantic.message = None;
-    apply_vlacku_semantic_pending_page(&mut page, "/jbotci", &state, &semantic);
-    assert_eq!(page.result.message, None);
 }
 
 #[test]
@@ -6789,7 +6640,7 @@ fn vlacku_empty_vote_filter_probe_reaches_the_typed_notice() {
         .copied()
         .expect("entry hidden by votes");
     let json = serde_json::json!({ "hits": [], "voteFilterProbe": { "id": index, "score": 0.9 }, "message": null }).to_string();
-    let (hits, message) = parse_vlacku_semantic_search_json(&json);
+    let (hits, message) = parse_vlacku_semantic_search_json(&json, false);
     assert_eq!(hits.len(), 1);
     let result = jbotci_web_core::build_vlacku_semantic_web_result_with_loading(
         &VlackuWebState {
@@ -6902,32 +6753,6 @@ fn embedding_corpus_states_remain_independent_in_status() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn embedding_auto_update_is_only_a_remote_needs_update() {
-    let remote = serde_json::json!({"status": "needs-update", "source": "remote"});
-    let local = serde_json::json!({"status": "needs-update", "source": "browser"});
-    let ready = serde_json::json!({"status": "ready", "source": "remote"});
-    assert!(embedding_status_should_auto_update(&remote));
-    assert!(!embedding_status_should_auto_update(&local));
-    assert!(!embedding_status_should_auto_update(&ready));
-
-    let start = EMBEDDINGS_JS
-        .find("export async function jbotciEmbeddingStatus")
-        .expect("status function");
-    let end = EMBEDDINGS_JS
-        .find("export function jbotciEmbeddingSetup")
-        .expect("setup function");
-    let status = &EMBEDDINGS_JS[start..end];
-    assert!(!status.contains("CHANNEL_SETUP, \"setup\""));
-    assert!(!status.contains("embeddingAutomaticSetupPayload"));
-    assert!(!status.contains("corpusJson"));
-    assert!(EMBEDDINGS_JS.contains("export function jbotciEmbeddingAutomaticSetup"));
-    assert!(EMBEDDINGS_JS.contains("allowBrowserLocalBuild: false"));
-    assert!(!EMBEDDINGS_JS.contains("embeddingStatusShouldAutoUpdate"));
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn embedding_partial_success_uses_one_ready_sentence() {
     let sentence = |dictionary: &str, cll: &str| {
         let state = embedding_settings_from_json(
@@ -6956,17 +6781,13 @@ fn embedding_partial_success_uses_one_ready_sentence() {
     assert_eq!(sentence("verified-current", "verified-current"), None);
     assert_eq!(sentence("verified-current", "downloading"), None);
     assert_eq!(sentence("downloading", "verified-current"), None);
+}
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn embedding_partial_failure_keeps_the_advice_and_reason() {
     let error = "interrupted download";
-    let split = embedding_settings_from_json(
-        &embedding_owner_status_json("error", "old detail", "verified-current", "absent", true),
-        "",
-        &preferred_embedding_model_key(),
-    );
-    assert_eq!(
-        embedding_manual_failure_detail(&split.corpora, error),
-        format!("{EMBEDDING_DICTIONARY_READY_DETAIL} {error}")
-    );
     let mut state = EmbeddingSettingsState {
         generation: 5,
         phase: EmbeddingSettingsPhase::ManualSetup,
@@ -6980,25 +6801,27 @@ fn embedding_partial_success_uses_one_ready_sentence() {
         generation: 5,
         phase: EmbeddingSettingsPhase::ManualSetup,
     });
-    let detail = embedding_manual_failure_detail(&split.corpora, error);
     assert!(accept_embedding_final(
         &mut state,
         token,
-        &embedding_owner_status_json("error", "old detail", "verified-current", "absent", true),
-        Some(&detail),
-        false,
+        &embedding_owner_status_json(
+            "needs-update",
+            "old detail",
+            "verified-current",
+            "stale",
+            true
+        ),
+        Some(error),
     ));
-    assert_eq!(
-        state.detail,
-        format!("{EMBEDDING_DICTIONARY_READY_DETAIL} {error}")
-    );
+    assert_eq!(state.detail, "Dictionary ready. Press Update for the CLL.");
+    assert_eq!(state.last_setup_failure.as_deref(), Some(error));
     assert_eq!(
         state.corpora.get(EMBEDDING_CORPUS_VLACKU),
         Some(&EmbeddingCorpusState::VerifiedCurrent)
     );
     assert_eq!(
         state.corpora.get(EMBEDDING_CORPUS_CUKTA),
-        Some(&EmbeddingCorpusState::Absent)
+        Some(&EmbeddingCorpusState::Stale)
     );
     assert_ne!(
         state.corpora.get(EMBEDDING_CORPUS_VLACKU),

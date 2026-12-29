@@ -3546,16 +3546,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "jvozba pane metrics are direct layout measurements used to derive pane placement",
     ),
     (
-        "crates/jbotci-ui/src/layout.rs:CancelSearchProbe",
-        "The probe guard holds a cancellation flag and the probe task. Drop and cancel both set the flag. The pair has no further constraint.",
-    ),
-    (
         "crates/jbotci-ui/src/layout.rs:NativeEmbeddingSearchWorkerHandle",
         "native embedding worker handle owns channels whose lifecycle is managed by setup and shutdown code",
-    ),
-    (
-        "crates/jbotci-ui/src/layout.rs:SemanticUpdateDecision",
-        "The decision shares one cell with the search and its probe. That cell holds the leader flag and the plan.",
     ),
     (
         "crates/jbotci-ui/src/layout.rs:ReferenceBottoms",
@@ -3596,14 +3588,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingModelOption",
         "embedding model options are fixed presentation rows projected from the embedding model catalog",
-    ),
-    (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunInner",
-        "The latest setup is already checked. The waiter has no further constraint.",
-    ),
-    (
-        "crates/jbotci-ui/src/lib.rs:EmbeddingRunLedger",
-        "The ledger is a shared pointer to the inner record. Every clone shares that record. The pointer has no further constraint.",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:EmbeddingSettingsState",

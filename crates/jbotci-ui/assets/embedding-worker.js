@@ -91,7 +91,6 @@ self.onmessage = async (event) => {
         payload?.corpusJson || "{}",
         normalizeRemoteBaseUrl(payload?.remoteBaseUrl),
         forceWasm,
-        payload?.allowBrowserLocalBuild !== false,
       );
     } else if (type === "remove") {
       if (selectedModelKey && activeModelKey && selectedModelKey !== activeModelKey) {
@@ -390,7 +389,7 @@ function packSummary(pack) {
   };
 }
 
-async function setup(corpusJson, remoteBaseUrl, forceWasm, allowBrowserLocalBuild = true) {
+async function setup(corpusJson, remoteBaseUrl, forceWasm) {
   const spec = activeModelSpec();
   if (setupInProgress) {
     logInfo("setup request ignored because setup is already active");
@@ -398,15 +397,14 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm, allowBrowserLocalBuil
     return status(corpusIdentity);
   }
   setupInProgress = true;
-  let corpusIdentity = null;
   try {
+    await deleteModelMeta("lastSetupFailure");
     const corpus = normalizeCorpus(JSON.parse(corpusJson));
-    corpusIdentity = corpusIdentityFromCorpus(corpus);
+    const corpusIdentity = corpusIdentityFromCorpus(corpus);
     logInfo("setup started", {
       modelKey: spec.modelKey,
       modelLabel: spec.label,
       remoteBaseUrl,
-      allowBrowserLocalBuild,
       corpus: corpusSummary(corpus),
     });
     await requestPersistentStorage();
@@ -416,89 +414,39 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm, allowBrowserLocalBuil
     logInfo("query model ready", { runtime: activeQueryRuntime() });
     await checkQuota(forceWasm);
     await updateStatus("checking", "Looking for a vector pack.");
-    const packSetup = await installPackForSetup({
-      allowBrowserLocalBuild,
-      loadRemotePack: () => loadRemotePackIfAvailable(corpus, remoteBaseUrl),
-      buildLocalPack: async (remoteAttempt) => {
-        if (spec.browserLocalIndexing === false) {
-          throw new Error(
-            `${spec.label} requires a compatible prebuilt remote vector pack; ${remoteAttempt.reason}.`,
-          );
-        }
-        logWarn("remote vector pack unavailable; falling back to browser-local indexing", {
-          reason: remoteAttempt.reason,
-          detail: remoteAttempt.detail || null,
-        });
-        await buildLocalPack(corpus);
-      },
-    });
-    if (!packSetup.installed) {
-      logWarn("automatic remote update unavailable; keeping stale embedding pack", {
-        reason: packSetup.remoteReason,
-        detail: packSetup.remoteDetail,
-      });
-      await updateStatus(packSetup.status, packSetup.detail);
-      return status(corpusIdentity);
+    const remoteAttempt = await loadRemotePackIfAvailable(corpus, remoteBaseUrl);
+    if (!remoteAttempt.loaded) {
+      if (spec.browserLocalIndexing === false) {
+        throw new Error(
+          `${spec.label} requires a compatible prebuilt remote vector pack; ${remoteAttempt.reason}.`,
+        );
+      }
+      logWarn("remote vector pack unavailable; falling back to browser-local indexing", remoteAttempt);
+      await buildLocalPack(corpus);
     }
     const pack = await getModelMeta("pack");
     logInfo("setup finished", {
       pack: packSummary(pack),
     });
+    await deleteModelMeta("lastSetupFailure");
     await updateStatus("ready", pack?.source === "remote"
       ? "Using cached vector pack with local query embeddings."
       : "Using a browser-built vector pack with local query embeddings.");
     return status(corpusIdentity);
   } catch (error) {
-    if (error?.fatal === true) {
-      throw error;
+    const reason = errorMessage(error);
+    try {
+      await putModelMeta("lastSetupFailure", { reason });
+      if (error?.fatal !== true) {
+        await updateStatus("error", `Embedding setup failed: ${reason}`);
+      }
+    } catch (storageError) {
+      logWarn("could not save the setup failure", errorMessage(storageError));
     }
-    if (!allowBrowserLocalBuild && corpusIdentity !== null) {
-      logWarn("automatic remote update failed; keeping stale embedding pack", {
-        error: errorMessage(error),
-      });
-      await updateStatus(NEEDS_UPDATE_STATUS, NEEDS_UPDATE_DETAIL);
-      return status(corpusIdentity);
-    }
-    await updateStatus("error", `Embedding setup failed: ${errorMessage(error)}`);
     throw error;
   } finally {
     setupInProgress = false;
   }
-}
-
-async function installPackForSetup({
-  allowBrowserLocalBuild,
-  loadRemotePack,
-  buildLocalPack: buildBrowserLocalPack,
-}) {
-  try {
-    const remoteAttempt = await loadRemotePack();
-    if (remoteAttempt.loaded) {
-      return { installed: true };
-    }
-    if (!allowBrowserLocalBuild) {
-      return setupNeedsUpdate(remoteAttempt.reason, remoteAttempt.detail);
-    }
-    await buildBrowserLocalPack(remoteAttempt);
-    return { installed: true };
-  } catch (error) {
-    if (!allowBrowserLocalBuild) {
-      return setupNeedsUpdate("remote-update-failed", {
-        error: errorMessage(error),
-      });
-    }
-    throw error;
-  }
-}
-
-function setupNeedsUpdate(remoteReason, remoteDetail = null) {
-  return {
-    installed: false,
-    status: NEEDS_UPDATE_STATUS,
-    detail: NEEDS_UPDATE_DETAIL,
-    remoteReason,
-    remoteDetail,
-  };
 }
 
 async function status(corpusIdentityJson = null, setupActive = false) {
@@ -516,7 +464,9 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   const indexBytes = await packIndexBytes(pack);
   const states = {};
   for (const id of ["vlacku-en", "cukta-cll"]) states[id] = (await corpusState(pack, corpusIdentity, id)).kind;
-  const display = statusDisplay(meta, pack, setupActive, compatibilityIssue);
+  const requiresUpdate = compatibilityIssue !== null || Object.values(states).includes("stale");
+  const display = statusDisplay(meta, pack, setupActive, requiresUpdate);
+  const lastSetupFailure = await getModelMeta("lastSetupFailure");
   if (display.rewriteStoredStatus) {
     await updateStatus(display.status, display.detail, display.progress);
   }
@@ -524,6 +474,7 @@ async function status(corpusIdentityJson = null, setupActive = false) {
     status: display.status,
     corpora: states,
     detail: display.detail,
+    lastSetupFailure: lastSetupFailure?.reason ?? null,
     modelBytes: modelBytesForRuntime(storedModelRuntime || spec.preferredRuntime),
     indexBytes,
     modelKey: spec.modelKey,
@@ -542,7 +493,7 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   };
 }
 
-function statusDisplay(meta, pack, setupActive = false, compatibilityIssue = null) {
+function statusDisplay(meta, pack, setupActive = false, requiresUpdate = false) {
   if ((setupInProgress || setupActive) && ACTIVE_SETUP_STATUSES.has(meta?.status)) {
     return {
       status: meta.status,
@@ -551,7 +502,7 @@ function statusDisplay(meta, pack, setupActive = false, compatibilityIssue = nul
       rewriteStoredStatus: false,
     };
   }
-  if (pack && compatibilityIssue !== null) {
+  if (pack && requiresUpdate) {
     return {
       status: NEEDS_UPDATE_STATUS,
       detail: NEEDS_UPDATE_DETAIL,
@@ -612,6 +563,7 @@ async function removeSelectedModel() {
   await transaction(db, [META_STORE, BLOB_STORE], "readwrite", (tx) => {
     const meta = tx.objectStore(META_STORE);
     meta.delete(modelMetaKey("status", spec.modelKey));
+    meta.delete(modelMetaKey("lastSetupFailure", spec.modelKey));
     meta.delete(modelMetaKey("pack", spec.modelKey));
     meta.delete(modelMetaKey("modelRuntime", spec.modelKey));
     meta.delete(modelMetaKey("localBuild", spec.modelKey));
@@ -672,10 +624,7 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
   const corpusIdentity = normalizeCorpusIdentity(corpusIdentityJson);
   const state = await corpusState(pack, corpusIdentity, corpusId);
   if (!(state instanceof VerifiedCorpus)) {
-    const response = searchPackCompatibilityError(state.reason || { field: "corpus", corpusId });
-    response.message = `${corpusId} semantic search is unavailable. Update this corpus in Settings.`;
-    response.error.message = response.message;
-    return response;
+    return searchPackCompatibilityError(state.reason || { field: "corpus", corpusId });
   }
   const corpus = state;
   if (kindFilters.length > 0 && !corpusSupportsKindFilters(corpus)) {
@@ -686,20 +635,14 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
   }
   const storedRuntime = activeStoredModelRuntime(modelRuntime || await getModelMeta("modelRuntime"));
   if (storedRuntime && !packCompatibleWithRuntime(pack, queryRuntimeFromModelRuntime(storedRuntime))) {
-    return {
-      hits: [],
-      message: "The cached embedding pack was built for a different browser embedding runtime. Open Settings and update embeddings.",
-    };
+    return searchPackCompatibilityError(runtimeCompatibilityIssue(pack, queryRuntimeFromModelRuntime(storedRuntime)));
   }
   await ensureModel(forceWasm);
   const runtime = activeQueryRuntime();
   const modelIssue = modelIdentityCompatibilityIssue(pack.modelIdentity, modelRuntime.modelIdentity);
   if (modelIssue !== null) return searchPackCompatibilityError(modelIssue);
   if (!packCompatibleWithRuntime(pack, runtime)) {
-    return {
-      hits: [],
-      message: "The cached embedding pack was built for a different browser embedding runtime. Open Settings and update embeddings.",
-    };
+    return searchPackCompatibilityError(runtimeCompatibilityIssue(pack, runtime));
   }
   const queryEmbedding = await embedTexts([queryInput]);
   requireVector(queryEmbedding[0], activeModelSpec().dimensions, "query");
@@ -1945,20 +1888,14 @@ async function installRemoteCorpus(corpusManifest, manifest, previous, packBase,
 async function loadRemotePackIfAvailable(corpus, remoteBaseUrl) {
   const spec = activeModelSpec();
   const runtime = activeQueryRuntime();
-  if (!spec.remoteVectorPacks) {
-    return remoteMiss("model-has-no-remote-vector-packs", {
-      modelKey: spec.modelKey,
-      modelLabel: spec.label,
-    });
-  }
   logInfo("looking for remote vector pack", {
     remoteBaseUrl,
     runtime,
     corpus: corpusSummary(corpus),
   });
   const catalogUrl = remotePackUrl(remoteBaseUrl, "catalog.json");
-  const catalog = await fetchJsonIfAvailable(catalogUrl, "remote catalog");
-  if (catalog === null) {
+  const catalog = await fetchRemoteJson(catalogUrl, "remote catalog", true);
+  if (catalog === undefined) {
     return remoteMiss("catalog-unavailable", { catalogUrl });
   }
   logInfo("remote catalog loaded", {
@@ -1966,7 +1903,7 @@ async function loadRemotePackIfAvailable(corpus, remoteBaseUrl) {
     catalog: catalogSummary(catalog),
   });
   const vectorSpace = selectCatalogVectorSpace(catalog, runtime);
-  if (!vectorSpace?.manifest_url) {
+  if (!vectorSpace) {
     return remoteMiss("no-compatible-vector-space", {
       runtime,
       catalog: catalogSummary(catalog),
@@ -1975,18 +1912,18 @@ async function loadRemotePackIfAvailable(corpus, remoteBaseUrl) {
   logInfo("selected remote vector space", {
     vectorSpace: vectorSpaceSummary(vectorSpace),
   });
-  const manifestUrl = remotePackUrl(remoteBaseUrl, vectorSpace.manifest_url);
-  const manifest = await fetchJsonIfAvailable(manifestUrl, "remote manifest");
-  if (manifest === null) {
-    return remoteMiss("manifest-unavailable", { manifestUrl });
+  if (typeof vectorSpace.manifest_url !== "string" || !vectorSpace.manifest_url) {
+    throw new Error("The remote catalog entry has no manifest URL.");
   }
+  const manifestUrl = remotePackUrl(remoteBaseUrl, vectorSpace.manifest_url);
+  const manifest = await fetchRemoteJson(manifestUrl, "remote manifest");
   logInfo("remote manifest loaded", {
     manifestUrl,
     manifest: manifestSummary(manifest),
   });
   const manifestIssue = manifestCompatibilityIssue(manifest, corpus, runtime, modelRuntime?.modelIdentity, spec, false);
   if (manifestIssue !== null) {
-    return remoteMiss("manifest-incompatible", manifestIssue);
+    throw new Error(`The remote manifest does not match this model or runtime: ${manifestIssue.field}.`);
   }
   const existing = activeModelPack(await getModelMeta("pack"));
   const packBase = manifestUrl.replace(/\/manifest\.json$/, "");
@@ -1997,7 +1934,13 @@ async function loadRemotePackIfAvailable(corpus, remoteBaseUrl) {
     compatibleQueryRuntimes: manifest.compatible_query_runtimes || [] };
   let installed = false;
   for (const entry of manifest.corpora || []) {
-    if (corpusManifestCompatibilityIssue(entry, corpus) !== null) continue;
+    const issue = corpusManifestCompatibilityIssue(entry, corpus);
+    if (issue?.field === "input_hash" && typeof entry.input_hash === "string" && entry.input_hash) {
+      continue;
+    }
+    if (issue) {
+      throw new Error(`Invalid remote corpus manifest: ${issue.field} for ${entry.corpus_id}.`);
+    }
     await updateStatus("downloading-index", `Checking ${entry.corpus_id} vector pack.`);
     const downloadKey = `${spec.modelKey}:${entry.corpus_id}`;
     downloadingCorpora.add(downloadKey);
@@ -2010,17 +1953,28 @@ async function loadRemotePackIfAvailable(corpus, remoteBaseUrl) {
     installed = true;
     vectorCache.clear();
   }
-  return installed ? remoteHit() : remoteMiss("no-current-corpus");
+  if (!installed) {
+    throw new Error("The remote pack has no current corpus.");
+  }
+  return remoteHit();
 }
 
 function selectCatalogVectorSpace(catalog, runtime) {
   const modelKey = activeModelSpec().modelKey;
-  const model = (catalog.models || []).find((item) => item.model_key === modelKey);
+  if (!Array.isArray(catalog?.models)
+      || catalog.models.some((model) => typeof model?.model_key !== "string" || !model.model_key)) {
+    throw new Error("The remote catalog has an invalid list of models.");
+  }
+  const model = catalog.models.find((item) => item.model_key === modelKey);
   if (!model) {
     return null;
   }
-  return (model.vector_spaces || []).find((space) =>
-    (space.compatible_query_runtimes || []).some((candidate) =>
+  if (!Array.isArray(model.vector_spaces)
+      || model.vector_spaces.some((space) => !Array.isArray(space?.compatible_query_runtimes))) {
+    throw new Error("The remote catalog model has invalid vector spaces.");
+  }
+  return model.vector_spaces.find((space) =>
+    space.compatible_query_runtimes.some((candidate) =>
       runtimeMatches(candidate, runtime)
     )
   ) || null;
@@ -2261,11 +2215,7 @@ function packCompatibilityIssue(pack, corpusIdentity, selectedCorpusId = null) {
   }
   const runtime = expectedQueryRuntime();
   if (!packCompatibleWithRuntime(pack, runtime)) {
-    return {
-      field: "compatibleQueryRuntimes",
-      expected: runtime,
-      actual: pack.compatibleQueryRuntimes || (pack.runtime ? [pack.runtime] : []),
-    };
+    return runtimeCompatibilityIssue(pack, runtime);
   }
   return null;
 }
@@ -2324,6 +2274,14 @@ function expectedQueryRuntime() {
   const spec = activeModelSpec();
   const runtime = activeRuntimeMode === "wasm" ? spec.wasmRuntime : spec.customRuntime;
   return f2llmRuntimeDescriptor(runtime);
+}
+
+function runtimeCompatibilityIssue(pack, runtime) {
+  return {
+    field: "compatibleQueryRuntimes",
+    expected: runtime,
+    actual: pack.compatibleQueryRuntimes || (pack.runtime ? [pack.runtime] : []),
+  };
 }
 
 function searchPackCompatibilityError(compatibilityIssue) {
@@ -2388,48 +2346,19 @@ function remotePackVectorBytes(manifest) {
   return total;
 }
 
-async function fetchJsonIfAvailable(url, label = "JSON") {
-  logInfo("fetching JSON", { label, url });
-  const response = await fetch(url, { cache: "no-cache" }).catch((error) => {
-    logWarn("JSON fetch failed", {
-      label,
-      url,
-      error: errorMessage(error),
-    });
-    return null;
-  });
-  if (!response) {
-    return null;
+async function fetchRemoteJson(url, label, allowNotFound = false) {
+  const response = await fetch(url, { cache: "no-cache" });
+  if (allowNotFound && response.status === 404) {
+    return undefined;
   }
   if (!response.ok) {
-    logWarn("JSON fetch returned non-OK response", {
-      label,
-      url,
-      status: response.status,
-      statusText: response.statusText,
-    });
-    return null;
+    throw new Error(`Could not read ${label}: HTTP ${response.status}.`);
   }
   const text = await response.text();
-  if (looksLikeHtmlResponse(response, text)) {
-    logWarn("JSON fetch returned HTML", {
-      label,
-      url,
-      contentType: response.headers.get("content-type") || "",
-      preview: text.trimStart().slice(0, 120),
-    });
-    return null;
-  }
   try {
     return JSON.parse(text);
   } catch (error) {
-    logWarn("JSON fetch returned invalid JSON", {
-      label,
-      url,
-      error: errorMessage(error),
-      preview: text.trimStart().slice(0, 120),
-    });
-    return null;
+    throw new Error(`Could not read ${label}: ${errorMessage(error)}`);
   }
 }
 
@@ -2651,15 +2580,6 @@ function parseJsonBytes(buffer, name) {
   } catch (error) {
     throw new Error(`invalid JSON from ${name}: ${errorMessage(error)}`);
   }
-}
-
-function looksLikeHtmlResponse(response, text) {
-  const contentType = response.headers.get("content-type") || "";
-  if (contentType.toLowerCase().includes("text/html")) {
-    return true;
-  }
-  const trimmed = text.trimStart().toLowerCase();
-  return trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html");
 }
 
 async function readCorpusVectors(corpus, readBinary = getBinary) {
@@ -3319,7 +3239,6 @@ export {
   rankHits,
   rankHitsFromScores,
   rankSearchResults,
-  installPackForSetup,
   packCorpusCompatibilityIssue,
   searchPackCompatibilityError,
   statusDisplay,

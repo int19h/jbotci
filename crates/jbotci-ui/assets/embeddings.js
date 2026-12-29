@@ -271,24 +271,8 @@ export async function jbotciEmbeddingStatus(corpusIdentityJson) {
 export function jbotciEmbeddingSetup(
   corpusJson,
   remoteBaseUrl = configuredRemoteBaseUrl,
-  allowBrowserLocalBuild = true,
 ) {
-  return request(CHANNEL_SETUP, "setup", {
-    corpusJson,
-    remoteBaseUrl,
-    allowBrowserLocalBuild: allowBrowserLocalBuild !== false,
-  });
-}
-
-export function jbotciEmbeddingAutomaticSetup(
-  corpusJson,
-  remoteBaseUrl = configuredRemoteBaseUrl,
-) {
-  return request(CHANNEL_SETUP, "setup", {
-    corpusJson,
-    remoteBaseUrl,
-    allowBrowserLocalBuild: false,
-  });
+  return request(CHANNEL_SETUP, "setup", { corpusJson, remoteBaseUrl });
 }
 
 export function jbotciEmbeddingRemove(corpusIdentityJson) {

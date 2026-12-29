@@ -761,6 +761,19 @@ pub(super) fn embedding_settings_view(
         page_find_wrap(page_find_text(state.detail.as_str()), |children| {
             rsx! { p { class: "settings-help-text", {children} } }
         }),
+        state
+            .last_setup_failure
+            .as_deref()
+            .filter(|_| state.status == "needs-update")
+            .map_or_else(
+                || page_find_seq(Vec::new()),
+                |reason| {
+                    page_find_wrap(
+                        page_find_text(format!("The last download failed: {reason}")),
+                        |children| rsx! { p { class: "settings-help-text", {children} } },
+                    )
+                },
+            ),
         embedding_progress_view(state),
         page_find_wrap(
             page_find_seq(vec![
@@ -880,7 +893,6 @@ pub(super) fn settings_action_button_view(
 #[ensures(true)]
 pub(super) fn dispatch_embedding_settings_action(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
-    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     action: EmbeddingSettingsAction,
 ) {
@@ -889,17 +901,15 @@ pub(super) fn dispatch_embedding_settings_action(
     }
     match action.as_data() {
         data!(EmbeddingSettingsAction::Select(key)) => {
-            select_embedding_model(embedding_settings, embedding_runs, activity, key.clone());
+            select_embedding_model(embedding_settings, activity, key.clone());
         }
         data!(EmbeddingSettingsAction::Download) => start_embedding_setup(
             embedding_settings,
-            embedding_runs,
             activity,
             "Downloading model and preparing the embedding index.",
         ),
         data!(EmbeddingSettingsAction::Update) => start_embedding_setup(
             embedding_settings,
-            embedding_runs,
             activity,
             "Checking for a compatible vector pack.",
         ),
@@ -921,7 +931,7 @@ pub(super) fn dispatch_embedding_settings_action(
         }
         data!(EmbeddingSettingsAction::ConfirmRemove) => {
             let key = embedding_settings.peek().selected_model_key.clone();
-            remove_selected_embedding_model(embedding_settings, embedding_runs, activity, &key);
+            remove_selected_embedding_model(embedding_settings, activity, &key);
         }
     }
 }
@@ -930,24 +940,20 @@ pub(super) fn dispatch_embedding_settings_action(
 #[ensures(true)]
 pub(super) fn select_embedding_model(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
-    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     next_key: String,
 ) {
-    if !is_supported_embedding_model_key(&next_key) {
+    if !is_supported_embedding_model_key(&next_key) || embedding_settings.peek().is_busy() {
         return;
     }
-    let runs = embedding_runs.peek().clone();
     let Some(token) = embedding_settings.with_mut(|state| {
-        if state.is_busy() {
-            return None;
-        }
         state.corpora.clear();
         state.selected_model_key = next_key.clone();
         state.selected_model_label = embedding_model_label(&next_key).to_owned();
         state.effective_model_key = next_key.clone();
         state.status = "unknown".to_owned();
         state.detail = "Checking embedding storage.".to_owned();
+        state.last_setup_failure = None;
         state.model_size = "unknown".to_owned();
         state.index_size = "unknown".to_owned();
         state.progress_kind = None;
@@ -956,14 +962,14 @@ pub(super) fn select_embedding_model(
         state.progress_total = None;
         state.progress_percent = None;
         state.remove_confirmation_open = false;
-        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Refresh)
+        begin_embedding_run(state, EmbeddingSettingsPhase::Refresh)
     }) else {
         return;
     };
     save_embedding_model_key(&next_key);
     configure_embedding_model_key(&next_key);
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        refresh_embedding_settings(embedding_settings, runs, token, activity).await;
+        refresh_embedding_settings(embedding_settings, token).await;
     });
 }
 
@@ -971,31 +977,30 @@ pub(super) fn select_embedding_model(
 #[ensures(true)]
 pub(super) fn start_embedding_setup(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
-    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     detail: &str,
 ) {
-    let runs = embedding_runs.peek().clone();
+    if embedding_settings.peek().is_busy() {
+        return;
+    }
     let Some(token) = embedding_settings.with_mut(|state| {
-        if state.is_busy() {
-            return None;
-        }
+        let token = begin_embedding_run(state, EmbeddingSettingsPhase::ManualSetup)?;
+        state.last_setup_failure = None;
         state.detail = detail.to_owned();
         state.progress_kind = Some("setup".to_owned());
         state.progress_label = Some("Embedding setup".to_owned());
         state.progress_loaded = None;
         state.progress_total = None;
         state.progress_percent = None;
-        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::ManualSetup)
+        Some(token)
     }) else {
         return;
     };
-    let runs_for_poll = runs.clone();
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        poll_embedding_settings_while_busy(embedding_settings, runs_for_poll, token).await;
+        poll_embedding_settings_while_busy(embedding_settings, token).await;
     });
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        setup_embeddings(embedding_settings, runs, token, true).await;
+        setup_embeddings(embedding_settings, token).await;
     });
 }
 
@@ -1003,16 +1008,19 @@ pub(super) fn start_embedding_setup(
 #[ensures(true)]
 pub(super) fn remove_selected_embedding_model(
     mut embedding_settings: Signal<EmbeddingSettingsState>,
-    embedding_runs: Signal<EmbeddingRunLedger>,
     activity: Signal<AsyncActivityState>,
     selected_model_key: &str,
 ) {
-    let runs = embedding_runs.peek().clone();
     let key = selected_model_key.to_owned();
-    let Some(token) = embedding_settings.with_mut(|state| {
+    {
+        let state = embedding_settings.peek();
         if state.is_busy() || !state.remove_confirmation_open || state.selected_model_key != key {
-            return None;
+            return;
         }
+    }
+    let Some(token) = embedding_settings.with_mut(|state| {
+        let token = begin_embedding_run(state, EmbeddingSettingsPhase::Remove)?;
+        state.last_setup_failure = None;
         state.detail = "Removing selected embedding model and index.".to_owned();
         state.progress_kind = None;
         state.progress_label = None;
@@ -1020,12 +1028,12 @@ pub(super) fn remove_selected_embedding_model(
         state.progress_total = None;
         state.progress_percent = None;
         state.remove_confirmation_open = false;
-        begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Remove)
+        Some(token)
     }) else {
         return;
     };
     spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-        remove_embeddings(embedding_settings, runs, token).await;
+        remove_embeddings(embedding_settings, token).await;
     });
 }
 
