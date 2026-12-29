@@ -477,6 +477,11 @@ struct Segmenter<'a> {
     /// Failed spellings for recovery and for a cursor read. Other reads do not
     /// record attempts.
     lexical_attempts: Option<Vec<crate::LexicalAttempt>>,
+    /// Hesitation words that a quote reader skipped, in source order.
+    ///
+    /// Only a complete display read keeps them. The view writes them, but
+    /// they are not words of the parse.
+    noise_words: Option<Vec<Word>>,
 }
 
 #[invariant(expensive_snapshot.as_ref().is_none_or(|snapshot| {
@@ -807,6 +812,7 @@ impl<'a> Segmenter<'a> {
             pause_required_nuclei: Default::default(),
             pending_attempt: None,
             lexical_attempts: None,
+            noise_words: None,
         }
     }
 
@@ -875,9 +881,14 @@ impl<'a> Segmenter<'a> {
         self.trace_step(TraceLevel::Top, MorphologyTraceLabel::Display, 0, 0, || {
             None
         });
+        self.noise_words = Some(Vec::new());
         let result = self.segment_display().map(|words| {
             new!(DisplaySegmentation {
                 words,
+                noise_words: self
+                    .noise_words
+                    .take()
+                    .expect("a display read keeps hesitation words"),
                 faho_terminator: self.faho_terminator.take(),
             })
         });
@@ -3068,6 +3079,7 @@ impl<'a> Segmenter<'a> {
     #[ensures(self.ignored_probe.is_none())]
     #[ensures(ret.quote_marker_cmavo().or(ret.cmavo()) == old(word.cmavo()))]
     #[ensures(ret.quote_marker_cmavo().is_some() || ret.is_selmaho(Selmaho::Lohai))]
+    #[ensures(ret.quote_marker_cmavo().is_some() || self.noise_word_count() == old(self.noise_word_count()))]
     fn replacement_quote_or_marker(&mut self, word: WordLike) -> WordLike {
         let marker = into_bare_word(word).expect("a replacement marker is a raw word");
         if marker.is_cmavo(Cmavo::Lehai) {
@@ -3076,6 +3088,7 @@ impl<'a> Segmenter<'a> {
         let saved_index = self.index;
         let saved_warnings = self.warnings.len();
         let saved_span_count = self.source_span_count();
+        let saved_noise_count = self.noise_word_count();
         let saved_attempt = self.pending_attempt.take();
         self.ignored_probe = Some(Vec::new());
         let quote = self.read_replacement_quote(&marker);
@@ -3089,6 +3102,9 @@ impl<'a> Segmenter<'a> {
         self.warnings.truncate(saved_warnings);
         if let Some(spans) = self.source_spans.as_mut() {
             spans.truncate(saved_span_count);
+        }
+        if let Some(words) = self.noise_words.as_mut() {
+            words.truncate(saved_noise_count);
         }
         for index in ignored {
             self.ignored_character_flags[index] = false;
@@ -3574,10 +3590,36 @@ impl<'a> Segmenter<'a> {
                 return Ok(word);
             }
             self.record_word_like_spans(&word);
+            self.discard_hesitation(word);
         }
     }
 
-    /// Skip Y words. A display pass passes `kept` to keep the skipped words.
+    #[requires(true)]
+    #[ensures(self.noise_words.is_some() || ret == 0)]
+    fn noise_word_count(&self) -> usize {
+        self.noise_words.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Drop a hesitation word that a reader has passed.
+    ///
+    /// The word leaves the parse. A complete display read keeps it apart from
+    /// the parse words, because the view still writes it. Call this only when
+    /// the reader moves past the word. A reader that goes back later must also
+    /// remove the word from `noise_words`, or the view gets it twice.
+    #[requires(is_y_word(&word))]
+    #[requires(word.byte_range().is_some_and(|range| range.end <= self.byte_offset(self.index)))]
+    #[ensures(self.noise_words.is_some() == old(self.noise_words.is_some()))]
+    #[ensures(self.noise_word_count() == old(self.noise_word_count()) + usize::from(self.noise_words.is_some()))]
+    fn discard_hesitation(&mut self, word: WordLike) {
+        if let Some(words) = self.noise_words.as_mut() {
+            words.push(into_bare_word(word).expect("a hesitation is a bare word"));
+        }
+    }
+
+    /// Skip Y words.
+    ///
+    /// The display read of a ZEI operand passes `kept`, because the skipped
+    /// words stay words of that read. Without `kept`, the words are discarded.
     #[requires(true)]
     #[ensures(self.index <= self.chars().len())]
     fn skip_y_words(&mut self, mut kept: Option<&mut Vec<WordLike>>) {
@@ -3590,8 +3632,9 @@ impl<'a> Segmenter<'a> {
                 Ok(word) if is_y_word(&word) => {
                     self.pending_attempt = saved_attempt;
                     self.record_word_like_spans(&word);
-                    if let Some(kept) = kept.as_deref_mut() {
-                        kept.push(word);
+                    match kept.as_deref_mut() {
+                        Some(kept) => kept.push(word),
+                        None => self.discard_hesitation(word),
                     }
                 }
                 _ => {
@@ -3662,11 +3705,14 @@ impl<'a> Segmenter<'a> {
                     let bu_warning_count = self.warnings.len();
                     let followed_by_bu = self.read_bu_after_y()?.is_some();
                     self.warnings.truncate(bu_warning_count);
-                    self.index = if keep_y_before_bu && followed_by_bu {
-                        saved
+                    if keep_y_before_bu && followed_by_bu {
+                        // The next read starts at this Y again and joins it
+                        // with BU, so it is not discarded.
+                        self.index = saved;
                     } else {
-                        after_y
-                    };
+                        self.index = after_y;
+                        self.discard_hesitation(word);
+                    }
                 }
                 _ => {
                     self.index = saved;
