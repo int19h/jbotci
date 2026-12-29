@@ -197,12 +197,14 @@ pub(crate) fn gentufa_diagnostic_result(
     })
 }
 
-/// A cukta page of the given kind with one TOC entry.
+/// A cukta page of the given kind with one TOC entry. Its references come
+/// from the embedded book, as in a page of the compute worker.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn cukta_test_page(page_kind: CuktaPageKind) -> CuktaPageData {
-    CuktaPageData {
-        toc: vec![CuktaTocNode {
+    CuktaPageData::from_site(
+        jbotci_cll::embedded_cll_site().expect("embedded CLL should load"),
+        vec![CuktaTocNode {
             node_id: "toc-them".to_owned(),
             number_label: None,
             label: "them".to_owned(),
@@ -212,9 +214,10 @@ pub(crate) fn cukta_test_page(page_kind: CuktaPageKind) -> CuktaPageData {
             current: false,
             children: Vec::new(),
         }],
-        current_section_id: None,
+        None,
         page_kind,
-    }
+    )
+    .expect("the book has every name on the page")
 }
 
 /// A section page whose body is the given blocks.

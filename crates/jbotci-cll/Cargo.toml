@@ -10,6 +10,9 @@ repository.workspace = true
 
 [features]
 expensive_contracts = []
+# For tests only: `embedded_site_access_count` counts the reads of the embedded
+# book, so a test can show that a thread does not need the book.
+site_access_probe = []
 
 [dependencies]
 base16ct.workspace = true

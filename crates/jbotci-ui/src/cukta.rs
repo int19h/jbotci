@@ -1184,25 +1184,26 @@ pub(super) fn cukta_search_card_meta(card: &CuktaSearchResultCard) -> String {
 /// One dictionary, rafsi or parse link around `child`.
 ///
 /// The caller builds `child`. A bracketed cmavo word uses this so the link
-/// wraps the word and the brackets stay outside it.
+/// wraps the word and the brackets stay outside it. `href` is the result of
+/// `cll_spa_inline_href` for the same target.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_cll_link_with_child(
     target: &str,
     kind: CllLinkKind,
+    href: &str,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
     orthography: GentufaOrthography,
     child: Element,
 ) -> Element {
-    let href = cll_spa_inline_href(base_path, kind, target);
     let class_name = format!("spa-cll-link {}", cll_link_kind_class(kind));
     let tooltip = cll_dictionary_tooltip_for_link(base_path, kind, target);
     let trigger = tooltip
         .as_ref()
-        .map(|card| TooltipHeadwordTrigger::for_link(base_path, &href, card))
+        .map(|card| TooltipHeadwordTrigger::for_link(base_path, href, card))
         .unwrap_or_else(TooltipHeadwordTrigger::not_link_to_headword);
-    let route = jbotci_route_from_href(base_path, &href).map(|route| {
+    let route = jbotci_route_from_href(base_path, href).map(|route| {
         let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
         let click_route = route.clone();
         (route, click_route, pending_scroll)
@@ -1436,9 +1437,20 @@ pub(super) fn cll_ebnf_href(base_path: &str, href: &str) -> String {
     }
 }
 
+/// The href of a link in the text of the book.
+///
+/// The page data holds the place in the book that a section or example link
+/// names. If it holds none, the link stays a fragment of its target, as
+/// `cll_link_href` writes a target that the book does not have. The invariant
+/// of `CuktaPageData` rules that out for a page.
 #[requires(base_path.is_empty() || base_path.starts_with('/'))]
 #[ensures(kind == CllLinkKind::External -> ret == target)]
-pub(super) fn cll_spa_inline_href(base_path: &str, kind: CllLinkKind, target: &str) -> String {
+pub(super) fn cll_spa_inline_href(
+    base_path: &str,
+    kind: CllLinkKind,
+    target: &str,
+    references: &CllPageReferences,
+) -> String {
     let prefix = base_path.trim_end_matches('/');
     match kind {
         CllLinkKind::Dictionary => format!("{prefix}/vlacku/{target}"),
@@ -1465,16 +1477,15 @@ pub(super) fn cll_spa_inline_href(base_path: &str, kind: CllLinkKind, target: &s
             },
         ),
         CllLinkKind::Asset => cll_asset_href(base_path, target),
-        CllLinkKind::Section | CllLinkKind::Example => embedded_cll_site()
-            .map(|site| {
-                let relative = cll_link_href(site, kind, target);
-                if let Some(section) = relative.strip_prefix("section/") {
-                    format!("{prefix}/cukta/section/{section}")
-                } else {
-                    relative
-                }
-            })
-            .unwrap_or_else(|_| format!("{prefix}/cukta/section/{target}")),
+        CllLinkKind::Section | CllLinkKind::Example => {
+            match references.internal_hrefs().get(target) {
+                Some(relative) => match relative.strip_prefix("section/") {
+                    Some(section) => format!("{prefix}/cukta/section/{section}"),
+                    None => relative.clone(),
+                },
+                None => format!("#{target}"),
+            }
+        }
         CllLinkKind::External => target.to_owned(),
     }
 }
@@ -1877,13 +1888,14 @@ mod tests {
     }
 }
 
-/// What every CLL view builder needs: the site for example lookups, the
-/// scroll intent that links set, the base path, the page orthography and the
-/// language scope that the enclosing elements give.
+/// What every CLL view builder needs: the examples and the link hrefs that
+/// the page takes from the book, the scroll intent that links set, the base
+/// path, the page orthography and the language scope that the enclosing
+/// elements give. The browser page has no book of its own (#1491).
 #[invariant(true)]
 #[derive(Clone, Copy)]
 pub(super) struct CllViewContext<'a> {
-    pub(super) site: Option<&'a jbotci_cll::CllSite>,
+    pub(super) references: &'a CllPageReferences,
     pub(super) pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     pub(super) base_path: &'a str,
     pub(super) orthography: GentufaOrthography,
@@ -1918,9 +1930,8 @@ pub(super) fn cukta_main_view(
     base_path: &str,
     orthography: GentufaOrthography,
 ) -> PageFindView {
-    let site = embedded_cll_site().ok();
     let context = CllViewContext {
-        site,
+        references: &page.references,
         pending_cukta_scroll,
         base_path,
         orthography,
@@ -2444,10 +2455,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             })
         }
         CllBlock::Example { example_id } => {
-            let Some(example) = context
-                .site
-                .and_then(|site| jbotci_cll::cll_lookup_example(site, example_id))
-            else {
+            let Some(example) = context.references.examples().get(example_id) else {
                 return page_find_empty();
             };
             let mut head = vec![page_find_wrap(
@@ -3005,6 +3013,7 @@ fn cll_link_view(
     kind: CllLinkKind,
     child: PageFindNode,
 ) -> PageFindNode {
+    let href = cll_spa_inline_href(context.base_path, kind, target, context.references);
     let target = target.to_owned();
     let pending_cukta_scroll = context.pending_cukta_scroll;
     let base_path = context.base_path.to_owned();
@@ -3013,6 +3022,7 @@ fn cll_link_view(
         render_cll_link_with_child(
             &target,
             kind,
+            &href,
             pending_cukta_scroll,
             &base_path,
             orthography,
@@ -3209,6 +3219,12 @@ fn cll_cmavo_list_view(
 fn cll_cmavo_word_wrap(context: CllViewContext<'_>, target: Option<&str>) -> PageFindWrap {
     match target {
         Some(target) => {
+            let href = cll_spa_inline_href(
+                context.base_path,
+                CllLinkKind::Dictionary,
+                target,
+                context.references,
+            );
             let target = target.to_owned();
             let pending_cukta_scroll = context.pending_cukta_scroll;
             let base_path = context.base_path.to_owned();
@@ -3217,6 +3233,7 @@ fn cll_cmavo_word_wrap(context: CllViewContext<'_>, target: Option<&str>) -> Pag
                 render_cll_link_with_child(
                     &target,
                     CllLinkKind::Dictionary,
+                    &href,
                     pending_cukta_scroll,
                     &base_path,
                     orthography,
