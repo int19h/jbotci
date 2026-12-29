@@ -2786,7 +2786,9 @@ impl<'a> Segmenter<'a> {
             &marker_word_with_modifiers,
             MorphologyContextKind::QuotedWord,
         );
-        let quoted = match self.next_plain_non_y_word() {
+        // The skip ends only at another word or at an error. So this read
+        // starts at the same position and never gives a Y.
+        let word = match self.next_raw_word() {
             Ok(word) => word,
             Err(error) => {
                 self.tag_attempt_marker(
@@ -2816,18 +2818,6 @@ impl<'a> Segmenter<'a> {
                 quote_context,
             ));
         };
-        let quoted_context = word_like_context(&quoted, MorphologyContextKind::QuotedWord);
-        let word = into_bare_word(quoted).ok_or_else(|| {
-            self.invalid_span_with_detail(
-                MorphologyErrorKind::ExpectedWord,
-                after_marker,
-                self.index,
-                quoted_context,
-                Some(new!(MorphologyErrorDetail::ExpectedWord {
-                    expected: ExpectedWordDetailKind::QuoteTarget,
-                })),
-            )
-        })?;
         match marker.cmavo() {
             Some(Cmavo::Zo) => Ok(vec![WordLike::zo_quote(marker, word)]),
             Some(Cmavo::Mahoi) => Ok(vec![WordLike::mahoi_quote(marker, word)]),
@@ -3579,19 +3569,6 @@ impl<'a> Segmenter<'a> {
             return Some(closing_word);
         }
         None
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn next_plain_non_y_word(&mut self) -> Result<WordLike, MorphologyError> {
-        loop {
-            let word = self.next_plain_word()?;
-            if !is_y_word(&word) {
-                return Ok(word);
-            }
-            self.record_word_like_spans(&word);
-            self.discard_hesitation(word);
-        }
     }
 
     #[requires(true)]
