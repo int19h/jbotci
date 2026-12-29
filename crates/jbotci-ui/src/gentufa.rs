@@ -571,8 +571,10 @@ fn render_gentufa_tab_face(icon: GentufaTabIcon, label: &str) -> Element {
         },
     };
     rsx! {
-        svg { class: "tab-icon", view_box: "0 0 16 16", "aria-hidden": "true", {artwork} }
-        span { class: "tab-label", "data-label": "{label}", "{label}" }
+        span { class: "tab-face",
+            svg { class: "tab-icon", view_box: "0 0 16 16", "aria-hidden": "true", {artwork} }
+            span { class: "tab-label", "data-label": "{label}", "{label}" }
+        }
     }
 }
 

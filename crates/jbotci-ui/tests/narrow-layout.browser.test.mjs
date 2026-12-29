@@ -82,8 +82,8 @@ async function snapshot(page) {
       toolProbes: boxes(".gentufa-toolbar-fit-probe"),
       tabs: Array.from(tools.querySelectorAll("button"), (button) => ({
         width: rect(button).width,
-        height: rect(button).height,
-        top: rect(button).top,
+        height: rect(button.querySelector(".tab-face") ?? button).height,
+        top: rect(button.querySelector(".tab-face") ?? button).top,
         group: button.classList.contains("view-tab") ? "view" : "output",
         icon: button.querySelector('svg[aria-hidden="true"]')?.getAttribute("viewBox"),
         label: button.getAttribute("aria-label"),
@@ -146,6 +146,38 @@ test("all measured states are stable on a one-pixel sweep", { skip: !url, timeou
   assert.ok(initial.top.logoWidth > 0);
   if (headed && engine === "chromium") assert.ok(initial.gutter > 0, "classic scrollbar takes width");
 
+  for (const width of [1000, 578, 320]) {
+    await page.setViewportSize({ width, height: 410 });
+    await painted(page);
+    const probesByStyle = await page.evaluate(() => {
+      const bar = document.querySelector(".app-topbar");
+      const toolbar = document.querySelector("#gentufa-view-toolbar");
+      const barClass = bar.className;
+      const toolbarClass = toolbar.className;
+      const probes = Array.from(document.querySelectorAll(".app-topbar-fit-probe, .gentufa-toolbar-fit-probe"));
+      const measure = () => probes.map((probe) => probe.getBoundingClientRect().width);
+      const widths = [measure()];
+      try {
+        for (const layout of ["is-one-row", "is-one-row is-icons", "is-two-rows is-icons", "is-three-rows is-icons"]) {
+          toolbar.className = `view-toolbar ${layout}`;
+          for (const tight of [false, true]) {
+            bar.classList.toggle("is-tight", tight);
+            widths.push(measure());
+          }
+        }
+      } finally {
+        bar.className = barClass;
+        toolbar.className = toolbarClass;
+      }
+      return widths;
+    });
+    for (const probes of probesByStyle) {
+      assert.deepEqual(probes, probesByStyle[0], `probe widths across styles at ${width}`);
+    }
+  }
+  await page.setViewportSize({ width: 1000, height: 410 });
+  await painted(page);
+
   await page.evaluate(() => {
     const bar = document.querySelector(".app-topbar");
     const tools = document.querySelector("#gentufa-view-toolbar");
@@ -184,14 +216,11 @@ test("all measured states are stable on a one-pixel sweep", { skip: !url, timeou
       near(current.bar.width, width, "bar is outside the scroll pane");
       assert.ok(current.left.right <= current.find.left + 1, `bar overlaps at ${width}`);
       checkToolbar(current, tools);
-      // The CSS changes sizing rules at 760px. The widths of the probes
-      // stay fixed on either side of it, even when the active state changes.
-      const key = width > 760 ? "wide probes" : "narrow probes";
-      const probes = [...current.topProbes, ...current.toolProbes];
-      if (seen.has(key)) assert.deepEqual(probes, seen.get(key), `probe widths at ${width}`);
-      else seen.set(key, probes);
-      if (seen.has(width)) assert.deepEqual([top, tools], seen.get(width), `states at ${width}`);
-      else seen.set(width, [top, tools]);
+      // Compare the probes at the same viewport width in both directions.
+      // Viewport units can change the CSS values between widths.
+      const answer = [top, tools, ...current.topProbes, ...current.toolProbes];
+      if (seen.has(width)) assert.deepEqual(answer, seen.get(width), `layouts and probes at ${width}`);
+      else seen.set(width, answer);
       barStates.add(top);
       toolsStates.add(tools);
       if (width === 578) {
@@ -355,7 +384,7 @@ test("coarse pointers can use the free space around Gentufa tabs", { skip: !url,
       const button = tabs.nth(index);
       await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await painted(page);
-      const target = await button.boundingBox();
+      const target = await button.locator(".tab-face").boundingBox();
       const y = edge === "bottom" ? target.y + target.height : target.y;
       const point = { x: target.x + target.width / 2, y: y + offset };
       assert.equal(await button.evaluate((el, point) =>

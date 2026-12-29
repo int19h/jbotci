@@ -1978,46 +1978,54 @@ body::-webkit-scrollbar-thumb:hover,
   display: flex;
 }
 
-.parse-page .view-tab {
+.parse-page :is(.view-tab, .text-tab) {
   position: relative;
-  z-index: 1;
-  padding: 0 0.8rem;
-  border: 1px solid var(--border-color);
-  border-bottom-color: var(--border-color);
-  border-radius: 10px 10px 0 0;
-  background: var(--page-bg);
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--app-muted);
+  font: inherit;
   font-size: 0.9rem;
   font-weight: 400;
   font-variant: all-small-caps;
+  line-height: 1.5;
   transition: color 120ms ease;
 }
 
-.parse-page .view-tab + .view-tab {
-  margin-left: -1px;
+.parse-page .tab-face {
+  display: inline-flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: var(--gentufa-tab-height, 0px);
+  padding: 0 0.8rem;
+  border: 1px solid var(--border-color);
+  background: var(--page-bg);
+  white-space: nowrap;
 }
 
-.parse-page .view-tab:hover {
-  color: var(--app-link-hover);
-}
+.parse-page .view-tab { z-index: 1; }
+.parse-page .view-tab .tab-face { border-radius: 10px 10px 0 0; }
+.parse-page .text-tab .tab-face { border-radius: 0 0 10px 10px; }
+.parse-page .view-tab + .view-tab,
+.parse-page .text-tab + .text-tab { margin-left: -1px; }
+
+.parse-page :is(.view-tab, .text-tab):hover { color: var(--app-link-hover); }
 
 .parse-page .view-tab.active {
   z-index: 3;
-  border-bottom-color: var(--page-bg);
   color: var(--app-link);
-  background: var(--page-bg);
   font-weight: 500;
 }
 
-.parse-page :is(.view-tab, .text-tab) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  min-height: var(--gentufa-tab-height, 0px);
-  gap: 0.35rem;
-  line-height: 1.5;
-  white-space: nowrap;
+.parse-page .view-tab.active .tab-face { border-bottom-color: var(--page-bg); }
+
+.parse-page :is(.view-tab, .text-tab):focus-visible { box-shadow: none; }
+.parse-page :is(.view-tab, .text-tab):focus-visible .tab-face {
+  box-shadow: 0 0 0 3px var(--app-focus);
 }
 
 .parse-page .tab-label::after {
@@ -2040,8 +2048,9 @@ body::-webkit-scrollbar-thumb:hover,
    when the buttons show only icons. */
 .parse-page .is-icons .tab-label { display: none; }
 .parse-page .is-icons .tab-icon { width: 1.15rem; height: 1.15rem; }
-.parse-page .is-icons :is(.view-tab, .text-tab) {
-  width: 2.9rem;
+.parse-page .is-icons :is(.view-tab, .text-tab) { width: 2.9rem; }
+
+.parse-page .is-icons .tab-face {
   min-height: var(--gentufa-tab-height, 1.6rem);
   padding-inline: 0;
 }
@@ -2059,9 +2068,12 @@ body::-webkit-scrollbar-thumb:hover,
 
 @media (pointer: coarse) {
   .parse-page { --gentufa-tab-height: 2rem; }
-  .parse-page :is(.view-tab, .text-tab)::before { content: ""; position: absolute; inset: 0; }
-  .parse-page .view-tab::before { top: -0.55rem; }
-  .parse-page .text-tab::before { bottom: -0.55rem; }
+
+  /* Put the free space inside the button's hit box. A matching negative
+     margin keeps the visible face next to the divider or the output field. */
+  .parse-page .view-tab { padding-top: 0.55rem; margin-top: -0.55rem; }
+  .parse-page .text-tab { padding-bottom: 0.55rem; margin-bottom: -0.55rem; }
+
   /* Stacked rows need room for both touch areas between them. */
   .parse-page .view-toolbar.is-three-rows .view-tabs { margin-top: 1.1rem; }
 }
@@ -2105,36 +2117,23 @@ body::-webkit-scrollbar-thumb:hover,
   margin-top: calc(-0.55rem - 1px);
 }
 
-.parse-page .text-tab {
-  position: relative;
-  padding: 0 0.8rem;
-  border: 1px solid var(--border-color);
-  border-radius: 0 0 10px 10px;
-  background: var(--page-bg);
-  color: var(--app-muted);
-  font: inherit;
-  font-size: 0.9rem;
-  font-weight: 400;
-  font-variant: all-small-caps;
-  line-height: 1.5;
-  cursor: pointer;
-  transition: color 120ms ease;
-}
-
-.parse-page .text-tab + .text-tab { margin-left: -1px; }
-.parse-page .text-tab:hover { color: var(--app-link-hover); }
 .parse-page .text-tab[aria-selected="true"] {
   z-index: 1;
-  border-color: var(--app-border-strong);
-  border-top-color: var(--brackets-bg);
-  background: var(--brackets-bg);
   color: var(--brackets-text);
   font-weight: 500;
 }
-.parse-page .text-tab:focus-visible {
+
+.parse-page .text-tab[aria-selected="true"] .tab-face {
+  border-color: var(--app-border-strong);
+  border-top-color: var(--brackets-bg);
+  background: var(--brackets-bg);
+}
+
+.parse-page .text-tab:focus-visible .tab-face {
   outline: 2px solid var(--app-focus);
   outline-offset: -2px;
 }
+
 .parse-page .brackets-output[data-mode="ipa"] .brackets-output-markup {
   color: var(--brackets-text);
 }
@@ -6405,7 +6404,7 @@ body::-webkit-scrollbar-thumb:hover,
     width: auto;
   }
 
-  .parse-page .view-tab {
+  .parse-page .view-tab .tab-face {
     padding-inline: 0.72rem;
   }
 
