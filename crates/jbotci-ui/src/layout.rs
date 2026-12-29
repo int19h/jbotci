@@ -3679,7 +3679,7 @@ pub(super) fn start_recording_compute_channels() {
 
 /// Until the end of the recording, no request gets an answer. A request is
 /// then open until the application cancels it.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32"), not(feature = "desktop")))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn leave_compute_requests_open() {
