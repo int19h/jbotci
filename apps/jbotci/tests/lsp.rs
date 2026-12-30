@@ -852,6 +852,25 @@ fn inlay_positions_and_labels(hints: &Value) -> Vec<(u64, String)> {
         .collect()
 }
 
+#[requires(hints.is_array())]
+#[ensures(ret.iter().all(|(_, label)| !label.is_empty()))]
+fn line_zero_inlay_columns_and_labels(hints: &Value) -> Vec<(u64, String)> {
+    hints
+        .as_array()
+        .expect("inlay array required by precondition")
+        .iter()
+        .map(|hint| {
+            assert_eq!(hint["position"]["line"], 0);
+            (
+                hint["position"]["character"]
+                    .as_u64()
+                    .expect("inlay column"),
+                hint["label"].as_str().expect("inlay label").to_owned(),
+            )
+        })
+        .collect()
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn decode_semantic_tokens(result: &Value, legend: &[Value]) -> Vec<Value> {
@@ -2323,6 +2342,169 @@ fn structure_inlays_are_range_scoped_on_a_recovered_document() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn structure_inlays_keep_eof_closing_hints_without_trailing_newline() {
+    let mut client = LspClient::spawn();
+    initialize(&mut client, "utf-16", true);
+
+    let simple_uri = "file:///eof-mi-klama.jbo";
+    open_document_text(&mut client, simple_uri, 1, "mi klama");
+    let expected_simple = vec![(0, "(".to_owned()), (8, ")".to_owned())];
+    let exact = inlay_hints(
+        &mut client,
+        simple_uri,
+        json!({"line": 0, "character": 0}),
+        json!({"line": 0, "character": 8}),
+    );
+    assert_eq!(line_zero_inlay_columns_and_labels(&exact), expected_simple);
+    let clamped = inlay_hints(
+        &mut client,
+        simple_uri,
+        json!({"line": 0, "character": 0}),
+        json!({"line": 10, "character": 0}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&clamped),
+        expected_simple
+    );
+    let tail = inlay_hints(
+        &mut client,
+        simple_uri,
+        json!({"line": 0, "character": 7}),
+        json!({"line": 0, "character": 8}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&tail),
+        vec![(8, ")".to_owned())],
+    );
+
+    let adjacent_uri = "file:///eof-adjacent.jbo";
+    open_document_text(&mut client, adjacent_uri, 1, "mi viska lo mlatu");
+    let first_half = inlay_hints(
+        &mut client,
+        adjacent_uri,
+        json!({"line": 0, "character": 0}),
+        json!({"line": 0, "character": 9}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&first_half),
+        vec![(0, "(".to_owned()), (3, "[".to_owned())],
+    );
+    let second_half = inlay_hints(
+        &mut client,
+        adjacent_uri,
+        json!({"line": 0, "character": 9}),
+        json!({"line": 0, "character": 17}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&second_half),
+        vec![
+            (9, "{".to_owned()),
+            (17, "}".to_owned()),
+            (17, "]".to_owned()),
+            (17, ")".to_owned()),
+        ],
+    );
+
+    let recovered_uri = "file:///eof-recovered.jbo";
+    open_document_text(&mut client, recovered_uri, 1, "mi ku i do viska le mlatu");
+    let recovered_tail = inlay_hints(
+        &mut client,
+        recovered_uri,
+        json!({"line": 0, "character": 24}),
+        json!({"line": 0, "character": 25}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&recovered_tail),
+        vec![
+            (25, "}".to_owned()),
+            (25, "]".to_owned()),
+            (25, ")".to_owned()),
+            (25, "}".to_owned()),
+            (25, "]".to_owned()),
+            (25, ")".to_owned()),
+        ],
+    );
+
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn structure_inlay_eof_controls_keep_empty_and_newline_requests_unchanged() {
+    let mut client = LspClient::spawn();
+    initialize(&mut client, "utf-16", true);
+
+    let no_eol_uri = "file:///eof-controls-no-eol.jbo";
+    open_document_text(&mut client, no_eol_uri, 1, "mi klama");
+    let empty_exact = inlay_hints(
+        &mut client,
+        no_eol_uri,
+        json!({"line": 0, "character": 8}),
+        json!({"line": 0, "character": 8}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&empty_exact),
+        Vec::<(u64, String)>::new(),
+    );
+    let empty_clamped = inlay_hints(
+        &mut client,
+        no_eol_uri,
+        json!({"line": 0, "character": 8}),
+        json!({"line": 10, "character": 0}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&empty_clamped),
+        Vec::<(u64, String)>::new(),
+    );
+
+    let expected = vec![(0, "(".to_owned()), (8, ")".to_owned())];
+    let lf_uri = "file:///eof-controls-lf.jbo";
+    open_document_text(&mut client, lf_uri, 1, "mi klama\n");
+    let lf_full = inlay_hints(
+        &mut client,
+        lf_uri,
+        json!({"line": 0, "character": 0}),
+        json!({"line": 1, "character": 0}),
+    );
+    assert_eq!(line_zero_inlay_columns_and_labels(&lf_full), expected);
+    let lf_prefix = inlay_hints(
+        &mut client,
+        lf_uri,
+        json!({"line": 0, "character": 0}),
+        json!({"line": 0, "character": 8}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&lf_prefix),
+        vec![(0, "(".to_owned())],
+    );
+    let lf_suffix = inlay_hints(
+        &mut client,
+        lf_uri,
+        json!({"line": 0, "character": 8}),
+        json!({"line": 1, "character": 0}),
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&lf_suffix),
+        vec![(8, ")".to_owned())],
+    );
+
+    let crlf_uri = "file:///eof-controls-crlf.jbo";
+    open_document_text(&mut client, crlf_uri, 1, "mi klama\r\n");
+    let crlf_full = inlay_hints(
+        &mut client,
+        crlf_uri,
+        json!({"line": 0, "character": 0}),
+        json!({"line": 1, "character": 0}),
+    );
+    assert_eq!(line_zero_inlay_columns_and_labels(&crlf_full), expected);
+
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn structure_inlay_initialization_options_select_construct_profile() {
     const URI: &str = "file:///structure-profile.jbo";
     const TEXT: &str = "mi viska le mlatu\n";
@@ -2539,6 +2721,36 @@ fn structure_inlay_positions_round_trip_on_a_multibyte_line() {
     assert!(
         observed_distinct_column,
         "the multibyte prefix must distinguish UTF-8 and UTF-16 columns",
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn structure_inlays_keep_eof_closing_hint_on_multibyte_line_without_newline() {
+    const URI: &str = "file:///eof-structure-encoding.jbo";
+    const TEXT: &str = "mí klama";
+
+    let hints_for = |encoding: &str, end_character: u64| {
+        let mut client = LspClient::spawn();
+        initialize(&mut client, encoding, true);
+        open_document_text(&mut client, URI, 1, TEXT);
+        let hints = inlay_hints(
+            &mut client,
+            URI,
+            json!({"line": 0, "character": 0}),
+            json!({"line": 0, "character": end_character}),
+        );
+        client.shutdown();
+        hints
+    };
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&hints_for("utf-8", 9)),
+        vec![(0, "(".to_owned()), (9, ")".to_owned())],
+    );
+    assert_eq!(
+        line_zero_inlay_columns_and_labels(&hints_for("utf-16", 8)),
+        vec![(0, "(".to_owned()), (8, ")".to_owned())],
     );
 }
 
