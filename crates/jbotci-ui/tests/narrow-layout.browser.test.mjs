@@ -526,6 +526,8 @@ test("coarse pointers can use the free space around Gentufa tabs", { skip: !url,
       // Use a different tab after the resize so the hit still has to select it.
       const index = percent === 100 ? 1 : 0;
       const button = tabs.nth(index);
+      // Keep the mouse off the results while scrolling the touch target into view.
+      await page.mouse.move(2, 2);
       await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await painted(page);
       const target = await button.locator(".tab-face").boundingBox();
