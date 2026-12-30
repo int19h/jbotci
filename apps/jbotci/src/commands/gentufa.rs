@@ -63,16 +63,19 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
         limits,
         cancellation,
     )?;
-    stderr.write_all(rendered.stderr.as_bytes())?;
-    if let Some(output) = rendered.output.as_deref() {
+    let stderr_result = stderr.write_all(rendered.stderr.as_bytes());
+    let output_result = if let Some(output) = rendered.output.as_deref() {
         if let Some(path) = input.output_file.as_deref() {
-            fs::write(path, output).with_context(|| {
-                format!("failed to write gentufa output to `{}`", path.display())
-            })?;
+            fs::write(path, output)
+                .with_context(|| format!("failed to write gentufa output to `{}`", path.display()))
         } else {
-            stdout.write_all(output)?;
+            stdout.write_all(output).map_err(anyhow::Error::from)
         }
-    }
+    } else {
+        Ok(())
+    };
+    output_result?;
+    stderr_result?;
     Ok(rendered.status)
 }
 

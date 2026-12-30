@@ -249,7 +249,8 @@ impl Default for ToolGentufaFormat {
 /// parser, so it is the authoritative way to see how a sentence is structured
 /// and where each word fits. For word-level (morphology) analysis only, use
 /// `vlasei` instead. Recoverable syntax failures return the partial result in
-/// the requested format alongside diagnostics, without definitions.
+/// the requested format alongside diagnostics, without definitions, except
+/// `png`, which returns diagnostics only.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]

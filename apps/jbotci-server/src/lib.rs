@@ -4153,7 +4153,28 @@ mod tests {
             );
         }
 
+        let gentufa_tool = tools_array
+            .iter()
+            .find(|tool| tool["name"] == "gentufa")
+            .expect("gentufa tool definition");
+        let gentufa_listing_desc = gentufa_tool["description"]
+            .as_str()
+            .expect("gentufa listing description");
+        assert!(
+            gentufa_listing_desc.contains("except `png`, which returns diagnostics only"),
+            "{gentufa_listing_desc}"
+        );
         let gentufa_schema = tool_input_schema(tools_array, "gentufa");
+        let gentufa_schema_desc = gentufa_schema["description"]
+            .as_str()
+            .expect("gentufa schema description")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            gentufa_schema_desc.contains("except `png`, which returns diagnostics only"),
+            "{gentufa_schema_desc}"
+        );
         assert!(gentufa_schema["properties"]["text"].is_object());
         assert!(gentufa_schema["properties"]["show-defs"].is_object());
         assert_string_enum_property(

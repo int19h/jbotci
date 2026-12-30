@@ -9,7 +9,7 @@ pub fn main_entry() -> ExitCode {
         Ok(CliStatus::ValidMissing) => ExitCode::from(10),
         Ok(CliStatus::InvalidInput) => ExitCode::from(11),
         Err(error) => {
-            eprintln!("jbotci: {error}");
+            let _ = writeln!(std::io::stderr(), "jbotci: {error}");
             ExitCode::FAILURE
         }
     }

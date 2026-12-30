@@ -9504,3 +9504,254 @@ fn vlatai_lujvo_pieces_follow_ascii_and_stress_marks_in_text_and_json() {
         serde_json::json!({"Rafsi": "bolxAda"})
     );
 }
+
+#[invariant(true)]
+struct BrokenPipeWriter;
+
+impl std::io::Write for BrokenPipeWriter {
+    #[requires(true)]
+    #[ensures(true)]
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "broken diagnostic pipe",
+        ))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_closed_diagnostic_pipe_keeps_result_and_surfaces_write_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    for text in ["mi klama", "mi klama be"] {
+        let normal_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--trace=4",
+            "--format",
+            "json",
+            text,
+        ])
+        .expect("normal args parse");
+        let mut normal_stdout = Vec::new();
+        let mut normal_stderr = Vec::new();
+        let _ = run_cli(normal_cli, &mut normal_stdout, &mut normal_stderr, false)
+            .expect("normal run succeeds");
+        assert!(!normal_stderr.is_empty(), "{text}: trace produces stderr");
+        assert!(!normal_stdout.is_empty(), "{text}: parse produces JSON");
+
+        // File destination: result is written once despite a broken diagnostic pipe.
+        let file_path = dir.path().join(if text == "mi klama" {
+            "ok.json"
+        } else {
+            "rec.json"
+        });
+        fs::write(&file_path, b"KEEP").expect("write KEEP");
+        let file_arg = file_path.to_string_lossy().into_owned();
+        let file_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--trace=4",
+            "--format",
+            "json",
+            "-o",
+            file_arg.as_str(),
+            text,
+        ])
+        .expect("file args parse");
+        let mut file_stdout = Vec::new();
+        let error = run_cli(file_cli, &mut file_stdout, &mut BrokenPipeWriter, false)
+            .expect_err("broken diagnostic pipe propagates");
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::BrokenPipe),
+            "{text}: {error}"
+        );
+        assert!(file_stdout.is_empty(), "{text}: stdout stays empty for -o");
+        assert_eq!(
+            fs::read(&file_path).expect("read output file"),
+            normal_stdout,
+            "{text}: file gets exact normal bytes"
+        );
+
+        // Stdout destination: result is written once despite a broken diagnostic pipe.
+        let out_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--trace=4",
+            "--format",
+            "json",
+            text,
+        ])
+        .expect("stdout args parse");
+        let mut out_bytes = Vec::new();
+        let error = run_cli(out_cli, &mut out_bytes, &mut BrokenPipeWriter, false)
+            .expect_err("broken diagnostic pipe propagates");
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::BrokenPipe),
+            "{text}: {error}"
+        );
+        assert_eq!(
+            out_bytes, normal_stdout,
+            "{text}: stdout gets exact normal bytes"
+        );
+
+        // Directory as -o: destination error (with path) wins over diagnostic BrokenPipe.
+        let dir_arg = dir.path().to_string_lossy().into_owned();
+        let dir_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--trace=4",
+            "--format",
+            "json",
+            "-o",
+            dir_arg.as_str(),
+            text,
+        ])
+        .expect("dir args parse");
+        let mut dir_stdout = Vec::new();
+        let error = run_cli(dir_cli, &mut dir_stdout, &mut BrokenPipeWriter, false)
+            .expect_err("directory write error propagates");
+        assert!(
+            error.to_string().contains(&dir_arg),
+            "{text}: expected path `{dir_arg}` in `{error}`"
+        );
+        assert!(dir_stdout.is_empty(), "{text}: no stdout fallback");
+    }
+
+    // Morphology failure produces no result: existing file stays intact despite BrokenPipe.
+    let morph_path = dir.path().join("morph.json");
+    fs::write(&morph_path, b"KEEP").expect("write KEEP");
+    let morph_arg = morph_path.to_string_lossy().into_owned();
+    let morph_cli = Cli::try_parse_from([
+        "jbotci",
+        "gentufa",
+        "--color=never",
+        "--format",
+        "json",
+        "-o",
+        morph_arg.as_str(),
+        "mi @@@",
+    ])
+    .expect("morph args parse");
+    let mut morph_stdout = Vec::new();
+    let error = run_cli(morph_cli, &mut morph_stdout, &mut BrokenPipeWriter, false)
+        .expect_err("broken diagnostic pipe propagates");
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::BrokenPipe),
+        "{error}"
+    );
+    assert!(morph_stdout.is_empty());
+    assert_eq!(fs::read(&morph_path).expect("read morph file"), b"KEEP");
+
+    // vlasei and vlacku also preserve their stdout result on a closed diagnostic pipe.
+    let vlasei_normal = run_cli_capture(
+        &["jbotci", "vlasei", "--color=never", "--trace=4", "mi klama"],
+        false,
+    );
+    assert!(!vlasei_normal.stderr.is_empty());
+    let vlasei_cli =
+        Cli::try_parse_from(["jbotci", "vlasei", "--color=never", "--trace=4", "mi klama"])
+            .expect("vlasei args parse");
+    let mut vlasei_stdout = Vec::new();
+    let error = run_cli(vlasei_cli, &mut vlasei_stdout, &mut BrokenPipeWriter, false)
+        .expect_err("vlasei broken diagnostic pipe propagates");
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::BrokenPipe),
+    );
+    assert_eq!(vlasei_stdout, vlasei_normal.stdout.as_bytes());
+
+    let vlacku_normal = run_cli_capture(
+        &[
+            "jbotci",
+            "vlacku",
+            "--color=never",
+            "--decompose-lujvo",
+            "--valsi",
+            "fa'onai",
+        ],
+        false,
+    );
+    assert!(!vlacku_normal.stderr.is_empty());
+    let vlacku_cli = Cli::try_parse_from([
+        "jbotci",
+        "vlacku",
+        "--color=never",
+        "--decompose-lujvo",
+        "--valsi",
+        "fa'onai",
+    ])
+    .expect("vlacku args parse");
+    let mut vlacku_stdout = Vec::new();
+    let error = run_cli(vlacku_cli, &mut vlacku_stdout, &mut BrokenPipeWriter, false)
+        .expect_err("vlacku broken diagnostic pipe propagates");
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::BrokenPipe),
+    );
+    assert_eq!(vlacku_stdout, vlacku_normal.stdout.as_bytes());
+
+    // Real binary with a closed stderr pipe writes the file and exits 1 without panicking.
+    #[cfg(unix)]
+    {
+        use std::fs::File;
+        use std::os::fd::FromRawFd;
+
+        let mut fds = [-1; 2];
+        // SAFETY: pipe writes two descriptors into initialized storage.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: pipe returned two owned file descriptors on success.
+        let (read_end, write_end) =
+            unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+        drop(read_end);
+
+        let bin_path = dir.path().join("bin-closed-stderr.json");
+        fs::write(&bin_path, b"KEEP").expect("write KEEP");
+        let bin_arg = bin_path.to_string_lossy().into_owned();
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_jbotci"))
+            .args([
+                "gentufa",
+                "--color=never",
+                "--trace=4",
+                "--format",
+                "json",
+                "-o",
+                bin_arg.as_str(),
+                "mi klama",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(write_end)
+            .status()
+            .expect("spawn jbotci with closed stderr");
+        assert_eq!(status.code(), Some(1), "exit 1 instead of panic 101");
+        let written = fs::read(&bin_path).expect("read binary output file");
+        let _: serde_json::Value =
+            serde_json::from_slice(&written).expect("binary wrote complete valid JSON");
+    }
+}
