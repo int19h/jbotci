@@ -38,12 +38,15 @@ pub fn render_diagnostic_text_segments_markdown_with_link_base(
     // a line wherever a caller puts it.
     let mut position = GithubLinePosition::DOCUMENT_START;
     for segment in segments {
-        if let Some(link) = &segment.link {
+        if let Some(href) = segment
+            .link
+            .as_ref()
+            .and_then(|link| diagnostic_link_href(link_base, link))
+        {
             // The label of a link follows its `[`, so it never starts a line.
             let mut label_position = GithubLinePosition::AFTER_TEXT;
             let styled =
                 render_diagnostic_segment_role(segment.role, &segment.text, &mut label_position);
-            let href = diagnostic_link_href(link_base, link);
             push_markdown_link(&mut output, &styled, &href);
             position = GithubLinePosition::AFTER_TEXT;
         } else {
@@ -340,11 +343,14 @@ fn push_code_list(output: &mut String, values: &[String]) {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-fn diagnostic_link_href(link_base: &str, link: &DiagnosticTextLink) -> String {
+#[ensures(ret.as_ref().is_none_or(|href| !href.is_empty()))]
+fn diagnostic_link_href(link_base: &str, link: &DiagnosticTextLink) -> Option<String> {
     let base = link_base.trim_end_matches('/');
     if let Some(word) = link.vlacku_word() {
-        return format!("{base}/vlacku/{}", percent_encode_path_component(word));
+        return Some(format!(
+            "{base}/vlacku/{}",
+            percent_encode_path_component(word)
+        ));
     }
     if let Some((section_id, anchor)) = link.cll_section() {
         let mut href = format!(
@@ -355,34 +361,17 @@ fn diagnostic_link_href(link_base: &str, link: &DiagnosticTextLink) -> String {
             href.push('#');
             href.push_str(&percent_encode_fragment(anchor.trim_start_matches('#')));
         }
-        return href;
+        return Some(href);
     }
     if let Some(rule_name) = link.ebnf_rule() {
-        return format!(
-            "{base}/cukta/section/section-EBNF#{}",
-            ebnf_rule_anchor_id(rule_name),
-        );
+        let location = jbotci_cll::ebnf_rule_location(rule_name)?;
+        return Some(format!(
+            "{base}/cukta/section/{}#{}",
+            percent_encode_path_component(location.section_id),
+            percent_encode_fragment(location.anchor_id),
+        ));
     }
     unreachable!("diagnostic text link variants are exhaustive")
-}
-
-#[requires(!rule_name.is_empty())]
-#[ensures(ret.starts_with("ebnf-rule-"))]
-fn ebnf_rule_anchor_id(rule_name: &str) -> String {
-    let mut output = String::from("ebnf-rule-");
-    let mut needs_separator = false;
-    for character in rule_name.chars() {
-        if character.is_ascii_alphanumeric() {
-            if needs_separator && !output.ends_with('-') {
-                output.push('-');
-            }
-            output.push(character.to_ascii_lowercase());
-            needs_separator = false;
-        } else {
-            needs_separator = true;
-        }
-    }
-    output
 }
 
 #[requires(true)]
@@ -492,6 +481,110 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn free_modifier_markdown_link_opens_section_21_3_12_at_the_rule() {
+        let segment =
+            DiagnosticTextSegment::new(DiagnosticTextRole::Construct, "free modifier".to_owned());
+        let markdown = render_diagnostic_text_segments_markdown(&[segment]);
+        let expected_href = "https://jbotci.app/cukta/section/ebnf-free#ebnf-rule-free";
+        assert_eq!(markdown, format!("[*free modifier*]({expected_href})"));
+
+        let site = jbotci_cll::embedded_cll_site().expect("embedded CLL loads");
+        let section =
+            jbotci_cll::cll_lookup_section(site, "ebnf-free").expect("ebnf-free section exists");
+        assert_eq!(
+            section.number.map(|number| number.to_string()).as_deref(),
+            Some("21.3.12")
+        );
+        let matches = section
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                jbotci_cll::CllBlock::Ebnf { entries, .. } => Some(entries),
+                _ => None,
+            })
+            .flatten()
+            .filter(|entry| entry.anchor_id == "ebnf-rule-free")
+            .count();
+        assert_eq!(matches, 1);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn every_diagnostic_ebnf_rule_markdown_link_matches_an_imported_anchor_or_omits_link() {
+        let site = jbotci_cll::embedded_cll_site().expect("embedded CLL loads");
+        let mut checked = 0usize;
+        for mapping in jbotci_diagnostics::diagnostic_ebnf_rule_mappings() {
+            checked += 1;
+            let segment = DiagnosticTextSegment::new(mapping.role, mapping.text.to_owned());
+            let markdown = render_diagnostic_text_segments_markdown(std::slice::from_ref(&segment));
+            let mut label_position = GithubLinePosition::AFTER_TEXT;
+            let expected_label =
+                render_diagnostic_segment_role(mapping.role, mapping.text, &mut label_position);
+            let mut plain_position = GithubLinePosition::DOCUMENT_START;
+            let expected_plain =
+                render_diagnostic_segment_role(mapping.role, mapping.text, &mut plain_position);
+            if markdown == expected_plain {
+                continue;
+            }
+            let prefix = format!("[{expected_label}](https://jbotci.app/cukta/section/");
+            let target = markdown
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "unexpected Markdown link for {:?} ({}): {markdown}",
+                        mapping.text, mapping.rule_name
+                    )
+                });
+            let (section_id, anchor_id) = target.split_once('#').unwrap_or_else(|| {
+                panic!("link missing anchor for {}: {target}", mapping.rule_name)
+            });
+            let section = jbotci_cll::cll_lookup_section(site, section_id).unwrap_or_else(|| {
+                panic!(
+                    "section {section_id:?} not found in imported book for rule {:?}",
+                    mapping.rule_name
+                )
+            });
+            let anchor_matches = section
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    jbotci_cll::CllBlock::Ebnf { entries, .. } => Some(entries),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|entry| entry.anchor_id == anchor_id)
+                .count();
+            assert_eq!(
+                anchor_matches, 1,
+                "section {section_id:?} must contain exactly one anchor {anchor_id:?} for rule {:?}",
+                mapping.rule_name
+            );
+        }
+        assert!(
+            checked > 0,
+            "diagnostic EBNF rule mappings must be non-empty"
+        );
+
+        let missing_segment = DiagnosticTextSegment::from_data(bityzba::data!(
+            struct jbotci_diagnostics::DiagnosticTextSegment {
+                role: DiagnosticTextRole::Construct,
+                text: "missing rule".to_owned(),
+                link: Some(bityzba::new!(jbotci_diagnostics::DiagnosticTextLink::EbnfRule {
+                    rule_name: "not-a-book-rule".to_owned(),
+                })),
+            }
+        ));
+        assert_eq!(
+            render_diagnostic_text_segments_markdown(&[missing_segment]),
+            "*missing rule*"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn diagnostic_segments_render_every_role_and_preserve_links() {
         let segments = [
             DiagnosticTextSegment::new(DiagnosticTextRole::SpecificWord, "klama".to_owned()),
@@ -509,7 +602,7 @@ mod tests {
 
         assert_eq!(
             render_diagnostic_text_segments_markdown(&segments),
-            "[`klama`](https://jbotci.app/vlacku/klama) / [**KOhA**](https://jbotci.app/cukta/section/section-index#KOhA) / [**BRIVLA**](https://jbotci.app/cukta/section/section-morphology-brivla) / *expected* / [*sumti*](https://jbotci.app/cukta/section/section-EBNF#ebnf-rule-sumti): plain",
+            "[`klama`](https://jbotci.app/vlacku/klama) / [**KOhA**](https://jbotci.app/cukta/section/section-index#KOhA) / [**BRIVLA**](https://jbotci.app/cukta/section/section-morphology-brivla) / *expected* / [*sumti*](https://jbotci.app/cukta/section/ebnf-sumti#ebnf-rule-sumti): plain",
         );
     }
 
