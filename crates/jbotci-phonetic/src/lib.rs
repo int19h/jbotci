@@ -1638,12 +1638,16 @@ const LABIODENTAL_SYMBOLS: &[&str] = &["f", "v", "ʋ", "ɱ", "pf"];
 const DENTAL_SYMBOLS: &[&str] = &["θ", "ð"];
 // Kondrak's feature inventory has no velarization feature, so dark ɫ is
 // intentionally identical to alveolar l rather than receiving an ad hoc value.
-const ALVEOLAR_SYMBOLS: &[&str] = &["t", "d", "n", "s", "z", "r", "l", "ɫ", "ɹ", "ɾ", "ɬ", "ɮ"];
+// The alveolar affricates ts and dz follow their alveolar release.
+const ALVEOLAR_SYMBOLS: &[&str] = &[
+    "t", "d", "n", "s", "z", "r", "l", "ɫ", "ɹ", "ɾ", "ɬ", "ɮ", "ts", "dz",
+];
 // Retroflex affricates use ALINE place 0.8 and the retroflex flag. The same flag
 // is the closest ALINE analogue for both retroflex lateral ɭ and r-coloured
 // vowels ɚ/ɝ, since the model has no separate vowel-rhoticity feature.
 const RETROFLEX_SYMBOLS: &[&str] = &["ʈ", "ɖ", "ɳ", "ʂ", "ʐ", "ɻ", "ɽ", "ʈʂ", "ɖʐ", "ɭ", "ɚ", "ɝ"];
-const PALATO_ALVEOLAR_SYMBOLS: &[&str] = &["ʃ", "ʒ"];
+// The palato-alveolar affricates follow their palato-alveolar release.
+const PALATO_ALVEOLAR_SYMBOLS: &[&str] = &["ʃ", "ʒ", "tʃ", "dʒ", "t͡ʃ", "d͡ʒ"];
 // Alveolo-palatals receive place 0.725, the midpoint between ALINE's adjacent
 // palato-alveolar (0.75) and palatal (0.70) positions.
 const ALVEOLO_PALATAL_SYMBOLS: &[&str] = &["ɕ", "ʑ", "tɕ", "dʑ"];
@@ -1652,6 +1656,20 @@ const VELAR_SYMBOLS: &[&str] = &["k", "g", "x", "ɣ", "ŋ", "w", "ʍ", "ɰ"];
 const UVULAR_SYMBOLS: &[&str] = &["q", "ɢ", "χ", "ʁ", "ʀ", "ɴ"];
 const PHARYNGEAL_SYMBOLS: &[&str] = &["ħ", "ʕ"];
 const GLOTTAL_SYMBOLS: &[&str] = &["h", "ɦ", "ʔ"];
+const CONSONANT_PLACE_SETS: &[(&[&str], f64)] = &[
+    (BILABIAL_SYMBOLS, 1.0),
+    (LABIODENTAL_SYMBOLS, 0.95),
+    (DENTAL_SYMBOLS, 0.9),
+    (ALVEOLAR_SYMBOLS, 0.85),
+    (RETROFLEX_SYMBOLS, 0.8),
+    (PALATO_ALVEOLAR_SYMBOLS, 0.75),
+    (ALVEOLO_PALATAL_SYMBOLS, 0.725),
+    (PALATAL_SYMBOLS, 0.7),
+    (VELAR_SYMBOLS, 0.6),
+    (UVULAR_SYMBOLS, 0.5),
+    (PHARYNGEAL_SYMBOLS, 0.3),
+    (GLOTTAL_SYMBOLS, 0.1),
+];
 const AFFRICATE_SYMBOLS: &[&str] = &[
     "t͡ʃ", "d͡ʒ", "tʃ", "dʒ", "ts", "dz", "tɕ", "dʑ", "ʈʂ", "ɖʐ", "pf",
 ];
@@ -2662,7 +2680,7 @@ fn segment_features(segment: IpaSegmentId) -> AlineFeatures {
 }
 
 #[requires(!symbol.is_empty())]
-#[ensures(true)]
+#[ensures((!ret.is_consonant && ret.place_value == -1.0) || (ret.is_consonant && (0.1..=1.0).contains(&ret.place_value)))]
 fn derive_aline_features(symbol: &str) -> AlineFeatures {
     let base_symbol = strip_length_mark(strip_aspiration_mark(symbol));
     let is_consonant = !all_short_vowel_symbols().contains(&base_symbol);
@@ -2701,38 +2719,16 @@ fn strip_aspiration_mark(symbol: &str) -> &str {
     symbol.strip_suffix('ʰ').unwrap_or(symbol)
 }
 
-#[requires(true)]
-#[ensures(true)]
+#[requires(!is_consonant || CONSONANT_PLACE_SETS.iter().filter(|(symbols, _)| symbols.contains(&symbol)).count() == 1)]
+#[ensures((!is_consonant && ret == -1.0) || (is_consonant && (0.1..=1.0).contains(&ret)))]
 fn derive_place_value(symbol: &str, is_consonant: bool) -> f64 {
     if !is_consonant {
-        -1.0
-    } else if BILABIAL_SYMBOLS.contains(&symbol) {
-        1.0
-    } else if LABIODENTAL_SYMBOLS.contains(&symbol) {
-        0.95
-    } else if DENTAL_SYMBOLS.contains(&symbol) {
-        0.9
-    } else if ALVEOLAR_SYMBOLS.contains(&symbol) {
-        0.85
-    } else if RETROFLEX_SYMBOLS.contains(&symbol) {
-        0.8
-    } else if PALATO_ALVEOLAR_SYMBOLS.contains(&symbol) {
-        0.75
-    } else if ALVEOLO_PALATAL_SYMBOLS.contains(&symbol) {
-        0.725
-    } else if PALATAL_SYMBOLS.contains(&symbol) {
-        0.7
-    } else if VELAR_SYMBOLS.contains(&symbol) {
-        0.6
-    } else if UVULAR_SYMBOLS.contains(&symbol) {
-        0.5
-    } else if PHARYNGEAL_SYMBOLS.contains(&symbol) {
-        0.3
-    } else if GLOTTAL_SYMBOLS.contains(&symbol) {
-        0.1
-    } else {
-        0.5
+        return -1.0;
     }
+    CONSONANT_PLACE_SETS
+        .iter()
+        .find_map(|(symbols, value)| symbols.contains(&symbol).then_some(*value))
+        .expect("the precondition guarantees every consonant belongs to one place set")
 }
 
 #[requires(true)]
@@ -3739,6 +3735,162 @@ mod tests {
             assert_eq!(rhotic.high_value, 0.5);
             assert_eq!(rhotic.back_value, 0.5);
             assert_eq!(rhotic.retroflex_value, 1.0);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn every_static_ipa_segment_has_an_explicit_place_classification() {
+        assert_eq!(CONSONANT_PLACE_SETS.len(), 12);
+
+        let mut saw_rhotic_vowels = 0usize;
+        for index in 0..IPA_SEGMENT_SYMBOLS.len() {
+            let id = IpaSegmentId::from_static_index(index as u16);
+            let symbol = ipa_segment_symbol(id).expect("static IPA symbol");
+            let base_symbol = strip_length_mark(strip_aspiration_mark(symbol));
+            let features = segment_features(id);
+            if features.is_consonant {
+                let matching: Vec<_> = CONSONANT_PLACE_SETS
+                    .iter()
+                    .filter(|(symbols, _)| symbols.contains(&base_symbol))
+                    .collect();
+                assert_eq!(
+                    matching.len(),
+                    1,
+                    "consonant id {index} (`{symbol}`, base `{base_symbol}`) must belong to exactly one place set, matched {matching:?}"
+                );
+                let expected_place = matching[0].1;
+                assert_eq!(
+                    features.place_value, expected_place,
+                    "consonant id {index} (`{symbol}`) place mismatch"
+                );
+                assert!((0.1..=1.0).contains(&features.place_value));
+            } else {
+                assert_eq!(
+                    features.place_value, -1.0,
+                    "vowel id {index} (`{symbol}`) must have place -1.0"
+                );
+                if matches!(base_symbol, "ɚ" | "ɝ") {
+                    assert_eq!(features.retroflex_value, 1.0);
+                    saw_rhotic_vowels += 1;
+                }
+            }
+        }
+        assert_eq!(saw_rhotic_vowels, 2);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn affricate_static_ids_have_release_place_and_expected_aspiration() {
+        for (ids, expected_place) in [
+            (&[56_u16, 57, 58, 59, 126, 127][..], 0.75),
+            (&[60_u16, 61, 128, 129][..], 0.85),
+        ] {
+            for &raw_id in ids {
+                let id = IpaSegmentId::from_static_index(raw_id);
+                let features = segment_features(id);
+                let expected_aspirated = if (126..=129).contains(&raw_id) {
+                    1.0
+                } else {
+                    0.0
+                };
+                assert_eq!(
+                    features.place_value,
+                    expected_place,
+                    "id {raw_id} (`{:?}`) place",
+                    ipa_segment_symbol(id)
+                );
+                assert_eq!(
+                    features.manner_value,
+                    0.9,
+                    "id {raw_id} (`{:?}`) manner",
+                    ipa_segment_symbol(id)
+                );
+                assert_eq!(
+                    features.aspirated_value,
+                    expected_aspirated,
+                    "id {raw_id} (`{:?}`) aspiration",
+                    ipa_segment_symbol(id)
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn affricate_spellings_preserve_ids_and_features_across_tie_bars_and_aspiration() {
+        for (spellings, expected_id, expected_place, expected_aspirated) in [
+            (["tʃ", "t\u{0361}ʃ", "t\u{035C}ʃ"], 58_u16, 0.75, 0.0),
+            (["dʒ", "d\u{0361}ʒ", "d\u{035C}ʒ"], 59_u16, 0.75, 0.0),
+            (["ts", "t\u{0361}s", "t\u{035C}s"], 60_u16, 0.85, 0.0),
+            (["dz", "d\u{0361}z", "d\u{035C}z"], 61_u16, 0.85, 0.0),
+            (["tʃʰ", "t\u{0361}ʃʰ", "t\u{035C}ʃʰ"], 126_u16, 0.75, 1.0),
+            (["dʒʰ", "d\u{0361}ʒʰ", "d\u{035C}ʒʰ"], 127_u16, 0.75, 1.0),
+            (["tsʰ", "t\u{0361}sʰ", "t\u{035C}sʰ"], 128_u16, 0.85, 1.0),
+            (["dzʰ", "d\u{0361}zʰ", "d\u{035C}zʰ"], 129_u16, 0.85, 1.0),
+        ] {
+            let expected_features = segment_features(IpaSegmentId::from_static_index(expected_id));
+            assert_eq!(expected_features.place_value, expected_place);
+            assert_eq!(expected_features.manner_value, 0.9);
+            assert_eq!(expected_features.aspirated_value, expected_aspirated);
+
+            let baseline_syllable =
+                tokenize_ipa_text(&format!("{}a", spellings[0])).expect("affricate syllable");
+            for spelling in spellings {
+                let single = tokenize_ipa_text(spelling).expect("affricate token");
+                let [segment] = single.segments() else {
+                    panic!("{spelling} must tokenize as one segment");
+                };
+                assert_eq!(segment.get(), expected_id, "{spelling}");
+                assert_eq!(segment_features(*segment), expected_features, "{spelling}");
+
+                let syllable =
+                    tokenize_ipa_text(&format!("{spelling}a")).expect("affricate syllable");
+                assert_eq!(syllable, baseline_syllable, "{spelling}a");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn affricate_syllable_similarities_match_release_place_ratios() {
+        let cancel = CancellationToken::never();
+        for (query_ipa, lojban_word, expected_ratio) in [
+            ("tʃa", "ca", 45.0 / 50.0),
+            ("tʃa", "ka", 39.0 / 50.0),
+            ("tʃa", "xa", 39.0 / 50.0),
+            ("dʒa", "ja", 45.0 / 50.0),
+            ("dʒa", "ga", 39.0 / 50.0),
+            ("tsa", "ta", 45.0 / 50.0),
+            ("tsa", "ca", 41.0 / 50.0),
+            ("tsa", "ka", 35.0 / 50.0),
+            ("dza", "da", 45.0 / 50.0),
+            ("dza", "za", 45.0 / 50.0),
+            ("dza", "ja", 41.0 / 50.0),
+        ] {
+            let query = tokenize_ipa_text(query_ipa).expect("query IPA");
+            let rendered = lojban_text_to_tokenized_ipa(lojban_word, &cancel).expect("Lojban IPA");
+            let concrete = aline_phonetic_similarity(query.view(), rendered.token_sequence.view());
+            assert!(
+                (concrete - expected_ratio).abs() < 1e-12,
+                "{query_ipa} vs {lojban_word}: concrete {concrete} != {expected_ratio}"
+            );
+
+            let query_seq = sound_query_to_sequence(&format!("[{query_ipa}]"), &cancel)
+                .expect("bracketed query");
+            let prepared = prepare_sound_query(&query_seq, &cancel).expect("prepared query");
+            let target_seq =
+                lojban_text_to_pronunciation_targets(lojban_word, &cancel).expect("Lojban targets");
+            let mut scratch = AlineSimilarityScratch::default();
+            let targeted = prepared.similarity_with_scratch(target_seq.view(), &mut scratch);
+            assert!(
+                (targeted - expected_ratio).abs() < 1e-12,
+                "{query_ipa} vs {lojban_word}: targeted {targeted} != {expected_ratio}"
+            );
         }
     }
 
