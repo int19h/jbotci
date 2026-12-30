@@ -3876,6 +3876,7 @@ fn fence_chain_operand(expression: MeksoExpr, parent_level: u8, right: bool) -> 
         data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::NamedInfix { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
         data!(MeksoExpr::Literal { parts, .. }) if parts.len() > 1 => parenthesized(expression),
         _ => expression,
@@ -3932,24 +3933,24 @@ fn signed_body(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::NamedInfix { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
         data!(MeksoExpr::Literal { parts, .. }) if parts.len() > 1 => parenthesized(expression),
         _ => expression,
     }
 }
 
-#[requires(true)]
-#[ensures(matches!(ret.as_data(), data!(MeksoExpr::Row { .. })))]
+#[requires(left.words().is_some_and(|left| operator.words().is_some_and(|operator| left.end <= operator.start))
+    && operator.words().is_some_and(|operator| right.words().is_some_and(|right| operator.end <= right.start)))]
+#[ensures(matches!(ret.as_data(), data!(MeksoExpr::NamedInfix { .. }))
+    && ret.words().is_some_and(|words| Some(words.start) == old(left.words().map(|left| left.start))
+        && Some(words.end) == old(right.words().map(|right| right.end))))]
 fn named_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoExpr {
     let words = span(&left, &right);
-    new!(MeksoExpr::Row {
-        items: vec![
-            fence_compound(left),
-            new!(MeksoExpr::Space),
-            operator,
-            new!(MeksoExpr::Space),
-            fence_compound(right),
-        ],
+    new!(MeksoExpr::NamedInfix {
+        left: Box::new(fence_compound(left)),
+        operator: Box::new(operator),
+        right: Box::new(fence_compound(right)),
         words,
     })
 }
@@ -3960,6 +3961,7 @@ fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
         data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::NamedInfix { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
         _ => expression,
     }
@@ -3976,6 +3978,7 @@ fn script_base(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Power { .. })
         | data!(MeksoExpr::Index { .. })
         | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::NamedInfix { .. })
         | data!(MeksoExpr::Postfix { .. })
         | data!(MeksoExpr::Fraction { .. })
         | data!(MeksoExpr::Repeat { .. }) => parenthesized(expression),
@@ -4708,6 +4711,20 @@ mod tests {
                 expected_mathml_body(body, output);
                 expected_text_element("mo", "", ")", output);
                 output.push_str("</mrow></mrow>");
+            }
+            data!(MeksoExpr::NamedInfix {
+                left,
+                operator,
+                right,
+                ..
+            }) => {
+                output.push_str("<mrow>");
+                expected_mathml_body(left, output);
+                output.push_str("<mspace width=\"0.25em\"/>");
+                expected_mathml_body(operator, output);
+                output.push_str("<mspace width=\"0.25em\"/>");
+                expected_mathml_body(right, output);
+                output.push_str("</mrow>");
             }
         }
     }
@@ -5552,6 +5569,15 @@ mod tests {
                 body,
                 ..
             }) => ("named".to_owned(), vec![&**introducer, &**body]),
+            data!(MeksoExpr::NamedInfix {
+                left,
+                operator,
+                right,
+                ..
+            }) => (
+                "named-infix".to_owned(),
+                vec![&**left, &**operator, &**right],
+            ),
         };
         output.push_str(&name);
         match expression.words() {
@@ -5808,6 +5834,534 @@ mod tests {
             }
         }
         assert_eq!(cases, 144);
+    }
+
+    /// The linear formula of `source`, without the `li ` before it.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn linear_formula(source: &str) -> String {
+        render_linear(source)
+            .strip_prefix("li ")
+            .expect("a formula follows li")
+            .to_owned()
+    }
+
+    /// The linear formula of `source` in the default spelling, breve included.
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn linear_formula_with_breve(source: &str) -> String {
+        let mut output = Vec::new();
+        crate::mekso::append_mekso_linear(
+            &project(source, BracketRenderOptions::default()),
+            &mut output,
+        )
+        .expect("linear");
+        String::from_utf8(output)
+            .expect("UTF-8")
+            .strip_prefix("li ")
+            .expect("a formula follows li")
+            .to_owned()
+    }
+
+    /// The exact cases of #1515: a division and a named operation fence each
+    /// other, and a division keeps a pair on either side of a ratio. The
+    /// table uses the default spelling with breve; the marks-off helper of
+    /// this module spells the operator `gei` instead.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_reading_keeps_named_and_ratio_grouping() {
+        for (source, expected) in [
+            ("li re fe'i ci gei vo", "(2 ÷ 3) geĭ 4"),
+            ("li re fe'i ci bi'e gei vo", "2 ÷ (3 geĭ 4)"),
+            ("li re gei ci fe'i vo", "(2 geĭ 3) ÷ 4"),
+            ("li re gei ci bi'e fe'i vo", "2 geĭ (3 ÷ 4)"),
+            ("li re fe'i ci pa'i vo", "(2 ÷ 3) ∶ 4"),
+            ("li re pa'i ci bi'e fe'i vo", "2 ∶ (3 ÷ 4)"),
+            (
+                "li re fe'i ci bi'e gei vo bi'e fe'i mu",
+                "2 ÷ (3 geĭ (4 ÷ 5))",
+            ),
+            ("li re fe'i ci gei vo fe'i mu", "((2 ÷ 3) geĭ 4) ÷ 5"),
+            ("li re fe'i ci bi'e se vu'u vo", "2 ÷ (3 (se −) 4)"),
+            ("li re fe'i ci bi'e ju'u xy", "2 ÷ (3 ju'u 𝑥)"),
+            ("li vei re fe'i ci ve'o gei vo", "(2 ÷ 3) geĭ 4"),
+            ("li re fe'i ci bi'e pa'i vo", "2 ÷ (3 ∶ 4)"),
+            ("li re fi'u ci gei vo", "2/3 geĭ 4"),
+            ("li re ka'o ci fe'i vo", "2 ka'o 3 ÷ 4"),
+            ("li pe'o gei re boi ci ku'e fe'i vo", "geĭ(2, 3) ÷ 4"),
+            ("li fu'a re boi ci fe'i vo gei", "fu'a 2 3 ÷ 4 geĭ"),
+            ("li re gei ci te'a vo", "(2 geĭ 3)⁴"),
+        ] {
+            assert_eq!(linear_formula_with_breve(source), expected, "{source}");
+        }
+        // The first pair through the marks-off helper, with `gei`.
+        assert_eq!(linear_formula("li re fe'i ci gei vo"), "(2 ÷ 3) gei 4");
+        assert_eq!(linear_formula("li re fe'i ci bi'e gei vo"), "2 ÷ (3 gei 4)");
+    }
+
+    /// Split a linear formula into tokens, as plain strings. `(`, `)`,
+    /// `,` and the signs `+ - * / : ^ _` stand for themselves, an opening
+    /// parenthesis that touches a name is the one token `(@`, a run of
+    /// superscript digits is one `^` token with its digits (such as `^4`),
+    /// a run of subscript digits is one `_` token with its digits, and
+    /// every other run is an atom. A literal fraction such as `2/3` stays
+    /// one atom.
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_tokens(formula: &str) -> Vec<String> {
+        let characters: Vec<char> = formula.chars().collect();
+        let mut tokens: Vec<String> = Vec::new();
+        let mut index = 0;
+        while index < characters.len() {
+            let character = characters[index];
+            match character {
+                ' ' => index += 1,
+                '(' => {
+                    // An opening parenthesis that touches the name before
+                    // it opens a call or a name group, not a grouping pair.
+                    if index > 0
+                        && characters[index - 1] != ' '
+                        && tokens.last().is_some_and(|token| {
+                            !matches!(
+                                token.as_str(),
+                                "(" | "(@" | ")" | "," | "+" | "-" | "*" | "/" | ":" | "^" | "_"
+                            ) && !token.starts_with(['^', '_'])
+                        })
+                    {
+                        tokens.push("(@".to_owned());
+                    } else {
+                        tokens.push("(".to_owned());
+                    }
+                    index += 1;
+                }
+                ')' | ',' | '+' | '^' | '_' => {
+                    tokens.push(character.to_string());
+                    index += 1;
+                }
+                '−' => {
+                    tokens.push("-".to_owned());
+                    index += 1;
+                }
+                '×' => {
+                    tokens.push("*".to_owned());
+                    index += 1;
+                }
+                '÷' => {
+                    tokens.push("/".to_owned());
+                    index += 1;
+                }
+                '∶' => {
+                    tokens.push(":".to_owned());
+                    index += 1;
+                }
+                '√' => {
+                    tokens.push("√".to_owned());
+                    index += 1;
+                }
+                _ if "⁰¹²³⁴⁵⁶⁷⁸⁹".contains(character) || "₀₁₂₃₄₅₆₇₈₉".contains(character) =>
+                {
+                    let (superscript, digits_of) = if "⁰¹²³⁴⁵⁶⁷⁸⁹".contains(character)
+                    {
+                        ("^", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+                    } else {
+                        ("_", "₀₁₂₃₄₅₆₇₈₉")
+                    };
+                    let mut token = superscript.to_owned();
+                    while index < characters.len() && digits_of.contains(characters[index]) {
+                        let digit = digits_of
+                            .chars()
+                            .position(|candidate| candidate == characters[index])
+                            .expect("a script digit");
+                        token.push(char::from_digit(digit as u32, 10).expect("a digit"));
+                        index += 1;
+                    }
+                    tokens.push(token);
+                }
+                _ => {
+                    let mut atom = String::new();
+                    while index < characters.len() {
+                        let next = characters[index];
+                        if !(next.is_alphanumeric()
+                            && !"⁰¹²³⁴⁵⁶⁷⁸⁹".contains(next)
+                            && !"₀₁₂₃₄₅₆₇₈₉".contains(next))
+                            && !matches!(next, '\'' | '.')
+                        {
+                            break;
+                        }
+                        atom.push(next);
+                        index += 1;
+                        // A literal fraction: digits, a slash, digits.
+                        if next.is_ascii_digit()
+                            && index + 1 < characters.len()
+                            && characters[index] == '/'
+                            && characters[index + 1].is_ascii_digit()
+                        {
+                            atom.push('/');
+                            index += 1;
+                        }
+                    }
+                    assert!(!atom.is_empty(), "a token in {formula:?}");
+                    tokens.push(atom);
+                }
+            }
+        }
+        tokens
+    }
+
+    /// The token at `next`, or nothing past the end.
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_peek<'a>(tokens: &'a [String], next: usize) -> Option<&'a str> {
+        tokens.get(next).map(String::as_str)
+    }
+
+    /// Take the token `wanted` at `next`, when it stands there.
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_take(tokens: &[String], next: &mut usize, wanted: &str) -> bool {
+        if linear_peek(tokens, *next) == Some(wanted) {
+            *next += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A test-only parser for the linear reading (spec: Prove the
+    /// grouping). It tests infix grouping only: a loose named or ratio
+    /// operator takes one primary on each side, `+` and `-` fold left over
+    /// products, `*` and `/` fold left over primaries, and a primary is an
+    /// atom, a parenthesised expression, a root or a scripted form. A
+    /// complete compound operator such as `(se -)` is one token in
+    /// operator position. The whole string must be consumed, and an
+    /// unknown token fails the parse.
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_linear_expression(tokens: &[String], next: &mut usize) -> Option<String> {
+        let first = parse_linear_primary(tokens, next)?;
+        // One loose operator, with one primary on each side.
+        if let Some(operator) = parse_linear_loose_operator(tokens, next) {
+            let right = parse_linear_primary(tokens, next)?;
+            return Some(format!("({operator} {first} {right})"));
+        }
+        let mut left = parse_linear_product_rest(tokens, next, first)?;
+        loop {
+            let operator = if linear_take(tokens, next, "+") {
+                "+"
+            } else if linear_take(tokens, next, "-") {
+                "-"
+            } else {
+                break;
+            };
+            let right = parse_linear_product(tokens, next)?;
+            left = format!("({operator} {left} {right})");
+        }
+        Some(left)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_linear_product(tokens: &[String], next: &mut usize) -> Option<String> {
+        let first = parse_linear_primary(tokens, next)?;
+        parse_linear_product_rest(tokens, next, first)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_linear_product_rest(
+        tokens: &[String],
+        next: &mut usize,
+        mut left: String,
+    ) -> Option<String> {
+        loop {
+            let operator = if linear_take(tokens, next, "*") {
+                "*"
+            } else if linear_take(tokens, next, "/") {
+                "/"
+            } else {
+                break;
+            };
+            let right = parse_linear_primary(tokens, next)?;
+            left = format!("({operator} {left} {right})");
+        }
+        Some(left)
+    }
+
+    /// A loose operator where one stands: a ratio `:`, one spaced name
+    /// such as `gei`, a name with its group such as `na'u(tanjo)`, or a
+    /// complete parenthesised operator such as `(se -)`.
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_linear_loose_operator(tokens: &[String], next: &mut usize) -> Option<String> {
+        match linear_peek(tokens, *next)? {
+            ":" => {
+                *next += 1;
+                Some(":".to_owned())
+            }
+            "(" => {
+                *next += 1;
+                let inner = take_linear_parenthesised_text(tokens, next)?;
+                Some(format!("({inner})"))
+            }
+            name => {
+                // An atom in operator position is a name. The signs and
+                // the parentheses are not atoms.
+                if matches!(name, "+" | "-" | "*" | "/" | "^" | "_" | ")" | ",")
+                    || name.starts_with(['^', '_'])
+                {
+                    return None;
+                }
+                let name = name.to_owned();
+                *next += 1;
+                if linear_take(tokens, next, "(@") {
+                    let inner = take_linear_parenthesised_text(tokens, next)?;
+                    Some(format!("{name}({inner})"))
+                } else {
+                    Some(name)
+                }
+            }
+        }
+    }
+
+    /// The text inside one pair of parentheses, as spaced tokens, with the
+    /// signs in their linear spelling. This reads a compound operator in
+    /// operator position; it is not an expression.
+    #[requires(true)]
+    #[ensures(true)]
+    fn take_linear_parenthesised_text(tokens: &[String], next: &mut usize) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut depth = 1_usize;
+        while let Some(token) = tokens.get(*next).cloned() {
+            *next += 1;
+            match token.as_str() {
+                "(" => {
+                    depth += 1;
+                    parts.push("(".to_owned());
+                }
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(parts.join(" "));
+                    }
+                    parts.push(")".to_owned());
+                }
+                "-" => parts.push("−".to_owned()),
+                "*" => parts.push("×".to_owned()),
+                "/" => parts.push("÷".to_owned()),
+                other => parts.push(other.to_owned()),
+            }
+        }
+        None
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_linear_primary(tokens: &[String], next: &mut usize) -> Option<String> {
+        let mut base = match linear_peek(tokens, *next)?.to_owned() {
+            token if token == "(" => {
+                *next += 1;
+                let inner = parse_linear_expression(tokens, next)?;
+                if !linear_take(tokens, next, ")") {
+                    return None;
+                }
+                inner
+            }
+            token if token == "root" => {
+                *next += 1;
+                if !linear_take(tokens, next, "(@") {
+                    return None;
+                }
+                let radicand = parse_linear_expression(tokens, next)?;
+                if !linear_take(tokens, next, ",") {
+                    return None;
+                }
+                let index = parse_linear_expression(tokens, next)?;
+                if !linear_take(tokens, next, ")") {
+                    return None;
+                }
+                format!("(root {radicand} {index})")
+            }
+            token if token == "√" => {
+                *next += 1;
+                if !linear_take(tokens, next, "(@") {
+                    return None;
+                }
+                let radicand = parse_linear_expression(tokens, next)?;
+                if !linear_take(tokens, next, ")") {
+                    return None;
+                }
+                format!("(√ {radicand})")
+            }
+            token
+                if !matches!(token.as_str(), "+" | "-" | "*" | "/" | ":" | ")" | ",")
+                    && !token.starts_with(['^', '_']) =>
+            {
+                *next += 1;
+                if linear_take(tokens, next, "(@") {
+                    // A call: a name and its arguments in parentheses.
+                    let mut arguments = Vec::new();
+                    loop {
+                        arguments.push(parse_linear_expression(tokens, next)?);
+                        if linear_take(tokens, next, ",") {
+                            continue;
+                        }
+                        break;
+                    }
+                    if !linear_take(tokens, next, ")") {
+                        return None;
+                    }
+                    format!("(call {token} {})", arguments.join(" "))
+                } else {
+                    token
+                }
+            }
+            _ => return None,
+        };
+        // Scripts bind to the primary before them.
+        loop {
+            match linear_peek(tokens, *next) {
+                Some(token) if token.len() > 1 && token.starts_with('^') => {
+                    let digits = token[1..].to_owned();
+                    *next += 1;
+                    base = format!("(^ {base} {digits})");
+                }
+                Some(token) if token.len() > 1 && token.starts_with('_') => {
+                    let digits = token[1..].to_owned();
+                    *next += 1;
+                    base = format!("(ju'u {base} {digits})");
+                }
+                Some("^") => {
+                    *next += 1;
+                    let exponent = parse_linear_primary(tokens, next)?;
+                    base = format!("(^ {base} {exponent})");
+                }
+                Some("_") => {
+                    *next += 1;
+                    let index = parse_linear_primary(tokens, next)?;
+                    base = format!("(ju'u {base} {index})");
+                }
+                _ => break,
+            }
+        }
+        Some(base)
+    }
+
+    /// Parse a complete linear formula to its operator tree, or nothing
+    /// when the string does not follow the test grammar.
+    #[requires(true)]
+    #[ensures(true)]
+    fn parse_linear(formula: &str) -> Option<String> {
+        let tokens = linear_tokens(formula);
+        let mut next = 0;
+        let reading = parse_linear_expression(&tokens, &mut next)?;
+        (next == tokens.len()).then_some(reading)
+    }
+
+    /// Every ordered pair of the fifteen operators of the spec matrix, in
+    /// all four `bi'e` patterns, writes a linear reading that the test
+    /// parser reads back as the independent CLL fold. The bare readings
+    /// that the old writer gave for the colliding rows do not parse.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linear_readings_parse_to_the_independent_fold() {
+        // (Lojban operator, the name that its linear spelling parses to)
+        let operators = [
+            ("fe'i", "/"),
+            ("gei", "gei"),
+            ("pa'i", ":"),
+            ("pi'i", "*"),
+            ("su'i", "+"),
+            ("vu'u", "-"),
+            ("te'a", "^"),
+            ("fe'a", "root"),
+            ("ju'u", "ju'u"),
+            ("va'a", "va'a"),
+            ("ge'a", "ge'a"),
+            ("se vu'u", "(se −)"),
+            ("su'i je pi'i", "(+ je ×)"),
+            ("na'u tanjo te'u", "na'u(tanjo)"),
+            ("ma'o fy te'u", "ma'o(𝑓)"),
+        ];
+        let mut cases = 0;
+        for (first, first_name) in operators {
+            for (second, second_name) in operators {
+                for (first_bihe, second_bihe) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let bihe = |flag: bool| if flag { "bi'e " } else { "" };
+                    let source = format!(
+                        "li re {}{first} ci {}{second} vo",
+                        bihe(first_bihe),
+                        bihe(second_bihe)
+                    );
+                    let expected = independent_reading(
+                        &["2", "3", "4"],
+                        &[(first_name, first_bihe), (second_name, second_bihe)],
+                    );
+                    let formula = linear_formula(&source);
+                    assert_eq!(
+                        parse_linear(&formula).as_deref(),
+                        Some(expected.as_str()),
+                        "{source} => {formula}"
+                    );
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 900);
+        // The bare readings of the old writer follow no grouping here.
+        for bare in [
+            "2 ÷ 3 gei 4",
+            "2 gei 3 ÷ 4",
+            "2 ÷ 3 ∶ 4",
+            "2 ∶ 3 ÷ 4",
+            "2 ÷ 3 gei 4 ÷ 5",
+        ] {
+            assert_eq!(parse_linear(bare), None, "{bare}");
+        }
+    }
+
+    /// A named infix keeps its whole operator subtree and its words, and
+    /// the worker JSON round trip keeps the tree.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn named_infix_keeps_its_operator_and_words() {
+        // li0 re1 fe'i2 ci3 bi'e4 gei5 vo6
+        assert_eq!(
+            formula_outlines("li re fe'i ci bi'e gei vo"),
+            [
+                "fraction 1..7 (num 2 1..2, named-infix 3..7 (num 3 3..4, text gei 5..6, num 4 6..7))"
+            ]
+        );
+        // li0 re1 fe'i2 ci3 gei4 vo5
+        assert_eq!(
+            formula_outlines("li re fe'i ci gei vo"),
+            [
+                "named-infix 1..6 (fraction 1..4 (num 2 1..2, num 3 3..4), text gei 4..5, num 4 5..6)"
+            ]
+        );
+    }
+
+    /// The worker JSON rejects a named infix with a missing child and one
+    /// whose children stand out of source order.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn worker_json_rejects_an_invalid_named_infix() {
+        for json in [
+            // Only the left child is present.
+            r#"[{"kind":"named-infix","words":[0,3]},{"kind":"numeral","text":"2","words":[0,1]}]"#,
+            // The operator and the left child have swapped spans.
+            r#"[{"kind":"named-infix","words":[0,3]},{"kind":"numeral","text":"2","words":[1,2]},{"kind":"literal","parts":["gei"],"words":[0,1]},{"kind":"numeral","text":"4","words":[2,3]}]"#,
+        ] {
+            assert!(
+                serde_json::from_str::<MeksoExpr>(json).is_err(),
+                "{json} must not decode"
+            );
+        }
     }
 
     /// Redundant `vei` keeps a written pair and changes no reading.

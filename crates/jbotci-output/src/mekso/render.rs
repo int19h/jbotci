@@ -85,6 +85,9 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 output.write_all(b",")?
             }
             Slot::PostfixRight | Slot::PostfixOperator => output.write_all(b"\\;")?,
+            // The space that the old row held before its operator and its
+            // right operand.
+            Slot::NamedOperator | Slot::NamedRight => output.write_all(b"\\;")?,
             _ => {}
         }
         match node.as_data() {
@@ -164,6 +167,7 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             | data!(MeksoExpr::Power { .. })
             | data!(MeksoExpr::Index { .. })
             | data!(MeksoExpr::Repeat { .. })
+            | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::Postfix { .. }) => Ok(()),
         }
     }
@@ -293,6 +297,17 @@ fn structural_height(root: &MeksoExpr) -> u8 {
             }) => {
                 pending.push((introducer, scripts));
                 pending.push((body, scripts));
+                scripts
+            }
+            data!(MeksoExpr::NamedInfix {
+                left,
+                operator,
+                right,
+                ..
+            }) => {
+                pending.push((left, scripts));
+                pending.push((operator, scripts));
+                pending.push((right, scripts));
                 scripts
             }
         };
@@ -939,6 +954,9 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.token(MathmlTag::Mo, MathmlText::Plain(","))?
             }
             Slot::PostfixRight | Slot::PostfixOperator => self.sink.empty(MathmlTag::Mspace)?,
+            // The quarter-em space that the old row held before its
+            // operator and its right operand.
+            Slot::NamedOperator | Slot::NamedRight => self.sink.empty(MathmlTag::Mspace)?,
             _ => {}
         }
         match node.as_data() {
@@ -989,6 +1007,7 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             | data!(MeksoExpr::Repeat { .. })
             | data!(MeksoExpr::Call { .. })
             | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => self.sink.start(MathmlTag::Mrow),
         }
     }
@@ -1031,6 +1050,7 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             | data!(MeksoExpr::Prefix { .. })
             | data!(MeksoExpr::Chain { .. })
             | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => self.sink.end(MathmlTag::Mrow)?,
         }
         match slot {
@@ -1215,12 +1235,33 @@ fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
 /// left to right: `2 × 3 ÷ 4` means (2 × 3) ÷ 4. So a fraction after `×`, a
 /// script that is not a digit string, a sum on either side of a fraction, a
 /// chain after its operator, and any chain around a literal `/` keep their
-/// grouping with parentheses (§3).
+/// grouping with parentheses (§3). A division and a named infix operation
+/// fence each other, and a division on either side of a ratio keeps its
+/// pair, because none of them has a precedence over the other (#1515). A
+/// group already separates its contents, so it never takes another pair.
 #[requires(true)]
-#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::Numerator(_) | Slot::Denominator(_)))]
+#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::Numerator(_) | Slot::Denominator(_) | Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst))]
 fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
     match (slot, node.as_data()) {
         (Slot::Operand(HorizontalOperator::Multiply), data!(MeksoExpr::Fraction { .. })) => true,
+        (
+            Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }),
+        ) => true,
+        (
+            Slot::Operand(HorizontalOperator::Ratio),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }),
+        ) => true,
+        (
+            Slot::Numerator(FractionKind::Division) | Slot::Denominator(FractionKind::Division),
+            data!(MeksoExpr::NamedInfix { .. }),
+        ) => true,
         // A pair of parentheses around a script, such as a VEI group, already
         // delimits it (§3).
         (
@@ -1267,6 +1308,9 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             }
             Slot::Argument { first: true } | Slot::NamedBody => output.write_all(b"(")?,
             Slot::PostfixRight | Slot::PostfixOperator => output.write_all(b" ")?,
+            // The space that the old row held before its operator and its
+            // right operand. It comes before any fence of the right operand.
+            Slot::NamedOperator | Slot::NamedRight => output.write_all(b" ")?,
             _ => {}
         }
         if linear_fence(node, slot) {
@@ -1346,6 +1390,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             | data!(MeksoExpr::Repeat { .. })
             | data!(MeksoExpr::Call { .. })
             | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => Ok(()),
         }
     }
