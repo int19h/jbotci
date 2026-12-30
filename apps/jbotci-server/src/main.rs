@@ -8,7 +8,9 @@ use anyhow::{Result, anyhow, bail};
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
 use jbotci_embeddings::native::setup_embeddings_with_progress;
-use jbotci_embeddings::{SetupOptions, SetupProgress, UsePrecomputed};
+use jbotci_embeddings::{
+    SetupOptions, SetupProgress, SetupProgressPhase, SetupReport, UsePrecomputed,
+};
 #[cfg(not(feature = "benchmark_system_allocator"))]
 use jbotci_server::memory::CountingAllocator;
 
@@ -138,8 +140,43 @@ fn run_setup_args(args: &[OsString]) -> Result<()> {
     if !embedding {
         return Ok(());
     }
+    let options = SetupOptions {
+        model_key: model,
+        force,
+        use_precomputed,
+        skip_validation,
+        index_dir,
+        model_dir,
+        ..SetupOptions::default()
+    };
+    let report = run_embedding_setup(&options)?;
+    println!(
+        "Embedding setup complete.\nmodel: {}\nindex: {}\npack: {}\nsource: {}\ndictionary rows: {}\nCLL rows: {}",
+        report
+            .model_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "not checked".to_owned()),
+        report.index_root.display(),
+        report.pack_id,
+        report.index_source.as_str(),
+        report.dictionary_rows,
+        report.cll_rows
+    );
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn run_embedding_setup(options: &SetupOptions) -> Result<SetupReport> {
     let mut last_progress_key = String::new();
+    let mut in_index_download = false;
     let mut progress = |progress: SetupProgress| {
+        match progress.phase {
+            SetupProgressPhase::DownloadingIndex => in_index_download = true,
+            SetupProgressPhase::ValidatingIndex | SetupProgressPhase::Error => {}
+            _ => in_index_download = false,
+        }
         let progress_key = format!(
             "{:?}:{}:{:?}",
             progress.phase, progress.kind, progress.percent
@@ -157,33 +194,30 @@ fn run_setup_args(args: &[OsString]) -> Result<()> {
             eprintln!("embedding setup: {}: {}", progress.label, progress.detail);
         }
     };
-    let report = setup_embeddings_with_progress(
-        &SetupOptions {
-            model_key: model,
-            force,
-            use_precomputed,
-            skip_validation,
-            index_dir,
-            model_dir,
-            ..SetupOptions::default()
-        },
-        &mut progress,
-    )
-    .map_err(|error| anyhow!(error.to_string()))?;
-    println!(
-        "Embedding setup complete.\nmodel: {}\nindex: {}\npack: {}\nsource: {}\ndictionary rows: {}\nCLL rows: {}",
-        report
-            .model_path
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "not checked".to_owned()),
-        report.index_root.display(),
-        report.pack_id,
-        report.index_source.as_str(),
-        report.dictionary_rows,
-        report.cll_rows
-    );
-    Ok(())
+    setup_embeddings_with_progress(options, &mut progress).map_err(|error| {
+        anyhow!(format_server_setup_failure(
+            &error.to_string(),
+            in_index_download
+        ))
+    })
+}
+
+#[requires(!cause.is_empty())]
+#[ensures(!ret.is_empty())]
+fn format_server_setup_failure(cause: &str, failed_index_download: bool) -> String {
+    if !failed_index_download {
+        return cause.to_owned();
+    }
+    let trimmed = cause.trim_end();
+    if trimmed.ends_with('.') {
+        format!(
+            "{trimmed} Retry with `jbotci-server setup --embedding` and the same embedding options."
+        )
+    } else {
+        format!(
+            "{trimmed}. Retry with `jbotci-server setup --embedding` and the same embedding options."
+        )
+    }
 }
 
 #[requires(true)]
@@ -250,6 +284,78 @@ fn print_setup_help() {
     println!(
         "Usage: jbotci-server setup [OPTIONS]\n\nOptions:\n      --embedding\n      --discord-commands                    Register the jbotci slash command\n      --guild <GUILD_ID>                     Register it in one guild only\n      --dry-run                              Print the registration without sending it\n      --force\n      --use-precomputed <auto|always|never>  [default: auto]\n      --skip-validation                     Skip the model hash comparison for precomputed packs. Local builds always compare it.\n      --model <MODEL>                        [default: f2llm-v2-80m-q4-k-m-320]\n      --index-dir <INDEX_DIR>\n      --model-dir <MODEL_DIR>\n  -h, --help                                Print help"
     );
+}
+
+#[cfg(test)]
+mod setup_recovery_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn server_setup_catalog_503_prints_embedding_only_retry_guidance() {
+        let listener = xtask_common::stub_io::bind_loopback(TcpListener::bind)
+            .expect("bind loopback 503 server");
+        let address = listener.local_addr().expect("loopback address");
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept catalog request");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("set read timeout");
+            stream
+                .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("set write timeout");
+            let mut buf = [0_u8; 1024];
+            let _ = stream.read(&mut buf);
+            stream
+                .write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .expect("write 503 response");
+        });
+
+        let root = tempfile::tempdir().expect("temp dir");
+        let index_dir = root.path().join("index");
+        let model_dir = root.path().join("models");
+        std::fs::create_dir_all(&index_dir).expect("index dir");
+        let spec = jbotci_embeddings::model_spec("f2llm-v2-80m-q4-k-m-320").expect("80M spec");
+        let model_path = jbotci_embeddings::model_file_path(&model_dir, &spec);
+        std::fs::create_dir_all(model_path.parent().expect("model parent")).expect("model parent");
+        std::fs::File::create(&model_path)
+            .expect("create dummy model")
+            .set_len(spec.native_size_bytes)
+            .expect("size dummy model");
+
+        let options = SetupOptions {
+            model_key: spec.model_key,
+            use_precomputed: UsePrecomputed::Auto,
+            skip_validation: true,
+            index_dir: Some(index_dir),
+            model_dir: Some(model_dir),
+            precomputed_base_url: format!("http://{address}"),
+            ..SetupOptions::default()
+        };
+        let error = run_embedding_setup(&options)
+            .expect_err("catalog 503 fails server setup")
+            .to_string();
+        worker.join().expect("503 server thread finishes");
+
+        let retry = "Retry with `jbotci-server setup --embedding` and the same embedding options.";
+        assert_eq!(error.matches("503").count(), 1, "{error}");
+        assert_eq!(error.matches(retry).count(), 1, "{error}");
+
+        let unknown = SetupOptions {
+            model_key: "unknown-model".to_owned(),
+            ..SetupOptions::default()
+        };
+        let unknown_error = run_embedding_setup(&unknown)
+            .expect_err("unknown model fails")
+            .to_string();
+        assert!(unknown_error.contains("unsupported embedding model"));
+        assert!(!unknown_error.contains(retry));
+    }
 }
 
 #[cfg(all(test, not(feature = "benchmark_system_allocator")))]

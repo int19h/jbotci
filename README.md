@@ -272,6 +272,11 @@ It also compares vector dimensions and the full vector function, including the p
 The search backend compares the GGUF file with its pinned hash once when it loads the model.
 If an explicit source is unusable, setup fails.
 If setup reuses no rows, the xtask fails.
+With `--use-precomputed auto`, setup builds an index locally only after a definite miss.
+A definite miss is HTTP 404 for the remote catalog or a valid schema 1 catalog without the requested model.
+Any other download error stops setup so you can run the command again later.
+If you want a local build, run `jbotci setup --embedding --use-precomputed never` without `--skip-validation`.
+Setup still reuses a current installed pack.
 `jbotci setup --skip-validation` skips the model hash comparison when setup installs or reuses a precomputed pack.
 If `auto` falls back to a local build, setup compares the model hash first.
 The flag conflicts with `--use-precomputed never` and `--reuse-index-dir`.

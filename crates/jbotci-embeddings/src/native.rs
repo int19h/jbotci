@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, requires};
+use bityzba::{contract_trait, data, ensures, invariant, requires};
 use llama_cpp_4::context::LlamaContext;
 use llama_cpp_4::context::params::LlamaContextParams;
 use llama_cpp_4::llama_backend::LlamaBackend;
@@ -16,11 +16,11 @@ use llama_cpp_4::model::{AddBos, LlamaModel};
 use crate::{
     EmbeddingBackend, EmbeddingError, EmbeddingModelSpec, QueryEmbedding, SetupOptions,
     SetupProgress, SetupProgressCallback, SetupProgressPhase, SetupReport, UsePrecomputed,
-    build_native_pack, default_index_root, default_model_root, download_precomputed_native_pack,
-    ensure_model_file_with_progress, model_file_path, model_spec, native_corpus_identity,
-    normalize_vector, preflight_native_setup, read_index_catalog, reuse_existing_native_pack,
-    semantic_cukta_output, semantic_vlacku_hits, setup_index_inputs,
-    validate_model_file_with_progress, validate_native_reuse_source_with_adoption,
+    build_native_pack, default_index_root, default_model_root, ensure_model_file_with_progress,
+    model_file_path, model_spec, native_corpus_identity, normalize_vector, preflight_native_setup,
+    read_index_catalog, reuse_existing_native_pack, semantic_cukta_output, semantic_vlacku_hits,
+    setup_index_inputs, try_download_precomputed_native_pack, validate_model_file_with_progress,
+    validate_native_reuse_source_with_adoption,
 };
 
 const N_BATCH: u32 = crate::NATIVE_MAX_WINDOW_TOKENS;
@@ -396,56 +396,51 @@ fn setup_embeddings_with_progress_inner(
         report.model_path = Some(model_path);
         return Ok(report);
     }
-    match if rebuild {
+    let precomputed_policy = if rebuild {
         UsePrecomputed::Never
     } else {
         options.use_precomputed
-    } {
-        UsePrecomputed::Always => {
-            let mut report = download_precomputed_native_pack(
-                dictionary,
-                cll_chunks,
-                &index_root,
-                &spec,
-                &options.precomputed_base_url,
-                options.force,
-                &inputs,
-                progress,
-            )?;
-            report.model_path = Some(model_path);
-            return Ok(report);
-        }
-        UsePrecomputed::Auto => {
-            let before = read_index_catalog(&index_root)?;
-            match download_precomputed_native_pack(
-                dictionary,
-                cll_chunks,
-                &index_root,
-                &spec,
-                &options.precomputed_base_url,
-                options.force,
-                &inputs,
-                progress,
-            ) {
-                Ok(mut report) => {
-                    report.model_path = Some(model_path);
-                    return Ok(report);
-                }
-                Err(error) => {
+    };
+    if matches!(
+        precomputed_policy,
+        UsePrecomputed::Always | UsePrecomputed::Auto
+    ) {
+        let before = (precomputed_policy == UsePrecomputed::Auto)
+            .then(|| read_index_catalog(&index_root))
+            .transpose()?;
+        match try_download_precomputed_native_pack(
+            dictionary,
+            cll_chunks,
+            &index_root,
+            &spec,
+            &options.precomputed_base_url,
+            options.force,
+            &inputs,
+            progress,
+        )?
+        .into_data()
+        {
+            data!(crate::PrecomputedDownloadOutcome::Installed { mut report }) => {
+                report.model_path = Some(model_path);
+                return Ok(report);
+            }
+            data!(crate::PrecomputedDownloadOutcome::Absent { reason }) => {
+                if let Some(before) = before {
                     // A failure in catalog sidecar or slot cleanup can follow the switch.
                     if read_index_catalog(&index_root)? != before {
-                        return Err(error);
+                        return Err(reason);
                     }
                     progress(SetupProgress::indeterminate(
                         SetupProgressPhase::Indexing,
                         "index",
                         "Indexing locally",
-                        &format!("Precomputed embedding index unavailable: {error}"),
+                        &format!("Precomputed embedding index unavailable: {reason}"),
                     ));
+                } else {
+                    return Err(reason);
                 }
             }
         }
-        UsePrecomputed::Never => {}
     }
     if options.skip_validation {
         validate_model_file_with_progress(&spec, &model_path, false, progress)?;

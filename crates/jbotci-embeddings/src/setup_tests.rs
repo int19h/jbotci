@@ -729,10 +729,22 @@ fn read_pack_line_reports_one_reset() {
     assert_eq!(reader.calls, 1);
 }
 
+#[invariant(::Status { code, reason, .. } => *code >= 100 && !reason.is_empty())]
+#[derive(Clone)]
+enum PackOverride {
+    Status {
+        code: u16,
+        reason: String,
+        body: Vec<u8>,
+    },
+    DropConnection,
+}
+
 #[invariant(true)]
 struct PackServer {
     address: std::net::SocketAddr,
     progress: Arc<Mutex<PackProgress>>,
+    overrides: Arc<Mutex<HashMap<String, PackOverride>>>,
     wake: Arc<Condvar>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<(), String>>>,
@@ -751,9 +763,11 @@ impl PackServer {
             .local_addr()
             .expect("the pack server has a local address");
         let progress = Arc::new(Mutex::new(fresh_pack_progress()));
+        let overrides = Arc::new(Mutex::new(HashMap::<String, PackOverride>::new()));
         let wake = Arc::new(Condvar::new());
         let stop = Arc::new(AtomicBool::new(false));
         let worker_progress = Arc::clone(&progress);
+        let worker_overrides = Arc::clone(&overrides);
         let worker_wake = Arc::clone(&wake);
         let worker_stop = Arc::clone(&stop);
         let worker = std::thread::spawn(move || -> Result<(), String> {
@@ -852,6 +866,67 @@ impl PackServer {
                                 data!(PackRead::End) => break,
                                 data!(PackRead::Line(header)) if header == "\r\n" => break,
                                 data!(PackRead::Line(_)) => {}
+                            }
+                        }
+                        let override_reply = worker_overrides
+                            .lock()
+                            .expect("the pack server overrides are open")
+                            .get(&relative)
+                            .cloned();
+                        if let Some(reply) = override_reply {
+                            match reply.into_data() {
+                                data!(PackOverride::DropConnection) => {
+                                    drop(stream);
+                                    continue;
+                                }
+                                data!(PackOverride::Status { code, reason, body }) => {
+                                    let header = format!(
+                                        "HTTP/1.1 {code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        body.len()
+                                    );
+                                    raise_pack_signal(
+                                        &worker_progress,
+                                        &worker_wake,
+                                        PackSignal::ResponseStarted,
+                                    );
+                                    match write_pack_bytes(
+                                        &mut stream,
+                                        header.as_bytes(),
+                                        &worker_stop,
+                                        &worker_progress,
+                                        &worker_wake,
+                                    )
+                                    .into_data()
+                                    {
+                                        data!(PackWrite::Done) => {}
+                                        data!(PackWrite::Stopped) => break,
+                                        data!(PackWrite::Broken(message)) => {
+                                            return Err(format!(
+                                                "the pack server write failed: {message}"
+                                            ));
+                                        }
+                                    }
+                                    if !body.is_empty() {
+                                        match write_pack_bytes(
+                                            &mut stream,
+                                            &body,
+                                            &worker_stop,
+                                            &worker_progress,
+                                            &worker_wake,
+                                        )
+                                        .into_data()
+                                        {
+                                            data!(PackWrite::Done) => {}
+                                            data!(PackWrite::Stopped) => break,
+                                            data!(PackWrite::Broken(message)) => {
+                                                return Err(format!(
+                                                    "the pack server write failed: {message}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
                             }
                         }
                         let path =
@@ -953,10 +1028,39 @@ impl PackServer {
         Self {
             address,
             progress,
+            overrides,
             wake,
             stop,
             worker: Some(worker),
         }
+    }
+
+    #[requires(!relative.is_empty())]
+    #[ensures(true)]
+    fn set_override(&self, relative: &str, reply: PackOverride) {
+        self.overrides
+            .lock()
+            .expect("the pack server overrides are open")
+            .insert(relative.to_owned(), reply);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn clear_overrides(&self) {
+        self.overrides
+            .lock()
+            .expect("the pack server overrides are open")
+            .clear();
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn take_requests(&self) -> Vec<String> {
+        let mut progress = self
+            .progress
+            .lock()
+            .expect("the pack server request list is open");
+        std::mem::take(&mut progress.requests)
     }
 
     /// Stop the worker and return its result.
@@ -1858,9 +1962,576 @@ fn auto_setup_does_not_build_after_a_catalog_switch() {
         precomputed_base_url: format!("http://{}", server.address),
         ..SetupOptions::default()
     };
-    let error = native::setup_embeddings(&options).unwrap_err();
+    let mut phases = Vec::new();
+    let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+        phases.push(update.phase);
+    })
+    .unwrap_err();
     assert!(matches!(error, EmbeddingError::Io { .. }));
     assert!(error.to_string().contains("catalog.json.br"), "{error}");
+    assert_terminal_error_without_local_work(&phases);
+    let (installed, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
+    assert_eq!(manifest, desired);
+    validate_pack_dir(&installed).unwrap();
+    server.shutdown().unwrap();
+}
+
+#[requires(models_root.is_dir())]
+#[ensures(ret.is_file())]
+fn write_sized_dummy_model(models_root: &Path, spec: &EmbeddingModelSpec) -> PathBuf {
+    let model = model_file_path(models_root, spec);
+    ensure_parent_dir(&model).unwrap();
+    File::create(&model)
+        .unwrap()
+        .set_len(spec.native_size_bytes)
+        .unwrap();
+    model
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_terminal_error_without_local_work(phases: &[SetupProgressPhase]) {
+    assert!(
+        !phases.contains(&SetupProgressPhase::Indexing),
+        "{phases:?}"
+    );
+    assert!(
+        !phases.contains(&SetupProgressPhase::LoadingModel),
+        "{phases:?}"
+    );
+    assert!(
+        !phases.contains(&SetupProgressPhase::Complete),
+        "{phases:?}"
+    );
+    assert_eq!(
+        phases
+            .iter()
+            .filter(|phase| **phase == SetupProgressPhase::Error)
+            .count(),
+        1,
+        "{phases:?}"
+    );
+    assert_eq!(
+        phases.last(),
+        Some(&SetupProgressPhase::Error),
+        "{phases:?}"
+    );
+}
+
+#[requires(root.is_dir())]
+#[ensures(ret.model_key == spec.model_key)]
+fn stale_cll_fixture(root: &Path, spec: &EmbeddingModelSpec) -> EmbeddingPackManifest {
+    let identity = current_native_corpus_identity().unwrap();
+    let stale_cll_fingerprint = "stale-cll-fingerprint-00000000000000000000000000000000";
+    let pack_id = deterministic_pack_id(
+        &spec.input_format_version,
+        &spec.model_revision,
+        &spec.native_sha256,
+        &identity.dictionary_fingerprint,
+        stale_cll_fingerprint,
+    );
+    let pack_dir = pack_root(root, &spec.model_key, &pack_id);
+    let mut corpora = Vec::new();
+    for (id, rows, fingerprint) in [
+        (
+            VLACKU_CORPUS_ID,
+            identity.dictionary_rows,
+            identity.dictionary_fingerprint.as_str(),
+        ),
+        (CUKTA_CORPUS_ID, identity.cll_rows, stale_cll_fingerprint),
+    ] {
+        let prefix = format!("corpora/{id}");
+        let items_url = format!("{prefix}/items.json");
+        write_fixture_items(&pack_dir.join(&items_url), id, rows, false);
+        // Use a different unit vector from `current_fixture` so shard hashes do not match.
+        let mut values = vec![0.0; rows * spec.dimensions];
+        for row in values.chunks_exact_mut(spec.dimensions) {
+            row[1] = 1.0;
+        }
+        let shard = write_vector_chunk_file(
+            &pack_dir.join(&prefix),
+            &prefix,
+            "vectors.f32",
+            &values,
+            spec.dimensions,
+        )
+        .unwrap();
+        corpora.push(CorpusManifest {
+            corpus_id: id.to_owned(),
+            input_format_version: spec.input_format_version.clone(),
+            fingerprint: fingerprint.to_owned(),
+            row_count: rows,
+            dimensions: spec.dimensions,
+            items_sha256: sha256_hex_file(&pack_dir.join(&items_url)).unwrap(),
+            items_url,
+            shards: vec![shard],
+        });
+    }
+    let manifest = EmbeddingPackManifest {
+        vector_space: native_vector_space_key(),
+        model_sha256: Some(spec.native_sha256.clone()),
+        build_provenance: None,
+        legacy_adoption: None,
+        vector_parameters: Some(native_vector_parameters()),
+        schema_version: INDEX_SCHEMA_VERSION,
+        model_key: spec.model_key.clone(),
+        model_revision: spec.model_revision.clone(),
+        pack_id,
+        input_format_version: spec.input_format_version.clone(),
+        built_by: EmbeddingRuntime {
+            runtime: "fixture".to_owned(),
+            version: "test".to_owned(),
+        },
+        dimensions: spec.dimensions,
+        element_type: "f32le".to_owned(),
+        normalized: true,
+        distance: "dot".to_owned(),
+        compatible_query_runtimes: vec![],
+        corpora,
+    };
+    write_json_file(&pack_dir.join("manifest.json"), &manifest).unwrap();
+    write_catalog(root, spec, &manifest.pack_id).unwrap();
+    manifest
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn auto_setup_stops_on_catalog_errors_without_local_fallback() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    write_sized_dummy_model(models.path(), &spec);
+    let mut server = PackServer::start(remote.path().to_owned());
+    let options = SetupOptions {
+        model_key: spec.model_key,
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+
+    let cases: [(&str, PackOverride); 4] = [
+        (
+            "http-503",
+            new!(PackOverride::Status {
+                code: 503,
+                reason: "Service Unavailable".to_owned(),
+                body: Vec::new(),
+            }),
+        ),
+        ("dropped-connection", new!(PackOverride::DropConnection)),
+        (
+            "malformed-json",
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body: b"{".to_vec(),
+            }),
+        ),
+        (
+            "schema-2",
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body: br#"{"schema_version":2,"models":[]}"#.to_vec(),
+            }),
+        ),
+    ];
+
+    for (label, reply) in cases {
+        server.set_override("catalog.json", reply);
+        let mut phases = Vec::new();
+        let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+            phases.push(update.phase);
+        })
+        .unwrap_err();
+        assert_eq!(server.take_requests(), ["catalog.json"], "{label}");
+        assert_terminal_error_without_local_work(&phases);
+        assert!(
+            tests::snapshot_pack_files(index.path()).is_empty(),
+            "{label}"
+        );
+        match label {
+            "http-503" => {
+                assert!(
+                    matches!(error, EmbeddingError::Http { .. }),
+                    "{label}: {error}"
+                );
+                assert!(error.to_string().contains("503"), "{label}: {error}");
+            }
+            "dropped-connection" => {
+                assert!(
+                    matches!(
+                        error,
+                        EmbeddingError::Http { .. } | EmbeddingError::Io { .. }
+                    ),
+                    "{label}: {error}"
+                );
+            }
+            "malformed-json" => {
+                assert!(
+                    matches!(error, EmbeddingError::Json { .. }),
+                    "{label}: {error}"
+                );
+            }
+            "schema-2" => {
+                assert!(
+                    matches!(error, EmbeddingError::InvalidIndex { .. }),
+                    "{label}: {error}"
+                );
+                assert!(
+                    error.to_string().contains("schema version 2"),
+                    "{label}: {error}"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn auto_setup_stops_on_downstream_failures_and_keeps_selected_pack() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let previous = stale_cll_fixture(index.path(), &spec);
+    let desired = current_fixture(remote.path(), &spec);
+    write_sized_dummy_model(models.path(), &spec);
+
+    let remote_v1 = remote.path().join(INDEX_BASE_VERSION);
+    let manifest_rel = format!(
+        "models/{}/packs/{}/manifest.json",
+        spec.model_key, desired.pack_id
+    );
+    let shard_rel = format!(
+        "models/{}/packs/{}/{}",
+        spec.model_key, desired.pack_id, desired.corpora[0].shards[0].url
+    );
+    let mut wrong_fp_manifest = desired.clone();
+    wrong_fp_manifest.corpora[0].fingerprint = "wrong-remote-fingerprint".to_owned();
+    let wrong_fp_body = serde_json::to_vec(&wrong_fp_manifest).unwrap();
+
+    let mut server = PackServer::start(remote_v1);
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+
+    let cases: [(&str, &str, PackOverride); 5] = [
+        (
+            "manifest-404",
+            manifest_rel.as_str(),
+            new!(PackOverride::Status {
+                code: 404,
+                reason: "Not Found".to_owned(),
+                body: Vec::new(),
+            }),
+        ),
+        (
+            "manifest-bad-json",
+            manifest_rel.as_str(),
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body: b"{".to_vec(),
+            }),
+        ),
+        (
+            "manifest-wrong-fingerprint",
+            manifest_rel.as_str(),
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body: wrong_fp_body,
+            }),
+        ),
+        (
+            "shard-missing",
+            shard_rel.as_str(),
+            new!(PackOverride::Status {
+                code: 404,
+                reason: "Not Found".to_owned(),
+                body: Vec::new(),
+            }),
+        ),
+        (
+            "shard-bad-bytes",
+            shard_rel.as_str(),
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body: b"corrupt-shard-bytes".to_vec(),
+            }),
+        ),
+    ];
+
+    for (label, target, reply) in cases {
+        server.clear_overrides();
+        server.set_override(target, reply);
+        let mut phases = Vec::new();
+        let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+            phases.push(update.phase);
+        })
+        .unwrap_err();
+        let requests = server.take_requests();
+        assert_terminal_error_without_local_work(&phases);
+        match label {
+            "manifest-404" => {
+                assert_eq!(requests, ["catalog.json", manifest_rel.as_str()], "{label}");
+                assert!(
+                    matches!(error, EmbeddingError::Http { .. }),
+                    "{label}: {error}"
+                );
+                assert!(error.to_string().contains("404"), "{label}: {error}");
+            }
+            "manifest-bad-json" => {
+                assert_eq!(requests, ["catalog.json", manifest_rel.as_str()], "{label}");
+                assert!(
+                    matches!(error, EmbeddingError::Json { .. }),
+                    "{label}: {error}"
+                );
+            }
+            "manifest-wrong-fingerprint" => {
+                assert_eq!(requests, ["catalog.json", manifest_rel.as_str()], "{label}");
+                assert!(
+                    matches!(error, EmbeddingError::InvalidIndex { .. }),
+                    "{label}: {error}"
+                );
+                assert!(
+                    error.to_string().contains("fingerprint"),
+                    "{label}: {error}"
+                );
+            }
+            "shard-missing" => {
+                assert!(
+                    requests.contains(&"catalog.json".to_owned()),
+                    "{label}: {requests:?}"
+                );
+                assert!(requests.contains(&manifest_rel), "{label}: {requests:?}");
+                assert!(requests.contains(&shard_rel), "{label}: {requests:?}");
+                assert!(
+                    matches!(error, EmbeddingError::Http { .. }),
+                    "{label}: {error}"
+                );
+                assert!(error.to_string().contains("404"), "{label}: {error}");
+            }
+            "shard-bad-bytes" => {
+                assert!(
+                    requests.contains(&"catalog.json".to_owned()),
+                    "{label}: {requests:?}"
+                );
+                assert!(requests.contains(&manifest_rel), "{label}: {requests:?}");
+                assert!(requests.contains(&shard_rel), "{label}: {requests:?}");
+                assert!(
+                    matches!(error, EmbeddingError::InvalidIndex { .. }),
+                    "{label}: {error}"
+                );
+            }
+            _ => unreachable!(),
+        }
+        let (installed, selected) = load_model_pack_for_search(index.path(), &spec).unwrap();
+        assert_eq!(selected, previous, "{label}");
+        validate_pack_dir(&installed).unwrap();
+        let availability = corpus_availability(index.path(), &spec.model_key).unwrap();
+        assert_eq!(
+            availability.get(VLACKU_CORPUS_ID),
+            Some(&CorpusAvailability::VerifiedCurrent),
+            "{label}"
+        );
+    }
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn definite_remote_catalog_miss_falls_back_in_auto_and_fails_in_always() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    write_sized_dummy_model(models.path(), &spec);
+    let mut server = PackServer::start(remote.path().to_owned());
+
+    let cases: [(&str, PackOverride); 2] = [
+        (
+            "catalog-404",
+            new!(PackOverride::Status {
+                code: 404,
+                reason: "Not Found".to_owned(),
+                body: Vec::new(),
+            }),
+        ),
+        (
+            "catalog-schema-1-empty",
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body: br#"{"schema_version":1,"models":[]}"#.to_vec(),
+            }),
+        ),
+    ];
+
+    for (label, reply) in cases {
+        server.set_override("catalog.json", reply);
+
+        let auto_options = SetupOptions {
+            model_key: spec.model_key.clone(),
+            use_precomputed: UsePrecomputed::Auto,
+            skip_validation: true,
+            index_dir: Some(index.path().to_owned()),
+            model_dir: Some(models.path().to_owned()),
+            precomputed_base_url: format!("http://{}", server.address),
+            ..SetupOptions::default()
+        };
+        let mut auto_phases = Vec::new();
+        let auto_error = native::setup_embeddings_with_progress(&auto_options, &mut |update| {
+            auto_phases.push(update.phase);
+        })
+        .unwrap_err();
+        assert_eq!(server.take_requests(), ["catalog.json"], "{label} auto");
+        assert!(
+            auto_phases.contains(&SetupProgressPhase::Indexing),
+            "{label} auto: {auto_phases:?}"
+        );
+        assert!(
+            !auto_phases.contains(&SetupProgressPhase::LoadingModel),
+            "{label} auto: {auto_phases:?}"
+        );
+        assert!(
+            !auto_phases.contains(&SetupProgressPhase::Complete),
+            "{label} auto: {auto_phases:?}"
+        );
+        assert_eq!(
+            auto_phases.last(),
+            Some(&SetupProgressPhase::Error),
+            "{label} auto: {auto_phases:?}"
+        );
+        assert!(
+            matches!(auto_error, EmbeddingError::InvalidModel { .. }),
+            "{label} auto: {auto_error}"
+        );
+        assert!(
+            auto_error.to_string().contains("SHA-256"),
+            "{label} auto: {auto_error}"
+        );
+
+        let always_options = SetupOptions {
+            use_precomputed: UsePrecomputed::Always,
+            ..auto_options
+        };
+        let mut always_phases = Vec::new();
+        let always_error = native::setup_embeddings_with_progress(&always_options, &mut |update| {
+            always_phases.push(update.phase);
+        })
+        .unwrap_err();
+        assert_eq!(server.take_requests(), ["catalog.json"], "{label} always");
+        assert_terminal_error_without_local_work(&always_phases);
+        match label {
+            "catalog-404" => {
+                assert!(
+                    matches!(always_error, EmbeddingError::Http { .. }),
+                    "{label} always: {always_error}"
+                );
+                assert!(
+                    always_error.to_string().contains("404"),
+                    "{label} always: {always_error}"
+                );
+            }
+            "catalog-schema-1-empty" => {
+                assert!(
+                    matches!(always_error, EmbeddingError::MissingCompatiblePack { .. }),
+                    "{label} always: {always_error}"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn auto_setup_recovers_after_catalog_503_and_then_reuses_without_requests() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let desired = current_fixture(remote.path(), &spec);
+    let model = write_sized_dummy_model(models.path(), &spec);
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    server.set_override(
+        "catalog.json",
+        new!(PackOverride::Status {
+            code: 503,
+            reason: "Service Unavailable".to_owned(),
+            body: Vec::new(),
+        }),
+    );
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+
+    let mut failed_phases = Vec::new();
+    let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+        failed_phases.push(update.phase);
+    })
+    .unwrap_err();
+    assert!(matches!(error, EmbeddingError::Http { .. }), "{error}");
+    assert!(error.to_string().contains("503"), "{error}");
+    assert_terminal_error_without_local_work(&failed_phases);
+    assert_eq!(server.take_requests(), ["catalog.json"]);
+
+    server.clear_overrides();
+    let mut retry_phases = Vec::new();
+    let report = native::setup_embeddings_with_progress(&options, &mut |update| {
+        retry_phases.push(update.phase);
+    })
+    .unwrap();
+    assert_eq!(report.index_source, SetupIndexSource::DownloadedPrecomputed);
+    assert_eq!(report.pack_id, desired.pack_id);
+    assert_eq!(report.model_path.as_deref(), Some(model.as_path()));
+    assert_eq!(
+        retry_phases
+            .iter()
+            .filter(|phase| **phase == SetupProgressPhase::Complete)
+            .count(),
+        1,
+        "{retry_phases:?}"
+    );
+    assert!(!retry_phases.contains(&SetupProgressPhase::Error));
+    assert!(!retry_phases.contains(&SetupProgressPhase::Indexing));
+    let _ = server.take_requests();
+
+    let mut reuse_phases = Vec::new();
+    let reused = native::setup_embeddings_with_progress(&options, &mut |update| {
+        reuse_phases.push(update.phase);
+    })
+    .unwrap();
+    assert_eq!(reused.index_source, SetupIndexSource::Reused);
+    assert_eq!(reused.pack_id, desired.pack_id);
+    assert_eq!(reused.model_path.as_deref(), Some(model.as_path()));
+    assert!(server.take_requests().is_empty());
     let (installed, manifest) = load_model_pack_for_search(index.path(), &spec).unwrap();
     assert_eq!(manifest, desired);
     validate_pack_dir(&installed).unwrap();

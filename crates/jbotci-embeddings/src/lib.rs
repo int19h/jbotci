@@ -3168,6 +3168,20 @@ pub fn download_precomputed_embedding_pack_with_progress(
     )
 }
 
+#[invariant(::Model { entry } => !entry.model_key.is_empty())]
+#[invariant(::Absent { reason } => matches!(reason, EmbeddingError::Http { .. } | EmbeddingError::MissingCompatiblePack { .. }))]
+enum RemoteCatalogLookup {
+    Model { entry: EmbeddingCatalogModel },
+    Absent { reason: EmbeddingError },
+}
+
+#[invariant(::Installed { report } => report.index_source == SetupIndexSource::DownloadedPrecomputed)]
+#[invariant(::Absent { reason } => matches!(reason, EmbeddingError::Http { .. } | EmbeddingError::MissingCompatiblePack { .. }))]
+pub(crate) enum PrecomputedDownloadOutcome {
+    Installed { report: SetupReport },
+    Absent { reason: EmbeddingError },
+}
+
 #[requires(!base_url.trim().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|report| report.index_source == SetupIndexSource::DownloadedPrecomputed) || ret.is_err())]
 #[allow(clippy::too_many_arguments)]
@@ -3181,6 +3195,29 @@ fn download_precomputed_native_pack(
     inputs: &PackFileInventory,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
+    match try_download_precomputed_native_pack(
+        dictionary, cll_chunks, index_root, spec, base_url, force, inputs, progress,
+    )?
+    .into_data()
+    {
+        data!(PrecomputedDownloadOutcome::Installed { report }) => Ok(report),
+        data!(PrecomputedDownloadOutcome::Absent { reason }) => Err(reason),
+    }
+}
+
+#[requires(!base_url.trim().is_empty())]
+#[ensures(true)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_download_precomputed_native_pack(
+    dictionary: &Dictionary<'_>,
+    cll_chunks: &[CllSearchChunk],
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    base_url: &str,
+    force: bool,
+    inputs: &PackFileInventory,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<PrecomputedDownloadOutcome, EmbeddingError> {
     let identity = native_corpus_identity(dictionary, cll_chunks);
     let expected_pack_id = native_pack_id(spec, &identity);
     let destination = plan_install(
@@ -3201,22 +3238,12 @@ fn download_precomputed_native_pack(
         "Downloading precomputed index",
         "Fetching native embedding catalog.",
     ));
-    let catalog: EmbeddingCatalog = fetch_json_url(&catalog_url)?;
-    if catalog.schema_version != INDEX_SCHEMA_VERSION {
-        return Err(EmbeddingError::InvalidIndex {
-            message: format!(
-                "remote embedding catalog schema version {} is unsupported",
-                catalog.schema_version
-            ),
-        });
-    }
-    let model = catalog
-        .models
-        .iter()
-        .find(|model| model.model_key == spec.model_key)
-        .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
-            model_key: spec.model_key.clone(),
-        })?;
+    let model = match fetch_remote_catalog_entry(&catalog_url, &spec.model_key)?.into_data() {
+        data!(RemoteCatalogLookup::Model { entry }) => entry,
+        data!(RemoteCatalogLookup::Absent { reason }) => {
+            return Ok(new!(PrecomputedDownloadOutcome::Absent { reason }));
+        }
+    };
     let manifest_url = remote_pack_url(base_url, &model.manifest_url)?;
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::DownloadingIndex,
@@ -3300,15 +3327,17 @@ fn download_precomputed_native_pack(
         total_rows,
         total_rows,
     ));
-    Ok(SetupReport {
-        row_counts: reused_corpus_counts(dictionary.entries().len(), cll_chunks.len()),
-        index_root: index_root.to_owned(),
-        model_path: None,
-        pack_id: manifest.pack_id,
-        dictionary_rows: dictionary.entries().len(),
-        cll_rows: cll_chunks.len(),
-        index_source: SetupIndexSource::DownloadedPrecomputed,
-    })
+    Ok(new!(PrecomputedDownloadOutcome::Installed {
+        report: SetupReport {
+            row_counts: reused_corpus_counts(dictionary.entries().len(), cll_chunks.len()),
+            index_root: index_root.to_owned(),
+            model_path: None,
+            pack_id: manifest.pack_id,
+            dictionary_rows: dictionary.entries().len(),
+            cll_rows: cll_chunks.len(),
+            index_source: SetupIndexSource::DownloadedPrecomputed,
+        },
+    }))
 }
 
 #[requires(!base_url.trim().is_empty())]
@@ -3726,12 +3755,10 @@ fn validate_native_corpus_identity(
 
 #[requires(!url.is_empty())]
 #[ensures(true)]
-fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
-    let response = ureq::get(url)
-        .call()
-        .map_err(|source| EmbeddingError::Http {
-            message: format!("failed to fetch `{url}`: {source}"),
-        })?;
+fn read_json_response<T: DeserializeOwned>(
+    url: &str,
+    response: ureq::http::Response<ureq::Body>,
+) -> Result<T, EmbeddingError> {
     let mut reader = response.into_body().into_reader();
     let mut bytes = Vec::new();
     // `read_to_end` retries an interrupt inside std.
@@ -3746,6 +3773,67 @@ fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
         context: format!("failed to parse `{url}`"),
         source,
     })
+}
+
+#[requires(!url.is_empty())]
+#[ensures(true)]
+fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
+    let response = ureq::get(url)
+        .call()
+        .map_err(|source| EmbeddingError::Http {
+            message: format!("failed to fetch `{url}`: {source}"),
+        })?;
+    read_json_response(url, response)
+}
+
+#[requires(!catalog_url.is_empty())]
+#[requires(!model_key.is_empty())]
+#[ensures(true)]
+fn fetch_remote_catalog_entry(
+    catalog_url: &str,
+    model_key: &str,
+) -> Result<RemoteCatalogLookup, EmbeddingError> {
+    // Only HTTP 404 for the catalog itself or a valid schema 1 catalog that omits
+    // the model counts as a definite remote miss. Every other failure propagates.
+    let response = match ureq::get(catalog_url).call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(404)) => {
+            return Ok(new!(RemoteCatalogLookup::Absent {
+                reason: EmbeddingError::Http {
+                    message: format!(
+                        "failed to fetch `{catalog_url}`: {}",
+                        ureq::Error::StatusCode(404)
+                    ),
+                },
+            }));
+        }
+        Err(source) => {
+            return Err(EmbeddingError::Http {
+                message: format!("failed to fetch `{catalog_url}`: {source}"),
+            });
+        }
+    };
+    let catalog: EmbeddingCatalog = read_json_response(catalog_url, response)?;
+    if catalog.schema_version != INDEX_SCHEMA_VERSION {
+        return Err(EmbeddingError::InvalidIndex {
+            message: format!(
+                "remote embedding catalog schema version {} is unsupported",
+                catalog.schema_version
+            ),
+        });
+    }
+    match catalog
+        .models
+        .into_iter()
+        .find(|model| model.model_key == model_key)
+    {
+        Some(entry) => Ok(new!(RemoteCatalogLookup::Model { entry })),
+        None => Ok(new!(RemoteCatalogLookup::Absent {
+            reason: EmbeddingError::MissingCompatiblePack {
+                model_key: model_key.to_owned(),
+            },
+        })),
+    }
 }
 
 #[requires(!url.is_empty())]

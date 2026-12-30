@@ -6971,6 +6971,124 @@ fn desktop_embedding_refresh_keeps_the_failure_for_the_same_model() {
     assert_eq!(state.detail, "Dictionary ready. Press Update for the CLL.");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn desktop_catalog_503_keeps_availability_and_shows_retry_guidance() {
+    use jbotci_embeddings::{EmbeddingError, SetupProgressPhase};
+
+    let model = F2LLM_NATIVE_80M_MODEL_KEY;
+    let error = EmbeddingError::Http {
+        message: "failed to fetch `http://127.0.0.1:8080/catalog.json`: http status: 503"
+            .to_owned(),
+    };
+    let cause = error.to_string();
+    let mut in_index_download = false;
+    for phase in [
+        SetupProgressPhase::ResolvingPaths,
+        SetupProgressPhase::ValidatingModel,
+        SetupProgressPhase::ValidatingIndex,
+        SetupProgressPhase::DownloadingIndex,
+        SetupProgressPhase::Error,
+    ] {
+        update_native_index_download_phase(&mut in_index_download, phase);
+    }
+    assert!(in_index_download);
+
+    let key = format!("jbotci.embedding-setup-failure.{model}");
+    let saved = native_embedding_record_setup_failure(model, &cause, in_index_download);
+    let availability = "Native embeddings are ready for semantic search.";
+    let status_json = serde_json::json!({
+        "selectedModelKey": model,
+        "effectiveModelKey": model,
+        "status": "ready",
+        "detail": availability,
+        "corpora": {
+            "vlacku-en": "verified-current",
+            "cukta-cll": "verified-current"
+        }
+    });
+    let mut state = EmbeddingSettingsState::default();
+    let setup = begin_embedding_run(&mut state, EmbeddingSettingsPhase::ManualSetup).unwrap();
+    assert!(accept_embedding_final(
+        &mut state,
+        setup,
+        &status_json.to_string(),
+        Some(&saved),
+    ));
+    let (html, _) = super::page_find_view_tests::settings_view_case(
+        "",
+        DialectSettings::default(),
+        super::page_find_view_tests::default_dialect_editor(),
+        state.clone(),
+    );
+    let mut refreshed = EmbeddingSettingsState::default();
+    let refresh = begin_embedding_run(&mut refreshed, EmbeddingSettingsPhase::Refresh).unwrap();
+    assert!(accept_embedding_final(
+        &mut refreshed,
+        refresh,
+        &status_json.to_string(),
+        None,
+    ));
+
+    let mut fallback_download = false;
+    for phase in [
+        SetupProgressPhase::ResolvingPaths,
+        SetupProgressPhase::DownloadingIndex,
+        SetupProgressPhase::Indexing,
+        SetupProgressPhase::ValidatingModel,
+        SetupProgressPhase::Error,
+    ] {
+        update_native_index_download_phase(&mut fallback_download, phase);
+    }
+    assert!(!fallback_download);
+
+    let mut download_validation = false;
+    for phase in [
+        SetupProgressPhase::DownloadingIndex,
+        SetupProgressPhase::ValidatingIndex,
+        SetupProgressPhase::Error,
+    ] {
+        update_native_index_download_phase(&mut download_validation, phase);
+    }
+    assert!(download_validation);
+
+    let other_cause = EmbeddingError::UnsupportedModel {
+        model_key: "unknown-model".to_owned(),
+    }
+    .to_string();
+    let non_download = native_embedding_record_setup_failure(model, &other_cause, false);
+    storage_set(&key, "");
+
+    assert_eq!(state.detail, availability);
+    let failure = state
+        .last_setup_failure
+        .as_deref()
+        .expect("saved failure is present");
+    assert_eq!(failure.matches(&cause).count(), 1, "{failure}");
+    assert_eq!(
+        failure.matches("Press Update to try again.").count(),
+        1,
+        "{failure}"
+    );
+    assert_eq!(refreshed.detail, availability);
+    assert_eq!(refreshed.last_setup_failure.as_deref(), Some(failure));
+    assert!(html.contains(availability), "{html}");
+    assert_eq!(
+        html.matches("The last download failed:").count(),
+        1,
+        "{html}"
+    );
+    assert_eq!(html.matches(&cause).count(), 1, "{html}");
+    assert_eq!(
+        html.matches("Press Update to try again.").count(),
+        1,
+        "{html}"
+    );
+    assert_eq!(non_download, other_cause);
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
