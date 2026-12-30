@@ -18,14 +18,15 @@ export function statusValue(status, dictionary, cll, extra = {}) {
   const installed = status !== "not-installed";
   const source = installed ? extra.source ?? "remote" : null;
   const meta = extra.removed ? { status, detail: extra.removed + " model files and vector index were removed." } : null;
+  // A missing corpus also fails packCorpusCompatibilityIssue on a partial pack.
+  const needsUpdate = status === "needs-update" || dictionary !== "verified-current" || cll !== "verified-current";
   return {
-    ...worker.statusDisplay(meta, installed ? { source } : null, false, status === "needs-update" || dictionary === "stale" || cll === "stale"),
+    ...worker.statusDisplay(meta, installed ? { source } : null, false, needsUpdate),
     modelFiles: installed ? { state: "ready" } : absent,
     corpora: { "vlacku-en": dictionary, "cukta-cll": cll },
     source,
     webGpuAvailable: extra.webGpuAvailable ?? true,
-    selectedModelKey: extra.selectedModelKey,
-    effectiveModelKey: extra.effectiveModelKey ?? extra.selectedModelKey,
+    effectiveModelKey: extra.effectiveModelKey,
     lastSetupFailure: extra.lastSetupFailure ?? null,
     lastSetupModelFiles: null,
   };

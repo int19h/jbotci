@@ -1,4 +1,3 @@
-import { fileError, noPackValue, staleValue, statusValue } from "./embedding-replies.mjs";
 // Serve a debug web build and set JBOTCI_TEST_URL to its address.
 // Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its module path.
 // Set JBOTCI_TEST_BROWSER and JBOTCI_TEST_EXECUTABLE for the browser under test.
@@ -9,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { fileError, noPackValue, staleValue, statusValue } from "./embedding-replies.mjs";
 
 const baseUrl = process.env.JBOTCI_TEST_URL;
 const origin = baseUrl ? new URL(baseUrl).origin : "";
@@ -190,18 +190,19 @@ async function release(page, index, spec) {
     let data;
     if (spec.error) {
       data = { id: call.id, ok: false, retryWithWasm: false, error: spec.error };
+      if (spec.modelFiles) data.modelFiles = spec.modelFiles;
       if (spec.fatal === true) {
         data.fatal = true;
       }
     } else {
       const value = {
-        selectedModelKey: spec.selectedModelKey || call.modelKey,
-        effectiveModelKey: spec.effectiveModelKey || spec.selectedModelKey || call.modelKey,
+        effectiveModelKey: call.modelKey,
       };
       for (const [key, item] of Object.entries(spec.value || {})) {
         if (item !== undefined) value[key] = item;
       }
       if (call.setupActive) value.modelFiles = null;
+      value.selectedModelKey = call.modelKey;
       data = { id: call.id, ok: true, value: call.type === "search" ? spec.value : value };
     }
     window.__emb.released[index] = true;
@@ -406,10 +407,10 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await page.getByRole("button", { name: "Download", exact: true }).click();
       const setup = await waitCall(page, { type: "setup" });
       const poll = await waitCall(page, { type: "status", setupActive: true, after: setup.index });
-      await release(page, setup.index, { error: "write denied" });
+      await release(page, setup.index, { error: "write denied", modelFiles: { state: "unavailable", cause: "write denied" } });
       const final = await waitCall(page, { type: "status", setupActive: false, after: setup.index });
       await release(page, final.index, { value: {
-        ...readyValue("verified-current", "absent"), modelFiles: { state: "ready" },
+        ...readyValue("verified-current", "absent"),
         lastSetupFailure: "write denied", lastSetupModelFiles: { state: "unavailable" },
       } });
       await page.getByText(BLOCKED_DETAIL, { exact: true }).waitFor({ timeout: SHORT });
@@ -429,8 +430,10 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       } });
       await page.getByText("Could not check model files. offline", { exact: true }).waitFor({ timeout: SHORT });
       assertControls(await readSettings(page), true);
-      await page.reload();
-      const refresh = await waitCall(page, { type: "status", setupActive: false });
+      await page.locator(`nav a[href^="${basePath}/vlacku"]`).first().click();
+      const before = await callCount(page);
+      await leaveForSettings(page);
+      const refresh = await waitCall(page, { type: "status", after: before, setupActive: false });
       await release(page, refresh.index, { value: readyValue("verified-current", "verified-current") });
       await page.getByText(READY, { exact: true }).waitFor({ timeout: SHORT });
       assert.equal((await readSettings(page)).status, "ready");
@@ -459,7 +462,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, poll.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
+          effectiveModelKey: MODEL_80,
         }),
       });
       await renderTurn(page);
@@ -575,7 +578,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const latePoll = {
           value: statusValue("not-installed", "absent", "absent", {
             webGpuAvailable: false,
-            selectedModelKey: MODEL_80,
+            effectiveModelKey: MODEL_80,
           }),
         };
         if (order === "before") {
@@ -598,7 +601,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         await release(page, second.index, {
           value: statusValue("ready", "verified-current", "verified-current", {
             webGpuAvailable: true,
-            selectedModelKey: model.selectValue,
           }),
         });
         await page.getByText(READY, { exact: true }).waitFor();
@@ -640,7 +642,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, poll.index, {
         value: statusValue("not-installed", "absent", "absent", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
+          effectiveModelKey: MODEL_80,
         }),
       });
       await renderTurn(page);
@@ -655,7 +657,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 330M",
           webGpuAvailable: true,
-          selectedModelKey: model.selectValue,
         }),
       });
       await page.getByText("not-installed", { exact: true }).waitFor();
@@ -693,7 +694,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, setup.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await page.getByText(READY, { exact: true }).waitFor();
@@ -796,7 +796,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, entry.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await page.getByText(READY, { exact: true }).waitFor();
@@ -814,7 +813,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 330M",
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await leaveForSettings(page);
@@ -825,7 +823,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 330M",
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await page.getByText(REMOVED_LARGE, { exact: true }).waitFor();
@@ -847,7 +844,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, entry.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await page.locator("select.settings-select").selectOption(MODEL_160);
@@ -856,7 +852,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, refresh.index, {
         value: statusValue("not-installed", "absent", "absent", {
           webGpuAvailable: true,
-          selectedModelKey: MODEL_160,
         }),
       });
       await leaveForSettings(page);
@@ -867,7 +862,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, again.index, {
         value: statusValue("not-installed", "absent", "absent", {
           webGpuAvailable: true,
-          selectedModelKey: MODEL_160,
         }),
       });
       assert.equal((await counts(page)).setup, 0);
@@ -908,7 +902,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, refresh.index, {
         value: statusValue("needs-update", "stale", "stale", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -938,7 +931,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, remove.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_330,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -973,7 +965,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 80M",
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1002,7 +993,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, entry.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_330,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1025,7 +1015,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 80M",
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1048,7 +1037,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, entry.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_160,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1071,7 +1059,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 80M",
           webGpuAvailable: true,
-          selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1096,7 +1083,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, setup.index, {
         value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_330,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1121,7 +1107,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 80M",
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
@@ -1157,14 +1142,12 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await release(page, refresh.index, {
         value: statusValue("needs-update", "stale", "stale", {
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await release(page, remove.index, {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 330M",
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await renderTurn(page);
@@ -1178,7 +1161,6 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         value: statusValue("not-installed", "absent", "absent", {
           removed: "F2LLM v2 330M",
           webGpuAvailable: true,
-          selectedModelKey: MODEL_330,
         }),
       });
       await page.getByText(REMOVED_LARGE, { exact: true }).waitFor();

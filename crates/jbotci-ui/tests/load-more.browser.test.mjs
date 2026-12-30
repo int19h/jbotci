@@ -1,4 +1,3 @@
-import { fileError, noPackValue, staleValue, statusValue } from "./embedding-replies.mjs";
 // Browser tests for Load more: the results on screen must stay on screen.
 //
 // A recorder runs from before the click. It watches every animation frame
@@ -14,6 +13,7 @@ import { fileError, noPackValue, staleValue, statusValue } from "./embedding-rep
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { fileError, noPackValue, staleValue, statusValue } from "./embedding-replies.mjs";
 
 const appUrl = process.env.JBOTCI_TEST_URL;
 const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
