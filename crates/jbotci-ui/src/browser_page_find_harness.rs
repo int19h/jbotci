@@ -242,15 +242,29 @@ fn request(request: HostRequest) {
 #[ensures(true)]
 fn use_host_route_page_signals() -> RoutePageSignals {
     let gentufa = GentufaWebState::default();
+    let embedding_settings = use_signal(EmbeddingSettingsState::default);
+    let activity = use_signal(AsyncActivityState::default);
+    // Forward only `CancelRemove` to the app dispatcher.
+    // `Select`, `Download`, `Update`, and `ConfirmRemove` write browser storage
+    // or start worker tasks.
+    // This isolated host does not configure the embedding worker.
+    let embedding_action = use_callback(move |action: EmbeddingSettingsAction| {
+        if matches!(
+            action.as_data(),
+            data!(EmbeddingSettingsAction::CancelRemove)
+        ) {
+            dispatch_embedding_settings_action(embedding_settings, activity, action);
+        }
+    });
     RoutePageSignals {
         settings: use_signal(UserSettings::default),
         dialect_settings: use_signal(DialectSettings::default),
         settings_dialect_selection: use_signal(|| {
             initial_dialect_settings_selection(&DialectSettings::default())
         }),
-        embedding_settings: use_signal(EmbeddingSettingsState::default),
-        activity: use_signal(AsyncActivityState::default),
-        embedding_action: use_callback(|_action: EmbeddingSettingsAction| {}),
+        embedding_settings,
+        activity,
+        embedding_action,
         input_text: use_signal(String::new),
         dialect: use_signal(String::new),
         gentufa_dialect_picker_open: use_signal(|| false),
@@ -327,6 +341,7 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
         "settings-default" => AppRoute::Settings,
         "settings-remove" => {
             pages.embedding_settings.set(EmbeddingSettingsState {
+                webgpu_available: Some(true),
                 remove_confirmation_open: true,
                 selected_model_label: "Parsing".to_owned(),
                 ..EmbeddingSettingsState::default()
