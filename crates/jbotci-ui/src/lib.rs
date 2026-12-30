@@ -127,6 +127,10 @@ mod diagnostics;
 use diagnostics::*;
 mod routing;
 use routing::*;
+#[cfg(target_arch = "wasm32")]
+mod pane_scroll;
+#[cfg(target_arch = "wasm32")]
+use pane_scroll::*;
 mod shell;
 use shell::*;
 mod reference_tooltip;
@@ -970,6 +974,7 @@ struct VlackuSemanticResultState {
     hits: Vec<VlackuSemanticSearchHit>,
     message: Option<String>,
     loading: bool,
+    failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -979,6 +984,7 @@ struct CuktaSemanticResultState {
     hits: Vec<CuktaSemanticSearchHit>,
     message: Option<String>,
     loading: bool,
+    failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1001,22 +1007,27 @@ struct CuktaAsyncPageState {
     page: CuktaPageData,
     meta: Option<PageMeta>,
     loading: bool,
+    semantic_loading: bool,
+    semantic_failed: bool,
     error: Option<String>,
 }
 
+#[invariant(destination.app_route() == AppRoute::Cukta)]
+#[invariant(*visit != CuktaScrollVisit::AnchorLink || destination.hash.is_some())]
+#[invariant(*visit != CuktaScrollVisit::PlainLink || destination.hash.is_none())]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 struct CuktaPendingScroll {
-    mode: CuktaPendingScrollMode,
-    target: String,
+    destination: JbotciRoute,
+    visit: CuktaScrollVisit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
-enum CuktaPendingScrollMode {
-    Anchor,
-    Stored,
-    Top,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CuktaScrollVisit {
+    Initial,
+    AnchorLink,
+    PlainLink,
+    History,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1026,6 +1037,7 @@ struct VlackuAsyncResultState {
     result: VlackuWebResult,
     meta: Option<PageMeta>,
     loading: bool,
+    semantic_failed: bool,
     error: Option<String>,
 }
 
@@ -1157,6 +1169,8 @@ impl Default for CuktaAsyncPageState {
             page: cukta_loading_page_data("Loading CLL page."),
             meta: None,
             loading: false,
+            semantic_loading: false,
+            semantic_failed: false,
             error: None,
         }
     }
@@ -1172,6 +1186,7 @@ impl Default for VlackuAsyncResultState {
             result: vlacku_loading_result(&state, "Loading dictionary results."),
             meta: None,
             loading: false,
+            semantic_failed: false,
             error: None,
         }
     }
@@ -1232,6 +1247,7 @@ impl Default for VlackuSemanticResultState {
             hits: Vec::new(),
             message: None,
             loading: false,
+            failed: false,
         }
     }
 }
@@ -1245,6 +1261,7 @@ impl Default for CuktaSemanticResultState {
             hits: Vec::new(),
             message: None,
             loading: false,
+            failed: false,
         }
     }
 }

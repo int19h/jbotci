@@ -314,7 +314,7 @@ test("a shell releases its listeners and unfinished font work", { skip: !moduleU
   }
 });
 
-test("debounces, deferred scroll and dropdown installation release their guards", { skip: !moduleUrl }, async () => {
+test("debounces and dropdown installation release their guards and an anchor scrolls immediately", { skip: !moduleUrl }, async () => {
   const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
   const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
   const browser = await drivers[engine].launch({
@@ -343,7 +343,7 @@ test("debounces, deferred scroll and dropdown installation release their guards"
         return id;
       };
       window.clearTimeout = (id) => timers.delete(id);
-      const advance = (delta) => {
+      const advance = (delta, dispatch = true) => {
         time += delta;
         for (const [id, timer] of timers) {
           if (timer.at <= time) {
@@ -351,7 +351,7 @@ test("debounces, deferred scroll and dropdown installation release their guards"
             timer.callback();
           }
         }
-        lifecycle.pump();
+        if (dispatch) lifecycle.pump();
       };
       const reads = [];
       lifecycle.mount_scheduler();
@@ -372,15 +372,44 @@ test("debounces, deferred scroll and dropdown installation release their guards"
       advance(450);
       reads.push(history.length - length);
 
+      const pane = document.createElement("div");
+      pane.dataset.cuktaScroll = "main";
+      pane.style.cssText = "height: 40px; overflow: auto; padding-top: 100px;";
       const anchor = document.createElement("div");
       anchor.id = "probe";
-      anchor.scrollIntoView = () => reads.push("stale scroll");
-      document.body.append(anchor);
+      anchor.style.height = "200px";
+      pane.append(anchor);
+      document.body.append(pane);
       lifecycle.queue_anchor_scroll();
       lifecycle.pump();
-      reads.push(timers.size);
+      reads.push(pane.scrollTop, timers.size);
+
+      let releaseFonts;
+      const heldFonts = new Promise((resolve) => { releaseFonts = resolve; });
+      const settledListeners = new Set();
+      Object.defineProperty(document, "fonts", {
+        configurable: true,
+        value: { status: "loading", ready: heldFonts },
+      });
+      EventTarget.prototype.addEventListener = function (name, callback, options) {
+        if (name === "settled") settledListeners.add(callback);
+        return realAdd.call(this, name, callback, options);
+      };
+      EventTarget.prototype.removeEventListener = function (name, callback, options) {
+        if (name === "settled") settledListeners.delete(callback);
+        return realRemove.call(this, name, callback, options);
+      };
+      pane.scrollTop = 0;
+      lifecycle.queue_anchor_scroll();
+      lifecycle.pump();
+      reads.push(pane.scrollTop, settledListeners.size);
       lifecycle.unmount();
-      reads.push(timers.size);
+      reads.push(settledListeners.size);
+      releaseFonts();
+      await heldFonts;
+      advance(30, false);
+      reads.push(pane.scrollTop, timers.size);
+      delete document.fonts;
 
       EventTarget.prototype.addEventListener = function (name, callback, options) {
         if (this === document && options === true && ["pointerdown", "focusin", "keydown"].includes(name)) {
@@ -407,7 +436,7 @@ test("debounces, deferred scroll and dropdown installation release their guards"
       return reads;
     }, moduleUrl);
 
-    assert.deepEqual(readings, [1, "", "klama", 1, 0, 1, 0, 2, 0, 3, 0]);
+    assert.deepEqual(readings, [1, "", "klama", 1, 0, 100, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0]);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

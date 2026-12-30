@@ -589,91 +589,54 @@ pub(super) fn current_hash() -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(ret.is_none())]
-pub(super) fn current_hash() -> Option<String> {
-    None
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|target| target.contains('#')))]
-pub(super) fn cukta_hash_scroll_target(
-    path: &str,
-    query: &str,
-    hash: Option<&str>,
-    route: AppRoute,
-) -> Option<String> {
-    let hash = hash?.trim_start_matches('#');
-    if route != AppRoute::Cukta || hash.is_empty() {
-        return None;
-    }
-    Some(format!("{path}{query}#{hash}"))
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn current_cukta_pending_scroll(route: &JbotciRoute) -> Option<CuktaPendingScroll> {
-    cukta_hash_scroll_target(
-        &current_path(),
-        &current_query(),
-        current_hash().as_deref(),
-        route.app_route(),
-    )
-    .map(cukta_anchor_pending_scroll)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cukta_anchor_pending_scroll(target: String) -> CuktaPendingScroll {
-    CuktaPendingScroll {
-        mode: CuktaPendingScrollMode::Anchor,
-        target,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cukta_stored_pending_scroll(target: String) -> CuktaPendingScroll {
-    CuktaPendingScroll {
-        mode: CuktaPendingScrollMode::Stored,
-        target,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cukta_top_pending_scroll() -> CuktaPendingScroll {
-    CuktaPendingScroll {
-        mode: CuktaPendingScrollMode::Top,
-        target: String::new(),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn cukta_pending_scroll_for_route_change(
-    base_path: &str,
+#[requires(matches!(visit, CuktaScrollVisit::Initial | CuktaScrollVisit::History))]
+#[ensures(ret.is_some() == (route.app_route() == AppRoute::Cukta))]
+pub(super) fn cukta_visit(
     route: &JbotciRoute,
+    visit: CuktaScrollVisit,
 ) -> Option<CuktaPendingScroll> {
     if route.app_route() != AppRoute::Cukta {
         return None;
     }
-    let target = route_href_with_base_path(base_path, route);
-    Some(cukta_stored_pending_scroll(target))
+    Some(new!(CuktaPendingScroll {
+        destination: route.clone(),
+        visit,
+    }))
+}
+
+#[requires(true)]
+#[ensures(!ret.is_some() || route.app_route() == AppRoute::Cukta)]
+pub(super) fn cukta_scroll_after_navigation(
+    pending: Option<&CuktaPendingScroll>,
+    route: &JbotciRoute,
+    is_local_route_write: bool,
+) -> Option<CuktaPendingScroll> {
+    if let Some(pending) = pending.filter(|pending| &pending.destination == route) {
+        return Some(pending.clone());
+    }
+    // A local URL update, such as Load more, stays on the same visit.
+    if is_local_route_write {
+        return None;
+    }
+    cukta_visit(route, CuktaScrollVisit::History)
 }
 
 #[requires(route.app_route() == AppRoute::Cukta)]
-#[ensures(matches!(ret.mode, CuktaPendingScrollMode::Anchor) == route.hash.is_some())]
+#[ensures(ret.destination == *route)]
+#[ensures((ret.visit == CuktaScrollVisit::AnchorLink) == route.hash.is_some())]
 pub(super) fn cukta_pending_scroll_for_route_link(
-    base_path: &str,
+    _base_path: &str,
     route: &JbotciRoute,
 ) -> CuktaPendingScroll {
-    if route.hash.is_some() {
-        cukta_anchor_pending_scroll(route_href_with_base_path(base_path, route))
+    let visit = if route.hash.is_some() {
+        CuktaScrollVisit::AnchorLink
     } else {
-        cukta_top_pending_scroll()
-    }
+        CuktaScrollVisit::PlainLink
+    };
+    new!(CuktaPendingScroll {
+        destination: route.clone(),
+        visit,
+    })
 }
 
 #[requires(true)]
@@ -690,22 +653,21 @@ pub(super) fn cukta_pending_scroll_for_explicit_route_link(
     }
 }
 
-#[requires(true)]
+#[requires(pending_scroll.as_ref().is_none_or(|scroll| scroll.destination == route))]
 #[ensures(true)]
 pub(super) fn push_route_with_cukta_scroll_intent(
     mut pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     pending_scroll: Option<CuktaPendingScroll>,
     route: JbotciRoute,
 ) {
-    if let Some(scroll) = pending_scroll {
-        pending_cukta_scroll.set(Some(scroll));
-    }
+    pending_cukta_scroll.set(pending_scroll);
     let _ = navigator().push(route);
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 #[requires(true)]
 #[ensures(!ret || page.state.as_ref().is_some_and(|page_state| page_state == state))]
-#[ensures(!ret || !page.loading)]
+#[ensures(!ret || (!page.loading && !page.semantic_loading))]
 #[ensures(!ret || page.error.is_none())]
 pub(super) fn cukta_page_ready_for_scroll(
     page: &CuktaAsyncPageState,
@@ -715,17 +677,98 @@ pub(super) fn cukta_page_ready_for_scroll(
         .as_ref()
         .is_some_and(|page_state| page_state == state)
         && !page.loading
+        && !page.semantic_loading
+        && !page.semantic_failed
         && page.error.is_none()
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CuktaScrollChoice {
+    Anchor,
+    Stored,
+    Top,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(visit != CuktaScrollVisit::History || ret == CuktaScrollChoice::Stored)]
+pub(super) fn cukta_scroll_choice(
+    visit: CuktaScrollVisit,
+    anchor_exists: bool,
+) -> CuktaScrollChoice {
+    match visit {
+        CuktaScrollVisit::Initial if anchor_exists => CuktaScrollChoice::Anchor,
+        CuktaScrollVisit::Initial | CuktaScrollVisit::History => CuktaScrollChoice::Stored,
+        CuktaScrollVisit::AnchorLink if anchor_exists => CuktaScrollChoice::Anchor,
+        CuktaScrollVisit::AnchorLink | CuktaScrollVisit::PlainLink => CuktaScrollChoice::Top,
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+#[requires(prior >= 0 && current >= 0 && max >= 0)]
+#[ensures(current == prior.min(max) -> !ret)]
+pub(super) fn pane_scroll_moved(prior: i32, current: i32, max: i32) -> bool {
+    // A shorter pane can clamp the old position without any reader input.
+    current != prior.min(max)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(ret -> pending.destination == *displayed)]
+pub(super) fn cukta_reader_owns_restore(
+    pending: &CuktaPendingScroll,
+    displayed: &JbotciRoute,
+) -> bool {
+    pending.destination == *displayed
+}
+
+#[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn apply_cukta_pending_scroll(scroll: CuktaPendingScroll) {
-    match scroll.mode {
-        CuktaPendingScrollMode::Anchor => scroll_to_cukta_href(&scroll.target),
-        CuktaPendingScrollMode::Stored => restore_scroll_for_url(&scroll.target),
-        CuktaPendingScrollMode::Top => scroll_to_top(),
+pub(super) fn cukta_pending_scroll_anchor(
+    scroll: &CuktaPendingScroll,
+    pane: &web_sys::HtmlElement,
+) -> Option<web_sys::Element> {
+    match scroll.visit {
+        CuktaScrollVisit::Initial | CuktaScrollVisit::AnchorLink => scroll
+            .destination
+            .hash
+            .as_deref()
+            .and_then(|id| cukta_anchor_in_pane(pane, id)),
+        CuktaScrollVisit::PlainLink | CuktaScrollVisit::History => None,
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn apply_cukta_pending_scroll(
+    scroll: CuktaPendingScroll,
+    pane: &web_sys::HtmlElement,
+    url: &str,
+    anchor: Option<web_sys::Element>,
+) {
+    match cukta_scroll_choice(scroll.visit, anchor.is_some()) {
+        CuktaScrollChoice::Anchor => {
+            if let Some(anchor) = anchor {
+                scroll_to_cukta_anchor_element(pane, &anchor);
+            }
+        }
+        CuktaScrollChoice::Stored => pane.set_scroll_top(stored_pane_scroll(url)),
+        CuktaScrollChoice::Top => pane.set_scroll_top(0),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(ret >= 0)]
+pub(super) fn stored_pane_scroll(url: &str) -> i32 {
+    session_storage_get(&scroll_storage_key(url))
+        .and_then(|raw| raw.parse::<i32>().ok())
+        .filter(|y| *y >= 0)
+        .unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -814,34 +857,16 @@ pub(super) fn schedule_scroll_container_to_y(_y: i32) {}
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn scroll_to_cukta_anchor_element(element: &web_sys::Element) {
-    let Some(container) = cukta_scroll_container().or_else(active_scroll_container) else {
-        element.scroll_into_view();
-        return;
-    };
+pub(super) fn scroll_to_cukta_anchor_element(
+    container: &web_sys::HtmlElement,
+    element: &web_sys::Element,
+) {
     let container_rect = container.get_bounding_client_rect();
     let element_rect = element.get_bounding_client_rect();
     let next_scroll_top = f64::from(container.scroll_top()) + element_rect.top()
         - container_rect.top()
         - element_scroll_margin_top(element);
     container.set_scroll_top(next_scroll_top.round().max(0.0) as i32);
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn save_current_scroll_position() {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let location = window.location();
-    let key = scroll_storage_key(&format!(
-        "{}{}",
-        location.pathname().unwrap_or_default(),
-        location.search().unwrap_or_default()
-    ));
-    let y = current_scroll_y();
-    session_storage_set(&key, &y.to_string());
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -884,18 +909,6 @@ pub(super) fn current_scroll_y() -> i32 {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn scroll_to_top() {
-    schedule_scroll_container_to_y(0);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn scroll_to_top() {}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn restore_scroll_for_url(url: &str) {
     let key = scroll_storage_key(url);
     let Some(raw) = session_storage_get(&key) else {
@@ -906,13 +919,6 @@ pub(super) fn restore_scroll_for_url(url: &str) {
         return;
     };
     schedule_scroll_container_to_y(y);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn restore_scroll_for_url(url: &str) {
-    let _ = url;
 }
 
 #[requires(true)]

@@ -2216,6 +2216,7 @@ pub(super) async fn load_vlacku_semantic_result(
                 hits,
                 message,
                 loading: false,
+                failed: false,
             }
         }
         Err(error) => VlackuSemanticResultState {
@@ -2223,6 +2224,7 @@ pub(super) async fn load_vlacku_semantic_result(
             hits: Vec::new(),
             message: Some(error),
             loading: false,
+            failed: true,
         },
     }
 }
@@ -2264,6 +2266,7 @@ pub(super) async fn load_cukta_semantic_result(
                 hits,
                 message,
                 loading: false,
+                failed: false,
             }
         }
         Err(error) => CuktaSemanticResultState {
@@ -2271,6 +2274,7 @@ pub(super) async fn load_cukta_semantic_result(
             hits: Vec::new(),
             message: Some(error),
             loading: false,
+            failed: true,
         },
     }
 }
@@ -2403,6 +2407,8 @@ pub(super) fn cukta_async_error_state(state: CuktaWebState, message: &str) -> Cu
         page: cukta_loading_page_data(message),
         meta: None,
         loading: false,
+        semantic_loading: false,
+        semantic_failed: false,
         error: Some(message.to_owned()),
     }
 }
@@ -2418,6 +2424,7 @@ pub(super) fn vlacku_async_error_state(
         result: vlacku_loading_result(state, message),
         meta: None,
         loading: false,
+        semantic_failed: false,
         error: Some(message.to_owned()),
     }
 }
@@ -2619,6 +2626,12 @@ pub(super) fn vlacku_compute_request(
     }
 }
 
+#[invariant(true)]
+pub(super) struct CuktaComputePage {
+    pub(super) request: WebComputeRequest,
+    pub(super) semantic_failed: bool,
+}
+
 /// Build the request for the CLL page of `state`.
 ///
 /// Only a meaning search reads `semantic`, so an effect that calls this
@@ -2631,19 +2644,19 @@ pub(super) fn cukta_compute_request(
     base_path: &str,
     state: &CuktaWebState,
     semantic: Signal<CuktaSemanticResultState>,
-) -> WebComputeRequest {
-    let CuktaWebView::Search(search_state) = &state.view else {
-        return WebComputeRequest::CuktaPage {
-            base_path: base_path.to_owned(),
-            state: state.clone(),
-        };
+) -> CuktaComputePage {
+    let search_state = match &state.view {
+        CuktaWebView::Search(search) if search.mode == CuktaWebMode::Meaning => search,
+        _ => {
+            return CuktaComputePage {
+                request: WebComputeRequest::CuktaPage {
+                    base_path: base_path.to_owned(),
+                    state: state.clone(),
+                },
+                semantic_failed: false,
+            };
+        }
     };
-    if search_state.mode != CuktaWebMode::Meaning {
-        return WebComputeRequest::CuktaPage {
-            base_path: base_path.to_owned(),
-            state: state.clone(),
-        };
-    }
     let semantic = semantic.read();
     let loading = !search_state.query.trim().is_empty()
         && (semantic.state.as_ref() != Some(search_state) || semantic.loading);
@@ -2657,12 +2670,17 @@ pub(super) fn cukta_compute_request(
     } else {
         Vec::new()
     };
-    WebComputeRequest::CuktaSemanticPage {
-        base_path: base_path.to_owned(),
-        state: state.clone(),
-        hits,
-        message,
-        loading,
+    CuktaComputePage {
+        request: WebComputeRequest::CuktaSemanticPage {
+            base_path: base_path.to_owned(),
+            state: state.clone(),
+            hits,
+            message,
+            loading,
+        },
+        semantic_failed: !loading
+            && semantic.state.as_ref() == Some(search_state)
+            && semantic.failed,
     }
 }
 
@@ -4207,7 +4225,7 @@ pub(super) fn orthography_class(orthography: GentufaOrthography) -> &'static str
 #[cfg(target_arch = "wasm32")]
 #[invariant(true)]
 struct ShellDomHandlers {
-    _listeners: [super::browser_dom::DomListener; 12],
+    _listeners: [super::browser_dom::DomListener; 13],
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4218,6 +4236,9 @@ pub(super) fn use_shell_dom_handlers(
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    save_pane_scroll: Callback<web_sys::Event>,
+    bind_history_scroll: Callback<web_sys::Event>,
+    restore_settings_scroll: bool,
 ) -> impl FnMut() {
     use super::browser_dom::DomListener;
 
@@ -4261,9 +4282,9 @@ pub(super) fn use_shell_dom_handlers(
             schedule_vlacku_jvozba_pane_metrics_sync();
         }
     });
-    let scroll = use_callback(|_: web_sys::Event| {
+    let scroll = use_callback(move |event: web_sys::Event| {
         reposition_active_dictionary_tooltip();
-        save_current_scroll_position();
+        save_pane_scroll.call(event);
     });
 
     move || {
@@ -4332,6 +4353,12 @@ pub(super) fn use_shell_dom_handlers(
                     )?,
                     DomListener::attach(document.as_ref(), "scroll", true, scroll.into_closure())?,
                     DomListener::attach(window.as_ref(), "scroll", false, scroll.into_closure())?,
+                    DomListener::attach(
+                        window.as_ref(),
+                        "popstate",
+                        false,
+                        bind_history_scroll.into_closure(),
+                    )?,
                 ],
             })
         };
@@ -4344,7 +4371,9 @@ pub(super) fn use_shell_dom_handlers(
         schedule_gentufa_tree_layout_after_fonts_ready(&document);
         schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
-        restore_scroll_for_current_url();
+        if restore_settings_scroll {
+            restore_scroll_for_current_url();
+        }
     }
 }
 
@@ -6493,13 +6522,6 @@ pub(super) fn current_path() -> String {
         .and_then(|window| window.location().pathname().ok())
         .filter(|path| path.starts_with('/'))
         .unwrap_or_else(|| "/vlacku".to_owned())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(ret.starts_with('/'))]
-pub(super) fn current_path() -> String {
-    "/vlacku".to_owned()
 }
 
 #[cfg(target_arch = "wasm32")]
