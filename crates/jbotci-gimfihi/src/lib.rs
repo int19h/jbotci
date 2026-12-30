@@ -3275,6 +3275,114 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn dotted_nasal_ipa_matches_undotted_classic_and_phonetic_results() {
+        let dictionary = jbotci_dictionary_data::english();
+        let dotted = [GimfihiSourceInput::from_fields(
+            "por",
+            "[ˈkɐ̃.pu]",
+            Some(500),
+        )];
+        let undotted = [GimfihiSourceInput::from_fields("por", "[ˈkɐ̃pu]", Some(500))];
+
+        let resolved_dotted = resolve_sources(None, &dotted).expect("dotted source");
+        let resolved_undotted = resolve_sources(None, &undotted).expect("undotted source");
+        assert_eq!(resolved_dotted[0].word, "kampu");
+        assert_eq!(resolved_undotted[0].word, "kampu");
+        assert_eq!(resolved_dotted[0].ipa.as_deref(), Some("ˈkɐ̃.pu"));
+        assert_eq!(resolved_undotted[0].ipa.as_deref(), Some("ˈkɐ̃pu"));
+        assert_eq!(
+            source_ipa_segments(&resolved_dotted[0]).expect("dotted phonetic segments"),
+            source_ipa_segments(&resolved_undotted[0]).expect("undotted phonetic segments")
+        );
+
+        let classic_request = |sources: Vec<GimfihiSourceInput>| GimfihiRequest {
+            scorer: GimfihiScorer::Classic,
+            phonetic_parameters: AlineParameters::default(),
+            preset: None,
+            sources,
+            shapes: default_shapes(),
+            all_letters: false,
+            check_collisions: CollisionScope::All,
+            show_collisions: false,
+            require_free_short_rafsi: false,
+            skip: 0,
+            count: 1,
+            highlight: None,
+        };
+        let classic_dotted = compose_gismu(
+            dictionary,
+            &classic_request(dotted.to_vec()),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("classic dotted");
+        let classic_undotted = compose_gismu(
+            dictionary,
+            &classic_request(undotted.to_vec()),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("classic undotted");
+        for output in [&classic_dotted, &classic_undotted] {
+            assert_eq!(output.resolved_sources[0].word, "kampu");
+            assert_eq!(output.winner.as_deref(), Some("kakmu"));
+            assert_eq!(output.candidates.len(), 1);
+            assert_eq!(output.candidates[0].word, "kakmu");
+            assert_eq!(output.candidates[0].source_scores[0].word, "kampu");
+            assert!((output.candidates[0].source_scores[0].raw_score - 4.0).abs() < 1e-12);
+            assert!((output.candidates[0].source_scores[0].weighted_score - 0.4).abs() < 1e-12);
+            assert!((output.candidates[0].score - 0.4).abs() < 1e-12);
+        }
+
+        let phonetic_request = |sources: Vec<GimfihiSourceInput>| GimfihiRequest {
+            scorer: GimfihiScorer::Phonetic,
+            ..classic_request(sources)
+        };
+        let phonetic_dotted = compose_gismu(
+            dictionary,
+            &phonetic_request(dotted.to_vec()),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("phonetic dotted");
+        let phonetic_undotted = compose_gismu(
+            dictionary,
+            &phonetic_request(undotted.to_vec()),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("phonetic undotted");
+        assert_eq!(phonetic_dotted.resolved_sources[0].word, "kampu");
+        assert_eq!(phonetic_undotted.resolved_sources[0].word, "kampu");
+        assert_eq!(
+            phonetic_dotted.resolved_sources[0].ipa.as_deref(),
+            Some("ˈkɐ̃.pu")
+        );
+        assert_eq!(phonetic_dotted.winner, phonetic_undotted.winner);
+        assert_eq!(phonetic_dotted.candidates.len(), 1);
+        assert_eq!(phonetic_undotted.candidates.len(), 1);
+        assert_eq!(
+            phonetic_dotted.candidates[0].word,
+            phonetic_undotted.candidates[0].word
+        );
+        assert_eq!(phonetic_dotted.candidates[0].source_scores[0].word, "kampu");
+        assert_eq!(
+            phonetic_undotted.candidates[0].source_scores[0].word,
+            "kampu"
+        );
+        assert_eq!(
+            phonetic_dotted.candidates[0].score,
+            phonetic_undotted.candidates[0].score
+        );
+        assert_eq!(
+            phonetic_dotted.candidates[0].source_scores[0].raw_score,
+            phonetic_undotted.candidates[0].source_scores[0].raw_score
+        );
+        assert_eq!(
+            phonetic_dotted.candidates[0].source_scores[0].weighted_score,
+            phonetic_undotted.candidates[0].source_scores[0].weighted_score
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn phonetic_scorer_uses_full_inventory_and_scores_identity_exactly() {
         let dictionary = jbotci_dictionary_data::english();
         let request = GimfihiRequest {

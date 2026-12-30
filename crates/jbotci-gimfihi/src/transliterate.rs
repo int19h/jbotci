@@ -166,10 +166,14 @@ fn is_tie_bar(value: char) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn is_boundary(value: char) -> bool {
-    value.is_whitespace()
-        || matches!(value, '.' | '/' | '|' | '‖' | 'ˈ' | 'ˌ')
-        || ('\u{02E5}'..='\u{02E9}').contains(&value) // tone letters ˥ ˦ ˧ ˨ ˩
+fn is_phrase_separator(value: char) -> bool {
+    value.is_whitespace() || matches!(value, '/' | '|' | '‖')
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_ignored_mark(value: char) -> bool {
+    matches!(value, '.' | 'ˈ' | 'ˌ') || ('\u{02E5}'..='\u{02E9}').contains(&value) // tone letters ˥ ˦ ˧ ˨ ˩
 }
 
 #[requires(true)]
@@ -182,9 +186,13 @@ fn classify_modifier(value: char) -> Option<Modifier> {
         '˞' => Some(Modifier::Rhotic),
         // Other combining marks (quality, voicing, syllabicity, tone, length).
         marker if ('\u{0300}'..='\u{036F}').contains(&marker) => Some(Modifier::Ignore),
-        // Spacing modifier letters (aspiration, length, emphasis, …); the
-        // stress and tone marks in this block are boundaries, handled elsewhere.
-        marker if ('\u{02B0}'..='\u{02FF}').contains(&marker) && !is_boundary(marker) => {
+        // Spacing modifier letters (aspiration, length, emphasis, …). Stress
+        // and tone marks in this block break segment matching in the main loop.
+        marker
+            if ('\u{02B0}'..='\u{02FF}').contains(&marker)
+                && !is_phrase_separator(marker)
+                && !is_ignored_mark(marker) =>
+        {
             Some(Modifier::Ignore)
         }
         _ => None,
@@ -262,11 +270,15 @@ pub fn transliterate_ipa_to_lojban(ipa: &str) -> Result<String, GimfihiError> {
     let mut pending_nasal = false;
     let mut remaining = normalized.as_str();
     while let Some(next) = remaining.chars().next() {
-        if is_boundary(next) {
+        if is_phrase_separator(next) {
             if pending_nasal {
                 out.push('n');
                 pending_nasal = false;
             }
+            remaining = &remaining[next.len_utf8()..];
+            continue;
+        }
+        if is_ignored_mark(next) {
             remaining = &remaining[next.len_utf8()..];
             continue;
         }
@@ -827,6 +839,63 @@ mod tests {
         assert_eq!(lojban("ɔ̃"), "on");
         assert_eq!(lojban("ɑ̃pa"), "ampa"); // m before a labial
         assert_eq!(lojban("ɑ̃ta"), "anta"); // n otherwise
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nasal_assimilation_persists_across_syllable_dots_before_labials() {
+        for (input, expected) in [
+            ("kã.pa", "kampa"),
+            ("kã.ba", "kamba"),
+            ("kã.ma", "kamma"),
+            ("kã.fa", "kamfa"),
+            ("kã.va", "kamva"),
+        ] {
+            assert_eq!(lojban(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nasal_assimilation_persists_across_stress_and_tone_marks() {
+        for mark in ["ˈ", "ˌ", "˥", "˦", "˧", "˨", "˩", ".ˌ˥", "ː"] {
+            let input = format!("kã{mark}pa");
+            assert_eq!(lojban(&input), "kampa", "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nasal_pending_across_ignored_marks_handles_non_labials_glides_drops_and_separators() {
+        for (input, expected) in [
+            ("kã.ta", "kanta"),
+            ("kã.", "kan"),
+            ("kã.w̃pa", "kaumpa"),
+            ("kã.ʔpa", "kampa"),
+            ("kã/pa", "kanpa"),
+            ("kã|pa", "kanpa"),
+            ("kã‖pa", "kanpa"),
+            ("kã pa", "kanpa"),
+        ] {
+            assert_eq!(lojban(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ignored_marks_still_break_affricate_matching_and_reject_schwa() {
+        assert_eq!(lojban("at.sa"), "atsa");
+        assert_eq!(lojban("atˈsa"), "atsa");
+        assert_eq!(lojban("at˥sa"), "atsa");
+        assert_eq!(lojban("at͡sa"), "asa");
+        assert!(matches!(
+            transliterate_ipa_to_lojban("ə"),
+            Err(GimfihiError::InvalidIpa { .. })
+        ));
     }
 
     #[test]
