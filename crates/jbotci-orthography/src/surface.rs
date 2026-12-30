@@ -220,6 +220,19 @@ impl<'source> SourceSurface<'source> {
         self.orthography
     }
 
+    /// A source range can be written separately if neither edge cuts a span.
+    #[requires(true)]
+    #[ensures(ret -> self.source.get(start..end).is_some())]
+    pub fn can_render_range(&self, start: usize, end: usize) -> bool {
+        self.source.get(start..end).is_some()
+            && [start, end].into_iter().all(|edge| {
+                let before = self
+                    .spans
+                    .partition_point(|span| span.byte_range().start < edge);
+                before == 0 || self.spans[before - 1].byte_range().end <= edge
+            })
+    }
+
     /// The whole text in the orthography.
     #[requires(true)]
     #[ensures(self.orthography == LojbanOrthography::Latin -> ret.len() == self.source.len())]

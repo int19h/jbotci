@@ -323,6 +323,19 @@ pub(crate) fn render_inlines_html(
                 output.push_str("</q>");
             }
             CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::WordGroup,
+                inlines,
+                ..
+            } => {
+                output.push_str(&render_inlines_html(
+                    site,
+                    inlines,
+                    link_mode,
+                    context.in_link(CllLinkKind::Dictionary),
+                    scope,
+                ));
+            }
+            CllInline::LanguageSpan {
                 kind,
                 language,
                 inlines,
@@ -643,9 +656,6 @@ fn render_interlinear_html(
     scope: &jbotci_budget::TextScope,
 ) -> String {
     // A row is Lojban by its kind, and a note is not Lojban, as on the web.
-    let row_context = |row: &CllInterlinearRow| {
-        context.with_scope(CllLanguageScope::lojban_if(row.kind.is_lojban()))
-    };
     let mut output = scope.buffer_with(
         &(scope.format(format_args!(
             "<div{} class=\"cll-interlinear{}\">",
@@ -682,6 +692,7 @@ fn render_interlinear_html(
             }
             output.push_str("\"><tbody>");
             for row in &rows {
+                let (row, row_context) = row.for_render(context);
                 output.push_str("<tr class=\"cll-interlinear-row cll-interlinear-row-");
                 output.push_str(row.kind.as_str());
                 output.push_str("\">");
@@ -692,7 +703,7 @@ fn render_interlinear_html(
                             site,
                             cell,
                             link_mode,
-                            row_context(row),
+                            row_context,
                             scope,
                         ));
                         output.push_str("</td>");
@@ -704,7 +715,7 @@ fn render_interlinear_html(
                             site,
                             cell,
                             link_mode,
-                            row_context(row),
+                            row_context,
                             scope,
                         ));
                     }
@@ -716,6 +727,7 @@ fn render_interlinear_html(
         } else {
             output.push_str("<div class=\"cll-interlinear-itemized\">");
             for row in &rows {
+                let (row, row_context) = row.for_render(context);
                 output.push_str(
                     "<div class=\"cll-ig-line-wrap\"><p class=\"cll-ig-line cll-ig-inline cll-ig-",
                 );
@@ -726,7 +738,7 @@ fn render_interlinear_html(
                         site,
                         cell,
                         link_mode,
-                        row_context(row),
+                        row_context,
                         scope,
                     ));
                 }
@@ -1158,9 +1170,9 @@ pub fn cll_language_span_classes(kind: &CllLanguageSpanKind) -> Cow<'static, str
         }
         CllLanguageSpanKind::Phrase { role: None } => Cow::Borrowed("cll-phrase"),
         CllLanguageSpanKind::StatusMark { .. } => Cow::Borrowed("cll-phrase status-mark"),
-        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => {
-            Cow::Borrowed("spa-cll-jbophrase")
-        }
+        CllLanguageSpanKind::JboPhrase
+        | CllLanguageSpanKind::MarkedValsi
+        | CllLanguageSpanKind::WordGroup => Cow::Borrowed("spa-cll-jbophrase"),
     }
 }
 

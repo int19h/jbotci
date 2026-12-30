@@ -299,6 +299,134 @@ impl CllTextContext {
     }
 }
 
+/// Render each text leaf from its original byte range. A failed read or a
+/// word across two leaves leaves the entire row to the old inline renderer.
+impl CllInterlinearRow {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|row| row.kind==self.kind && row.cells.len()==self.cells.len()))]
+    pub fn display_row(&self, orthography: LojbanOrthography) -> Option<Self> {
+        if !self.kind.is_lojban() || orthography == LojbanOrthography::Latin {
+            return None;
+        }
+        let mut source = RowSource::default();
+        for (index, cell) in self.cells.iter().enumerate() {
+            if index > 0 {
+                source.text.push(' ');
+            }
+            source.visit_inline_run(cell);
+        }
+        let surface = jbotci_orthography::SourceSurface::new(
+            &source.text,
+            orthography,
+            &Default::default(),
+            display_lojban_phoneme_options(),
+        )
+        .ok()?;
+        let mut writer = RowWriter {
+            surface,
+            offset: Some(0),
+            scope: CllLanguageScope::lojban_if(true),
+        };
+        let mut cells = self.cells.clone();
+        for (index, cell) in cells.iter_mut().enumerate() {
+            if index > 0 {
+                writer.offset = Some(writer.offset? + 1);
+            }
+            writer.visit_inline_run_mut(cell);
+            writer.offset?;
+        }
+        Some(new!(CllInterlinearRow {
+            kind: self.kind,
+            cells
+        }))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.0.cells.len()==self.cells.len())]
+    pub(crate) fn for_render(&self, context: CllTextContext) -> (Cow<'_, Self>, CllTextContext) {
+        if let Some(row) = self.display_row(context.orthography()) {
+            (Cow::Owned(row), CllTextContext::latin())
+        } else {
+            (
+                Cow::Borrowed(self),
+                context.with_scope(CllLanguageScope::lojban_if(self.kind.is_lojban())),
+            )
+        }
+    }
+}
+
+use crate::visitor::{CllBlockVisitor, walk_inline, walk_inline_mut};
+
+#[invariant(true)]
+#[derive(Default)]
+struct RowSource {
+    text: String,
+}
+
+#[contract_trait]
+impl CllBlockVisitor for RowSource {
+    #[requires(true)]
+    #[ensures(self.text.len()>=old(self.text.len()))]
+    fn visit_inline(&mut self, inline: &CllInline) {
+        match inline {
+            CllInline::Text(text) => self.text.push_str(text),
+            CllInline::Place { .. } | CllInline::Code(_) | CllInline::InlineMath { .. } => {
+                self.text.push(' ')
+            }
+            _ => walk_inline(self, inline),
+        }
+    }
+}
+
+#[invariant(true)]
+struct RowWriter<'a> {
+    surface: jbotci_orthography::SourceSurface<'a>,
+    offset: Option<usize>,
+    scope: CllLanguageScope,
+}
+
+#[contract_trait]
+impl CllBlockVisitor for RowWriter<'_> {
+    #[requires(true)]
+    #[ensures(old(self.offset).is_none() -> self.offset.is_none())]
+    fn visit_inline_mut(&mut self, inline: &mut CllInline) {
+        let Some(start) = self.offset else {
+            return;
+        };
+        match inline {
+            CllInline::Text(text) => {
+                let end = start + text.len();
+                self.offset = Some(end);
+                if !self.surface.can_render_range(start, end) {
+                    self.offset = None;
+                    return;
+                }
+                if self.scope.text_is_lojban() {
+                    *text = self
+                        .surface
+                        .render_range(start, end)
+                        .expect("checked source range");
+                }
+            }
+            CllInline::Place { .. } | CllInline::Code(_) | CllInline::InlineMath { .. } => {
+                self.offset = Some(start + 1)
+            }
+            _ => {
+                let parent = self.scope;
+                self.scope = match inline {
+                    CllInline::LanguageSpan { kind, language, .. } => {
+                        parent.in_span(kind, language.as_ref())
+                    }
+                    CllInline::Link { kind, .. } => parent.in_link(*kind),
+                    _ => parent,
+                };
+                walk_inline_mut(self, inline);
+                self.scope = parent;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

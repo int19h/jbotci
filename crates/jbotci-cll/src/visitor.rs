@@ -45,7 +45,34 @@ pub(crate) trait CllBlockVisitor {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_inline_run_mut(&mut self, inlines: &mut [CllInline]) {
+    fn visit_lojbanization_mut(
+        &mut self,
+        body: &mut Vec<CllInline>,
+        _kind: CllLojbanizationLineKind,
+    ) {
+        self.visit_inline_run_mut(body);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_lujvo_part_mut(&mut self, body: &mut Vec<CllInline>, _kind: CllLujvoPartKind) {
+        self.visit_inline_run_mut(body);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_word_cell_mut(
+        &mut self,
+        inlines: &mut Vec<CllInline>,
+        _terms: &[String],
+        _adjacent: bool,
+    ) {
+        self.visit_inline_run_mut(inlines);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_inline_run_mut(&mut self, inlines: &mut Vec<CllInline>) {
         walk_inline_run_mut(self, inlines);
     }
 
@@ -426,9 +453,15 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
                         .map(|cell| {
                             let mut data = cell.into_data();
                             match &mut data {
-                                data!(CllCmavoListCell::Word { inlines, .. })
-                                | data!(CllCmavoListCell::Adjacent { inlines, .. })
-                                | data!(CllCmavoListCell::Other { inlines, .. }) => {
+                                data!(CllCmavoListCell::Word {
+                                    inlines,
+                                    valsi_words
+                                }) => visitor.visit_word_cell_mut(inlines, valsi_words, false),
+                                data!(CllCmavoListCell::Adjacent {
+                                    inlines,
+                                    valsi_words
+                                }) => visitor.visit_word_cell_mut(inlines, valsi_words, true),
+                                data!(CllCmavoListCell::Other { inlines, .. }) => {
                                     visitor.visit_inline_run_mut(inlines);
                                 }
                             }
@@ -444,7 +477,7 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
                 .map(|line| {
                     let data = line.into_data();
                     let mut body = data.body;
-                    visitor.visit_inline_run_mut(&mut body);
+                    visitor.visit_lojbanization_mut(&mut body, data.kind);
                     CllLojbanizationLine::from_data(data!(CllLojbanizationLine {
                         kind: data.kind,
                         body,
@@ -461,7 +494,7 @@ pub(crate) fn walk_block_mut<V: CllBlockVisitor + ?Sized>(visitor: &mut V, block
                 .map(|part| {
                     let data = part.into_data();
                     let mut body = data.body;
-                    visitor.visit_inline_run_mut(&mut body);
+                    visitor.visit_lujvo_part_mut(&mut body, data.kind);
                     CllLujvoPart::from_data(data!(CllLujvoPart {
                         kind: data.kind,
                         body,

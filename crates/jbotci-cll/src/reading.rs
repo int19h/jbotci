@@ -305,6 +305,15 @@ pub(crate) fn candidates(document: &roxmltree::Document<'_>, mut add: impl FnMut
             continue;
         }
         if continuous {
+            if !text.contains(' ') {
+                add(Mode::Fragment, text.clone());
+            }
+            if source.contains("--") {
+                add(
+                    Mode::Line,
+                    crate::xml_space::trim_xml_space(&source).to_owned(),
+                );
+            }
             let continuation = tag == "jbo"
                 && node
                     .parent_element()
@@ -353,7 +362,10 @@ pub(crate) fn lookup<'a>(
     text: &str,
     mode: Mode,
 ) -> Option<std::borrow::Cow<'a, Reading>> {
-    match table.get(&mode).and_then(|entries| entries.get(text)) {
+    let cached = table.get(&mode).and_then(|entries| entries.get(text));
+    #[cfg(test)]
+    crate::reading_tests::check_lookup(mode, text, cached);
+    match cached {
         Some(reading) => reading.as_ref().map(std::borrow::Cow::Borrowed),
         None => read(text, mode).map(std::borrow::Cow::Owned),
     }

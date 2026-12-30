@@ -134,9 +134,10 @@ pub(crate) struct PendingIndexEntry {
     pub(crate) section_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[invariant(true)]
-pub(crate) struct BlockParseState {
+pub(crate) struct BlockParseState<'a> {
+    pub readings: &'a mut search::ImportReadings,
     pub(crate) chapter_example_counter: usize,
     pub(crate) section_ids: HashMap<roxmltree::NodeId, String>,
 }
@@ -163,6 +164,15 @@ pub fn embedded_cll_site() -> Result<&'static CllSite, CllError> {
 #[ensures(ret.as_ref().is_ok_and(|site| !site.chapters.is_empty()) || ret.is_err())]
 pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
     record_site_access();
+    let mut bytes = Vec::new();
+    BzDecoder::new(&include_bytes!(concat!(env!("OUT_DIR"), "/readings.json.bz2"))[..])
+        .read_to_end(&mut bytes)
+        .map_err(|e| CllError::Load(e.to_string()))?;
+    let mut readings = search::ImportReadings {
+        table: serde_json::from_slice(&bytes).map_err(|e| CllError::Load(e.to_string()))?,
+        ..Default::default()
+    };
+    drop(bytes);
     let mut chapters = Vec::new();
     let mut sections_by_id = BTreeMap::new();
     let mut section_order = Vec::new();
@@ -176,7 +186,7 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
         let document = parse_chapter_document(&xml, &sanitized, source_path, *division)?;
         let root = document.root_element();
         let (chapter, sections, examples, anchors, index_entries) =
-            parse_chapter(root, *division, source_path)?;
+            parse_chapter(root, *division, source_path, &mut readings)?;
         for section in sections {
             section_order.push(section.section_id.clone());
             sections_by_id.insert(section.section_id.clone(), section);
@@ -216,11 +226,7 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
         example_ids_by_normalized_reference: example_ids_by_normalized_reference,
     });
     site = resolve_site_links(site);
-    let search_chunks = build_search_chunks(&site);
-    site = site.with_data(data! {
-        search_chunks: search_chunks,
-    });
-    Ok(site)
+    Ok(build_search_chunks(site, &readings))
 }
 
 #[requires(true)]
@@ -621,6 +627,7 @@ fn parse_chapter(
     root: Node<'_, '_>,
     division: CllDivision,
     source_path: &str,
+    readings: &mut search::ImportReadings,
 ) -> Result<
     (
         CllChapter,
@@ -656,6 +663,7 @@ fn parse_chapter(
     let mut section_ids = HashMap::new();
     collect_section_ids(root, &chapter_id, &mut section_ids);
     let mut parse_state = BlockParseState {
+        readings,
         chapter_example_counter: 0,
         section_ids,
     };
@@ -808,7 +816,7 @@ fn parse_sectionless_chapter(
     chapter_title: &str,
     chapter_title_inlines: Vec<CllInline>,
     source_path: &str,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
 ) -> (
     CllSection,
     Vec<CllExample>,
@@ -925,7 +933,7 @@ fn parse_section(
     section_node: Node<'_, '_>,
     placement: SectionPlacement<'_>,
     source_path: &str,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
 ) -> Result<ParsedSection, CllError> {
     let data!(SectionPlacement {
         chapter_id,
@@ -1148,7 +1156,7 @@ fn parse_blocks_from_nodes(
     nodes: &[Node<'_, '_>],
     context: &SectionParseContext,
     anchor_mode: AnchorMode,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Vec<CllBlock> {
@@ -1183,7 +1191,7 @@ pub(crate) fn parse_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
     anchor_mode: AnchorMode,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Vec<CllBlock> {
@@ -1373,7 +1381,7 @@ pub(crate) fn parse_paragraph_blocks(
     node: Node<'_, '_>,
     context: &SectionParseContext,
     anchor_mode: AnchorMode,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Vec<CllBlock> {
@@ -1457,7 +1465,7 @@ fn flush_inline_nodes_as_paragraph(
 fn parse_list_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Option<CllBlock> {
@@ -1544,7 +1552,7 @@ fn simple_list_rows_vertical(
 fn parse_example_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Option<CllBlock> {
@@ -1621,6 +1629,12 @@ fn parse_example_block(
             text: plain_text_projection(&plain_text),
         });
     }
+    let mut tags = example_words(node, parse_state.readings);
+    crate::word_links::WordLinks::example(&parse_state.readings.table, &mut blocks, &mut tags);
+    parse_state
+        .readings
+        .examples
+        .insert(anchor_id.clone(), tags);
     let example = new!(CllExample {
         reference: new!(CllReference {
             division: context.division,
@@ -1682,7 +1696,7 @@ fn parse_example_block(
 fn parse_table_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Option<CllBlock> {
@@ -1754,7 +1768,7 @@ fn parse_table_rows(
     node: Node<'_, '_>,
     area: CllTableRowArea,
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Vec<Vec<CllTableCell>> {
@@ -1832,7 +1846,7 @@ fn parse_table_row(
     row_index: usize,
     area_rows: &[Node<'_, '_>],
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Vec<CllTableCell> {
@@ -2109,7 +2123,7 @@ fn parse_media_block(node: Node<'_, '_>) -> Option<CllBlock> {
 fn parse_variable_list_block(
     node: Node<'_, '_>,
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Option<CllBlock> {
@@ -2134,7 +2148,7 @@ fn parse_variable_list_block(
 fn parse_variable_list_entry(
     entry: Node<'_, '_>,
     context: &SectionParseContext,
-    parse_state: &mut BlockParseState,
+    parse_state: &mut BlockParseState<'_>,
     examples: &mut Vec<CllExample>,
     anchors: &mut Vec<(String, CllAnchor)>,
 ) -> Option<CllVariableEntry> {
@@ -2159,6 +2173,106 @@ fn parse_variable_list_entry(
         ));
     }
     (!term.is_empty() || !blocks.is_empty()).then_some(new!(CllVariableEntry { term, blocks }))
+}
+
+/// Only the Lojban lines contribute. A translation may cite a word that
+/// occurs only in a foreign quotation in the original.
+#[requires(node.is_element())]
+#[ensures(true)]
+fn example_words(node: Node<'_, '_>, readings: &search::ImportReadings) -> CllWordTags {
+    let mut tags = CllWordTags::default();
+    let mut text = String::new();
+    let mut flush = |source: &mut String| {
+        if !source.is_empty() {
+            readings.line(&mut tags, source);
+            source.clear();
+        }
+    };
+    for line in node.descendants().filter(|n| {
+        n.is_element()
+            && CllExampleLineKind::parse_tag(n.tag_name().name()).is_some_and(|k| k.is_lojban())
+    }) {
+        if line
+            .ancestors()
+            .skip(1)
+            .take_while(|n| *n != node)
+            .any(|n| {
+                matches!(
+                    n.tag_name().name(),
+                    "gloss"
+                        | "natlang"
+                        | "comment"
+                        | "jbo"
+                        | "jbophrase"
+                        | "example"
+                        | "interlinear-gloss"
+                        | "interlinear-gloss-itemized"
+                        | "lojbanization"
+                        | "lujvo-making"
+                ) || n.attribute("role") == Some("example-label")
+            })
+        {
+            continue;
+        }
+        let continuation = is_interlinear_word_line(line) && starts_with_ellipsis(line);
+        if !continuation {
+            flush(&mut text);
+        }
+        let mut first = true;
+        for child in line.descendants().skip(1) {
+            if child
+                .ancestors()
+                .skip(1)
+                .take_while(|n| *n != line)
+                .any(excluded_from_reading)
+            {
+                continue;
+            }
+            if child.is_element() && excluded_from_reading(child) {
+                if !is_skipped_text_child(child) {
+                    flush(&mut text);
+                }
+                continue;
+            }
+            if !child.is_text() {
+                continue;
+            }
+            let source = child.text().unwrap_or_default();
+            for cell in split_xml_space(source) {
+                let cell = if first && continuation {
+                    cell.strip_prefix('…').unwrap_or(cell)
+                } else {
+                    cell
+                };
+                first = false;
+                if matches!(cell, "" | "-" | "[-]") {
+                    continue;
+                }
+                if cell == "…" || CllPlace::parse(cell).is_some() {
+                    flush(&mut text);
+                    continue;
+                }
+                let part = reading::reader_text(cell);
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&part);
+            }
+        }
+    }
+    flush(&mut text);
+    tags
+}
+
+#[requires(node.is_element())]
+#[ensures(true)]
+fn excluded_from_reading(node: Node<'_, '_>) -> bool {
+    is_skipped_text_child(node)
+        || matches!(
+            node.tag_name().name(),
+            "comment" | "place" | "subscript" | "superscript" | "mmlmath"
+        )
+        || node.attribute("role") == Some("example-label")
 }
 
 #[requires(node.is_element())]
@@ -4073,7 +4187,7 @@ fn interlinear_source_cells(line: Node<'_, '_>) -> Vec<Vec<CllInline>> {
 /// build decodes the no-split marker inside a language span.
 #[requires(true)]
 #[ensures(true)]
-fn decode_join_markers(inlines: &mut [CllInline]) {
+fn decode_join_markers(inlines: &mut Vec<CllInline>) {
     JoinMarkerDecoder.visit_inline_run_mut(inlines);
 }
 
@@ -6503,6 +6617,7 @@ mod tests {
             &probe_context(),
             AnchorMode::TopLevel,
             &mut BlockParseState {
+                readings: &mut Default::default(),
                 chapter_example_counter: 0,
                 section_ids: HashMap::new(),
             },
@@ -8384,6 +8499,7 @@ mod tests {
                             document.root_element(),
                             CllDivision::Appendix,
                             "probe.xml",
+                            &mut Default::default(),
                         )
                         .expect("a division probe imports");
                         assert!(
@@ -8599,9 +8715,13 @@ mod tests {
             "</section></article>",
         );
         let document = Document::parse(probe).expect("probe chapter parses");
-        let (chapter, _, _, _, index_entries) =
-            parse_chapter(document.root_element(), CllDivision::Appendix, "probe.xml")
-                .expect("the probe chapter imports");
+        let (chapter, _, _, _, index_entries) = parse_chapter(
+            document.root_element(),
+            CllDivision::Appendix,
+            "probe.xml",
+            &mut Default::default(),
+        )
+        .expect("the probe chapter imports");
 
         let entries = index_entries
             .iter()
@@ -8656,6 +8776,7 @@ mod tests {
                 number: std::num::NonZeroU16::new(21).unwrap(),
             },
             "21.xml",
+            &mut Default::default(),
         )
         .expect("grammar probe imports");
         assert_eq!(sections[0].child_section_ids, ["page-a", "section-EBNF-s2"]);
@@ -8726,9 +8847,13 @@ mod tests {
         let chapter_seven = CllDivision::Chapter {
             number: std::num::NonZeroU16::new(7).expect("non-zero"),
         };
-        let (chapter, sections, examples, anchors, index_entries) =
-            parse_chapter(document.root_element(), chapter_seven, "07.xml")
-                .expect("the probe chapter imports");
+        let (chapter, sections, examples, anchors, index_entries) = parse_chapter(
+            document.root_element(),
+            chapter_seven,
+            "07.xml",
+            &mut Default::default(),
+        )
+        .expect("the probe chapter imports");
 
         assert_eq!(chapter.root_section_ids, ["probe-parent"]);
         let summary = sections
@@ -8813,8 +8938,7 @@ mod tests {
             parse_chapter(
                 document.root_element(),
                 chapter_seven,
-                "07.xml",
-            ),
+                "07.xml", &mut Default::default()),
             Err(CllError::Parse(message)) if message.contains("two levels deep")
         ));
     }
@@ -11083,15 +11207,16 @@ mod tests {
         assert!(part_tags.contains("slinku'i"), "{part_tags:?}");
         assert!(part_tags.contains("coi"), "{part_tags:?}");
 
-        let shown = "zo,is.";
-        let mut expected =
-            super::super::collect_tagged_words(&super::normalize_valsis_query(shown));
-        expected.extend(super::super::collect_tagged_words(shown));
-        assert_eq!(
-            tags(r#"<para><valsi valid="false">zo,is.</valsi></para>"#),
-            expected
-        );
-        assert_eq!(tags(r#"<para><valsi>zo,is.</valsi></para>"#), expected);
+        for xml in [
+            r#"<para><valsi valid="false">zo,is.</valsi></para>"#,
+            r#"<para><valsi>zo,is.</valsi></para>"#,
+        ] {
+            let words = tags(xml);
+            assert!(words.contains("zo,is."));
+            assert!(words.contains("zois"));
+            assert!(!words.contains("zo"));
+            assert!(!words.contains("is"));
+        }
 
         assert!(
             site.search_chunks.iter().any(|chunk| {
@@ -11100,6 +11225,51 @@ mod tests {
             }),
             "slinku'i stays in section 4.7"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_search_keeps_terms_and_table_rows_separate() {
+        let site = embedded_cll_site().unwrap();
+        let tags = |xml: &str| {
+            let (blocks, _) = probe_blocks(xml);
+            super::super::block_tagged_words(site, &blocks[0])
+        };
+        let (invalid, _) = probe_blocks(r#"<para><valsi valid="false">slinku'i</valsi></para>"#);
+        assert!(super::super::block_tagged_words(site, &invalid[0]).contains("slinku'i"));
+        assert!(tags("<para><valsi>naa</valsi></para>").contains("naa"));
+        let rafsi = tags("<para><rafsi>-bau</rafsi></para>");
+        assert!(rafsi.contains("bau") && rafsi.contains("-bau"));
+        let entry = site
+            .sections_by_id
+            .values()
+            .flat_map(|section| &section.blocks)
+            .find_map(|block| {
+                let CllBlock::Ebnf { entries, .. } = block else {
+                    return None;
+                };
+                entries
+                    .iter()
+                    .find(|entry| entry.rule_name == "bridi-tail-1")
+            })
+            .unwrap();
+        let rule = super::super::block_tagged_words(
+            site,
+            &CllBlock::Ebnf {
+                id: None,
+                entries: vec![entry.clone()],
+            },
+        );
+        assert!(rule.contains("bridi-tail-1"));
+        assert!(!rule.contains("tail"));
+        let adjacent = tags(
+            "<cmavo-list><cmavo-entry><cmavo><valsi>roi</valsi><valsi>nai</valsi></cmavo></cmavo-entry></cmavo-list>",
+        );
+        assert!(adjacent.contains("roi nai"));
+        let miss =
+            tags("<cmavo-list><cmavo-entry><cmavo>roinai</cmavo></cmavo-entry></cmavo-list>");
+        assert_eq!(miss, Default::default());
     }
 
     /// Every `valsi` element adds its word to the section search.

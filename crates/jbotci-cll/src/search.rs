@@ -1,11 +1,12 @@
-use std::collections::BTreeSet;
+use crate::reading::{self, Key, Mode, Piece, Reading, Table, WordKey};
+use std::{collections::HashMap, sync::Arc};
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, expensive_invariant, invariant, new, requires};
-use jbotci_morphology::{normalize_latin_apostrophe, normalize_lojban_input_text};
+use jbotci_morphology::normalize_latin_apostrophe;
 use serde::{Deserialize, Serialize};
 
-use crate::visitor::{CllBlockVisitor, walk_block, walk_inline};
+use crate::visitor::CllBlockVisitor;
 use crate::xml_space::{NO_BREAK_SPACE, is_all_xml_space, plain_text_projection};
 
 use super::*;
@@ -43,7 +44,7 @@ pub struct CllSearchChunk {
     pub section_title: String,
     pub label: String,
     pub text: String,
-    pub tagged_words: BTreeSet<String>,
+    pub tagged_words: CllWordTags,
 }
 
 impl CllSearchChunk {
@@ -131,99 +132,154 @@ pub struct CuktaSearchOutput {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn build_search_chunks(site: &CllSite) -> Vec<CllSearchChunk> {
+pub(super) fn build_search_chunks(site: CllSite, readings: &ImportReadings) -> CllSite {
+    let mut site = site.into_data();
+    let mut chapters = site
+        .chapters
+        .into_iter()
+        .map(CllChapter::into_data)
+        .collect::<Vec<_>>();
     let mut chunks = Vec::new();
+    let mut plain = WordLinks::new(&readings.table, None);
+    site.index_entries = plain.index_entries(site.index_entries);
     for section_id in &site.section_order {
-        let section = site
+        let mut data = site
             .sections_by_id
-            .get(section_id)
-            .expect("CllSite invariant guarantees section_order ids resolve");
+            .remove(section_id)
+            .expect("ordered section")
+            .into_data();
+        let mut blocks = std::mem::take(&mut data.blocks);
+        plain.visit_inline_run_mut(&mut data.title_inlines);
+        let header = CllSection::from_data(data);
+        let section = &header;
+        let position = chunks.len();
+        let mut visitor = SearchChunkVisitor {
+            readings,
+            examples: &site.examples_by_id,
+            section,
+            chunks: &mut chunks,
+            words: CllWordTags::default(),
+        };
+        if let Some(chapter) = chapters
+            .iter_mut()
+            .find(|c| c.root_section_ids.first() == Some(section_id))
+        {
+            visitor.visit_blocks_mut(&mut chapter.prelude_blocks);
+            visitor.words = CllWordTags::default();
+        }
+        visitor.visit_blocks_mut(&mut blocks);
+        let words = visitor.words;
         let section_label = format_section_display_title(section);
         let section_text =
             plain_text_projection(&format!("{}\n{}", section.title, section.plain_text));
         if !section_text.is_empty() {
-            chunks.push(new!(CllSearchChunk {
-                kind: CllSearchChunkKind::Section,
-                role: None,
-                section_id: section.section_id.clone(),
-                anchor_id: section.section_id.clone(),
-                section_number: section.number.map(|number| number.to_string()),
-                section_title: section.title.clone(),
-                label: section_label.clone(),
-                text: section_text.clone(),
-                tagged_words: blocks_tagged_words(site, &section.blocks),
-            }));
+            chunks.insert(
+                position,
+                new!(CllSearchChunk {
+                    kind: CllSearchChunkKind::Section,
+                    role: None,
+                    section_id: section.section_id.clone(),
+                    anchor_id: section.section_id.clone(),
+                    section_number: section.number.map(|number| number.to_string()),
+                    section_title: section.title.clone(),
+                    label: section_label.clone(),
+                    text: section_text,
+                    tagged_words: words,
+                }),
+            );
         }
-        // A chapter's front matter is displayed with the chapter's first
-        // section, so it is searchable there and nowhere else.
-        collect_block_search_chunks(
-            site,
-            section,
-            cll_section_prelude_blocks(site, section),
-            &mut chunks,
-        );
-        collect_block_search_chunks(site, section, &section.blocks, &mut chunks);
+        site.sections_by_id
+            .insert(section_id.clone(), header.with_data(data! {blocks:blocks}));
     }
-    chunks
+    site.chapters = chapters.into_iter().map(CllChapter::from_data).collect();
+    site.search_chunks = chunks;
+    CllSite::from_data(site)
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn collect_block_search_chunks(
-    site: &CllSite,
-    section: &CllSection,
-    blocks: &[CllBlock],
-    chunks: &mut Vec<CllSearchChunk>,
-) {
-    let mut visitor = SearchChunkVisitor {
-        site,
-        section,
-        chunks,
-    };
-    visitor.visit_blocks(blocks);
-}
-
+use crate::word_links::WordLinks;
 #[invariant(true)]
 struct SearchChunkVisitor<'site, 'section, 'chunks> {
-    site: &'site CllSite,
+    examples: &'site std::collections::BTreeMap<String, CllExample>,
+    words: CllWordTags,
+    readings: &'site ImportReadings,
     section: &'section CllSection,
     chunks: &'chunks mut Vec<CllSearchChunk>,
 }
 
+impl SearchChunkVisitor<'_, '_, '_> {
+    #[requires(matches!(block,CllBlock::Paragraph{..}))]
+    #[ensures(self.chunks.len()==old(self.chunks.len())+1)]
+    fn paragraph(&mut self, block: &CllBlock, tags: CllWordTags) {
+        let CllBlock::Paragraph {
+            anchor_id,
+            role,
+            text,
+            ..
+        } = block
+        else {
+            unreachable!()
+        };
+        self.chunks.push(new!(CllSearchChunk {
+            kind: CllSearchChunkKind::Paragraph,
+            role: role.clone(),
+            section_id: self.section.section_id.clone(),
+            anchor_id: anchor_id
+                .clone()
+                .unwrap_or_else(|| self.section.section_id.clone()),
+            section_number: self.section.number.map(|number| number.to_string()),
+            section_title: self.section.title.clone(),
+            label: format!(
+                "Paragraph in {}",
+                format_section_display_title(self.section)
+            ),
+            text: text.clone(),
+            tagged_words: tags,
+        }));
+    }
+}
+
 #[contract_trait]
 impl CllBlockVisitor for SearchChunkVisitor<'_, '_, '_> {
+    // Examples already have their links. Keep their paragraph details in
+    // book order without adding translation text to the section's word runs.
     #[requires(true)]
     #[ensures(true)]
     fn visit_block(&mut self, block: &CllBlock) {
         match block {
-            CllBlock::Paragraph {
-                anchor_id,
-                role,
-                inlines,
-                text,
-                ..
-            } => {
+            CllBlock::Paragraph { text, .. }
+                if text.chars().count() > PARAGRAPH_SEARCH_MIN_CHARS =>
+            {
+                self.paragraph(block, CllWordTags::default())
+            }
+            _ => crate::visitor::walk_block(self, block),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_block_mut(&mut self, block: &mut CllBlock) {
+        match block {
+            CllBlock::Paragraph { inlines, text, .. } => {
+                let mut tags = CllWordTags::default();
+                WordLinks::new(&self.readings.table, Some(&mut tags)).visit_inline_run_mut(inlines);
                 if text.chars().count() > PARAGRAPH_SEARCH_MIN_CHARS {
-                    self.chunks.push(new!(CllSearchChunk {
-                        kind: CllSearchChunkKind::Paragraph,
-                        role: role.clone(),
-                        section_id: self.section.section_id.clone(),
-                        anchor_id: anchor_id
-                            .clone()
-                            .unwrap_or_else(|| self.section.section_id.clone()),
-                        section_number: self.section.number.map(|number| number.to_string()),
-                        section_title: self.section.title.clone(),
-                        label: format!(
-                            "Paragraph in {}",
-                            format_section_display_title(self.section)
-                        ),
-                        text: text.clone(),
-                        tagged_words: inlines_tagged_words(inlines),
-                    }));
+                    self.words.runs.extend(tags.runs.iter().map(Arc::clone));
+                    self.words
+                        .literals
+                        .extend(tags.literals.iter().map(Arc::clone));
+                    self.paragraph(block, tags);
+                } else {
+                    self.words.extend(tags);
                 }
             }
             CllBlock::Example { example_id } => {
-                if let Some(example) = cll_lookup_example(self.site, example_id) {
+                if let Some(tags) = self.readings.examples.get(example_id) {
+                    self.words.runs.extend(tags.runs.iter().map(Arc::clone));
+                    self.words
+                        .literals
+                        .extend(tags.literals.iter().map(Arc::clone));
+                }
+                if let Some(example) = self.examples.get(example_id) {
                     if !is_all_xml_space(&example.plain_text) {
                         self.chunks.push(new!(CllSearchChunk {
                             kind: CllSearchChunkKind::Example,
@@ -234,14 +290,30 @@ impl CllBlockVisitor for SearchChunkVisitor<'_, '_, '_> {
                             section_title: self.section.title.clone(),
                             label: example.label.clone(),
                             text: example.plain_text.clone(),
-                            tagged_words: example_tagged_words(example),
+                            tagged_words: self
+                                .readings
+                                .examples
+                                .get(example_id)
+                                .cloned()
+                                .unwrap_or_default(),
                         }));
                     }
                     self.visit_blocks(&example.blocks);
                 }
             }
-            _ => walk_block(self, block),
+            CllBlock::CmavoList { .. }
+            | CllBlock::Ebnf { .. }
+            | CllBlock::InterlinearGloss { .. }
+            | CllBlock::Media { .. } => {
+                WordLinks::new(&self.readings.table, Some(&mut self.words)).visit_block_mut(block)
+            }
+            _ => crate::visitor::walk_block_mut(self, block),
         }
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_inline_run_mut(&mut self, inlines: &mut Vec<CllInline>) {
+        WordLinks::new(&self.readings.table, Some(&mut self.words)).visit_inline_run_mut(inlines);
     }
 }
 
@@ -307,7 +379,7 @@ pub fn cukta_word_search_matches(
     targets: CuktaTargetFilter,
 ) -> Vec<CllSearchMatch> {
     let terms = parse_word_search_terms(query);
-    if terms.is_empty() || !target_filter_has_any(targets) {
+    if terms.original.is_empty() || !target_filter_has_any(targets) {
         return Vec::new();
     }
     // Deciding whether a chunk matches reads an index it already holds;
@@ -319,7 +391,7 @@ pub fn cukta_word_search_matches(
         .iter()
         .enumerate()
         .filter(|(_, chunk)| chunk_kind_allowed(chunk.kind, targets))
-        .filter(|(_, chunk)| terms.iter().all(|term| chunk.tagged_words.contains(term)))
+        .filter(|(_, chunk)| chunk.tagged_words.matches(&terms))
         .enumerate()
         .skip(window.skip)
         .take(window.count)
@@ -405,168 +477,167 @@ pub fn truncate_preview(text: &str, max_chars: usize) -> String {
     truncated
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub fn parse_word_search_terms(query: &str) -> BTreeSet<String> {
-    let normalized = normalize_lojban_input_text(query).unwrap_or_else(|| query.to_owned());
-    collect_tagged_words(&normalized)
+#[invariant(!words.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WordRun {
+    words: Vec<WordKey>,
+}
+
+#[invariant(::Book(_) => true)]
+#[invariant(::Rule(_) => true)]
+#[invariant(::Rafsi(_) => true)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Literal {
+    Book(WordKey),
+    Rule(WordKey),
+    Rafsi(WordKey),
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CllWordTags {
+    runs: Vec<Arc<WordRun>>,
+    literals: Vec<Arc<Literal>>,
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub fn collect_tagged_words(text: &str) -> BTreeSet<String> {
-    let mut words = BTreeSet::new();
-    let mut current = String::new();
-    for character in text.chars() {
-        let normalized = normalize_latin_apostrophe(character).to_ascii_lowercase();
-        if normalized == '.' {
-            continue;
-        } else if normalized.is_ascii_lowercase() || normalized == '\'' {
-            current.push(normalized);
-        } else if !current.is_empty() {
-            words.insert(std::mem::take(&mut current));
+pub(super) fn book_spelling(text: &str) -> String {
+    text.trim_matches(crate::xml_space::is_plain_space)
+        .chars()
+        .map(normalize_latin_apostrophe)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_run(text: &str, pieces: &[Piece]) -> Option<WordRun> {
+    if pieces.is_empty() {
+        return None;
+    }
+    let words = pieces
+        .iter()
+        .map(|piece| {
+            let spelling = piece.spelling(text)?;
+            Some(new!(WordKey {
+                text: spelling.to_owned()
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(new!(WordRun { words }))
+}
+
+impl CllWordTags {
+    #[requires(true)]
+    #[ensures(self.runs.len()>=old(self.runs.len()))]
+    pub(super) fn add(&mut self, text: &str, reading: &Reading) {
+        for group in reading
+            .pieces
+            .split(|piece| matches!(piece.key, Key::Opaque))
+        {
+            if let Some(run) = word_run(text, group) {
+                self.runs.push(Arc::new(run));
+            }
         }
     }
-    if !current.is_empty() {
-        words.insert(current);
+
+    #[requires(true)]
+    #[ensures(self.literals.len()>=old(self.literals.len()))]
+    pub(super) fn literal(&mut self, text: String, kind: fn(WordKey) -> Literal) {
+        if !text.is_empty() {
+            self.literals.push(Arc::new(kind(new!(WordKey { text }))));
+        }
     }
-    words
+
+    #[requires(true)]
+    #[ensures(self.runs.len()==old(self.runs.len())+old(other.runs.len()))]
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.runs.extend(other.runs);
+        self.literals.extend(other.literals);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn matches(&self, query: &CllWordQuery) -> bool {
+        self.literals.iter().any(|literal| match literal.as_ref() {
+            Literal::Book(key) => key.text == query.book,
+            Literal::Rule(key) => key.text.eq_ignore_ascii_case(&query.original),
+            Literal::Rafsi(key) => key.text == query.book.trim_matches('-'),
+        }) || query.run.as_ref().is_some_and(|needle| {
+            self.runs.iter().any(|run| {
+                run.words
+                    .windows(needle.words.len())
+                    .any(|window| window == needle.words)
+            })
+        })
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn contains(&self, text: &str) -> bool {
+        self.matches(&parse_word_search_terms(text))
+    }
+}
+
+#[invariant(!original.starts_with(crate::xml_space::is_plain_space) && !original.ends_with(crate::xml_space::is_plain_space))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CllWordQuery {
+    original: String,
+    book: String,
+    run: Option<WordRun>,
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn blocks_tagged_words(site: &CllSite, blocks: &[CllBlock]) -> BTreeSet<String> {
-    let mut visitor = TaggedWordsVisitor::new(site);
-    visitor.visit_blocks(blocks);
-    visitor.words
+pub fn parse_word_search_terms(query: &str) -> CllWordQuery {
+    let text = query.trim_matches(crate::xml_space::is_plain_space);
+    let run = reading::read(text, Mode::Fragment).and_then(|r| word_run(text, &r.pieces));
+    new!(CllWordQuery {
+        original: text.to_owned(),
+        book: book_spelling(text),
+        run
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn collect_tagged_words(text: &str) -> CllWordTags {
+    let mut tags = CllWordTags::default();
+    tags.literal(book_spelling(text), Literal::Book);
+    if let Some(reading) = reading::read(text, Mode::Fragment) {
+        tags.add(text, &reading);
+    }
+    tags
+}
+
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub(crate) struct ImportReadings {
+    pub table: Table,
+    pub examples: HashMap<String, CllWordTags>,
+}
+
+impl ImportReadings {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn line(&self, tags: &mut CllWordTags, text: &str) {
+        if let Some(reading) = reading::lookup(&self.table, text, Mode::Line) {
+            tags.add(text, &reading);
+        } else {
+            tags.literal(book_spelling(text), Literal::Book);
+        }
+    }
 }
 
 #[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn block_tagged_words(site: &CllSite, block: &CllBlock) -> BTreeSet<String> {
-    let mut visitor = TaggedWordsVisitor::new(site);
-    visitor.visit_block(block);
-    visitor.words
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn inlines_tagged_words(inlines: &[CllInline]) -> BTreeSet<String> {
-    let mut visitor = TaggedWordsVisitor::new_without_site();
-    visitor.visit_inline_run(inlines);
-    visitor.words
-}
-
-#[invariant(true)]
-struct TaggedWordsVisitor<'site> {
-    site: Option<&'site CllSite>,
-    words: BTreeSet<String>,
-}
-
-impl<'site> TaggedWordsVisitor<'site> {
-    #[requires(true)]
-    #[ensures(ret.site.is_some())]
-    fn new(site: &'site CllSite) -> Self {
-        Self {
-            site: Some(site),
-            words: BTreeSet::new(),
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(ret.site.is_none())]
-    fn new_without_site() -> Self {
-        Self {
-            site: None,
-            words: BTreeSet::new(),
-        }
-    }
-
-    /// Add the tags a dictionary link stores for one word.
-    ///
-    /// `target` is the normalized query. `shown` is the text a reader sees.
-    /// Both sets are stored. A link and an unlinked marked word use this
-    /// same pair.
-    #[requires(true)]
-    #[ensures(true)]
-    fn add_word_tags(&mut self, target: &str, shown: &str) {
-        self.words.extend(collect_tagged_words(target));
-        self.words.extend(collect_tagged_words(shown));
-    }
-}
-
-#[contract_trait]
-impl CllBlockVisitor for TaggedWordsVisitor<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn visit_block(&mut self, block: &CllBlock) {
-        match block {
-            CllBlock::Example { example_id } => {
-                if let Some(site) = self.site
-                    && let Some(example) = cll_lookup_example(site, example_id)
-                {
-                    self.words.extend(example_tagged_words(example));
-                }
-            }
-            CllBlock::Ebnf { entries, .. } => {
-                for entry in entries {
-                    self.words.extend(collect_tagged_words(&entry.rule_name));
-                    for token in &entry.rhs {
-                        self.words
-                            .extend(collect_tagged_words(&ebnf_token_plain_text(token)));
-                    }
-                }
-            }
-            CllBlock::Media { .. } | CllBlock::Code { .. } | CllBlock::DisplayMath { .. } => {}
-            CllBlock::CmavoList { rows, .. } => {
-                for cell in rows.iter().flatten() {
-                    for word in cell.valsi_words() {
-                        let target = crate::import::normalize_valsis_query(word);
-                        self.add_word_tags(&target, word);
-                    }
-                }
-                walk_block(self, block);
-            }
-            _ => walk_block(self, block),
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn visit_inline(&mut self, inline: &CllInline) {
-        match inline {
-            CllInline::Link {
-                target,
-                inlines,
-                kind: CllLinkKind::Dictionary | CllLinkKind::Rafsi,
-            } => {
-                self.add_word_tags(target, &inline_plain_text(inlines));
-            }
-            CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::MarkedValsi,
-                inlines,
-                ..
-            } => {
-                let shown = inline_plain_text(inlines);
-                let target = crate::import::normalize_valsis_query(&shown);
-                self.add_word_tags(&target, &shown);
-            }
-            CllInline::Link { .. } => {}
-            _ => walk_inline(self, inline),
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn example_tagged_words(example: &CllExample) -> BTreeSet<String> {
-    example
-        .lines
-        .iter()
-        .filter(|line| line.kind.is_lojban())
-        .flat_map(|line| collect_tagged_words(&line.text))
-        .collect()
+pub(super) fn block_tagged_words(_site: &CllSite, block: &CllBlock) -> CllWordTags {
+    let mut tags = CllWordTags::default();
+    WordLinks::new(&Table::default(), Some(&mut tags)).visit_block_mut(&mut block.clone());
+    tags
 }
 
 #[requires(true)]

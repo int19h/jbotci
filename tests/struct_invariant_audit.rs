@@ -10,6 +10,30 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-cll/src/word_links.rs:WordLinks",
+        "Every table is usable because a missing entry triggers a direct read.",
+    ),
+    (
+        "crates/jbotci-cll/src/word_links.rs:RowLinks",
+        "The offset counts source bytes including gaps outside the recorded words.",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:RowSource",
+        "A partial row can contain any text including an empty cell.",
+    ),
+    (
+        "crates/jbotci-cll/src/orthography.rs:RowWriter",
+        "A missing offset requests the fallback. Each leaf checks its range against the surface.",
+    ),
+    (
+        "crates/jbotci-cll/src/search.rs:CllWordTags",
+        "Each run and literal checks its own contents. A chunk can have any number of either.",
+    ),
+    (
+        "crates/jbotci-cll/src/search.rs:ImportReadings",
+        "A chapter can use any set of prepared readings and can contain no examples.",
+    ),
+    (
         "crates/jbotci-cll/src/reading.rs:Projection",
         "The walker borrows its input and output buffer. Each visit checks its own source range.",
     ),
@@ -1200,10 +1224,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-cll/src/search.rs:SearchChunkVisitor",
         "search chunk visitor is private traversal accumulator state",
-    ),
-    (
-        "crates/jbotci-cll/src/search.rs:TaggedWordsVisitor",
-        "tagged words visitor is private traversal accumulator state",
     ),
     (
         "crates/jbotci-diagnostics/src/lib.rs:TraceFailureBranch",

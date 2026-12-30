@@ -6860,6 +6860,13 @@ body::-webkit-scrollbar-thumb:hover,
   text-underline-offset: 0.14em;
 }
 
+/* A hidden grid still inserts a newline in copied text between word links.
+   Keep the card in layout during the usual delay for moving onto it. */
+.cll-page .dictionary-tooltip-host:not(:hover):not(:focus-within) > .rich-dictionary-tooltip {
+  display: none;
+  transition: visibility 0s linear 520ms, display 0s linear 520ms allow-discrete;
+}
+
 .cll-page .spa-cll-link-dictionary,
 .cll-page .spa-cll-link-rafsi {
   text-decoration-line: underline;
