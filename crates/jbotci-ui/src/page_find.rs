@@ -43,8 +43,8 @@ impl PageFindState {
 }
 
 #[requires(true)]
-#[ensures(update == PageFindRouteQueryUpdate::Clear -> state.route_state(route).query.is_empty() && state.route_state(route).active_index.is_none())]
-#[expensive_ensures(state.route_state(route).query != old(state.route_state(route).query.clone()) -> state.route_state(route).active_index.is_none())]
+#[ensures(update == PageFindRouteQueryUpdate::Clear -> state.route_state(route).query.is_empty() && state.route_state(route).active.is_none())]
+#[expensive_ensures(state.route_state(route).query != old(state.route_state(route).query.clone()) -> state.route_state(route).active.is_none())]
 #[ensures(state.route_state(route).result_content == old(state.route_state(route).result_content.clone()))]
 fn set_page_find_query(
     state: &mut PageFindState,
@@ -64,15 +64,15 @@ fn set_page_find_query(
             if route_state.query != query {
                 *route_state = route_state.clone().with_data(data! {
                     query: query,
-                    active_index: None,
+                    active: None,
                 });
             }
         }
         PageFindRouteQueryUpdate::Clear => {
-            if !route_state.query.is_empty() || route_state.active_index.is_some() {
+            if !route_state.query.is_empty() || route_state.active.is_some() {
                 *route_state = route_state.clone().with_data(data! {
                     query: String::new(),
-                    active_index: None,
+                    active: None,
                 });
             }
         }
@@ -95,7 +95,7 @@ fn set_page_find_query(
 /// set, so the step still runs on it. Only then does the step project the
 /// content of `current_view`.
 #[requires(true)]
-#[ensures(ret -> drawn.paint().index.as_ref().is_some_and(|index| state.route_state(route).active_index.is_some_and(|active| active < index.matches.len())))]
+#[ensures(ret -> drawn.paint().index.as_ref().is_some_and(|index| state.route_state(route).active.as_ref().is_some_and(|active| active.index < index.matches.len())))]
 #[expensive_ensures(ret -> drawn.paint().index.as_ref().is_some_and(|index| index.content == page_find_view_content(current_view)))]
 #[expensive_ensures(!ret -> *state == old(state.clone()))]
 fn step_page_find(
@@ -118,25 +118,21 @@ fn step_page_find(
     if drawn.view() != current_view && page_find_view_content(current_view) != index.content {
         return false;
     }
-    update_page_find_active(state, route, direction, index.matches.len());
+    update_page_find_active(state, route, direction, &index.matches);
     true
 }
 
-#[requires(true)]
-#[ensures(match_count == 0 -> state.route_state(route).active_index.is_none())]
-#[ensures(match_count > 0 -> state.route_state(route).active_index.is_some_and(|index| index < match_count))]
+#[requires(!matches.is_empty())]
+#[ensures(state.route_state(route).active.is_some())]
 fn update_page_find_active(
     state: &mut PageFindState,
     route: AppRoute,
     direction: PageFindDirection,
-    match_count: usize,
+    matches: &[PageFindMatch],
 ) {
     let route_state = state.route_state_mut(route);
-    if match_count == 0 {
-        reset_page_find_active(route_state);
-        return;
-    }
-    let next = match (route_state.active_index, direction) {
+    let match_count = matches.len();
+    let next = match (route_state.active.as_ref().map(|m| m.index), direction) {
         (Some(index), PageFindDirection::Next) => (index + 1) % match_count,
         (Some(0), PageFindDirection::Previous) => match_count - 1,
         (Some(index), PageFindDirection::Previous) => (index - 1).min(match_count - 1),
@@ -144,53 +140,68 @@ fn update_page_find_active(
         (None, PageFindDirection::Previous) => match_count - 1,
     };
     *route_state = route_state.clone().with_data(data! {
-        active_index: Some(next),
+        active: Some(matches[next].clone()),
         scroll_request: route_state.scroll_request.wrapping_add(1),
     });
 }
 
-/// Record the content that the route's results now come from.
-///
-/// A result list with other content clears the active match, because its
-/// index no longer names the same occurrence.
+/// A summary can lose a match before an old row. Follow the occurrence
+/// in that row even when its number changes.
 #[requires(true)]
-#[ensures(state.route_state(route).active_index.is_none_or(|index| index < match_count))]
+#[ensures(ret.as_ref().is_none_or(|found| matches.get(found.index) == Some(found)))]
+fn resolve_page_find_match(
+    state: &PageFindRouteState,
+    content: &PageFindContent,
+    matches: &[PageFindMatch],
+) -> Option<PageFindMatch> {
+    let active = state.active.as_ref()?;
+    let old = state.result_content.as_ref()?;
+    if old == content {
+        return matches
+            .get(active.index)
+            .filter(|found| *found == active)
+            .cloned();
+    }
+    if old.leaves.get(active.leaf.0)?.text != content.leaves.get(active.leaf.0)?.text {
+        return None;
+    }
+    matches
+        .iter()
+        .find(|found| found.leaf == active.leaf && found.range == active.range)
+        .cloned()
+}
+
+#[requires(true)]
+#[ensures(state.route_state(route).active.as_ref().is_none_or(|m| matches.get(m.index) == Some(m)))]
 fn sync_page_find_result_content(
     state: &mut PageFindState,
     route: AppRoute,
     content: Option<PageFindContent>,
-    match_count: usize,
+    matches: &[PageFindMatch],
 ) {
-    let route_state = state.route_state_mut(route);
-    if route_state.result_content != content {
-        *route_state = route_state.clone().with_data(data! {
-            result_content: content,
-            active_index: None,
-        });
-        return;
-    }
-    if route_state
-        .active_index
-        .is_some_and(|active_index| active_index >= match_count)
-    {
-        reset_page_find_active(route_state);
-    }
+    let current = state.route_state_mut(route);
+    let active = content
+        .as_ref()
+        .and_then(|next| resolve_page_find_match(current, next, matches));
+    *current = current
+        .clone()
+        .with_data(data! { result_content: content, active: active });
 }
 
 #[requires(true)]
-#[ensures(route_state.active_index.is_none())]
+#[ensures(route_state.active.is_none())]
 fn reset_page_find_active(route_state: &mut PageFindRouteState) {
-    if route_state.active_index.is_some() {
-        *route_state = route_state.clone().with_data(data! { active_index: None });
+    if route_state.active.is_some() {
+        *route_state = route_state.clone().with_data(data! {active: None});
     }
 }
 
-#[invariant(active_index.is_none() || !query.is_empty())]
+#[invariant(active.is_none() || (!query.is_empty() && result_content.is_some()))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PageFindRouteState {
     query: String,
-    active_index: Option<usize>,
-    /// The searchable content that `active_index` counts in.
+    active: Option<PageFindMatch>,
+    /// The searchable content of the active occurrence.
     result_content: Option<PageFindContent>,
     scroll_request: u64,
 }
@@ -309,13 +320,8 @@ impl PageFindPaint {
     #[requires(true)]
     #[ensures(ret.match_count() == old(index.matches.len()))]
     fn new(index: Rc<PageFindIndex>, route_state: &PageFindRouteState) -> Self {
-        let active_index = if route_state.result_content.as_ref() == Some(&index.content) {
-            route_state
-                .active_index
-                .filter(|active_index| *active_index < index.matches.len())
-        } else {
-            None
-        };
+        let active_index = resolve_page_find_match(route_state, &index.content, &index.matches)
+            .map(|found| found.index);
         new!(PageFindPaint {
             index: Some(index),
             active_index,
@@ -1514,16 +1520,36 @@ fn use_page_find_presentation(
     let presentation = indexed.read().with_route_state(&route_state);
     let paint = presentation.paint();
 
-    let content = paint.index.as_ref().map(|index| index.content.clone());
-    let match_count = paint.match_count();
-    use_effect(use_reactive(
-        &(route_value, content, match_count),
-        move |(route, content, match_count)| {
+    // Read the inputs first. An event can change them after this render
+    // but before the memo that depends on them runs.
+    let drawn = paint.index.clone();
+    use_effect(use_reactive(&(route_value, drawn), move |(drawn_route, drawn)| {
+        if *route.peek() != drawn_route {
+            return;
+        }
+        let current_view = view.read();
+        let current_query = query.read();
+        let live = indexed.read();
+        let index = live.paint().index.as_deref();
+        if live.view() != &*current_view || index != drawn.as_deref() {
+            return;
+        }
+        let current = state.peek().route_state(drawn_route).clone();
+        if current.query != *current_query {
+            return;
+        }
+        let content = index.map(|i| i.content.clone());
+        if current.result_content != content {
             state.with_mut(|state| {
-                sync_page_find_result_content(state, route, content, match_count);
+                sync_page_find_result_content(
+                    state,
+                    drawn_route,
+                    content,
+                    index.map_or(&[], |i| i.matches.as_slice()),
+                )
             });
-        },
-    ));
+        }
+    }));
 
     // A navigation step bumps `scroll_request`. The scroll runs after the
     // page draws the new active mark. It runs only if the request is still

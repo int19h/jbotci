@@ -35,7 +35,7 @@ fn ViewCasePage() -> Element {
     let view = build();
     let route_state = new!(PageFindRouteState {
         query,
-        active_index: None,
+        active: None,
         result_content: None,
         scroll_request: 0,
     });
@@ -1093,20 +1093,17 @@ pub(crate) fn render_cll_test_block(
     let view = cll_test_block_view(block, orthography);
     let mut route_state = new!(PageFindRouteState {
         query: query.to_owned(),
-        active_index: None,
+        active: None,
         result_content: None,
         scroll_request: 0,
     });
-    if present_page_find_view(view.clone(), &route_state)
-        .paint()
-        .match_count()
-        > 0
+    let drawn = present_page_find_view(view.clone(), &route_state);
+    if let Some(index) = &drawn.paint().index
+        && let Some(first) = index.matches.first()
     {
-        // The shell keeps the active result only for the content it was
-        // chosen in.
         route_state = route_state.with_data(data! {
-            active_index: Some(0),
-            result_content: Some(page_find_view_content(&view)),
+            active: Some(first.clone()),
+            result_content: Some(index.content.clone()),
         });
     }
     let presentation = present_page_find_view(view, &route_state);
@@ -1499,12 +1496,7 @@ fn page_find_work_grows_linearly_and_a_highlight_keeps_the_view() {
         for expected in [0, 1 % count] {
             dom.in_runtime(|| {
                 state.with_mut(|state| {
-                    update_page_find_active(
-                        state,
-                        AppRoute::Settings,
-                        PageFindDirection::Next,
-                        count,
-                    );
+                    step_find_host(state, AppRoute::Settings, PageFindDirection::Next, count);
                 })
             });
             settle_find_host(&mut dom);
@@ -1550,7 +1542,7 @@ fn a_child_only_rerender_keeps_the_ids_and_the_active_mark() {
     for _ in 0..2 {
         dom.in_runtime(|| {
             state.with_mut(|state| {
-                update_page_find_active(state, AppRoute::Settings, PageFindDirection::Previous, 2)
+                step_find_host(state, AppRoute::Settings, PageFindDirection::Previous, 2)
             })
         });
     }
@@ -1559,9 +1551,8 @@ fn a_child_only_rerender_keeps_the_ids_and_the_active_mark() {
     assert_eq!(page_find_mark_indexes(&html), vec![0, 1]);
     assert_eq!(active_mark_indexes(&html), vec![0]);
     dom.in_runtime(|| {
-        state.with_mut(|state| {
-            update_page_find_active(state, AppRoute::Settings, PageFindDirection::Next, 2)
-        })
+        state
+            .with_mut(|state| step_find_host(state, AppRoute::Settings, PageFindDirection::Next, 2))
     });
     settle_find_host(&mut dom);
 
@@ -1607,12 +1598,35 @@ fn a_new_query_with_the_same_results_still_steps() {
     });
     settle_find_host(&mut dom);
     dom.in_runtime(|| {
-        state.with_mut(|state| {
-            update_page_find_active(state, AppRoute::Settings, PageFindDirection::Next, 2)
-        })
+        state
+            .with_mut(|state| step_find_host(state, AppRoute::Settings, PageFindDirection::Next, 2))
     });
     settle_find_host(&mut dom);
     let html = dioxus::ssr::render(&dom);
     assert_eq!(page_find_mark_indexes(&html), vec![0, 1], "{html}");
     assert_eq!(active_mark_indexes(&html), vec![0], "{html}");
+}
+
+/// Each leaf in FindHost has one match on its single byte.
+#[requires(count > 0)]
+#[ensures(true)]
+fn step_find_host(
+    state: &mut PageFindState,
+    route: AppRoute,
+    direction: PageFindDirection,
+    count: usize,
+) {
+    let matches: Vec<_> = (0..count)
+        .map(|index| {
+            new!(PageFindMatch {
+                leaf: PageFindLeafId(index),
+                index,
+                range: new!(PageFindTextRange {
+                    byte_start: 0,
+                    byte_end: 1
+                }),
+            })
+        })
+        .collect();
+    update_page_find_active(state, route, direction, &matches);
 }
