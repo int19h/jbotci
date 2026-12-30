@@ -2977,6 +2977,8 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
     assert!(!state.is_busy());
 
     let mut failed = EmbeddingSettingsState {
+        model_files: Some(ModelFileState::Unavailable),
+        last_setup_model_files: Some(ModelFileState::Unavailable),
         generation: 3,
         phase: EmbeddingSettingsPhase::ManualSetup,
         corpora: state.corpora.clone(),
@@ -2993,6 +2995,8 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
         "offline".to_owned(),
     ));
     assert!(failed.corpora.is_empty());
+    assert_eq!(failed.model_files, None);
+    assert_eq!(failed.last_setup_model_files, None);
     assert_eq!(failed.status, "error");
     assert_eq!(failed.detail, "offline");
     assert_eq!(failed.phase, EmbeddingSettingsPhase::Idle);

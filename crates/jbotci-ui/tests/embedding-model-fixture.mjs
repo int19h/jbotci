@@ -40,7 +40,7 @@ export async function start(db, catalog, selected, gpu, api) {
   F2LlmOnnxWasmRuntime.prototype.embedTexts = api.embedTexts;
   logWarn = () => {};
 }
-export { search, setup, status, corpusIdentityFromCorpus };
+export { removeSelectedModel, search, setup, status, corpusIdentityFromCorpus };
 `;
 let serial = 0;
 export async function fixture({ size = 80, gpu = false, local = false, legacy = false, record = true } = {}) {
@@ -85,7 +85,7 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
     async open(name) {
       assert.equal(name, cacheName);
       mutations.push("open");
-      return { match, async put(request, response) {
+      return { match, keys: async () => [...entries.keys()].map(url => new Request(url)), async put(request, response) {
         mutations.push("put " + request.url);
         assert.equal(request.method, "GET");
         hooks.put?.();

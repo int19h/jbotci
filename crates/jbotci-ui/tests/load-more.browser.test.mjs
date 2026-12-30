@@ -1,3 +1,4 @@
+import { fileError, noPackValue, staleValue, statusValue } from "./embedding-replies.mjs";
 // Browser tests for Load more: the results on screen must stay on screen.
 //
 // A recorder runs from before the click. It watches every animation frame
@@ -179,14 +180,14 @@ async function releaseSearch(page, index, spec) {
       window.__emb.held.delete(call.id);
       if (!call || !worker) throw new Error(`missing held search ${index}`);
       const data = spec.error
-        ? { id: call.id, ok: false, error: spec.error }
+        ? { id: call.id, ok: false, retryWithWasm: false, error: spec.error }
         : {
             id: call.id,
             ok: true,
-            value: {
-              selectedModelKey: call.modelKey,
-              effectiveModelKey: call.modelKey,
+            value: call.type === "search" ? (spec.value.error ? spec.value : { voteFilterProbe: null, ...spec.value }) : {
               ...spec.value,
+              selectedModelKey: call.modelKey,
+              effectiveModelKey: spec.value.effectiveModelKey ?? call.modelKey,
             },
           };
       worker.dispatchEvent(new MessageEvent("message", { data }));
@@ -654,7 +655,7 @@ test(`${engine}: meaning Load more keeps its cards when the search or the page f
       await page.locator("button.load-more-link").click();
       await waitSearch(page, 1);
       await releaseSearch(page, 1, {
-        value: { hits: [], error: { code: "embedding-index-needs-update", message: "old" } },
+        value: staleValue(),
       });
       await page.locator(".load-more-error").waitFor(WAIT);
       assert.match(await page.locator(".load-more-error").innerText(), /Settings/);
@@ -1038,7 +1039,7 @@ test(`${engine}: leaving for Settings during the wait, and failures on gimfihi a
       await page.locator("button.load-more-link").click();
       await waitSearch(page, 1);
       await releaseSearch(page, 1, {
-        value: { hits: [], error: { code: "embedding-index-needs-update", message: "old" } },
+        value: staleValue(),
       });
       await page.locator(".load-more-error").waitFor(WAIT);
       assert.match(await page.locator(".load-more-error").innerText(), /Settings/);
@@ -1201,11 +1202,8 @@ for (const [path, selector] of meanings) {
       const large = "f2llm-v2-330m-q4-896";
       const small = "f2llm-v2-80m-q4-320";
       assert.equal((await waitSearch(page, 1)).type, "status");
-      await releaseSearch(page, 1, { value: {
-        status: "ready", detail: "initial status", webGpuAvailable: true,
-        corpora: { "vlacku-en": "verified-current", "cukta-cll": "verified-current" },
-      } });
-      await page.getByText("initial status", { exact: true }).waitFor();
+      await releaseSearch(page, 1, { value: statusValue("ready", "verified-current", "verified-current") });
+      await page.getByText("Using cached vector pack with local query embeddings.", { exact: true }).waitFor();
       await page.locator(".embeddings-settings .settings-actions").first().getByRole("button", { name: "Remove", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
       assert.equal((await waitSearch(page, 2)).type, "remove");
@@ -1227,10 +1225,9 @@ for (const [path, selector] of meanings) {
           return window.__compute.held[0].id;
         });
       }
-      await releaseSearch(page, 2, { value: {
-        status: "not-installed", detail: "removed", webGpuAvailable: false,
-        effectiveModelKey: small, corpora: { "vlacku-en": "absent", "cukta-cll": "absent" },
-      } });
+      await releaseSearch(page, 2, { value: statusValue("ready", "verified-current", "verified-current", {
+        webGpuAvailable: false, effectiveModelKey: small,
+      }) });
       assert.equal((await waitSearch(page, 5)).modelKey, small);
       await releaseSearch(page, 5, hits(11, 20));
       await page.waitForFunction(({ selector, first }) => {
@@ -1493,10 +1490,7 @@ for (const [kind, message, term] of [
     };
     if (kind === "setup") {
       await page.locator('a[href$="/settings"]').first().click();
-      await releaseSearch(page, await waitForCall("status"), { value: {
-        status: "not-installed", detail: "initial status", webGpuAvailable: true,
-        corpora: { "vlacku-en": "absent", "cukta-cll": "absent" },
-      } });
+      await releaseSearch(page, await waitForCall("status"), { value: statusValue("not-installed", "absent", "absent") });
       await page.getByRole("button", { name: "Download", exact: true }).click();
       await waitForCall("setup");
       await page.goBack();
@@ -1508,8 +1502,7 @@ for (const [kind, message, term] of [
     await page.waitForTimeout(1100);
     assert.equal(await page.locator(dictionary).count(), 10);
     assert.equal(await page.locator(".load-more-link").count(), 0);
-    const code = kind === "outdated" ? "embedding-index-needs-update" : "embedding-pack-absent";
-    const reply = kind === "offline" ? { error: "offline" } : { value: { hits: [], error: { code, message: "old" } } };
+    const reply = kind === "offline" ? { error: "offline" } : { value: kind === "outdated" ? staleValue() : noPackValue() };
     await afterDictionaryReply(page, () => releaseSearch(page, index, reply));
     assert.equal(await page.locator(dictionary).count(), 0);
     const notice = page.locator(".dictionary-empty");
@@ -1590,9 +1583,7 @@ for (const [path, selector] of meanings) {
     await showButton(page);
     await page.locator("button.load-more-link").press("Enter");
     await waitSearch(page, 1);
-    await releaseSearch(page, 1, { value: { hits: [], error: {
-      code: "embedding-model-storage-unavailable", reason: "unavailable", message: "blocked",
-    } } });
+    await releaseSearch(page, 1, { value: fileError({ state: "unavailable" }) });
     const alert = page.locator(".load-more-error[role=alert]");
     await alert.waitFor(WAIT);
     assert.equal(await alert.innerText(), "This browser cannot store model files. See Settings.");

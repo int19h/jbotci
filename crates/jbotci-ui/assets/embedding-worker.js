@@ -444,7 +444,7 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
   return status(corpusIdentity, false, { state: "ready" });
 }
 
-async function status(corpusIdentityJson = null, setupActive = false, verifiedFiles = null) {
+async function status(corpusIdentityJson = null, setupActive = false, knownModelFiles = null) {
   const spec = activeModelSpec();
   const meta = activeStatusMeta(await getModelMeta("status"));
   const { pack, stored: storedModelRuntime } = await installationMetadata();
@@ -455,7 +455,7 @@ async function status(corpusIdentityJson = null, setupActive = false, verifiedFi
   const compatibilityIssue = pack === null
     ? null
     : packCompatibilityIssue(pack, corpusIdentity);
-  const modelFiles = verifiedFiles ?? (setupActive || setupInProgress
+  const modelFiles = knownModelFiles ?? (setupActive || setupInProgress
     ? null : await checkModelFiles(spec, pack, storedModelRuntime));
   const indexBytes = await packIndexBytes(pack);
   const states = {};
@@ -529,6 +529,15 @@ async function removeSelectedModel() {
     meta.delete(modelMetaKey("pack", spec.modelKey));
     meta.delete(modelMetaKey("modelRuntime", spec.modelKey));
     meta.delete(modelMetaKey("localBuild", spec.modelKey));
+    // Otherwise getModelMeta can resurrect the old 80M pack after Remove.
+    if (spec.modelKey === requireModelCatalog().wasmFallbackModelKey) {
+      for (const key of ["pack", "status", "modelRuntime"]) {
+        const request = meta.get(key);
+        request.onsuccess = () => {
+          if (request.result?.modelKey === spec.modelKey) meta.delete(key);
+        };
+      }
+    }
     const blobs = tx.objectStore(BLOB_STORE);
     const prefixes = modelBlobPrefixes(spec.modelKey);
     const cursor = blobs.openKeyCursor();
@@ -559,7 +568,8 @@ async function removeSelectedModel() {
       ? `${spec.label} model files and vector index were removed.`
       : `${spec.label} vector index was removed. Model file cache cleanup was not available in this browser.`,
   );
-  return status();
+  // A successful capability probe cannot rule out a denied keys or delete.
+  return status(null, false, cacheRemoved ? null : { state: "unavailable" });
 }
 
 async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJson, forceWasm, entryEligibilityJson = "null") {
@@ -2406,7 +2416,7 @@ async function checkModelFiles(spec, pack, stored) {
   try {
     if (!pack) {
       await storageOperation(() => caches.has(MODEL_CACHE_NAME));
-      return { state: "missing" };
+      return { state: "not-installed" };
     }
     const plan = await describeModel(spec, activeRuntimeMode);
     requireInstalledIdentity(pack, stored, plan);
@@ -2475,18 +2485,20 @@ async function fetchArrayBufferFresh(url, label = "binary") {
 }
 
 async function removeCachedModelArtifacts(spec) {
-  if (typeof caches === "undefined") {
+  const prefixes = modelArtifactUrlPrefixes(spec);
+  try {
+    const cache = await caches.open(MODEL_CACHE_NAME);
+    for (const request of await cache.keys()) {
+      const url = request.url;
+      if (prefixes.some((prefix) => url.startsWith(prefix))) {
+        await cache.delete(request);
+      }
+    }
+    return true;
+  } catch {
+    // The index has already been removed even if the browser denies cleanup.
     return false;
   }
-  const cache = await caches.open(MODEL_CACHE_NAME);
-  const prefixes = modelArtifactUrlPrefixes(spec);
-  for (const request of await cache.keys()) {
-    const url = request.url;
-    if (prefixes.some((prefix) => url.startsWith(prefix))) {
-      await cache.delete(request);
-    }
-  }
-  return true;
 }
 
 function modelArtifactUrlPrefixes(spec) {

@@ -1,3 +1,4 @@
+import { fileError, noPackValue, staleValue, statusValue } from "./embedding-replies.mjs";
 // Serve a debug web build and set JBOTCI_TEST_URL to its address.
 // Install playwright-core, or set JBOTCI_PLAYWRIGHT_MODULE to its module path.
 // Set JBOTCI_TEST_BROWSER and JBOTCI_TEST_EXECUTABLE for the browser under test.
@@ -172,30 +173,8 @@ async function openApp(browser, path, modelKey = null, options = {}) {
   return { context, page, errors };
 }
 
-function pack(dictionary, cll) {
-  return { "vlacku-en": dictionary, "cukta-cll": cll };
-}
-
-function staleValue() {
-  return { hits: [], error: { code: "embedding-index-needs-update", message: "old" } };
-}
-
 function hitsValue() {
-  return { hits: [{ id: 0, score: 1 }], message: null };
-}
-
-function statusValue(status, detail, dictionary, cll, extra = {}) {
-  return {
-    status,
-    detail,
-    corpora: pack(dictionary, cll),
-    source: extra.source ?? "remote",
-    webGpuAvailable: extra.webGpuAvailable,
-    selectedModelKey: extra.selectedModelKey,
-    effectiveModelKey: extra.effectiveModelKey ?? extra.selectedModelKey,
-    progress: extra.progress,
-    lastSetupFailure: extra.lastSetupFailure,
-  };
+  return { hits: [{ id: 0, score: 1 }], voteFilterProbe: null, message: null };
 }
 
 async function release(page, index, spec) {
@@ -210,7 +189,7 @@ async function release(page, index, spec) {
     }
     let data;
     if (spec.error) {
-      data = { id: call.id, ok: false, error: spec.error };
+      data = { id: call.id, ok: false, retryWithWasm: false, error: spec.error };
       if (spec.fatal === true) {
         data.fatal = true;
       }
@@ -222,7 +201,8 @@ async function release(page, index, spec) {
       for (const [key, item] of Object.entries(spec.value || {})) {
         if (item !== undefined) value[key] = item;
       }
-      data = { id: call.id, ok: true, value };
+      if (call.setupActive) value.modelFiles = null;
+      data = { id: call.id, ok: true, value: call.type === "search" ? spec.value : value };
     }
     window.__emb.released[index] = true;
     worker.dispatchEvent(new MessageEvent("message", { data }));
@@ -300,9 +280,9 @@ async function openSettings(browser, { modelKey = null, holdEntry = false } = {}
   const entry = await waitCall(opened.page, { type: "status", modelKey: modelKey ?? MODEL_330, setupActive: false });
   if (!holdEntry) {
     await release(opened.page, entry.index, {
-      value: statusValue("not-installed", "initial status", "absent", "absent", { webGpuAvailable: true }),
+      value: statusValue("not-installed", "absent", "absent", { webGpuAvailable: true }),
     });
-    await opened.page.getByText("initial status", { exact: true }).waitFor();
+    await opened.page.getByText(FRESH, { exact: true }).waitFor();
   }
   return { ...opened, entry };
 }
@@ -364,22 +344,17 @@ async function leaveForSettings(page) {
   await page.locator(".embeddings-settings").waitFor();
 }
 
-const PACK_ABSENT = "embedding-pack-absent";
+const FRESH = "No browser embedding index is installed.";
+const READY = "Using cached vector pack with local query embeddings.";
+const REMOVED = "F2LLM v2 80M model files and vector index were removed.";
+const REMOVED_LARGE = "F2LLM v2 330M model files and vector index were removed.";
 const DICTIONARY_PATH = `/vlacku?mode=smuni&q=${encodeURIComponent(VLACKU_QUERY)}`;
 const CLL_PATH = `/cukta/search?q=${encodeURIComponent(CUKTA_QUERY)}`;
 const STARTUP_WAIT = 60000;
 const SHORT = 12000;
 
-function noPackValue() {
-  return {
-    hits: [],
-    message: DOWNLOAD_MESSAGE,
-    error: { code: PACK_ABSENT, message: DOWNLOAD_MESSAGE },
-  };
-}
-
 function readyValue(dictionary, cll, extra = {}) {
-  return statusValue("ready", "setup finished", dictionary, cll, {
+  return statusValue("ready", dictionary, cll, {
     webGpuAvailable: true,
     ...extra,
   });
@@ -454,6 +429,12 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       } });
       await page.getByText("Could not check model files. offline", { exact: true }).waitFor({ timeout: SHORT });
       assertControls(await readSettings(page), true);
+      await page.reload();
+      const refresh = await waitCall(page, { type: "status", setupActive: false });
+      await release(page, refresh.index, { value: readyValue("verified-current", "verified-current") });
+      await page.getByText(READY, { exact: true }).waitFor({ timeout: SHORT });
+      assert.equal((await readSettings(page)).status, "ready");
+      assert.equal(await page.getByText(/Could not check model files/).count(), 0);
     } finally { await context.close(); }
   });
 
@@ -467,16 +448,16 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.equal(pending.progress, "Embedding setup");
       assertControls(pending, false);
       await release(page, setup.index, {
-        value: statusValue("ready", "setup finished", "verified-current", "verified-current"),
+        value: statusValue("ready", "verified-current", "verified-current"),
       });
-      await page.getByText("setup finished", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       const finished = await readSettings(page);
       assert.equal(finished.status, "ready");
-      assert.equal(finished.detail, "setup finished");
+      assert.equal(finished.detail, READY);
       assertControls(finished, true);
       const before = await counts(page);
       await release(page, poll.index, {
-        value: statusValue("ready", "late poll", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
         }),
@@ -484,7 +465,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await renderTurn(page);
       const after = await readSettings(page);
       assert.equal(after.status, "ready");
-      assert.equal(after.detail, "setup finished");
+      assert.equal(after.detail, READY);
       assert.equal(after.selectValue, finished.selectValue);
       assert.equal(after.stored, finished.stored);
       assertControls(after, true);
@@ -513,7 +494,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assertControls(failed, true);
       const before = await counts(page);
       await release(page, poll.index, {
-        value: statusValue("ready", "late poll", "verified-current", "verified-current"),
+        value: statusValue("ready", "verified-current", "verified-current"),
       });
       await renderTurn(page);
       const after = await readSettings(page);
@@ -540,7 +521,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await activity.waitFor();
       const value = readyValue("verified-current", "verified-current");
       await release(page, setup.index, { value });
-      await page.getByText("setup finished", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       assert.equal(await activity.isVisible(), true);
       await release(page, poll.index, { value });
       await activity.waitFor({ state: "hidden" });
@@ -565,7 +546,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       });
       const detail = "Using cached vector pack with local query embeddings.";
       await release(page, follow.index, {
-        value: statusValue("ready", detail, "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           lastSetupFailure: null,
         }),
       });
@@ -585,14 +566,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const first = await waitCall(page, { type: "setup" });
         const poll = await waitCall(page, { type: "status", setupActive: true });
         await release(page, first.index, {
-          value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          value: statusValue("ready", "verified-current", "verified-current", {
             webGpuAvailable: true,
           }),
         });
-        await page.getByText("setup finished", { exact: true }).waitFor();
+        await page.getByText(READY, { exact: true }).waitFor();
         const model = await readSettings(page);
         const latePoll = {
-          value: statusValue("ready", "late poll", "absent", "absent", {
+          value: statusValue("not-installed", "absent", "absent", {
             webGpuAvailable: false,
             selectedModelKey: MODEL_80,
           }),
@@ -615,14 +596,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         assertControls(during, false);
         assert.equal((await counts(page)).setup, 2);
         await release(page, second.index, {
-          value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+          value: statusValue("ready", "verified-current", "verified-current", {
             webGpuAvailable: true,
             selectedModelKey: model.selectValue,
           }),
         });
-        await page.getByText("setup finished", { exact: true }).waitFor();
+        await page.getByText(READY, { exact: true }).waitFor();
         const done = await readSettings(page);
-        assert.equal(done.detail, "setup finished");
+        assert.equal(done.detail, READY);
         assert.equal(done.selectValue, model.selectValue);
         assert.equal(done.stored, model.stored);
         assertControls(done, true);
@@ -640,11 +621,11 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const setup = await waitCall(page, { type: "setup" });
       const poll = await waitCall(page, { type: "status", setupActive: true });
       await release(page, setup.index, {
-        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
         }),
       });
-      await page.getByText("setup finished", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       const model = await readSettings(page);
       await page.locator(".embeddings-settings .settings-actions").first()
         .getByRole("button", { name: "Remove", exact: true }).click();
@@ -657,7 +638,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.deepEqual(between, []);
       const before = await counts(page);
       await release(page, poll.index, {
-        value: statusValue("ready", "late poll", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
         }),
@@ -671,7 +652,8 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.equal(mid.setup, before.setup);
       assert.equal(mid.remove, 1);
       await release(page, remove.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 330M",
           webGpuAvailable: true,
           selectedModelKey: model.selectValue,
         }),
@@ -679,6 +661,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await page.getByText("not-installed", { exact: true }).waitFor();
       const done = await readSettings(page);
       assert.equal(done.status, "not-installed");
+      assert.equal(done.detail, REMOVED_LARGE);
       assert.equal(done.selectValue, model.selectValue);
       assertControls(done, true);
       assert.deepEqual(errors, []);
@@ -708,14 +691,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.equal(still.stored, MODEL_330);
       assertControls(still, false);
       await release(page, setup.index, {
-        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
       });
-      await page.getByText("setup finished", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       const done = await readSettings(page);
-      assert.equal(done.detail, "setup finished");
+      assert.equal(done.detail, READY);
       assert.equal(done.selectValue, MODEL_330);
       assert.equal(done.stored, MODEL_330);
       assertControls(done, true);
@@ -758,12 +741,12 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         assert.equal(busy.progress, "Embedding setup");
         assertControls(busy, false);
         await release(page, setup.index, {
-          value: { ...statusValue("ready", "setup finished", dictionary, cll), modelFiles: { state: "ready" } },
+          value: statusValue("ready", dictionary, cll),
         });
         await page.getByText(sentence, { exact: true }).waitFor();
         const done = await readSettings(page);
         assert.equal(done.detail, sentence);
-        assert.equal(done.detail.includes("setup finished"), false);
+        assert.equal(done.detail.includes(READY), false);
         assertControls(done, true);
         after = setup.index + 1;
       }
@@ -781,7 +764,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await leaveForSettings(page);
       const entry = await waitCall(page, { type: "status", after: beforeEntry, modelKey: MODEL_330, setupActive: false });
       await release(page, entry.index, {
-        value: statusValue("not-installed", "initial status", "absent", "absent", { webGpuAvailable: true }),
+        value: statusValue("not-installed", "absent", "absent", { webGpuAvailable: true }),
       });
       await page.getByRole("button", { name: "Update", exact: true }).click();
       const setup = await waitCall(page, { type: "setup", timeout: SHORT });
@@ -811,12 +794,12 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await leaveForSettings(page);
       const entry = await waitCall(page, { type: "status", after: beforeEntry, modelKey: MODEL_330, setupActive: false });
       await release(page, entry.index, {
-        value: statusValue("ready", "initial status", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
       });
-      await page.getByText("initial status", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       await page.locator(".embeddings-settings .settings-actions").first()
         .getByRole("button", { name: "Remove", exact: true }).click();
       await page.getByRole("dialog", { name: "Remove embedding model" })
@@ -828,7 +811,8 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.deepEqual(beforeRemove, []);
       await goBackToSearch(page, "Dictionary query");
       await release(page, remove.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 330M",
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
@@ -838,12 +822,13 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const shown = await readSettings(page);
       assertControls(shown, true);
       await release(page, again.index, {
-        value: statusValue("not-installed", "after removal", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 330M",
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
       });
-      await page.getByText("after removal", { exact: true }).waitFor();
+      await page.getByText(REMOVED_LARGE, { exact: true }).waitFor();
       assert.equal((await counts(page)).remove, 1);
       assert.equal((await counts(page)).setup, 0);
       assert.deepEqual(errors, []);
@@ -860,7 +845,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       await leaveForSettings(page);
       const entry = await waitCall(page, { type: "status", after: beforeEntry, modelKey: MODEL_330, setupActive: false });
       await release(page, entry.index, {
-        value: statusValue("ready", "initial status", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
@@ -869,7 +854,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const refresh = await waitCall(page, { type: "status", after: entry.index + 1, modelKey: MODEL_160, setupActive: false });
       await goBackToSearch(page, "Dictionary query");
       await release(page, refresh.index, {
-        value: statusValue("not-installed", "160 selected", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
           webGpuAvailable: true,
           selectedModelKey: MODEL_160,
         }),
@@ -880,7 +865,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assertControls(shown, true);
       assert.equal(shown.selectValue, MODEL_160);
       await release(page, again.index, {
-        value: statusValue("not-installed", "reentry", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
           webGpuAvailable: true,
           selectedModelKey: MODEL_160,
         }),
@@ -921,7 +906,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const refresh = await waitCall(page, { type: "status", timeout: SHORT });
       assert.equal(refresh.modelKey, MODEL_80);
       await release(page, refresh.index, {
-        value: statusValue("needs-update", "packs are old", "stale", "stale", {
+        value: statusValue("needs-update", "stale", "stale", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
@@ -951,17 +936,17 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       }, { start: entry.index + 1, end: remove.index });
       assert.deepEqual(beforeRemove, []);
       await release(page, remove.index, {
-        value: statusValue("ready", "small model", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
-          selectedModelKey: MODEL_80,
+          selectedModelKey: MODEL_330,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("small model", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       assert.equal(await page.getByRole("dialog").count(), 0);
       const shown = await readSettings(page);
       assert.equal(shown.status, "ready");
-      assert.equal(shown.detail, "small model");
+      assert.equal(shown.detail, READY);
       assert.equal(shown.selectValue, MODEL_80);
       assert.equal(shown.stored, MODEL_80);
       assertControls(shown, true);
@@ -985,16 +970,17 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       }, { start: remove.index + 1, end: second.index });
       assert.deepEqual(between, []);
       await release(page, second.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 80M",
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("removed", { exact: true }).waitFor();
+      await page.getByText(REMOVED, { exact: true }).waitFor();
       const removed = await readSettings(page);
       assert.equal(removed.status, "not-installed");
-      assert.equal(removed.detail, "removed");
+      assert.equal(removed.detail, REMOVED);
       assert.equal(removed.selectValue, MODEL_80);
       assert.equal(removed.stored, MODEL_80);
       assert.equal(await page.getByRole("dialog").count(), 0);
@@ -1014,13 +1000,13 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     try {
       assert.equal(entry.modelKey, MODEL_330);
       await release(page, entry.index, {
-        value: statusValue("ready", "fallback status", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_330,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("fallback status", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       const named = await readSettings(page);
       assert.equal(named.selectValue, MODEL_80);
       assert.equal(named.stored, MODEL_80);
@@ -1036,13 +1022,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       }, { start: entry.index + 1, end: remove.index });
       assert.deepEqual(beforeRemove, []);
       await release(page, remove.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 80M",
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("removed", { exact: true }).waitFor();
+      await page.getByText(REMOVED, { exact: true }).waitFor();
       assert.equal((await counts(page)).status, 1);
       assert.equal((await counts(page)).remove, 1);
       assert.deepEqual(errors, []);
@@ -1059,13 +1046,13 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     try {
       assert.equal(entry.modelKey, MODEL_160);
       await release(page, entry.index, {
-        value: statusValue("ready", "fallback status", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_160,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("fallback status", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       const named = await readSettings(page);
       assert.equal(named.selectValue, MODEL_80);
       assert.equal(named.stored, MODEL_80);
@@ -1081,13 +1068,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       }, { start: entry.index + 1, end: remove.index });
       assert.deepEqual(beforeRemove, []);
       await release(page, remove.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 80M",
           webGpuAvailable: true,
           selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("removed", { exact: true }).waitFor();
+      await page.getByText(REMOVED, { exact: true }).waitFor();
       const done = await readSettings(page);
       assert.equal(done.selectValue, MODEL_80);
       assert.equal(done.stored, MODEL_80);
@@ -1106,13 +1094,13 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const setup = await waitCall(page, { type: "setup", timeout: SHORT });
       assert.equal(setup.modelKey, MODEL_330);
       await release(page, setup.index, {
-        value: statusValue("ready", "setup finished", "verified-current", "verified-current", {
+        value: statusValue("ready", "verified-current", "verified-current", {
           webGpuAvailable: false,
           selectedModelKey: MODEL_330,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("setup finished", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       const named = await readSettings(page);
       assert.equal(named.selectValue, MODEL_80);
       assert.equal(named.stored, MODEL_80);
@@ -1130,13 +1118,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       }, { start: mark, end: remove.index });
       assert.deepEqual(beforeRemove, []);
       await release(page, remove.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 80M",
           webGpuAvailable: false,
           selectedModelKey: MODEL_80,
           effectiveModelKey: MODEL_80,
         }),
       });
-      await page.getByText("removed", { exact: true }).waitFor();
+      await page.getByText(REMOVED, { exact: true }).waitFor();
       assert.equal((await counts(page)).remove, 1);
       assert.equal((await counts(page)).setup, 1);
       assert.deepEqual(errors, []);
@@ -1166,13 +1155,14 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       assert.deepEqual(beforeRemove, []);
       await goBackToSearch(page, "Dictionary query");
       await release(page, refresh.index, {
-        value: statusValue("needs-update", "packs are old", "stale", "stale", {
+        value: statusValue("needs-update", "stale", "stale", {
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
       });
       await release(page, remove.index, {
-        value: statusValue("not-installed", "removed", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 330M",
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
@@ -1185,12 +1175,13 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const shown = await readSettings(page);
       assertControls(shown, true);
       await release(page, again.index, {
-        value: statusValue("not-installed", "after removal", "absent", "absent", {
+        value: statusValue("not-installed", "absent", "absent", {
+          removed: "F2LLM v2 330M",
           webGpuAvailable: true,
           selectedModelKey: MODEL_330,
         }),
       });
-      await page.getByText("after removal", { exact: true }).waitFor();
+      await page.getByText(REMOVED_LARGE, { exact: true }).waitFor();
       assert.equal((await counts(page)).remove, 1);
       assert.equal((await counts(page)).setup, 0);
       assert.deepEqual(errors, []);
@@ -1224,10 +1215,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
           const search = await waitCall(page, { type: "search" });
           const files = blocked ? { state: "unavailable" } : await evictFixture(page);
           assert.equal(files.state, blocked ? "unavailable" : "missing", JSON.stringify(files));
-          await release(page, search.index, { value: { hits: [], error: {
-            code: blocked ? "embedding-model-storage-unavailable" : PACK_ABSENT,
-            reason: files.state, message: "worker fallback",
-          } } });
+          await release(page, search.index, { value: fileError(files) });
           const label = blocked ? "Settings" : "Download";
           const notice = await assertNotice(page, message, blocked ? BLOCKED : DOWNLOAD_MESSAGE, label);
           const find = page.getByRole("searchbox", { name: "Find on this page" });
@@ -1262,7 +1250,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const beforeSettings = await callCount(page);
         await notice.getByRole("link").click();
         const refresh = await waitCall(page, { type: "status", after: beforeSettings, modelKey: MODEL_330, setupActive: false });
-        await release(page, refresh.index, { value: statusValue("needs-update", "old", "stale", "stale") });
+        await release(page, refresh.index, { value: statusValue("needs-update", "stale", "stale") });
         await page.getByText(UPDATE_ADVICE, { exact: true }).waitFor();
         assertControls(await readSettings(page), true);
         assert.deepEqual(await callsSince(page, beforeSettings), ["status"]);
@@ -1273,7 +1261,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const poll = await waitCall(page, { type: "status", after: setup.index + 1, modelKey: MODEL_330, setupActive: true });
         assert.deepEqual(await callsSince(page, beforeSetup), ["setup", "status"]);
         await release(page, setup.index, { value: readyValue("verified-current", "verified-current") });
-        await page.getByText("setup finished", { exact: true }).waitFor();
+        await page.getByText(READY, { exact: true }).waitFor();
         await release(page, poll.index, { value: readyValue("verified-current", "verified-current") });
         assert.deepEqual(errors, []);
       } finally {
@@ -1323,8 +1311,8 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
           const beforeEntry = await callCount(page);
           await leaveForSettings(page);
           const entry = await waitCall(page, { type: "status", after: beforeEntry, modelKey: MODEL_330, setupActive: false });
-          await release(page, entry.index, { value: statusValue("not-installed", "entry", "absent", "absent") });
-          await page.getByText("entry", { exact: true }).waitFor();
+          await release(page, entry.index, { value: statusValue("not-installed", "absent", "absent") });
+          await page.getByText(FRESH, { exact: true }).waitFor();
           const beforeSetup = await callCount(page);
           const action = name === "dictionary" ? "Download" : "Update";
           await page.getByRole("button", { name: action, exact: true }).click();
@@ -1348,7 +1336,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
             : { value: readyValue("verified-current", "verified-current") });
           if (order === "setup fails") {
             const failure = await waitCall(page, { type: "status", modelKey: MODEL_330, after: search.index + 1, setupActive: false });
-            await release(page, failure.index, { value: statusValue("error", "offline", "absent", "absent") });
+            await release(page, failure.index, { value: statusValue("not-installed", "absent", "absent", { lastSetupFailure: "offline" }) });
           }
           if (order === "setup first") {
             await renderTurn(page);
@@ -1364,7 +1352,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
             await leaveForSettings(page);
             const refresh = await waitCall(page, { type: "status", after: beforeSettings, modelKey: MODEL_330, setupActive: false });
             await release(page, refresh.index, { value: readyValue("verified-current", "verified-current") });
-            await page.getByText("setup finished", { exact: true }).waitFor();
+            await page.getByText(READY, { exact: true }).waitFor();
             const beforeNewSearch = await callCount(page);
             await goBackToSearch(page, query);
             const newSearch = await waitCall(page, { type: "search", after: beforeNewSearch, modelKey: MODEL_330 });
@@ -1387,7 +1375,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const before = await callCount(page);
         await page.locator("select.settings-select").selectOption(MODEL_160);
         const status = await waitCall(page, { type: "status", after: before, modelKey: MODEL_160, setupActive: false });
-        await release(page, status.index, { value: statusValue("needs-update", "old", "stale", "stale", { source }) });
+        await release(page, status.index, { value: statusValue("needs-update", "stale", "stale", { source }) });
         await page.getByText(UPDATE_ADVICE, { exact: true }).waitFor();
         await release(page, entry.index, { value: { ...readyValue("verified-current", "verified-current"), modelFiles: { state: "unavailable" } } });
         await renderTurn(page);
@@ -1413,7 +1401,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const beforeEntry = await callCount(page);
       await leaveForSettings(page);
       const refresh = await waitCall(page, { type: "status", after: beforeEntry, modelKey: MODEL_330, setupActive: false });
-      const partial = statusValue("needs-update", "old", "verified-current", "stale");
+      const partial = statusValue("needs-update", "verified-current", "stale");
       await release(page, refresh.index, { value: partial });
       await page.getByText("Dictionary ready. Press Update for the CLL.", { exact: true }).waitFor();
       const beforeSetup = await callCount(page);
@@ -1466,7 +1454,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     const advice = "Dictionary ready. Press Update for the CLL.";
     const reason = "interrupted download";
     const sentence = `The last download failed: ${reason}`;
-    const partial = statusValue("needs-update", "old", "verified-current", "stale", {
+    const partial = statusValue("needs-update", "verified-current", "stale", {
       lastSetupFailure: reason,
     });
     try {
@@ -1499,7 +1487,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const retry = await waitCall(page, { type: "setup", after: beforeRetry, modelKey: MODEL_330 });
       await page.getByText(sentence, { exact: true }).waitFor({ state: "hidden" });
       await release(page, retry.index, { value: readyValue("verified-current", "verified-current") });
-      await page.getByText("setup finished", { exact: true }).waitFor();
+      await page.getByText(READY, { exact: true }).waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await context.close();
@@ -1521,7 +1509,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
       const reason = "Could not read remote catalog: HTTP 503.";
       const sentence = `The last download failed: ${reason}`;
       const failure = page.getByText(sentence, { exact: true });
-      const idle = statusValue(status, detail, corpus, corpus);
+      const idle = statusValue(status, corpus, corpus);
       const failed = { ...idle, lastSetupFailure: reason };
       const expectFailure = async () => {
         await failure.waitFor();
@@ -1567,7 +1555,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const retry = await waitCall(page, { type: "setup", after: beforeRetry, modelKey: MODEL_330 });
         await failure.waitFor({ state: "hidden" });
         await release(page, retry.index, { value: readyValue("verified-current", "verified-current") });
-        await page.getByText("setup finished", { exact: true }).waitFor();
+        await page.getByText(READY, { exact: true }).waitFor();
         assert.equal(await failure.count(), 0);
         assert.deepEqual(errors, []);
       } finally {
