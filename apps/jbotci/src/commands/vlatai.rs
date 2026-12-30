@@ -312,8 +312,26 @@ fn render_vlatai_classification_text(
             }
         }
         WordKind::Fuhivla => {
-            let stage = word.stage.expect("fu'ivla classification carries stage");
-            out.push_str(&format!("stage: {}\n", vlatai_fuhivla_stage(stage)));
+            if let Some(form) = &word.stage {
+                for split in &form.splits {
+                    let classifier = render_latin_word_surface_for_orthography(
+                        orthography,
+                        WordKind::Fuhivla,
+                        &split.classifier.render(phoneme_options),
+                    );
+                    let hyphen = render_latin_word_surface_for_orthography(
+                        orthography,
+                        WordKind::Fuhivla,
+                        split.hyphen.as_str(),
+                    );
+                    let rest = render_latin_word_surface_for_orthography(
+                        orthography,
+                        WordKind::Fuhivla,
+                        &split.rest.render(phoneme_options),
+                    );
+                    out.push_str(&format!("stage-3 form: {classifier}-{hyphen}-{rest}\n"));
+                }
+            }
         }
         WordKind::Cmavo | WordKind::Cmevla => {}
     }
@@ -399,16 +417,6 @@ fn vlatai_rafsi_kind(kind: ValsiLujvoRafsiKind) -> &'static str {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-fn vlatai_fuhivla_stage(stage: ValsiFuhivlaStage) -> &'static str {
-    match stage {
-        ValsiFuhivlaStage::Stage3 => "stage-3",
-        ValsiFuhivlaStage::Stage4 => "stage-4",
-        ValsiFuhivlaStage::Unknown => "unknown",
-    }
-}
-
-#[requires(true)]
 #[ensures(true)]
 fn vlatai_classification_json(
     classification: &ValsiClassification,
@@ -447,6 +455,20 @@ fn vlatai_classification_json(
         value["split"] = serde_json::Value::String(split);
         value["parts"] =
             serde_json::to_value(&rendered_parts).expect("rendered lujvo parts serialize");
+    }
+    if let Some(form) = plain.and_then(|word| word.stage.as_ref()) {
+        let splits = form
+            .splits
+            .iter()
+            .map(|split| {
+                serde_json::json!({
+                    "classifier": split.classifier.render(phoneme_options),
+                    "hyphen": split.hyphen,
+                    "rest": split.rest.render(phoneme_options),
+                })
+            })
+            .collect::<Vec<_>>();
+        value["stage"] = serde_json::json!({ "stage-3-form": splits });
     }
     // Derive these forms here so consumers that only need the word class
     // do not pay to compute possible rafsi.

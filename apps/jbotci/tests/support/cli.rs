@@ -174,6 +174,210 @@ fn vlatai_json_reports_machine_readable_statuses() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn vlatai_reports_exact_stage_3_forms_in_text_json_and_orthographies() {
+    let default_text = run_cli_capture(&["jbotci", "vlatai", "le,rl,djamo"], false);
+    assert_eq!(default_text.status, CliStatus::Success);
+    assert!(default_text.stderr.is_empty());
+    assert_in_order(
+        &default_text.stdout,
+        &[
+            "valsi: le,rl,djamo\n",
+            "status: valid\n",
+            "category: fu'ivla\n",
+            "phonemes: lerldjámo\n",
+            "stage-3 form: ler-l-djámo\n",
+        ],
+    );
+    assert!(!default_text.stdout.contains("stage: "));
+
+    let ascii_text = run_cli_capture(&["jbotci", "vlatai", "--ascii", "le,rl,djamo"], false);
+    assert_eq!(ascii_text.status, CliStatus::Success);
+    assert!(ascii_text.stdout.contains("phonemes: lerldjamo\n"));
+    assert!(ascii_text.stdout.contains("stage-3 form: ler-l-djamo\n"));
+
+    let caps_text = run_cli_capture(
+        &["jbotci", "vlatai", "--mark-stress", "caps", "le,rl,djamo"],
+        false,
+    );
+    assert_eq!(caps_text.status, CliStatus::Success);
+    assert!(caps_text.stdout.contains("stage-3 form: ler-l-djAmo\n"));
+
+    let cyrillic_text = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--orthography",
+            "cyrillic",
+            "le,rl,djamo",
+        ],
+        false,
+    );
+    assert_eq!(cyrillic_text.status, CliStatus::Success);
+    assert!(
+        cyrillic_text
+            .stdout
+            .contains("stage-3 form: лер-л-джа\u{0301}мо\n"),
+        "{}",
+        cyrillic_text.stdout
+    );
+
+    let zbalermorna_text = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--orthography",
+            "zbalermorna",
+            "le,rl,djamo",
+        ],
+        false,
+    );
+    assert_eq!(zbalermorna_text.status, CliStatus::Success);
+    let rendered_word = zbalermorna_text
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("phonemes: "))
+        .expect("phonemes line");
+    let rendered_split = zbalermorna_text
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("stage-3 form: "))
+        .expect("stage-3 form line");
+    let pieces: Vec<&str> = rendered_split.split('-').collect();
+    assert_eq!(pieces.len(), 3, "{rendered_split}");
+    assert_eq!(pieces.concat(), rendered_word);
+
+    let default_json = run_cli_capture(
+        &["jbotci", "vlatai", "--format", "json", "le,rl,djamo"],
+        false,
+    );
+    assert_eq!(default_json.status, CliStatus::Success);
+    let default_value: serde_json::Value =
+        serde_json::from_str(&default_json.stdout).expect("valid JSON");
+    assert_eq!(
+        default_value[0]["classification"]["stage"],
+        serde_json::json!({
+            "stage-3-form": [{"classifier": "ler", "hyphen": "l", "rest": "djámo"}]
+        })
+    );
+
+    let ascii_json = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--ascii",
+            "--format",
+            "json",
+            "le,rl,djamo",
+        ],
+        false,
+    );
+    assert_eq!(ascii_json.status, CliStatus::Success);
+    let ascii_value: serde_json::Value =
+        serde_json::from_str(&ascii_json.stdout).expect("valid JSON");
+    assert_eq!(
+        ascii_value[0]["classification"]["stage"],
+        serde_json::json!({
+            "stage-3-form": [{"classifier": "ler", "hyphen": "l", "rest": "djamo"}]
+        })
+    );
+
+    let caps_json = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--mark-stress",
+            "caps",
+            "--format",
+            "json",
+            "le,rl,djamo",
+        ],
+        false,
+    );
+    assert_eq!(caps_json.status, CliStatus::Success);
+    let caps_value: serde_json::Value =
+        serde_json::from_str(&caps_json.stdout).expect("valid JSON");
+    assert_eq!(
+        caps_value[0]["classification"]["stage"],
+        serde_json::json!({
+            "stage-3-form": [{"classifier": "ler", "hyphen": "l", "rest": "djAmo"}]
+        })
+    );
+
+    let ambiguous_text = run_cli_capture(&["jbotci", "vlatai", "kulnrkore'a"], false);
+    assert_eq!(ambiguous_text.status, CliStatus::Success);
+    assert_in_order(
+        &ambiguous_text.stdout,
+        &[
+            "stage-3 form: kul-n-rkoré'a\n",
+            "stage-3 form: kuln-r-koré'a\n",
+        ],
+    );
+
+    let ambiguous_json = run_cli_capture(
+        &["jbotci", "vlatai", "--format", "json", "kulnrkore'a"],
+        false,
+    );
+    assert_eq!(ambiguous_json.status, CliStatus::Success);
+    let ambiguous_value: serde_json::Value =
+        serde_json::from_str(&ambiguous_json.stdout).expect("valid JSON");
+    assert_eq!(
+        ambiguous_value[0]["classification"]["stage"],
+        serde_json::json!({
+            "stage-3-form": [
+                {"classifier": "kul", "hyphen": "n", "rest": "rkoré'a"},
+                {"classifier": "kuln", "hyphen": "r", "rest": "koré'a"},
+            ]
+        })
+    );
+
+    let plain_text = run_cli_capture(&["jbotci", "vlatai", "spageti"], false);
+    assert_eq!(plain_text.status, CliStatus::Success);
+    assert!(plain_text.stdout.contains("category: fu'ivla\n"));
+    assert!(plain_text.stdout.contains("phonemes: spagéti\n"));
+    assert!(
+        !plain_text.stdout.contains("stage"),
+        "{}",
+        plain_text.stdout
+    );
+
+    let plain_json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", "spageti"], false);
+    assert_eq!(plain_json.status, CliStatus::Success);
+    let plain_value: serde_json::Value =
+        serde_json::from_str(&plain_json.stdout).expect("valid JSON");
+    assert_eq!(
+        plain_value[0]["classification"]["stage"],
+        serde_json::Value::Null
+    );
+
+    let help = Cli::command()
+        .find_subcommand_mut("vlatai")
+        .expect("vlatai subcommand")
+        .render_long_help()
+        .to_string();
+    assert!(help.contains("classification.stage"), "{help}");
+    let stage_pos = help
+        .find("\"stage-3-form\"")
+        .unwrap_or_else(|| panic!("missing stage-3-form example in help: {help}"));
+    let json_start = help[..stage_pos]
+        .rfind('{')
+        .unwrap_or_else(|| panic!("missing opening brace for stage example in help: {help}"));
+    let json_end = help[json_start..]
+        .find('`')
+        .map(|offset| json_start + offset)
+        .unwrap_or_else(|| panic!("missing closing backtick for stage example in help: {help}"));
+    let help_example: serde_json::Value = serde_json::from_str(&help[json_start..json_end])
+        .unwrap_or_else(|error| {
+            panic!(
+                "vlatai --help stage example is not valid JSON ({error}): {}",
+                &help[json_start..json_end]
+            )
+        });
+    assert_eq!(help_example, default_value[0]["classification"]["stage"]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn vlatai_reports_the_restored_selmaho_in_text_and_json() {
     let cases = [
         ("bi'e", "BIhE"),

@@ -1766,58 +1766,142 @@ pub(crate) fn is_lujvo_rafsi_fragment(text: &str) -> bool {
     false
 }
 
+/// Match every exact CLL 4.7 stage-3 form split of a fu'ivla's canonical phonemes.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|form| form.splits.len() <= 2))]
+#[bityzba::expensive_ensures(ret.as_ref().is_none_or(|form| {
+    let comma_free: String = text.chars().filter(|&value| value != ',').collect();
+    form.splits.iter().all(|split| {
+        split
+            .classifier
+            .as_str()
+            .chars()
+            .chain(std::iter::once(split.hyphen.as_char()))
+            .chain(split.rest.as_str().chars())
+            .eq(comma_free.chars())
+    })
+}))]
+pub(crate) fn fuhivla_stage_3_form(text: &str) -> Option<crate::ValsiStage3Form> {
+    // Keep original non-comma phonemes (including stress and glide marks) so
+    // display pieces preserve the original phoneme boundaries.
+    let marked: Vec<char> = text.chars().filter(|&value| value != ',').collect();
+    if marked.len() < 5 {
+        return None;
+    }
+    // Exclude experimental CGV and `mz` spellings on marked phonemes before
+    // matching (CLL 3.6 and 4.7 step 4).
+    let nuclei = NucleusIndex::new(&marked);
+    if cgv_range(nuclei.read()).is_some() || mz_pair_range(&marked).is_some() {
+        return None;
+    }
+
+    let mut splits = Vec::new();
+    for classifier_len in [3, 4] {
+        if marked.len() < classifier_len + 2 {
+            continue;
+        }
+        if !is_stage_3_classifier_chars(&marked[..classifier_len]) {
+            continue;
+        }
+        let rest_first = marked[classifier_len + 1];
+        let rest_second = marked.get(classifier_len + 2).copied();
+        let Some(expected_hyphen) =
+            expected_stage_3_hyphen_chars(marked[classifier_len - 1], rest_first, rest_second)
+        else {
+            continue;
+        };
+        if marked[classifier_len] != expected_hyphen.as_char() {
+            continue;
+        }
+        let classifier = Phonemes::from_canonical(marked[..classifier_len].iter().collect())
+            .expect("stage-3 classifier is canonical non-empty phonemes");
+        let rest = Phonemes::from_canonical(marked[classifier_len + 1..].iter().collect())
+            .expect("stage-3 rest is canonical non-empty phonemes");
+        splits.push(new!(crate::ValsiStage3Split {
+            classifier,
+            hyphen: expected_hyphen,
+            rest,
+        }));
+    }
+
+    Vec1::try_from_vec(splits)
+        .ok()
+        .map(|splits| new!(crate::ValsiStage3Form { splits }))
+}
+
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn classify_fuhivla_stage(text: &str) -> crate::ValsiFuhivlaStage {
-    // A comma marks a syllable. Filter it once, while this list is built.
-    // The recognizers read letters only.
-    let chars: Vec<char> = text.chars().filter(|value| *value != ',').collect();
-    if chars.is_empty() || !is_fuhivla_shape_slice(&chars, 0, chars.len()) {
-        return crate::ValsiFuhivlaStage::Unknown;
+pub(crate) fn is_valid_stage_3_classifier(text: &str) -> bool {
+    if text.contains(',') {
+        return false;
     }
-    if has_stage3_classifier(NucleusIndex::new(&chars).read()) {
-        crate::ValsiFuhivlaStage::Stage3
+    let mut iter = text.chars();
+    let (Some(c0), Some(c1), Some(c2)) = (iter.next(), iter.next(), iter.next()) else {
+        return false;
+    };
+    match (iter.next(), iter.next()) {
+        (None, None) => is_stage_3_classifier_chars(&[c0, c1, c2]),
+        (Some(c3), None) => is_stage_3_classifier_chars(&[c0, c1, c2, c3]),
+        _ => false,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn expected_stage_3_hyphen(
+    classifier: &str,
+    rest: &str,
+) -> Option<crate::ValsiStage3Hyphen> {
+    if classifier.contains(',') || rest.contains(',') {
+        return None;
+    }
+    let classifier_last = classifier.chars().last()?;
+    let mut rest_chars = rest.chars();
+    let rest_first = rest_chars.next()?;
+    let rest_second = rest_chars.next();
+    expected_stage_3_hyphen_chars(classifier_last, rest_first, rest_second)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_stage_3_classifier_chars(chars: &[char]) -> bool {
+    match *chars {
+        [c0, c1, c2] => {
+            (is_consonant(c0) && is_vowel(c1) && is_consonant(c2))
+                || (initial_pair_chars(c0, c1) && is_vowel(c2))
+        }
+        [c0, c1, c2, c3] => {
+            (is_consonant(c0) && is_vowel(c1) && permissible_consonant_pair(c2, c3))
+                || (initial_pair_chars(c0, c1) && is_vowel(c2) && is_consonant(c3))
+        }
+        _ => false,
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.is_some() == is_consonant(rest_first))]
+fn expected_stage_3_hyphen_chars(
+    classifier_last: char,
+    rest_first: char,
+    rest_second: Option<char>,
+) -> Option<crate::ValsiStage3Hyphen> {
+    if !is_consonant(rest_first) {
+        return None;
+    }
+    let use_l = (classifier_last == 'r' && rest_first == 'n')
+        || (classifier_last == 'n' && rest_first == 'r')
+        || (classifier_last == 'r'
+            && matches!(
+                (rest_first, rest_second),
+                ('t', Some('c' | 's')) | ('d', Some('j' | 'z'))
+            ));
+    if use_l {
+        Some(crate::ValsiStage3Hyphen::L)
+    } else if classifier_last == 'r' || rest_first == 'r' {
+        Some(crate::ValsiStage3Hyphen::N)
     } else {
-        crate::ValsiFuhivlaStage::Stage4
+        Some(crate::ValsiStage3Hyphen::R)
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn has_stage3_classifier(nuclei: NucleusLookahead<'_>) -> bool {
-    let chars = nuclei.chars;
-    let end = chars.len();
-    // One cache for every classifier trial. A fresh cache per trial would
-    // repeat the same candidate's recognizer from scratch.
-    let cache = MorphologyRecognitionCache::new(chars);
-    for classifier_end in y_rafsi_ends(nuclei, 0)
-        .into_iter()
-        .chain(hy_rafsi_ends(nuclei, 0))
-        .chain(rn_hyphenated_classifier_ends(nuclei, 0))
-    {
-        if classifier_end < end && is_fuhivla_shape_slice_with_cache(classifier_end, end, &cache) {
-            return true;
-        }
-    }
-    false
-}
-
-#[requires(index <= nuclei.chars.len())]
-#[ensures(ret.iter().all(|end| *end > index && *end <= nuclei.chars.len()))]
-fn rn_hyphenated_classifier_ends(nuclei: NucleusLookahead<'_>, index: usize) -> Vec<usize> {
-    let chars = nuclei.chars;
-    let mut ends = Vec::new();
-    for base_end in long_rafsi_ends(nuclei, index)
-        .into_iter()
-        .chain(cvc_rafsi_end(nuclei, index))
-        .chain(ccv_rafsi_end(nuclei, index))
-        .chain(cvv_rafsi_base_ends(nuclei, index))
-    {
-        if let Some(end) = r_hyphen_end(chars, base_end).or_else(|| n_hyphen_end(chars, base_end)) {
-            ends.push(end);
-        }
-    }
-    ends
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

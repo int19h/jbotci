@@ -816,6 +816,20 @@ impl ValsiClassification {
 #[invariant(*category == WordKind::Cmavo || selmaho.is_none())]
 #[invariant(*category == WordKind::Lujvo || (split.is_none() && parts.is_empty()))]
 #[invariant(*category == WordKind::Fuhivla || stage.is_none())]
+#[expensive_invariant(stage.as_ref().is_none_or(|form| {
+    form.splits.iter().all(|split| {
+        split
+            .classifier
+            .as_str()
+            .chars()
+            .chain(std::iter::once(split.hyphen.as_char()))
+            .chain(split.rest.as_str().chars())
+            .eq(phonemes.as_str().chars().filter(|&value| value != ','))
+    })
+}))]
+#[expensive_invariant(
+    *category != WordKind::Fuhivla || *stage == segment::fuhivla_stage_3_form(phonemes.as_str())
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct PlainWordClassification {
@@ -824,7 +838,7 @@ pub struct PlainWordClassification {
     pub selmaho: Option<Selmaho>,
     pub split: Option<String>,
     pub parts: Vec<ValsiLujvoPart>,
-    pub stage: Option<ValsiFuhivlaStage>,
+    pub stage: Option<ValsiStage3Form>,
 }
 
 #[invariant(!text.is_empty())]
@@ -867,11 +881,91 @@ define_string_enum_metadata! {
 define_string_enum_metadata! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "kebab-case")]
-    pub enum ValsiFuhivlaStage {
-        Stage3 => ("STAGE3", "stage3"),
-        Stage4 => ("STAGE4", "stage4"),
-        Unknown => ("UNKNOWN", "unknown"),
+    pub enum ValsiStage3Hyphen {
+        R => ("R", "r"),
+        N => ("N", "n"),
+        L => ("L", "l"),
     }
+}
+
+impl ValsiStage3Hyphen {
+    #[requires(true)]
+    #[ensures(matches!(ret, 'r' | 'n' | 'l'))]
+    pub fn as_char(self) -> char {
+        match self {
+            Self::R => 'r',
+            Self::N => 'n',
+            Self::L => 'l',
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(matches!(ret, "r" | "n" | "l"))]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::R => "r",
+            Self::N => "n",
+            Self::L => "l",
+        }
+    }
+}
+
+impl fmt::Display for ValsiStage3Hyphen {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[invariant(!classifier.as_str().contains(',') && !rest.as_str().contains(','), "stage-3 split phonemes must not contain commas")]
+#[invariant(segment::is_valid_stage_3_classifier(classifier.as_str()), "stage-3 classifier must have CVC, CCV, CVCC, or CCVC shape with legal pairs")]
+#[invariant(rest.as_str().chars().next().is_some_and(is_consonant), "stage-3 rest must start with a consonant")]
+#[invariant(segment::expected_stage_3_hyphen(classifier.as_str(), rest.as_str()) == Some(*hyphen), "stage-3 hyphen must match the classifier and rest boundary")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ValsiStage3Split {
+    pub classifier: Phonemes,
+    pub hyphen: ValsiStage3Hyphen,
+    pub rest: Phonemes,
+}
+
+impl ValsiStage3Split {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn render(&self, options: PhonemeRenderOptions) -> String {
+        let mut text = String::new();
+        self.write_rendered(options, &mut text)
+            .expect("String accepts stage-3 split");
+        text
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn write_rendered(
+        &self,
+        options: PhonemeRenderOptions,
+        output: &mut impl fmt::Write,
+    ) -> fmt::Result {
+        write_rendered_phonemes(self.classifier.as_str(), options, output)?;
+        output.write_char('-')?;
+        output.write_str(self.hyphen.as_str())?;
+        output.write_char('-')?;
+        write_rendered_phonemes(self.rest.as_str(), options, output)
+    }
+}
+
+#[invariant(splits.len() <= 2, "a stage-3 form has at most two splits")]
+#[invariant(
+    splits.windows(2).all(|pair| {
+        pair[0].classifier.as_str().chars().count() < pair[1].classifier.as_str().chars().count()
+    }),
+    "stage-3 splits must appear in strictly increasing classifier length order"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValsiStage3Form {
+    #[serde(rename = "stage-3-form")]
+    pub splits: Vec1<ValsiStage3Split>,
 }
 
 define_string_enum_metadata! {
@@ -3070,7 +3164,7 @@ fn plain_word_classification(word: &Word) -> PlainWordClassification {
         }
         WordKind::Fuhivla => new!(PlainWordClassification {
             category: WordKind::Fuhivla,
-            stage: Some(segment::classify_fuhivla_stage(phonemes.as_str())),
+            stage: segment::fuhivla_stage_3_form(phonemes.as_str()),
             phonemes: phonemes,
             selmaho: None,
             split: None,
@@ -4491,26 +4585,251 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn valsi_analysis_labels_fuhivla_stage() {
-        let stage3 = analyze_valsi("cidjrspageti");
-        let stage3_word = stage3
-            .result
-            .classification
-            .as_ref()
-            .and_then(ValsiClassification::plain_word)
-            .expect("valid plain word classification");
-        assert_eq!(stage3_word.category, WordKind::Fuhivla);
-        assert_eq!(stage3_word.stage, Some(ValsiFuhivlaStage::Stage3));
+    fn valsi_analysis_reports_exact_stage_3_forms() {
+        let plain = PhonemeRenderOptions {
+            mark_stress: StressMark::None,
+            mark_glides: GlideMark::None,
+        };
+        let stage_splits = |input: &str| -> Vec<String> {
+            let analysis = analyze_valsi(input);
+            assert_eq!(
+                analysis.result.status,
+                ValsiAnalysisStatus::Valid,
+                "{input}: {:?}",
+                analysis.result.error
+            );
+            let word = analysis
+                .result
+                .classification
+                .as_ref()
+                .and_then(ValsiClassification::plain_word)
+                .unwrap_or_else(|| panic!("{input}: expected plain word classification"));
+            assert_eq!(word.category, WordKind::Fuhivla, "{input}");
+            word.stage
+                .as_ref()
+                .map(|form| {
+                    form.splits
+                        .iter()
+                        .map(|split| split.render(plain))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
 
-        let stage4 = analyze_valsi("spageti");
-        let stage4_word = stage4
+        let positive_cases: &[(&str, &[&str])] = &[
+            ("cidjrspageti", &["cidj-r-spageti"]),
+            ("djarspageti", &["dja-r-spageti"]),
+            ("saskrku'arka", &["sask-r-ku'arka"]),
+            ("tricrxaceru", &["tric-r-xaceru"]),
+            ("ricrxaceru", &["ric-r-xaceru"]),
+            ("saktrxaceru", &["sakt-r-xaceru"]),
+            ("cirlrbri", &["cirl-r-bri"]),
+            ("sincrkobra", &["sinc-r-kobra"]),
+            ("lerfrdjamo", &["lerf-r-djamo"]),
+            ("lerldjamo", &["ler-l-djamo"]),
+            ("bangrblgari'a", &["bang-r-blgari'a"]),
+            ("gugdrblgari'a", &["gugd-r-blgari'a"]),
+            ("bangrkore'a", &["bang-r-kore'a"]),
+            ("kulnrblgari'a", &["kul-n-rblgari'a", "kuln-r-blgari'a"]),
+            ("kulnrkore'a", &["kul-n-rkore'a", "kuln-r-kore'a"]),
+            ("cmacrntegrale", &["cmac-r-ntegrale"]),
+            ("cidjrkatulu", &["cidj-r-katulu"]),
+            ("cmacrnintegrale", &["cmac-r-nintegrale"]),
+            ("dinjrnintegrale", &["dinj-r-nintegrale"]),
+            ("tarmrnintegrale", &["tarm-r-nintegrale"]),
+            ("lerntamo", &["ler-n-tamo"]),
+            ("ricnramo", &["ric-n-ramo"]),
+            ("lerlnamo", &["ler-l-namo"]),
+            ("banlramo", &["ban-l-ramo"]),
+            ("lerltcamo", &["ler-l-tcamo"]),
+            ("lerltsamo", &["ler-l-tsamo"]),
+            ("lerldzamo", &["ler-l-dzamo"]),
+            ("cidrntama", &["cid-r-ntama", "cidr-n-tama"]),
+            // CLL 4.46-4.56 with commas as printed.
+            ("cid,jr,spageti", &["cidj-r-spageti"]),
+            ("djar,spageti", &["dja-r-spageti"]),
+            ("tri,cr,xaceru", &["tric-r-xaceru"]),
+            ("ri,cr,xaceru", &["ric-r-xaceru"]),
+            ("cir,lr,bri", &["cirl-r-bri"]),
+            ("sin,cr,kobra", &["sinc-r-kobra"]),
+            ("sas,kr,ku'arka", &["sask-r-ku'arka"]),
+            ("ler,fr,djamo", &["lerf-r-djamo"]),
+            ("le,rl,djamo", &["ler-l-djamo"]),
+            ("ban,gr,blgari'a", &["bang-r-blgari'a"]),
+            ("kul,nr,blgari'a", &["kul-n-rblgari'a", "kuln-r-blgari'a"]),
+            ("gug,dr,blgari'a", &["gugd-r-blgari'a"]),
+        ];
+        for &(input, expected) in positive_cases {
+            let expected: Vec<String> = expected.iter().map(|&s| s.to_owned()).collect();
+            assert_eq!(stage_splits(input), expected, "{input}");
+        }
+
+        // Default marks preserve stress on classifier (`cirlrbri`) or rest (`le,rl,djamo`).
+        let cirlrbri = analyze_valsi("cirlrbri");
+        let cirlrbri_word = cirlrbri
             .result
             .classification
             .as_ref()
             .and_then(ValsiClassification::plain_word)
-            .expect("valid plain word classification");
-        assert_eq!(stage4_word.category, WordKind::Fuhivla);
-        assert_eq!(stage4_word.stage, Some(ValsiFuhivlaStage::Stage4));
+            .expect("plain word");
+        let cirlrbri_form = cirlrbri_word.stage.as_ref().expect("stage-3 form");
+        assert_eq!(
+            cirlrbri_form.splits[0].render(PhonemeRenderOptions::default()),
+            "círl-r-bri"
+        );
+
+        let absent_cases = [
+            "riclkobra",
+            "ricnkobra",
+            "lerltamo",
+            "kanria",
+            "cidjrxia",
+            "cidjrkamzi",
+            "baurspageti",
+            "ba'irspageti",
+            "cimzrspageti",
+            "spageti",
+            "ku'arka",
+            ".integrale",
+            "slinkuui",
+            "spraile",
+            "ro'i'inre'o",
+            "tarmkani",
+            "tabdmkani",
+        ];
+        for input in absent_cases {
+            assert!(stage_splits(input).is_empty(), "{input}");
+        }
+
+        let invalid_cases = [
+            "cidjrktulu",
+            "lerndjamo",
+            "slinku'i",
+            "tcalfe",
+            "ktraile",
+            "trkaile",
+            "ctckrana",
+            "tabdmlani",
+            "barkfa",
+            "me la'o ly. spaghetti .ly.",
+            "bri",
+        ];
+        for input in invalid_cases {
+            let analysis = analyze_valsi(input);
+            assert_eq!(
+                analysis.result.status,
+                ValsiAnalysisStatus::Invalid,
+                "{input}"
+            );
+            assert!(analysis.result.classification.is_none(), "{input}");
+        }
+
+        for input in ["me la .spagetis.", "xaceru"] {
+            let analysis = analyze_valsi(input);
+            assert_eq!(
+                analysis.result.status,
+                ValsiAnalysisStatus::NotSingleWord,
+                "{input}"
+            );
+            assert!(analysis.result.words.len() > 1, "{input}");
+        }
+
+        for input in ["kobra", "djamo"] {
+            let analysis = analyze_valsi(input);
+            let word = analysis
+                .result
+                .classification
+                .as_ref()
+                .and_then(ValsiClassification::plain_word)
+                .expect("plain word");
+            assert_eq!(word.category, WordKind::Gismu, "{input}");
+            assert!(word.stage.is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stage_3_form_serde_round_trips_and_rejects_inconsistent_shapes() {
+        for input in ["le,rl,djamo", "kulnrkore'a", "spageti"] {
+            let analysis = analyze_valsi(input);
+            let word = analysis
+                .result
+                .classification
+                .as_ref()
+                .and_then(ValsiClassification::plain_word)
+                .expect("plain word");
+            let json = serde_json::to_string(word).expect("serialize classification");
+            let decoded: PlainWordClassification =
+                serde_json::from_str(&json).expect("deserialize classification");
+            assert_eq!(&decoded, word, "{input}");
+        }
+
+        let single = analyze_valsi("le,rl,djamo");
+        let single_word = single
+            .result
+            .classification
+            .as_ref()
+            .and_then(ValsiClassification::plain_word)
+            .expect("plain word");
+        assert_eq!(
+            serde_json::to_value(&single_word.stage).expect("serialize stage"),
+            serde_json::json!({
+                "stage-3-form": [{"classifier": "ler", "hyphen": "l", "rest": "djámo"}]
+            })
+        );
+
+        let invalid_json_cases = [
+            // Non-fu'ivla with a stage-3 form.
+            r#"{"category":"gismu","phonemes":"kláma","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ler","hyphen":"l","rest":"djámo"}]}}"#,
+            // Empty split list.
+            r#"{"category":"fu'ivla","phonemes":"lerldjámo","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[]}}"#,
+            // More than two splits.
+            r#"{"category":"fu'ivla","phonemes":"kulnrkoré'a","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"kul","hyphen":"n","rest":"rkoré'a"},{"classifier":"kuln","hyphen":"r","rest":"koré'a"},{"classifier":"cidj","hyphen":"r","rest":"spagéti"}]}}"#,
+            // Non-increasing classifier lengths (4 before 3).
+            r#"{"category":"fu'ivla","phonemes":"kulnrkoré'a","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"kuln","hyphen":"r","rest":"koré'a"},{"classifier":"kul","hyphen":"n","rest":"rkoré'a"}]}}"#,
+            // Equal classifier lengths (3 and 3).
+            r#"{"category":"fu'ivla","phonemes":"lerldjámo","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ler","hyphen":"l","rest":"djámo"},{"classifier":"ler","hyphen":"l","rest":"djámo"}]}}"#,
+            // Vowel-initial rest.
+            r#"{"category":"fu'ivla","phonemes":"cidjragéti","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"cidj","hyphen":"r","rest":"agéti"}]}}"#,
+            // Invalid hyphen enum value.
+            r#"{"category":"fu'ivla","phonemes":"lerldjámo","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ler","hyphen":"y","rest":"djámo"}]}}"#,
+            // Wrong hyphen for boundary.
+            r#"{"category":"fu'ivla","phonemes":"ricnkóbra","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ric","hyphen":"n","rest":"kóbra"}]}}"#,
+            // Wrong hyphen for r + t (not tc/ts).
+            r#"{"category":"fu'ivla","phonemes":"lerltámo","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ler","hyphen":"l","rest":"támo"}]}}"#,
+            // CVV classifier rejected.
+            r#"{"category":"fu'ivla","phonemes":"baurspagéti","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"bau","hyphen":"r","rest":"spagéti"}]}}"#,
+            // CV'V classifier rejected.
+            r#"{"category":"fu'ivla","phonemes":"ku'árka","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ku'a","hyphen":"r","rest":"ka"}]}}"#,
+            // Forbidden pair in CVCC classifier rejected.
+            r#"{"category":"fu'ivla","phonemes":"cimzrspagéti","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"cimz","hyphen":"r","rest":"spagéti"}]}}"#,
+            // Comma inside classifier rejected.
+            r#"{"category":"fu'ivla","phonemes":"lerldjámo","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"le,r","hyphen":"l","rest":"djámo"}]}}"#,
+        ];
+        for json in invalid_json_cases {
+            serde_json::from_str::<PlainWordClassification>(json)
+                .expect_err(&format!("invalid classification must be rejected: {json}"));
+        }
+
+        #[cfg(feature = "expensive_contracts")]
+        {
+            // Concatenation does not match phonemes.
+            serde_json::from_str::<PlainWordClassification>(
+                r#"{"category":"fu'ivla","phonemes":"spagéti","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"ler","hyphen":"l","rest":"djámo"}]}}"#,
+            )
+            .expect_err("concatenation mismatch must be rejected under expensive_contracts");
+            // Incomplete match set (missing second split).
+            serde_json::from_str::<PlainWordClassification>(
+                r#"{"category":"fu'ivla","phonemes":"kulnrkoré'a","selmaho":null,"split":null,"parts":[],"stage":{"stage-3-form":[{"classifier":"kul","hyphen":"n","rest":"rkoré'a"}]}}"#,
+            )
+            .expect_err("incomplete split list must be rejected under expensive_contracts");
+            // Missing stage-3 form when word matches.
+            serde_json::from_str::<PlainWordClassification>(
+                r#"{"category":"fu'ivla","phonemes":"cidjrspagéti","selmaho":null,"split":null,"parts":[],"stage":null}"#,
+            )
+            .expect_err("absent stage on stage-3 form must be rejected under expensive_contracts");
+        }
     }
 
     #[test]
@@ -4783,8 +5102,12 @@ mod tests {
             Ok(LujvoPart::Hyphen(_))
         ));
         assert_eq!(
-            segment::classify_fuhivla_stage("spag,eti"),
-            segment::classify_fuhivla_stage("spageti")
+            segment::fuhivla_stage_3_form("spag,eti"),
+            segment::fuhivla_stage_3_form("spageti")
+        );
+        assert_eq!(
+            segment::fuhivla_stage_3_form("le,rl,djámo"),
+            segment::fuhivla_stage_3_form("lerldjámo")
         );
     }
 
