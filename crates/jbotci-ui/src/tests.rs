@@ -6014,6 +6014,164 @@ fn vlacku_jvozba_storage_keeps_entry_selection_for_the_same_snapshot() {
     );
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn render_vlacku_jvozba_pane_probe(open: bool) -> Element {
+    let pane = use_signal(move || VlackuJvozbaPaneState {
+        open,
+        mode: VlackuJvozbaMode::Lujvo,
+        items: vec![
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::Word,
+                value: "klama".to_owned(),
+                source: None,
+                indent_level: 0,
+            },
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::FixedRafsi,
+                value: "kla".to_owned(),
+                source: Some("klama".to_owned()),
+                indent_level: 0,
+            },
+        ],
+    });
+    let drag = use_signal(|| None);
+    render_vlacku_jvozba_pane(pane, drag, GentufaOrthography::Latin)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_jvozba_closed_pane_renders_no_body_controls() {
+    let mut closed = VirtualDom::new_with_props(render_vlacku_jvozba_pane_probe, false);
+    closed.rebuild_in_place();
+    let closed_html = dioxus::ssr::render(&closed);
+    assert!(
+        closed_html.contains("data-jvozba-toggle=\"1\""),
+        "{closed_html}"
+    );
+    assert!(
+        closed_html.contains("id=\"dictionary-jvozba-body\""),
+        "{closed_html}"
+    );
+    assert!(
+        !closed_html.contains("dictionary-jvozba-output"),
+        "{closed_html}"
+    );
+    assert!(
+        !closed_html.contains("dictionary-jvozba-clear"),
+        "{closed_html}"
+    );
+    assert!(
+        !closed_html.contains("dictionary-jvozba-list"),
+        "{closed_html}"
+    );
+    assert!(!closed_html.contains("lujvo"), "{closed_html}");
+
+    let mut open = VirtualDom::new_with_props(render_vlacku_jvozba_pane_probe, true);
+    open.rebuild_in_place();
+    let open_html = dioxus::ssr::render(&open);
+    assert!(
+        open_html.contains("dictionary-jvozba-output"),
+        "{open_html}"
+    );
+    assert!(open_html.contains("dictionary-jvozba-clear"), "{open_html}");
+    assert!(open_html.contains("dictionary-jvozba-list"), "{open_html}");
+    assert!(open_html.contains("lujvo"), "{open_html}");
+    assert!(open_html.contains("klama"), "{open_html}");
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn run_vlacku_jvozba_drag_probe() -> Element {
+    let mut pane = use_signal(|| VlackuJvozbaPaneState {
+        open: true,
+        mode: VlackuJvozbaMode::Lujvo,
+        items: vec![
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::Word,
+                value: "klama".to_owned(),
+                source: None,
+                indent_level: 0,
+            },
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::FixedRafsi,
+                value: "kla".to_owned(),
+                source: Some("klama".to_owned()),
+                indent_level: 0,
+            },
+        ],
+    });
+    let mut drag = use_signal(|| None);
+
+    // Drag 0 over 1 then cancel via dragend: preview clears and order stays.
+    start_vlacku_jvozba_drag(&mut drag, 0);
+    set_vlacku_jvozba_drag_target(&mut drag, 1);
+    assert_eq!((*drag.read()).map(|state| state.target_index), Some(1));
+    finish_vlacku_jvozba_drag(&mut drag);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["klama", "kla"]
+    );
+
+    // Drop on the same index clears drag without changing order.
+    start_vlacku_jvozba_drag(&mut drag, 0);
+    commit_vlacku_jvozba_drag(&mut pane, &mut drag, 0);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["klama", "kla"]
+    );
+
+    // Drop on a distinct receiving index moves the item and clears drag.
+    start_vlacku_jvozba_drag(&mut drag, 0);
+    commit_vlacku_jvozba_drag(&mut pane, &mut drag, 1);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["kla", "klama"]
+    );
+
+    // Subsequent dragend after drop is a no-op.
+    finish_vlacku_jvozba_drag(&mut drag);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["kla", "klama"]
+    );
+
+    rsx! {}
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_jvozba_drag_commits_only_on_drop_and_clears_on_dragend() {
+    let mut dom = VirtualDom::new(run_vlacku_jvozba_drag_probe);
+    dom.rebuild_in_place();
+}
+
 #[requires(row_span > 0)]
 #[ensures(ret.row == row)]
 fn test_gentufa_block(
