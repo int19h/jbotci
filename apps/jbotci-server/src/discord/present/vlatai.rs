@@ -5,7 +5,7 @@
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{
     GlideMark, PhonemeRenderOptions, StressMark, ValsiAnalysisStatus, ValsiClassification,
-    ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
+    ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
 };
 use jbotci_output::{
     BracketRenderOptions, GlyphStyle, LojbanOrthography, pretty_valsi_brackets_with_limit,
@@ -151,16 +151,6 @@ fn classification_lines_in_scope(
             escape_in_scope(selmaho, text_scope)
         )));
     }
-    if let Some(stage) = classification.plain_word().and_then(|word| word.stage) {
-        head.push_str(&text_scope.format(format_args!(
-            " · {}",
-            match stage {
-                ValsiFuhivlaStage::Stage3 => "stage 3",
-                ValsiFuhivlaStage::Stage4 => "stage 4",
-                ValsiFuhivlaStage::Unknown => "stage unknown",
-            }
-        )));
-    }
     let mut rendered_phonemes = text_scope.buffer();
     if classification
         .write_phonemes(phonemes, &mut rendered_phonemes)
@@ -211,6 +201,17 @@ fn classification_lines_in_scope(
                     &text_scope.format(format_args!("parts: {}", text_scope.join(&parts, " + "))),
                     text_scope,
                 ));
+            }
+        }
+        if word.category == WordKind::Fuhivla
+            && let Some(form) = &word.stage
+        {
+            for split in &form.splits {
+                let mut detail = text_scope.buffer_with("stage-3 form: ");
+                if split.write_rendered(phonemes, &mut detail).is_err() {
+                    return Vec::new();
+                }
+                lines.push(subtext_in_scope(&detail.into_piece(), text_scope));
             }
         }
     }
@@ -360,5 +361,112 @@ mod tests {
             let rendered = render(&report, &request(input, VlataiOptions::default()));
             assert!(rendered.body.join("\n").contains(label), "{rendered:?}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fuhivla_stage_3_forms_render_as_detail_lines_and_follow_options() {
+        let options = MorphologyOptions::default();
+
+        let single_report = analyze_vlatai("le,rl,djamo", &options, None).expect("report");
+        let single_rendered = render(
+            &single_report,
+            &request("le,rl,djamo", VlataiOptions::default()),
+        );
+        let single_body = single_rendered.body.join("\n");
+        let single_lines: Vec<&str> = single_body.lines().collect();
+        assert!(
+            single_lines[1].contains("fu'ivla · phonemes `lerldjámo`"),
+            "{single_body}"
+        );
+        assert!(
+            !single_lines[1].contains("stage"),
+            "heading must not carry a stage label: {single_body}"
+        );
+        assert!(
+            single_body.contains("-# stage-3 form\\: ler-l-djámo"),
+            "{single_body}"
+        );
+
+        let unmarked = render(
+            &single_report,
+            &request(
+                "le,rl,djamo",
+                VlataiOptions {
+                    mark_stress: false,
+                    ..VlataiOptions::default()
+                },
+            ),
+        );
+        let unmarked_body = unmarked.body.join("\n");
+        assert!(
+            unmarked_body.contains("-# stage-3 form\\: ler-l-djamo"),
+            "{unmarked_body}"
+        );
+        assert!(!unmarked_body.contains('á'), "{unmarked_body}");
+
+        let quiet = render(
+            &single_report,
+            &request(
+                "le,rl,djamo",
+                VlataiOptions {
+                    show_details: false,
+                    ..VlataiOptions::default()
+                },
+            ),
+        );
+        let quiet_body = quiet.body.join("\n");
+        assert!(!quiet_body.contains("stage-3 form"), "{quiet_body}");
+
+        let ambiguous_report = analyze_vlatai("kulnrkore'a", &options, None).expect("report");
+        let ambiguous_rendered = render(
+            &ambiguous_report,
+            &request("kulnrkore'a", VlataiOptions::default()),
+        );
+        let ambiguous_body = ambiguous_rendered.body.join("\n");
+        let first = ambiguous_body
+            .find("-# stage-3 form\\: kul-n-rkoré'a")
+            .unwrap_or_else(|| panic!("missing first split: {ambiguous_body}"));
+        let second = ambiguous_body
+            .find("-# stage-3 form\\: kuln-r-koré'a")
+            .unwrap_or_else(|| panic!("missing second split: {ambiguous_body}"));
+        assert!(first < second, "{ambiguous_body}");
+
+        let ambiguous_quiet = render(
+            &ambiguous_report,
+            &request(
+                "kulnrkore'a",
+                VlataiOptions {
+                    show_details: false,
+                    ..VlataiOptions::default()
+                },
+            ),
+        );
+        assert!(
+            !ambiguous_quiet.body.join("\n").contains("stage-3 form"),
+            "{}",
+            ambiguous_quiet.body.join("\n")
+        );
+
+        let plain_report = analyze_vlatai("spageti", &options, None).expect("report");
+        let plain_rendered = render(&plain_report, &request("spageti", VlataiOptions::default()));
+        let plain_body = plain_rendered.body.join("\n");
+        assert!(
+            plain_body.contains("fu'ivla · phonemes `spagéti`"),
+            "{plain_body}"
+        );
+        assert!(!plain_body.contains("stage"), "{plain_body}");
+
+        // Tight text budget truncates cleanly without panicking.
+        let tight_scope = jbotci_output::budget::TextScope::new(
+            jbotci_output::budget::ByteLimit::new(48).expect("positive limit"),
+        );
+        let _ = render_in_scope(
+            &ambiguous_report,
+            &request("kulnrkore'a", VlataiOptions::default()),
+            &tight_scope,
+        );
+        assert!(tight_scope.is_exceeded());
     }
 }
