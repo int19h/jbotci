@@ -27,9 +27,11 @@ pub(super) fn gentufa_page_snapshot(
 pub(super) enum GentufaToolbarLayout {
     OneRow,
     #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-    TwoRows,
+    IconsInline,
     #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-    ThreeRows,
+    IconsControlsBelow,
+    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
+    IconsStacked,
 }
 
 impl GentufaToolbarLayout {
@@ -39,9 +41,11 @@ impl GentufaToolbarLayout {
         match self {
             Self::OneRow => "is-one-row",
             #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-            Self::TwoRows => "is-two-rows",
+            Self::IconsInline => "is-one-row is-icons",
             #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-            Self::ThreeRows => "is-three-rows",
+            Self::IconsControlsBelow => "is-two-rows is-icons",
+            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
+            Self::IconsStacked => "is-three-rows is-icons",
         }
     }
 }
@@ -49,7 +53,8 @@ impl GentufaToolbarLayout {
 #[invariant(
     available_width.is_finite() && *available_width > 0.0
         && one_row_required_width.is_finite() && *one_row_required_width > 0.0
-        && two_rows_required_width.is_finite() && *two_rows_required_width > 0.0
+        && icons_inline_required_width.is_finite() && *icons_inline_required_width > 0.0
+        && icons_min_required_width.is_finite() && *icons_min_required_width > 0.0
 )]
 #[cfg_attr(
     all(not(target_arch = "wasm32"), feature = "desktop"),
@@ -62,27 +67,24 @@ impl GentufaToolbarLayout {
 pub(super) struct GentufaToolbarMetrics {
     available_width: f64,
     one_row_required_width: f64,
-    two_rows_required_width: f64,
+    icons_inline_required_width: f64,
+    icons_min_required_width: f64,
 }
 
 #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
-#[ensures(ret == if metrics.one_row_required_width <= metrics.available_width {
-    GentufaToolbarLayout::OneRow
-} else if metrics.two_rows_required_width <= metrics.available_width {
-    GentufaToolbarLayout::TwoRows
-} else {
-    GentufaToolbarLayout::ThreeRows
-})]
+#[ensures(ret == GentufaToolbarLayout::OneRow -> metrics.one_row_required_width <= metrics.available_width)]
 pub(super) fn gentufa_toolbar_layout_from_metrics(
     metrics: GentufaToolbarMetrics,
 ) -> GentufaToolbarLayout {
     if metrics.one_row_required_width <= metrics.available_width {
         GentufaToolbarLayout::OneRow
-    } else if metrics.two_rows_required_width <= metrics.available_width {
-        GentufaToolbarLayout::TwoRows
+    } else if metrics.icons_inline_required_width <= metrics.available_width {
+        GentufaToolbarLayout::IconsInline
+    } else if metrics.icons_min_required_width <= metrics.available_width {
+        GentufaToolbarLayout::IconsControlsBelow
     } else {
-        GentufaToolbarLayout::ThreeRows
+        GentufaToolbarLayout::IconsStacked
     }
 }
 
@@ -107,11 +109,13 @@ fn measure_gentufa_toolbar_metrics() -> Option<GentufaToolbarMetrics> {
     let document = web_sys::window()?.document()?;
     let live = document.get_element_by_id("gentufa-view-toolbar")?;
     let probe = document.get_element_by_id("gentufa-toolbar-fit-probe")?;
-    let first_row_probe = document.get_element_by_id("gentufa-toolbar-first-row-fit-probe")?;
+    let icons_inline = document.get_element_by_id("gentufa-toolbar-icons-inline-probe")?;
+    let icons_min = document.get_element_by_id("gentufa-toolbar-icons-min-probe")?;
     try_new!(GentufaToolbarMetrics {
         available_width: element_content_box_width(&live),
         one_row_required_width: element_content_box_width(&probe),
-        two_rows_required_width: element_content_box_width(&first_row_probe),
+        icons_inline_required_width: element_content_box_width(&icons_inline),
+        icons_min_required_width: element_content_box_width(&icons_min),
     })
     .ok()
 }
@@ -124,14 +128,16 @@ async fn measure_gentufa_toolbar_metrics() -> Option<GentufaToolbarMetrics> {
         r##"
         const live = jbotciShell.querySelector("#gentufa-view-toolbar");
         const probe = jbotciShell.querySelector("#gentufa-toolbar-fit-probe");
-        const firstRowProbe = jbotciShell.querySelector("#gentufa-toolbar-first-row-fit-probe");
-        if (!live || !probe || !firstRowProbe) {
+        const iconsInline = jbotciShell.querySelector("#gentufa-toolbar-icons-inline-probe");
+        const iconsMin = jbotciShell.querySelector("#gentufa-toolbar-icons-min-probe");
+        if (!live || !probe || !iconsInline || !iconsMin) {
             return null;
         }
         return {
             available_width: live.getBoundingClientRect().width,
             one_row_required_width: probe.getBoundingClientRect().width,
-            two_rows_required_width: firstRowProbe.getBoundingClientRect().width,
+            icons_inline_required_width: iconsInline.getBoundingClientRect().width,
+            icons_min_required_width: iconsMin.getBoundingClientRect().width,
         };
         "##,
     )
@@ -149,8 +155,13 @@ fn observe_gentufa_toolbar(
     on_resize: Callback<()>,
 ) -> Option<ElementResizeObserver> {
     let probe = document.get_element_by_id("gentufa-toolbar-fit-probe")?;
-    let first_row_probe = document.get_element_by_id("gentufa-toolbar-first-row-fit-probe")?;
-    ElementResizeObserver::attach(live.clone(), &[&live, &probe, &first_row_probe], on_resize)
+    let icons_inline = document.get_element_by_id("gentufa-toolbar-icons-inline-probe")?;
+    let icons_min = document.get_element_by_id("gentufa-toolbar-icons-min-probe")?;
+    ElementResizeObserver::attach(
+        live.clone(),
+        &[&live, &probe, &icons_inline, &icons_min],
+        on_resize,
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -212,7 +223,8 @@ fn use_gentufa_toolbar_observer(
         observePageBoxes(bridge, (root) => [
             root.querySelector("#gentufa-view-toolbar"),
             root.querySelector("#gentufa-toolbar-fit-probe"),
-            root.querySelector("#gentufa-toolbar-first-row-fit-probe"),
+            root.querySelector("#gentufa-toolbar-icons-inline-probe"),
+            root.querySelector("#gentufa-toolbar-icons-min-probe"),
         ]);
         "##,
         move || schedule_gentufa_toolbar_layout_measure(layout),
@@ -487,8 +499,8 @@ pub(super) fn render_text_output_tabs(
                     aria_selected: if mode == current { "true" } else { "false" },
                     aria_controls: "gentufa-text-output",
                     tabindex: if mode == current { "0" } else { "-1" },
-                    title: "{mode.tab_title()}",
-                    "data-label": "{mode.tab_label()}",
+                    aria_label: "{mode.tab_label()}",
+                    title: "{mode.tab_label()}: {mode.tab_title()}",
                     onclick: move |_| {
                         output.set(mode);
                         focus_text_output_tab(mode);
@@ -501,9 +513,67 @@ pub(super) fn render_text_output_tabs(
                             focus_text_output_tab(next);
                         }
                     },
-                    "{mode.tab_label()}"
+                    { render_gentufa_tab_face(mode.into(), mode.tab_label()) }
                 }
             }
+        }
+    }
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy)]
+enum GentufaTabIcon {
+    Blocks,
+    Tree,
+    Groups,
+    Plain,
+    Mekso,
+    Ipa,
+}
+
+impl From<GentufaTextOutput> for GentufaTabIcon {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from(output: GentufaTextOutput) -> Self {
+        match output {
+            GentufaTextOutput::Groups => Self::Groups,
+            GentufaTextOutput::Plain => Self::Plain,
+            GentufaTextOutput::Mekso => Self::Mekso,
+            GentufaTextOutput::Ipa => Self::Ipa,
+        }
+    }
+}
+
+#[requires(!label.is_empty())]
+#[ensures(true)]
+fn render_gentufa_tab_face(icon: GentufaTabIcon, label: &str) -> Element {
+    let artwork = match icon {
+        GentufaTabIcon::Blocks => rsx! {
+            g { fill: "currentColor", rect { x: "1", y: "1.5", width: "14", height: "3"  } rect { x: "1", y: "5.5", width: "4", height: "9"  } rect { x: "6", y: "5.5", width: "9", height: "4"  } rect { x: "6", y: "10.5", width: "4", height: "4"  } rect { x: "11", y: "10.5", width: "4", height: "4"  } }
+        },
+        GentufaTabIcon::Tree => rsx! {
+            path { d: "M3.5 5v7.5h4.5M3.5 7.5H8", fill: "none", stroke: "currentColor", stroke_width: "1.2"  }
+            g { fill: "currentColor", rect { x: "1", y: "1.5", width: "7", height: "3.5", rx: ".6"  } rect { x: "8", y: "5.8", width: "7", height: "3.5", rx: ".6"  } rect { x: "8", y: "10.8", width: "7", height: "3.5", rx: ".6"  } }
+        },
+        GentufaTabIcon::Groups => rsx! {
+            path { d: "M4.6 2C1.6 5.4 1.6 10.6 4.6 14M11.4 2c3 3.4 3 8.6 0 12", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round"  }
+            g { fill: "currentColor", circle { cx: "6.2", cy: "8", r: "1.15"  } circle { cx: "9.8", cy: "8", r: "1.15"  } }
+        },
+        GentufaTabIcon::Plain => rsx! {
+            path { d: "M1.5 3.2h13M1.5 6.4h9.5M1.5 9.6h13M1.5 12.8h6.5", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round"  }
+        },
+        GentufaTabIcon::Mekso => rsx! {
+            path { d: "M1 8.8l1.8-.9L5.2 13.4 8 2.6h7M9.2 6.6l4.6 6M13.8 6.6l-4.6 6", fill: "none", stroke: "currentColor", stroke_width: "1.4", stroke_linecap: "round", stroke_linejoin: "round"  }
+        },
+        GentufaTabIcon::Ipa => rsx! {
+            path { d: "M1 13.6 3.6 2.4M12.4 13.6 15 2.4", fill: "none", stroke: "currentColor", stroke_width: "1.2", stroke_linecap: "round"  }
+            path { d: "M10.9 8.2H5.3a2.8 3 0 1 0 5.6 0C10.9 5.6 8.9 4.3 6 5.4", fill: "none", stroke: "currentColor", stroke_width: "1.4", stroke_linecap: "round", stroke_linejoin: "round"  }
+        },
+    };
+    rsx! {
+        span { class: "tab-face",
+            svg { class: "tab-icon", view_box: "0 0 16 16", "aria-hidden": "true", {artwork} }
+            span { class: "tab-label", "data-label": "{label}", "{label}" }
         }
     }
 }
@@ -519,10 +589,10 @@ fn render_text_output_tabs_probe(current: GentufaTextOutput) -> Element {
                     r#type: "button",
                     disabled: true,
                     tabindex: "-1",
-                    title: "{mode.tab_title()}",
-                    "data-label": "{mode.tab_label()}",
+                    aria_label: "{mode.tab_label()}",
+                    title: "{mode.tab_label()}: {mode.tab_title()}",
                     aria_selected: if mode == current { "true" } else { "false" },
-                    "{mode.tab_label()}"
+                    { render_gentufa_tab_face(mode.into(), mode.tab_label()) }
                 }
             }
         }
@@ -539,16 +609,18 @@ fn render_gentufa_toolbar_fit_probe(
     current_output: GentufaTextOutput,
 ) -> Element {
     rsx! {
-        div { id: "gentufa-toolbar-fit-probe", class: "gentufa-toolbar-fit-probe", aria_hidden: "true",
-            div { class: "view-toolbar is-one-row",
+        div { class: "gentufa-toolbar-probes", aria_hidden: "true", "inert": "",
+            div { id: "gentufa-toolbar-fit-probe", class: "gentufa-toolbar-fit-probe",
                 { render_view_tabs(view_mode, current_view, true) }
                 { render_output_controls(display, current_display, true) }
                 { render_text_output_tabs_probe(current_output) }
             }
-            div {
-                id: "gentufa-toolbar-first-row-fit-probe",
-                class: "gentufa-toolbar-fit-probe gentufa-toolbar-first-row-fit-probe",
-                aria_hidden: "true",
+            div { id: "gentufa-toolbar-icons-inline-probe", class: "gentufa-toolbar-fit-probe is-icons",
+                { render_view_tabs(view_mode, current_view, true) }
+                { render_output_controls(display, current_display, true) }
+                { render_text_output_tabs_probe(current_output) }
+            }
+            div { id: "gentufa-toolbar-icons-min-probe", class: "gentufa-toolbar-fit-probe is-icons is-least",
                 { render_view_tabs(view_mode, current_view, true) }
                 { render_text_output_tabs_probe(current_output) }
             }
@@ -570,24 +642,26 @@ pub(super) fn render_view_tabs(
                 r#type: "button",
                 disabled: probe,
                 tabindex: if probe { "-1" } else { "0" },
-                "data-label": "Blocks",
+                aria_label: "Blocks",
+                title: "Blocks: Boxes for each grammatical group",
                 aria_current: if current == GentufaWebViewMode::Blocks { "page" } else { "false" },
                 onclick: move |_| {
                     view_mode.set(GentufaWebViewMode::Blocks);
                 },
-                "Blocks"
+                { render_gentufa_tab_face(GentufaTabIcon::Blocks, "Blocks") }
             }
             button {
                 class: view_tab_class(current == GentufaWebViewMode::Tree),
                 r#type: "button",
                 disabled: probe,
                 tabindex: if probe { "-1" } else { "0" },
-                "data-label": "Tree",
+                aria_label: "Tree",
+                title: "Tree: Grammatical tree",
                 aria_current: if current == GentufaWebViewMode::Tree { "page" } else { "false" },
                 onclick: move |_| {
                     view_mode.set(GentufaWebViewMode::Tree);
                 },
-                "Tree"
+                { render_gentufa_tab_face(GentufaTabIcon::Tree, "Tree") }
             }
         }
     }
@@ -2116,23 +2190,24 @@ fn gentufa_success_view(
                         class: "view-toolbar {toolbar_layout_value.class()}",
                         match toolbar_layout_value {
                             #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-                            GentufaToolbarLayout::ThreeRows => rsx! {
+                            GentufaToolbarLayout::IconsStacked => rsx! {
                                 { render_text_output_tabs(output, values.output) }
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_output_controls(display, values.display, false) }
                             },
                             #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-                            GentufaToolbarLayout::TwoRows => rsx! {
+                            GentufaToolbarLayout::IconsControlsBelow => rsx! {
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_text_output_tabs(output, values.output) }
                                 { render_output_controls(display, values.display, false) }
                             },
-                            GentufaToolbarLayout::OneRow => rsx! {
+                            _ => rsx! {
                                 { render_view_tabs(view_mode, values.view_mode, false) }
                                 { render_output_controls(display, values.display, false) }
                                 { render_text_output_tabs(output, values.output) }
                             },
                         }
+                        div { class: "view-toolbar-divider", aria_hidden: "true" }
                     }
                 }
             }),
