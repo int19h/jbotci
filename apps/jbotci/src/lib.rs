@@ -357,7 +357,26 @@ impl CliColorPolicy {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.stdout == (self.stdout && !output_to_file))]
+    #[ensures(ret.stderr == self.stderr)]
+    fn for_result_file(self, output_to_file: bool) -> Self {
+        Self {
+            stdout: self.stdout && !output_to_file,
+            stderr: self.stderr,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.stdout == match choice {
+        concolor_clap::ColorChoice::Auto => self.stdout,
+        concolor_clap::ColorChoice::Always => true,
+        concolor_clap::ColorChoice::Never => false,
+    })]
+    #[ensures(ret.stderr == match choice {
+        concolor_clap::ColorChoice::Auto => self.stderr,
+        concolor_clap::ColorChoice::Always => true,
+        concolor_clap::ColorChoice::Never => false,
+    })]
     fn with_choice(self, choice: concolor_clap::ColorChoice) -> Self {
         match choice {
             concolor_clap::ColorChoice::Auto => self,
@@ -995,8 +1014,15 @@ pub struct GentufaInput {
     pub show_compounds: bool,
     #[arg(long = "decompose-lujvo")]
     pub decompose_lujvo: bool,
+    /// Image type for `--format blocks` (`svg` or `png`). PNG output requires
+    /// `--output-file` or a pipe. The command rejects PNG output on a terminal
+    /// stdout.
     #[arg(long = "output-type", value_enum)]
     pub output_type: Option<GentufaImageOutputType>,
+    /// Write the rendered result to FILE instead of stdout. Recovered parses
+    /// also write to FILE and exit with status 1. When parsing produces no
+    /// result, such as on a morphology error, the command leaves FILE
+    /// untouched.
     #[arg(short = 'o', long = "output-file")]
     pub output_file: Option<PathBuf>,
     #[arg()]
@@ -1004,9 +1030,12 @@ pub struct GentufaInput {
 }
 
 #[invariant(stderr.is_empty() || stderr.ends_with('\n'))]
+#[invariant(matches!(status, CliStatus::Success | CliStatus::Failure))]
+#[invariant(*status != CliStatus::Success || output.is_some())]
+#[invariant(output.as_ref().is_none_or(|bytes| !bytes.is_empty()))]
 struct GentufaRendered {
     status: CliStatus,
-    stdout: Vec<u8>,
+    output: Option<Vec<u8>>,
     stderr: String,
 }
 

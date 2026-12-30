@@ -35,6 +35,9 @@ fn run() -> Result<CliStatus> {
     let diagnostic_terminal_width = stderr_terminal_width();
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
+    if stdout.is_terminal() {
+        validate_terminal_stdout(&cli.command)?;
+    }
     let progress_policy = CliProgressPolicy::embedding_setup(stderr.is_terminal());
     run_cli_with_color_policy_and_terminal_widths_and_progress(
         cli,
@@ -116,6 +119,36 @@ fn run_cli_with_color_policy_and_terminal_widths<WOut: Write, WErr: Write>(
     )
 }
 
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn validate_terminal_stdout(command: &Command) -> Result<()> {
+    if let Command::Gentufa(input) = command
+        && !input.trace_list
+        && input.format == GentufaFormat::Blocks
+        && input.output_file.is_none()
+        && resolve_gentufa_blocks_output_type(input)? == GentufaImageOutputType::Png
+    {
+        bail!("PNG output requires a file or pipe. Use -o FILE.png.");
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn resolve_cli_color_policy(
+    color_policy: CliColorPolicy,
+    command: &Command,
+    choice: concolor_clap::ColorChoice,
+) -> CliColorPolicy {
+    let output_to_file = matches!(
+        command,
+        Command::Gentufa(input) if !input.trace_list && input.output_file.is_some()
+    );
+    color_policy
+        .for_result_file(output_to_file)
+        .with_choice(choice)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[requires(diagnostic_terminal_width > 0)]
 #[requires(output_terminal_width.is_none_or(|width| width > 0))]
@@ -129,7 +162,7 @@ fn run_cli_with_color_policy_and_terminal_widths_and_progress<WOut: Write, WErr:
     output_terminal_width: Option<usize>,
     progress_policy: CliProgressPolicy,
 ) -> Result<CliStatus> {
-    let color_policy = color_policy.with_choice(cli.color);
+    let color_policy = resolve_cli_color_policy(color_policy, &cli.command, cli.color);
     if let Some(iterations) = cli.benchmark {
         return run_cli_benchmark(
             cli.command,
@@ -166,7 +199,7 @@ pub(super) fn run_cli_with_stdin_text<WOut: Write, WErr: Write>(
     diagnostic_terminal_width: usize,
     stdin_text: &str,
 ) -> Result<CliStatus> {
-    let color_policy = color_policy.with_choice(cli.color);
+    let color_policy = resolve_cli_color_policy(color_policy, &cli.command, cli.color);
     run_cli_command(
         cli.command,
         stdout,

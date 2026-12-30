@@ -8321,3 +8321,666 @@ fn orthography_is_rejected_where_the_output_stays_latin() {
     ]);
     assert!(latin_json.starts_with('{'), "{latin_json}");
 }
+
+#[cfg(unix)]
+#[invariant(true)]
+struct BinaryCliRun {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+#[cfg(unix)]
+#[requires(true)]
+#[ensures(true)]
+fn run_jbotci_piped(args: &[&str]) -> BinaryCliRun {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_jbotci"));
+    command.args(args);
+    command.env("TERM", "xterm-256color");
+    command.env_remove("FORCE_COLOR");
+    command.env_remove("NO_COLOR");
+    command.env_remove("CLICOLOR");
+    command.env_remove("CLICOLOR_FORCE");
+    let output = command.output().expect("run jbotci binary");
+    BinaryCliRun {
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    }
+}
+
+#[cfg(unix)]
+#[requires(width > 0)]
+#[ensures(true)]
+fn open_test_pty(width: u16, raw_output: bool) -> (std::fs::File, std::fs::File) {
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let mut master = -1;
+    let mut slave = -1;
+    let mut size = libc::winsize {
+        ws_row: 24,
+        ws_col: width,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: openpty writes both descriptors into initialized storage.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &raw mut size,
+        )
+    };
+    assert_eq!(
+        result,
+        0,
+        "open test PTY: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: openpty returned two owned file descriptors on success.
+    let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        // SAFETY: Both descriptors belong to this PTY pair.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    if raw_output {
+        let slave_fd = slave.as_raw_fd();
+        let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: The slave is an open PTY and tcgetattr initializes attributes.
+        assert_eq!(
+            unsafe { libc::tcgetattr(slave_fd, attributes.as_mut_ptr()) },
+            0
+        );
+        // SAFETY: tcgetattr succeeded and initialized attributes.
+        let mut attributes = unsafe { attributes.assume_init() };
+        attributes.c_oflag &= !libc::OPOST;
+        // SAFETY: attributes comes from this PTY and remains valid for tcsetattr.
+        assert_eq!(
+            unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, &attributes) },
+            0
+        );
+    }
+    let master_fd = master.as_raw_fd();
+    // SAFETY: master owns this open file descriptor.
+    let flags = unsafe { libc::fcntl(master_fd, libc::F_GETFL) };
+    assert!(flags >= 0, "read PTY master flags");
+    assert_eq!(
+        unsafe { libc::fcntl(master_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+        0,
+        "set PTY master nonblocking"
+    );
+    (master, slave)
+}
+
+#[cfg(unix)]
+#[requires(true)]
+#[ensures(true)]
+fn read_two_pty_masters(
+    mut first: std::fs::File,
+    mut second: std::fs::File,
+    deadline: std::time::Instant,
+) -> (Vec<u8>, Vec<u8>) {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::fd::AsRawFd;
+
+    let mut first_bytes = Vec::new();
+    let mut second_bytes = Vec::new();
+    let mut first_open = true;
+    let mut second_open = true;
+    let mut buffer = [0u8; 8192];
+
+    while first_open || second_open {
+        let remaining = jbotci_interrupt::remaining_before(std::time::Instant::now(), deadline)
+            .expect("PTY child closes streams before deadline");
+        let millis = i32::try_from(remaining.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+        let mut fds = [
+            libc::pollfd {
+                fd: if first_open { first.as_raw_fd() } else { -1 },
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: if second_open { second.as_raw_fd() } else { -1 },
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: Open descriptors belong to `first` and `second`; `-1` is ignored by poll.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
+        if ready == 0 {
+            continue;
+        }
+        if ready < 0 {
+            let error = Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            panic!("poll PTY masters: {error}");
+        }
+        for (slot, file, out, open) in [
+            (0usize, &mut first, &mut first_bytes, &mut first_open),
+            (1usize, &mut second, &mut second_bytes, &mut second_open),
+        ] {
+            if !*open || fds[slot].revents == 0 {
+                continue;
+            }
+            loop {
+                match file.read(&mut buffer) {
+                    Ok(0) => {
+                        *open = false;
+                        break;
+                    }
+                    Ok(count) => out.extend_from_slice(&buffer[..count]),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::Interrupted | ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        if (fds[slot].revents & libc::POLLHUP) != 0 {
+                            *open = false;
+                        }
+                        break;
+                    }
+                    // Linux reports EIO when the slave closes.
+                    Err(error) if error.raw_os_error() == Some(libc::EIO) => {
+                        *open = false;
+                        break;
+                    }
+                    Err(error) => panic!("read PTY master: {error}"),
+                }
+            }
+        }
+    }
+    (first_bytes, second_bytes)
+}
+
+#[cfg(unix)]
+#[requires(true)]
+#[ensures(true)]
+fn run_jbotci_on_pty(args: &[&str]) -> BinaryCliRun {
+    let (stdout_master, stdout_slave) = open_test_pty(80, false);
+    let (stderr_master, stderr_slave) = open_test_pty(80, true);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_jbotci"));
+    command.args(args);
+    command.stdin(std::process::Stdio::null());
+    command.stdout(stdout_slave);
+    command.stderr(stderr_slave);
+    command.env("TERM", "xterm-256color");
+    command.env_remove("FORCE_COLOR");
+    command.env_remove("NO_COLOR");
+    command.env_remove("CLICOLOR");
+    command.env_remove("CLICOLOR_FORCE");
+    let mut child = command.spawn().expect("spawn jbotci on PTY");
+    drop(command);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let (stdout, stderr) = read_two_pty_masters(stdout_master, stderr_master, deadline);
+    let status = child.wait().expect("wait for PTY child");
+    BinaryCliRun {
+        code: status.code(),
+        stdout,
+        stderr,
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_output_file_writes_pipe_bytes_for_valid_and_recovered_across_all_formats() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let formats: &[(&str, Option<&str>)] = &[
+        ("brackets", None),
+        ("plain", None),
+        ("mekso/gfm", None),
+        ("mekso/mathml", None),
+        ("blocks", Some("svg")),
+        ("blocks", Some("png")),
+        ("tree", None),
+        ("raw", None),
+        ("json", None),
+    ];
+    for &(format, output_type) in formats {
+        for (text, expected_status, expected_diag) in [
+            ("mi klama", CliStatus::Success, None),
+            (
+                "mi klama be",
+                CliStatus::Failure,
+                Some("syntax.incomplete-selbri"),
+            ),
+        ] {
+            let mut pipe_args = vec!["jbotci", "gentufa", "--color=never", "--format", format];
+            if let Some(kind) = output_type {
+                pipe_args.extend(["--output-type", kind]);
+            }
+            pipe_args.push(text);
+            let pipe_cli = Cli::try_parse_from(&pipe_args).expect("pipe args parse");
+            let mut pipe_stdout = Vec::new();
+            let mut pipe_stderr = Vec::new();
+            let pipe_status = run_cli(pipe_cli, &mut pipe_stdout, &mut pipe_stderr, false)
+                .expect("pipe run succeeds");
+            assert_eq!(
+                pipe_status, expected_status,
+                "{format} {output_type:?} {text}"
+            );
+            let pipe_stderr_text = String::from_utf8(pipe_stderr.clone()).expect("stderr UTF-8");
+            if let Some(code) = expected_diag {
+                assert!(
+                    pipe_stderr_text.contains(code),
+                    "{format}: {pipe_stderr_text}"
+                );
+            } else {
+                assert!(pipe_stderr_text.is_empty(), "{format}: {pipe_stderr_text}");
+            }
+            if format == "brackets" {
+                let expected = if expected_status == CliStatus::Success {
+                    "(mi kláma)\n".as_bytes()
+                } else {
+                    "(mi [kláma {be ‼‼}])\n".as_bytes()
+                };
+                assert_eq!(pipe_stdout, expected, "{text}");
+            }
+
+            for prefill in [false, true] {
+                let path = dir.path().join(format!(
+                    "out-{}-{}-{}-{}",
+                    format.replace('/', "_"),
+                    output_type.unwrap_or("default"),
+                    if expected_status == CliStatus::Success {
+                        "ok"
+                    } else {
+                        "rec"
+                    },
+                    if prefill { "keep" } else { "fresh" },
+                ));
+                if prefill {
+                    fs::write(&path, b"KEEP").expect("write KEEP");
+                }
+                let path_arg = path.to_string_lossy().into_owned();
+                let mut file_args = vec![
+                    "jbotci",
+                    "gentufa",
+                    "--color=never",
+                    "--format",
+                    format,
+                    "-o",
+                    path_arg.as_str(),
+                ];
+                if let Some(kind) = output_type {
+                    file_args.extend(["--output-type", kind]);
+                }
+                file_args.push(text);
+                let file_cli = Cli::try_parse_from(&file_args).expect("file args parse");
+                let mut file_stdout = Vec::new();
+                let mut file_stderr = Vec::new();
+                let file_status = run_cli(file_cli, &mut file_stdout, &mut file_stderr, false)
+                    .expect("file run succeeds");
+
+                assert_eq!(
+                    file_status, pipe_status,
+                    "{format} {output_type:?} {text} {prefill}"
+                );
+                assert!(
+                    file_stdout.is_empty(),
+                    "{format} {output_type:?} {text} {prefill}"
+                );
+                assert_eq!(
+                    file_stderr, pipe_stderr,
+                    "{format} {output_type:?} {text} {prefill}"
+                );
+                let written = fs::read(&path).expect("read output file");
+                assert_eq!(
+                    written, pipe_stdout,
+                    "{format} {output_type:?} {text} {prefill}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_output_file_infers_png_and_overwrites_stale_file_on_recovery() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = "mi klama gi.e";
+    let pipe_cli = Cli::try_parse_from([
+        "jbotci",
+        "gentufa",
+        "--color=never",
+        "--format",
+        "blocks",
+        "--output-type",
+        "png",
+        text,
+    ])
+    .expect("pipe PNG args parse");
+    let mut pipe_stdout = Vec::new();
+    let mut pipe_stderr = Vec::new();
+    let pipe_status = run_cli(pipe_cli, &mut pipe_stdout, &mut pipe_stderr, false)
+        .expect("pipe PNG recovery runs");
+    assert_eq!(pipe_status, CliStatus::Failure);
+    assert!(pipe_stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let pipe_stderr_text = String::from_utf8(pipe_stderr.clone()).expect("stderr UTF-8");
+    assert!(
+        pipe_stderr_text.contains("syntax.unexpected-cmavo"),
+        "{pipe_stderr_text}"
+    );
+
+    for prefill in [false, true] {
+        let path = dir
+            .path()
+            .join(if prefill { "keep.png" } else { "fresh.png" });
+        if prefill {
+            fs::write(&path, b"KEEP").expect("write KEEP");
+        }
+        let path_arg = path.to_string_lossy().into_owned();
+        let file_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--format",
+            "blocks",
+            "-o",
+            path_arg.as_str(),
+            text,
+        ])
+        .expect("file PNG args parse");
+        let mut file_stdout = Vec::new();
+        let mut file_stderr = Vec::new();
+        let file_status = run_cli(file_cli, &mut file_stdout, &mut file_stderr, false)
+            .expect("file PNG recovery runs");
+
+        assert_eq!(file_status, CliStatus::Failure);
+        assert!(file_stdout.is_empty());
+        assert_eq!(file_stderr, pipe_stderr);
+        let written = fs::read(&path).expect("read PNG file");
+        assert_eq!(written, pipe_stdout);
+        assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_blocks_png_is_refused_on_terminal_stdout() {
+    for text in ["mi klama", "mi klama be"] {
+        let run = run_jbotci_on_pty(&[
+            "gentufa",
+            "--format",
+            "blocks",
+            "--output-type",
+            "png",
+            "--color=never",
+            text,
+        ]);
+        assert_eq!(run.code, Some(1), "{text}");
+        assert!(run.stdout.is_empty(), "{text}: {:?}", run.stdout);
+        assert_eq!(
+            String::from_utf8(run.stderr).expect("stderr UTF-8"),
+            "jbotci: PNG output requires a file or pipe. Use -o FILE.png.\n",
+            "{text}"
+        );
+    }
+
+    let benchmark_run = run_jbotci_on_pty(&[
+        "--benchmark",
+        "2",
+        "gentufa",
+        "--format",
+        "blocks",
+        "--output-type",
+        "png",
+        "--color=never",
+        "mi klama",
+    ]);
+    assert_eq!(benchmark_run.code, Some(1));
+    assert!(benchmark_run.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(benchmark_run.stderr).expect("stderr UTF-8"),
+        "jbotci: PNG output requires a file or pipe. Use -o FILE.png.\n"
+    );
+
+    let trace_list_run = run_jbotci_on_pty(&[
+        "gentufa",
+        "--format",
+        "blocks",
+        "--output-type",
+        "png",
+        "--trace-list",
+    ]);
+    assert_eq!(trace_list_run.code, Some(0));
+    assert!(!trace_list_run.stdout.is_empty());
+    assert!(trace_list_run.stderr.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_output_file_auto_color_disables_file_ansi_and_preserves_stderr_and_overrides() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // First prove that auto color actually styles stdout on this PTY when no -o file is used.
+    let tty_plain = run_jbotci_on_pty(&["gentufa", "--format", "json", "mi klama"]);
+    assert_eq!(tty_plain.code, Some(0));
+    assert!(
+        String::from_utf8_lossy(&tty_plain.stdout).contains("\x1b["),
+        "expected ANSI escapes on terminal stdout without -o"
+    );
+
+    for (text, expected_code) in [("mi klama", 0), ("mi klama be", 1)] {
+        let pipe_uncolored =
+            run_jbotci_piped(&["gentufa", "--format", "json", "--color=never", text]);
+        assert_eq!(pipe_uncolored.code, Some(expected_code));
+        let pipe_colored =
+            run_jbotci_piped(&["gentufa", "--format", "json", "--color=always", text]);
+        assert_eq!(pipe_colored.code, Some(expected_code));
+        assert!(pipe_colored.stdout.contains(&0x1b));
+
+        for prefill in [false, true] {
+            for (label, color_arg, expect_color) in [
+                ("omitted", None, false),
+                ("auto", Some("--color=auto"), false),
+                ("never", Some("--color=never"), false),
+                ("always", Some("--color=always"), true),
+            ] {
+                let path = dir
+                    .path()
+                    .join(format!("out-{expected_code}-{prefill}-{label}.json"));
+                if prefill {
+                    fs::write(&path, b"KEEP").expect("write KEEP");
+                }
+                let path_arg = path.to_string_lossy().into_owned();
+                let mut args = vec!["gentufa", "--format", "json", "-o", path_arg.as_str()];
+                if let Some(color) = color_arg {
+                    args.push(color);
+                }
+                args.push(text);
+                let run = run_jbotci_on_pty(&args);
+                assert_eq!(run.code, Some(expected_code), "{text} {prefill} {label}");
+                assert!(run.stdout.is_empty(), "{text} {prefill} {label}");
+                let written = fs::read(&path).expect("read JSON file");
+                if expect_color {
+                    assert_eq!(written, pipe_colored.stdout, "{text} {prefill} {label}");
+                    assert!(written.contains(&0x1b), "{text} {prefill} {label}");
+                } else {
+                    assert_eq!(written, pipe_uncolored.stdout, "{text} {prefill} {label}");
+                    assert!(!written.contains(&0x1b), "{text} {prefill} {label}");
+                    let _: serde_json::Value = serde_json::from_slice(&written)
+                        .expect("file output decodes as one JSON value");
+                }
+            }
+        }
+    }
+
+    // With --trace=sumti:3 and automatic color, terminal stderr keeps colored trace events
+    // while -o out.json stays plain valid JSON.
+    let trace_path = dir.path().join("traced.json");
+    let trace_path_arg = trace_path.to_string_lossy().into_owned();
+    let traced = run_jbotci_on_pty(&[
+        "gentufa",
+        "--format",
+        "json",
+        "--trace=sumti:3",
+        "-o",
+        trace_path_arg.as_str(),
+        "mi klama",
+    ]);
+    assert_eq!(traced.code, Some(0));
+    assert!(traced.stdout.is_empty());
+    let trace_stderr = String::from_utf8(traced.stderr).expect("trace stderr UTF-8");
+    let event = trace_stderr
+        .lines()
+        .find(|line| line.contains("sumti") && line.contains("->"))
+        .expect("sumti trace event");
+    assert!(event.contains("\x1b["), "{trace_stderr}");
+    let traced_json = fs::read(&trace_path).expect("read traced JSON");
+    assert!(!traced_json.contains(&0x1b));
+    let _: serde_json::Value = serde_json::from_slice(&traced_json).expect("valid JSON");
+
+    // Stdin dispatch path shares the same file color suppression.
+    let stdin_path = dir.path().join("stdin.json");
+    let stdin_path_arg = stdin_path.to_string_lossy().into_owned();
+    let cli = Cli::try_parse_from([
+        "jbotci",
+        "gentufa",
+        "--format",
+        "json",
+        "-o",
+        stdin_path_arg.as_str(),
+    ])
+    .expect("stdin gentufa args parse");
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let status = run_cli_with_stdin_and_width(
+        cli,
+        &mut stdout,
+        &mut stderr,
+        CliColorPolicy::same(true),
+        80,
+        "mi klama",
+    )
+    .expect("stdin gentufa run");
+    assert_eq!(status, CliStatus::Success);
+    assert!(stdout.is_empty());
+    let stdin_json = fs::read(&stdin_path).expect("read stdin JSON");
+    assert!(!stdin_json.contains(&0x1b));
+    let _: serde_json::Value = serde_json::from_slice(&stdin_json).expect("valid JSON");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_output_file_directory_reports_write_error_without_stdout_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir_arg = dir.path().to_string_lossy().into_owned();
+    for text in ["mi klama", "mi klama be"] {
+        let cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--format",
+            "brackets",
+            "-o",
+            dir_arg.as_str(),
+            text,
+        ])
+        .expect("directory -o args parse");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let error = run_cli(cli, &mut stdout, &mut stderr, false)
+            .expect_err("directory -o must fail to write");
+        assert!(error.to_string().contains(&dir_arg), "{text}: {error}");
+        assert!(stdout.is_empty(), "{text}: stdout must stay empty");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_output_file_control_absent_on_morphology_error_and_empty_tree_json() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for prefill in [false, true] {
+        let path = dir
+            .path()
+            .join(if prefill { "keep.json" } else { "fresh.json" });
+        if prefill {
+            fs::write(&path, b"KEEP").expect("write KEEP");
+        }
+        let path_arg = path.to_string_lossy().into_owned();
+
+        // Morphology failure produces no result: file stays absent or unchanged.
+        let morph_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--format",
+            "json",
+            "-o",
+            path_arg.as_str(),
+            "mi @@@",
+        ])
+        .expect("morphology failure args parse");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let status = run_cli(morph_cli, &mut stdout, &mut stderr, false)
+            .expect("morphology failure returns status");
+        assert_eq!(status, CliStatus::Failure);
+        assert!(stdout.is_empty());
+        assert!(
+            String::from_utf8(stderr)
+                .expect("stderr UTF-8")
+                .contains("morphology.invalid-character")
+        );
+        if prefill {
+            assert_eq!(fs::read(&path).expect("KEEP preserved"), b"KEEP");
+        } else {
+            assert!(!path.exists(), "fresh file must stay absent");
+        }
+
+        // Valid empty tree writes `{}\n`.
+        let empty_cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--color=never",
+            "--format",
+            "json",
+            "-o",
+            path_arg.as_str(),
+            "le broda sa le si",
+        ])
+        .expect("empty tree args parse");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let status =
+            run_cli(empty_cli, &mut stdout, &mut stderr, false).expect("empty tree succeeds");
+        assert_eq!(status, CliStatus::Success);
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
+        assert_eq!(fs::read(&path).expect("read empty tree JSON"), b"{}\n");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_help_documents_output_file_and_png_terminal_restriction() {
+    let error = Cli::try_parse_from(["jbotci", "gentufa", "--help"]).expect_err("help");
+    assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+    let help = error
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(help.contains("Recovered parses"), "{help}");
+    assert!(help.contains("status 1"), "{help}");
+    assert!(help.contains("no result"), "{help}");
+    assert!(help.contains("PNG output requires"), "{help}");
+}

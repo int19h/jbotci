@@ -52,9 +52,8 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
     limits: Option<&ToolExecutionLimits>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
-    let output_file = input.output_file.clone();
     let rendered = render_gentufa(
-        input,
+        &input,
         color_policy,
         diagnostic_detail,
         glyphs,
@@ -65,13 +64,14 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
         cancellation,
     )?;
     stderr.write_all(rendered.stderr.as_bytes())?;
-    if rendered.status == CliStatus::Success
-        && let Some(path) = output_file.as_ref()
-    {
-        fs::write(path, &rendered.stdout)
-            .with_context(|| format!("failed to write gentufa output to `{}`", path.display()))?;
-    } else {
-        stdout.write_all(&rendered.stdout)?;
+    if let Some(output) = rendered.output.as_deref() {
+        if let Some(path) = input.output_file.as_deref() {
+            fs::write(path, output).with_context(|| {
+                format!("failed to write gentufa output to `{}`", path.display())
+            })?;
+        } else {
+            stdout.write_all(output)?;
+        }
     }
     Ok(rendered.status)
 }
@@ -206,7 +206,7 @@ fn analyze_gentufa_input(
 #[requires(diagnostic_terminal_width > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_gentufa(
-    input: GentufaInput,
+    input: &GentufaInput,
     color_policy: CliColorPolicy,
     diagnostic_detail: DiagnosticDetailMode,
     glyphs: GlyphStyle,
@@ -217,9 +217,9 @@ fn render_gentufa(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaRendered> {
     let render_limits = tool_render_limits(limits);
-    validate_gentufa_options(&input, glyphs)?;
+    validate_gentufa_options(input, glyphs)?;
     let analysis =
-        analyze_gentufa_input(&input, color_policy.stderr, trace, stdin_text, cancellation)?;
+        analyze_gentufa_input(input, color_policy.stderr, trace, stdin_text, cancellation)?;
     let data!(GentufaAnalysis {
         source,
         source_label,
@@ -246,7 +246,7 @@ fn render_gentufa(
             let stderr = stderr_scope.finish(stderr.into_piece())?;
             return Ok(new!(GentufaRendered {
                 status: CliStatus::Failure,
-                stdout: Vec::new(),
+                output: None,
                 stderr,
             }));
         }
@@ -276,11 +276,11 @@ fn render_gentufa(
             parsed.parse_tree
         }
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
-            let stdout = render_recovered_gentufa_output(
+            let output = render_recovered_gentufa_output(
                 &parse,
                 text,
                 words.as_slice(),
-                &input,
+                input,
                 color_policy.stdout,
                 glyphs,
                 phoneme_options,
@@ -309,7 +309,7 @@ fn render_gentufa(
             let stderr = stderr_scope.finish(stderr.into_piece())?;
             return Ok(new!(GentufaRendered {
                 status: CliStatus::Failure,
-                stdout,
+                output: Some(output),
                 stderr,
             }));
         }
@@ -364,8 +364,8 @@ fn render_gentufa(
     }
     match input.format {
         GentufaFormat::Blocks => {
-            let output_type = resolve_gentufa_blocks_output_type(&input)?;
-            let options = gentufa_blocks_projection_options(&input, phoneme_options);
+            let output_type = resolve_gentufa_blocks_output_type(input)?;
+            let options = gentufa_blocks_projection_options(input, phoneme_options);
             let surface = jbotci_output::SourceSurface::new_or_latin(
                 text,
                 options.blocks.orthography,
@@ -382,7 +382,7 @@ fn render_gentufa(
             )
             .map_err(interruptible_output_error)?
             .into_blocks_layout();
-            let stdout = render_gentufa_blocks_output(
+            let output = render_gentufa_blocks_output(
                 &layout,
                 input.show_glosses,
                 input.orthography,
@@ -394,12 +394,12 @@ fn render_gentufa(
             let stderr = stderr_scope.finish(stderr.into_piece())?;
             return Ok(new!(GentufaRendered {
                 status: CliStatus::Success,
-                stdout,
+                output: Some(output),
                 stderr,
             }));
         }
         GentufaFormat::MeksoGfm | GentufaFormat::MeksoMathml => {
-            let options = gentufa_bracket_render_options(&input, false, glyphs, phoneme_options);
+            let options = gentufa_bracket_render_options(input, false, glyphs, phoneme_options);
             let document = jbotci_output::mekso::project_mekso(
                 &generated_model,
                 text,
@@ -409,7 +409,7 @@ fn render_gentufa(
             )
             .map_err(interruptible_output_error)?;
             let empty = document.runs.is_empty();
-            append_mekso_document(&document, &input, &mut stdout)?;
+            append_mekso_document(&document, input, &mut stdout)?;
             if empty {
                 write!(stdout, "{EMPTY_TEXT_RENDERING}")?;
             }
@@ -420,12 +420,8 @@ fn render_gentufa(
                 .format
                 .text_layout()
                 .expect("brackets and plain formats have a text layout");
-            let options = gentufa_bracket_render_options(
-                &input,
-                color_policy.stdout,
-                glyphs,
-                phoneme_options,
-            );
+            let options =
+                gentufa_bracket_render_options(input, color_policy.stdout, glyphs, phoneme_options);
             let rendered = pretty_generated_model_text_with_limit(
                 &generated_model,
                 text,
@@ -477,11 +473,11 @@ fn render_gentufa(
             writeln!(stdout, "{rendered}")?;
         }
     }
-    let stdout = stdout.into_bytes();
+    let output = stdout.into_bytes();
     let stderr = stderr_scope.finish(stderr.into_piece())?;
     Ok(new!(GentufaRendered {
         status: CliStatus::Success,
-        stdout,
+        output: Some(output),
         stderr,
     }))
 }
@@ -507,6 +503,7 @@ fn append_mekso_document(
 
 #[requires(!recovered.errors.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(ret.as_ref().is_ok_and(|bytes| !bytes.is_empty()) || ret.is_err())]
 fn render_recovered_gentufa_output(
     recovered: &jbotci_syntax::RecoveredSyntaxParse,
     source: &str,
