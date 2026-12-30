@@ -3383,6 +3383,44 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn marked_and_plain_nasal_hiatus_and_glide_pairs_resolve_identically() {
+        for (marked, plain, expected_word) in [
+            ("ɑ̃.o", "ɑ̃o", "ano"),
+            ("sɐ̃.ˈa.ba", "sɐ̃aba", "sanaba"),
+            ("ĩ.ˈɐ̃.mi", "ĩɐ̃mi", "inammi"),
+            ("ˈĩ.ɐ̃", "ĩɐ̃", "inan"),
+            ("mɐ̃.j", "mɐ̃j", "main"),
+            ("kã.w̃pa", "kãw̃pa", "kaumpa"),
+            ("œ̃.ja.uʁ", "œ̃jauʁ", "eniaur"),
+            ("kã.wa", "kãwa", "kanua"),
+        ] {
+            let marked_sources = [GimfihiSourceInput::from_fields(
+                "por",
+                &format!("[{marked}]"),
+                Some(500),
+            )];
+            let plain_sources = [GimfihiSourceInput::from_fields(
+                "por",
+                &format!("[{plain}]"),
+                Some(500),
+            )];
+            let resolved_marked = resolve_sources(None, &marked_sources).expect("marked source");
+            let resolved_plain = resolve_sources(None, &plain_sources).expect("plain source");
+            assert_eq!(resolved_marked[0].word, expected_word, "{marked}");
+            assert_eq!(resolved_plain[0].word, expected_word, "{plain}");
+            assert_eq!(resolved_marked[0].ipa.as_deref(), Some(marked));
+            assert_eq!(resolved_plain[0].ipa.as_deref(), Some(plain));
+            assert_eq!(
+                source_ipa_segments(&resolved_marked[0]).expect("marked phonetic segments"),
+                source_ipa_segments(&resolved_plain[0]).expect("plain phonetic segments"),
+                "{marked} vs {plain}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn phonetic_scorer_uses_full_inventory_and_scores_identity_exactly() {
         let dictionary = jbotci_dictionary_data::english();
         let request = GimfihiRequest {

@@ -143,8 +143,8 @@ The code applies the normalization rules in this section.
 Raised `◌̝`, lowered `◌̞`, advanced `◌̟`, retracted `◌̠`, centralized `◌̈`,
 mid-centralized `◌̽`, and more/less rounded `◌̹ ◌̜` marks do not change the base symbol.
 The code maps that symbol by the vowel rule.
-The combining nasalization mark `◌̃` adds a nasal after the current vocalic sequence.
-The code applies this rule even when the mark follows a consonant.
+
+Each vowel forms a separate unit. Include the final `r` of an r-colored vowel in that unit. A run of glides belongs to the following vowel if one immediately follows. Otherwise it belongs to the preceding vowel. Count the glides from `ʲ` and `ʷ` the same way. Ignore stress, tone, syllable dots, length and dropped sounds when grouping. Stop at a phrase separator or the end. A tilde anywhere on a unit adds one nasal after it. A tilde on a consonant adds one after that consonant. Write `m` just before a consonant mapped to `p b m f v`, and `n` everywhere else.
 
 ### Nasalized vowels — decompose to oral vowel + nasal consonant
 
