@@ -1519,3 +1519,67 @@ for (const [kind, message, term] of [
     await notice.locator("mark.page-find-hit").first().waitFor();
   });
 }
+
+test(`${engine}: empty dictionary wait shows Loading dictionary results`, { skip: !appUrl }, async (t) => {
+  const browser = await launch();
+  try {
+    await t.test("first open while the worker is held", async () => {
+      const context = await browser.newContext({
+        viewport: { width: 980, height: 560 },
+        serviceWorkers: "block",
+      });
+      await context.route(/\/worker-client\.js$/, route =>
+        route.fulfill({ contentType: "text/javascript", body: COUNTING_WORKER_CLIENT }));
+      await context.addInitScript(CONTROL_COMPUTE_REPLIES);
+      await context.addInitScript(() => {
+        window.__compute.mode = "hold";
+      });
+      const page = await context.newPage();
+      try {
+        await page.goto(new URL(`${basePath}/vlacku?q=klama`, appUrl).href, WAIT);
+        await page.waitForFunction(() => window.__compute.held.length === 1, null, WAIT);
+        assert.deepEqual(
+          await page.locator(".dictionary-empty").allTextContents(),
+          ["Loading dictionary results."],
+        );
+        assert.equal(await page.locator(dictionary).count(), 0);
+        assert.equal(await page.locator("button.load-more-link").count(), 0);
+        await answer(page);
+        await page.locator(dictionary).first().waitFor(WAIT);
+        assert.equal(await page.locator(".dictionary-empty").count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+
+    await t.test("new search after a search without results", async () => {
+      const { context, page } = await open(browser, "/vlacku?q=%2Fzzzzzzzzz%2F");
+      try {
+        await page.waitForFunction(
+          () => document.querySelector(".dictionary-empty")?.textContent === "No matches found.",
+          null,
+          WAIT,
+        );
+        assert.equal(await page.locator(dictionary).count(), 0);
+        await hold(page);
+        const input = page.locator("input.query-input");
+        await input.fill("klama");
+        await input.press("Enter");
+        await page.waitForFunction(() => window.__compute.held.length === 1, null, WAIT);
+        assert.deepEqual(
+          await page.locator(".dictionary-empty").allTextContents(),
+          ["Loading dictionary results."],
+        );
+        assert.equal(await page.locator(dictionary).count(), 0);
+        assert.equal(await page.locator("button.load-more-link").count(), 0);
+        await answer(page);
+        await page.locator(dictionary).first().waitFor(WAIT);
+        assert.equal(await page.locator(".dictionary-empty").count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+  } finally {
+    await browser.close();
+  }
+});
