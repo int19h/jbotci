@@ -1249,9 +1249,8 @@ body::-webkit-scrollbar-thumb:hover,
   min-width: 0;
 }
 
-/* Hold the drawn border on the wrapper and put a matching transparent inline
-   border on the textarea so every point inside the field hits the textarea
-   while the textarea scrollport and highlight viewport clip inside the inset. */
+/* One scroll box wraps a single-cell grid holding the colored copy and the
+   textarea so both layers scroll together on both axes at every zoom level. */
 .gentufa-dialect-formula-wrap {
   position: relative;
   height: var(--gentufa-dialect-field-height);
@@ -1259,17 +1258,24 @@ body::-webkit-scrollbar-thumb:hover,
   border: 1px solid var(--border-color);
   border-radius: 6px;
   box-sizing: border-box;
+  overflow: auto;
+  scrollbar-width: none;
+  scroll-padding: 0.38rem 0.5rem;
+}
+
+.gentufa-dialect-formula-wrap::-webkit-scrollbar {
+  display: none;
 }
 
 .gentufa-dialect-formula-wrap:focus-within {
   box-shadow: 0 0 0 3px var(--app-focus);
 }
 
-.gentufa-dialect-formula-viewport {
-  position: absolute;
-  inset: 0 0.5rem;
-  overflow: hidden;
-  pointer-events: none;
+.gentufa-dialect-formula-grid {
+  display: grid;
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
 }
 
 .settings-text-input,
@@ -1286,11 +1292,9 @@ body::-webkit-scrollbar-thumb:hover,
 
 .gentufa-dialect-formula-input {
   min-height: 0;
-  padding: 0.38rem 0;
-  border-width: 0 0.5rem;
-  border-style: solid;
-  border-color: transparent;
-  border-radius: 5px;
+  padding: 0.38rem 0.5rem;
+  border: 0;
+  border-radius: 0;
   color: transparent;
   caret-color: var(--app-text);
   background: transparent;
@@ -1307,42 +1311,35 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-formula-highlight {
-  position: absolute;
-  inset: 0;
   min-height: 0;
-  height: 100%;
   margin: 0;
-  padding: 0.38rem 0;
+  padding: 0.38rem 0.5rem;
   white-space: pre;
-  overflow: hidden;
   pointer-events: none;
   color: var(--app-text);
   border: 0;
   border-radius: 0;
 }
 
-.gentufa-dialect-formula-highlight-content {
-  display: block;
-}
-
 .gentufa-dialect-formula-input.settings-dialect-definition {
+  grid-area: 1 / 1;
   display: block;
-  width: 100%;
+  width: 0;
+  min-width: 100%;
   min-height: 0;
   height: 100%;
-  max-height: 100%;
-  padding: 0.38rem 0;
-  border-width: 0 0.5rem;
-  border-style: solid;
-  border-color: transparent;
-  border-radius: 5px;
+  max-height: none;
+  padding: 0.38rem 0.5rem;
+  border: 0;
+  border-radius: 0;
   box-sizing: border-box;
   cursor: text;
   resize: none;
   font-size: 0.88rem;
   line-height: 1.2;
-  white-space: nowrap;
+  white-space: pre;
   overflow-wrap: normal;
+  tab-size: 8;
   overflow: hidden;
   scrollbar-width: none;
 }
@@ -1352,17 +1349,18 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-formula-highlight.settings-dialect-definition-highlight {
+  grid-area: 1 / 1;
+  min-width: 0;
   min-height: 0;
-  height: 100%;
-  padding: 0.38rem 0;
+  height: auto;
+  padding: 0.38rem 0.5rem;
   border: 0;
   border-radius: 0;
   font-size: 0.88rem;
   line-height: 1.2;
   white-space: pre;
   overflow-wrap: normal;
-  overflow: hidden;
-  transform: translateY(0.08rem);
+  tab-size: 8;
 }
 
 /* Anchor the picker to .gentufa-dialect-control so it opens under the Dialect
@@ -3296,14 +3294,45 @@ body::-webkit-scrollbar-thumb:hover,
 .settings-dialect-definition-wrap {
   position: relative;
   min-width: 0;
-  min-height: 0;
+  min-height: 9rem;
   height: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-elevated);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  resize: vertical;
+  scroll-padding: 0.45rem 0.55rem;
+}
+
+.settings-dialect-definition-wrap:focus-within {
+  box-shadow: 0 0 0 3px var(--app-focus);
+}
+
+.settings-dialect-definition-grid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: grid;
+  min-height: 100%;
 }
 
 .settings-dialect-definition {
-  min-height: 9rem;
+  grid-area: 1 / 1;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
   height: 100%;
-  resize: vertical;
+  margin: 0;
+  padding: 0.45rem 0.55rem;
+  border: 0;
+  border-radius: 0;
+  resize: none;
+  overflow: hidden;
+  box-sizing: border-box;
   font-family: var(--lojban-font);
   font-size: 0.95rem;
   font-weight: 400;
@@ -3317,6 +3346,11 @@ body::-webkit-scrollbar-thumb:hover,
   z-index: 1;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  tab-size: 8;
+}
+
+.app-page .settings-dialect-definition:focus-visible {
+  box-shadow: none;
 }
 
 .settings-dialect-definition::placeholder {
@@ -3324,18 +3358,17 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .settings-dialect-definition-highlight {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
   margin: 0;
   padding: 0.45rem 0.55rem;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  min-height: 9rem;
-  height: 100%;
+  border: 0;
+  border-radius: 0;
   box-sizing: border-box;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  overflow: hidden;
+  tab-size: 8;
   font-family: var(--lojban-font);
   font-size: 0.95rem;
   font-weight: 400;
