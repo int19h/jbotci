@@ -229,7 +229,7 @@ use jbotci_jvozba::{
 use jbotci_morphology::{
     MORPHOLOGY_TRACE_FILTERS, MorphologyOptions, MorphologyWarning, Phonemes,
     PlainWordClassification, ValsiAnalysis, ValsiAnalysisStatus, ValsiClassification,
-    ValsiFuhivlaStage, ValsiLujvoPart, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind, WordLike,
+    ValsiLujvoPart, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind, WordLike,
     analyze_valsi_with_options_and_source_id,
     segment_words_with_modifiers_recovered_with_options_and_source_id_attempt,
 };
@@ -296,7 +296,11 @@ pub struct Cli {
 pub enum Command {
     #[command(name = "vlasei", visible_alias = "lex")]
     Vlasei(VlaseiInput),
-    #[command(name = "vlatai")]
+    #[command(
+        name = "vlatai",
+        about = "Classify Lojban words by morphology and show their form.",
+        long_about = "Classify each input as one Lojban word and report its category, phonemes, and form. For a fu'ivla that matches the stage-3 rule, report every exact stage-3 form split from shortest classifier first. Other fu'ivla print no stage line."
+    )]
     Vlatai(VlataiInput),
     #[command(name = "gentufa", visible_alias = "parse")]
     Gentufa(GentufaInput),
@@ -1120,7 +1124,9 @@ pub struct VlataiInput {
         long = "format",
         alias = "turtai",
         default_value_t = VlataiFormat::Text,
-        value_enum
+        value_enum,
+        help = "Output format.",
+        long_help = "Output format. In JSON, `classification.stage` is `null` or `{\"stage-3-form\": [{\"classifier\", \"hyphen\", \"rest\"}]}` with every exact stage-3 split. It replaces the earlier stage string."
     )]
     pub format: VlataiFormat,
     #[arg(
