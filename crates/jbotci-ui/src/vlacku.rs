@@ -1443,7 +1443,6 @@ pub(super) fn render_vlacku_jvozba_pane(
     orthography: GentufaOrthography,
 ) -> Element {
     let pane = jvozba_pane.read().clone();
-    let output = build_vlacku_jvozba_output(pane.mode, &pane.items);
     rsx! {
         aside {
             class: "dictionary-jvozba-pane",
@@ -1466,51 +1465,58 @@ pub(super) fn render_vlacku_jvozba_pane(
                 class: "dictionary-jvozba-body",
                 id: "dictionary-jvozba-body",
                 "data-jvozba-body": "1",
-                div { class: "dictionary-jvozba-output",
-                    div { class: "dictionary-jvozba-output-row",
-                        div { class: "dictionary-jvozba-output-controls",
-                            div { class: "dictionary-jvozba-mode-toggle-group", role: "group", aria_label: "jvozba output mode",
-                                button {
-                                    class: vlacku_jvozba_mode_class(pane.mode == VlackuJvozbaMode::Lujvo),
-                                    r#type: "button",
-                                    aria_pressed: pressed_attr(pane.mode == VlackuJvozbaMode::Lujvo),
-                                    onclick: move |_| set_vlacku_jvozba_mode(&mut jvozba_pane, VlackuJvozbaMode::Lujvo),
-                                    "lujvo"
-                                }
-                                button {
-                                    class: vlacku_jvozba_mode_class(pane.mode == VlackuJvozbaMode::Cmevla),
-                                    r#type: "button",
-                                    aria_pressed: pressed_attr(pane.mode == VlackuJvozbaMode::Cmevla),
-                                    onclick: move |_| set_vlacku_jvozba_mode(&mut jvozba_pane, VlackuJvozbaMode::Cmevla),
-                                    "cmevla"
+                if pane.open {
+                    {
+                        let output = build_vlacku_jvozba_output(pane.mode, &pane.items);
+                        rsx! {
+                            div { class: "dictionary-jvozba-output",
+                                div { class: "dictionary-jvozba-output-row",
+                                    div { class: "dictionary-jvozba-output-controls",
+                                        div { class: "dictionary-jvozba-mode-toggle-group", role: "group", aria_label: "jvozba output mode",
+                                            button {
+                                                class: vlacku_jvozba_mode_class(pane.mode == VlackuJvozbaMode::Lujvo),
+                                                r#type: "button",
+                                                aria_pressed: pressed_attr(pane.mode == VlackuJvozbaMode::Lujvo),
+                                                onclick: move |_| set_vlacku_jvozba_mode(&mut jvozba_pane, VlackuJvozbaMode::Lujvo),
+                                                "lujvo"
+                                            }
+                                            button {
+                                                class: vlacku_jvozba_mode_class(pane.mode == VlackuJvozbaMode::Cmevla),
+                                                r#type: "button",
+                                                aria_pressed: pressed_attr(pane.mode == VlackuJvozbaMode::Cmevla),
+                                                onclick: move |_| set_vlacku_jvozba_mode(&mut jvozba_pane, VlackuJvozbaMode::Cmevla),
+                                                "cmevla"
+                                            }
+                                        }
+                                        button {
+                                            class: "dictionary-jvozba-clear",
+                                            r#type: "button",
+                                            disabled: pane.items.is_empty(),
+                                            "data-jvozba-clear": "1",
+                                            onclick: move |_| clear_vlacku_jvozba_items(&mut jvozba_pane),
+                                            "Clear"
+                                        }
+                                    }
+                                    { render_jvozba_output(&output, orthography) }
                                 }
                             }
-                            button {
-                                class: "dictionary-jvozba-clear",
-                                r#type: "button",
-                                disabled: pane.items.is_empty(),
-                                "data-jvozba-clear": "1",
-                                onclick: move |_| clear_vlacku_jvozba_items(&mut jvozba_pane),
-                                "Clear"
+                            if pane.items.is_empty() {
+                                div { class: "dictionary-jvozba-empty", "data-jvozba-empty": "1",
+                                    p {
+                                        "Click on "
+                                        span { class: "dictionary-jvozba-highlighted-word", "highlighted items" }
+                                        " to add them here."
+                                    }
+                                    p { "Added words are represented by their best scoring rafsi." }
+                                    p { em { "Added rafsi are used as-is regardless of their score." } }
+                                }
+                            } else {
+                                ol { class: "dictionary-jvozba-list", "data-jvozba-list": "1",
+                                    for (index, item) in pane.items.iter().enumerate() {
+                                        { render_jvozba_item(jvozba_pane, jvozba_drag, index, item, orthography) }
+                                    }
+                                }
                             }
-                        }
-                        { render_jvozba_output(&output, orthography) }
-                    }
-                }
-                if pane.items.is_empty() {
-                    div { class: "dictionary-jvozba-empty", "data-jvozba-empty": "1",
-                        p {
-                            "Click on "
-                            span { class: "dictionary-jvozba-highlighted-word", "highlighted items" }
-                            " to add them here."
-                        }
-                        p { "Added words are represented by their best scoring rafsi." }
-                        p { em { "Added rafsi are used as-is regardless of their score." } }
-                    }
-                } else {
-                    ol { class: "dictionary-jvozba-list", "data-jvozba-list": "1",
-                        for (index, item) in pane.items.iter().enumerate() {
-                            { render_jvozba_item(jvozba_pane, jvozba_drag, index, item, orthography) }
                         }
                     }
                 }
@@ -1573,50 +1579,52 @@ pub(super) fn render_jvozba_item(
             },
             ondrop: move |event| {
                 event.prevent_default();
-                commit_vlacku_jvozba_drag(&mut jvozba_pane, &mut jvozba_drag);
+                commit_vlacku_jvozba_drag(&mut jvozba_pane, &mut jvozba_drag, index);
             },
-            ondragend: move |_| finish_vlacku_jvozba_drag(&mut jvozba_pane, &mut jvozba_drag),
-            div { class: "dictionary-jvozba-item-reorder",
-                div {
-                    class: "dictionary-jvozba-drag-handle",
-                    role: "button",
-                    aria_label: "Drag to reorder",
-                    "data-jvozba-drag-handle": "1",
-                    "::"
-                }
-                button {
-                    class: "sr-only",
-                    r#type: "button",
-                    aria_label: "Move item later",
-                    onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, 1),
-                    "Move later"
-                }
-                button {
-                    class: "sr-only",
-                    r#type: "button",
-                    aria_label: "Move item earlier",
-                    onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, -1),
-                    "Move earlier"
-                }
-            }
-            div {
-                class: "dictionary-jvozba-pane-item-content",
-                style: "--rafsi-indent-level:{item.indent_level};",
-                if item.indent_level > 0 {
-                    span { class: "dictionary-jvozba-indent-markers", aria_hidden: "true",
-                        for _ in 0..item.indent_level.min(4) {
-                            span { class: "dictionary-jvozba-indent-marker-step", "⇥" }
-                        }
+            ondragend: move |_| finish_vlacku_jvozba_drag(&mut jvozba_drag),
+            div { class: "dictionary-jvozba-pane-item-row",
+                div { class: "dictionary-jvozba-item-reorder",
+                    div {
+                        class: "dictionary-jvozba-drag-handle",
+                        role: "button",
+                        aria_label: "Drag to reorder",
+                        "data-jvozba-drag-handle": "1",
+                        "::"
+                    }
+                    button {
+                        class: "sr-only",
+                        r#type: "button",
+                        aria_label: "Move item later",
+                        onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, 1),
+                        "Move later"
+                    }
+                    button {
+                        class: "sr-only",
+                        r#type: "button",
+                        aria_label: "Move item earlier",
+                        onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, -1),
+                        "Move earlier"
                     }
                 }
-                { render_jvozba_item_chip(item, orthography) }
-            }
-            button {
-                class: "dictionary-jvozba-item-remove",
-                r#type: "button",
-                aria_label: "Remove",
-                onclick: move |_| remove_vlacku_jvozba_item(&mut jvozba_pane, index),
-                "×"
+                div {
+                    class: "dictionary-jvozba-pane-item-content",
+                    style: "--rafsi-indent-level:{item.indent_level};",
+                    if item.indent_level > 0 {
+                        span { class: "dictionary-jvozba-indent-markers", aria_hidden: "true",
+                            for _ in 0..item.indent_level.min(4) {
+                                span { class: "dictionary-jvozba-indent-marker-step", "⇥" }
+                            }
+                        }
+                    }
+                    { render_jvozba_item_chip(item, orthography) }
+                }
+                button {
+                    class: "dictionary-jvozba-item-remove",
+                    r#type: "button",
+                    aria_label: "Remove",
+                    onclick: move |_| remove_vlacku_jvozba_item(&mut jvozba_pane, index),
+                    "×"
+                }
             }
         }
     }
@@ -1898,7 +1906,9 @@ pub(super) fn set_vlacku_jvozba_drag_target(
     index: usize,
 ) {
     let current = *jvozba_drag.read();
-    if let Some(mut state) = current {
+    if let Some(mut state) = current
+        && state.target_index != index
+    {
         state.target_index = index;
         jvozba_drag.set(Some(state));
     }
@@ -1909,31 +1919,27 @@ pub(super) fn set_vlacku_jvozba_drag_target(
 pub(super) fn commit_vlacku_jvozba_drag(
     jvozba_pane: &mut Signal<VlackuJvozbaPaneState>,
     jvozba_drag: &mut Signal<Option<VlackuJvozbaDragState>>,
+    target_index: usize,
 ) {
     let Some(state) = *jvozba_drag.read() else {
         return;
     };
+    jvozba_drag.set(None);
     let mut next = jvozba_pane.read().clone();
-    if state.start_index < next.items.len() && state.target_index < next.items.len() {
+    if state.start_index != target_index
+        && state.start_index < next.items.len()
+        && target_index < next.items.len()
+    {
         let item = next.items.remove(state.start_index);
-        next.items.insert(state.target_index, item);
+        next.items.insert(target_index, item);
         set_vlacku_jvozba_pane(jvozba_pane, next);
     }
-    jvozba_drag.set(None);
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn finish_vlacku_jvozba_drag(
-    jvozba_pane: &mut Signal<VlackuJvozbaPaneState>,
-    jvozba_drag: &mut Signal<Option<VlackuJvozbaDragState>>,
-) {
-    let Some(state) = *jvozba_drag.read() else {
-        return;
-    };
-    if state.start_index != state.target_index {
-        commit_vlacku_jvozba_drag(jvozba_pane, jvozba_drag);
-    } else {
+pub(super) fn finish_vlacku_jvozba_drag(jvozba_drag: &mut Signal<Option<VlackuJvozbaDragState>>) {
+    if jvozba_drag.read().is_some() {
         jvozba_drag.set(None);
     }
 }

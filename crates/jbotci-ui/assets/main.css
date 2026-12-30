@@ -5500,6 +5500,10 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .dictionary-page .dictionary-jvozba-pane-item {
+  display: block;
+}
+
+.dictionary-page .dictionary-jvozba-pane-item-row {
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
@@ -5508,18 +5512,18 @@ body::-webkit-scrollbar-thumb:hover,
   border-radius: 8px;
 }
 
-.dictionary-page .dictionary-jvozba-pane-item.is-dragging {
+.dictionary-page .dictionary-jvozba-pane-item.is-dragging .dictionary-jvozba-pane-item-row {
   opacity: 0.94;
   box-shadow: 0 8px 24px color-mix(in srgb, var(--app-surface-3) 40%, transparent);
   background: color-mix(in srgb, var(--app-surface-2) 84%, var(--app-surface-0));
 }
 
 .dictionary-page .dictionary-jvozba-pane-item.is-drop-before {
-  margin-top: calc(var(--jvozba-drop-gap-before, 0px) + 0.18rem);
+  padding-top: calc(var(--jvozba-drop-gap-before, 0px) + 0.18rem);
 }
 
 .dictionary-page .dictionary-jvozba-pane-item.is-drop-after {
-  margin-bottom: calc(var(--jvozba-drop-gap-after, 0px) + 0.18rem);
+  padding-bottom: calc(var(--jvozba-drop-gap-after, 0px) + 0.18rem);
 }
 
 .dictionary-page .dictionary-jvozba-item-reorder {
@@ -6972,6 +6976,12 @@ body::-webkit-scrollbar-thumb:hover,
 
 .cll-page .cll-parse-section {
   flex: 0 0 auto;
+}
+
+.cll-page .cll-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .cll-page .cll-table {

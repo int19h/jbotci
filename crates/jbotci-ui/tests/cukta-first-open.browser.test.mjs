@@ -369,12 +369,6 @@ test(`${engine}: a CLL page opens without the book on the page thread`, { skip: 
       await cukta.open("/cukta/section/section-bridi");
       await page.locator(".cll-chapter-prelude img").first().waitFor(WAIT);
 
-      // A reference that the book does not have shows the first section, and
-      // its title says so.
-      await cukta.open("/cukta/section/no-such-section");
-      await cukta.section().waitFor(WAIT);
-      await cukta.waitForTitle("jbotci CLL - missing section");
-
       await cukta.open("/cukta/index");
       const see = page.locator("a.cll-index-see-target").first();
       await see.waitFor(WAIT);
@@ -387,6 +381,72 @@ test(`${engine}: a CLL page opens without the book on the page thread`, { skip: 
       await page.locator(".cll-search-result-title a").first().waitFor(WAIT);
       assert.equal(await cukta.readsOnThePage(), 0);
     });
+  });
+
+  await t.test("a missing section shows the message, the start link, and the missing metadata", async () => {
+    for (const path of ["/cukta/section/99.99", "/cukta/section/no-such-section"]) {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await cukta.open(path);
+        const main = page.locator(".cll-main");
+        const message = main.getByText("CLL section not found.", { exact: true });
+        await message.waitFor({ timeout: 15000 });
+        const startLink = main.locator("a", { hasText: /^Start of the book$/ });
+        await startLink.waitFor({ timeout: 15000 });
+
+        assert.equal(await cukta.section().count(), 0, `${path}: must not render a section article`);
+        assert.equal(await page.locator(".cll-section-pager").count(), 0, `${path}: must not render a pager`);
+        assert.ok((await page.locator(".cll-toc-tree li").count()) > 0, `${path}: must keep the contents tree`);
+        assert.equal(await page.locator(".cll-toc-node.current").count(), 0, `${path}: must select no contents item`);
+        assert.equal(
+          await startLink.getAttribute("href"),
+          `${basePath}/cukta/section/section-what-is-lojban`,
+        );
+
+        const order = await main.evaluate(() => {
+          const text = document.querySelector(".cll-main")?.innerText ?? "";
+          return [text.indexOf("CLL section not found."), text.indexOf("Start of the book")];
+        });
+        assert.ok(order[0] >= 0 && order[1] > order[0], `${path}: message must precede start link`);
+
+        const head = await cukta.checkHead(path);
+        assert.equal(head.title, "jbotci CLL - missing section");
+        assert.equal(head.description, "The requested CLL section was not found.");
+        assert.equal(
+          await page.locator("meta[property='og:image'], meta[name='twitter:image']").count(),
+          0,
+          `${path}: missing section must have no social image`,
+        );
+
+        const find = page.locator(".page-find-input");
+        for (const query of ["CLL section not found.", "Start of the book"]) {
+          await find.fill(query);
+          await page.waitForFunction(
+            () => document.querySelector(".page-find-count")?.textContent === "1/1",
+            null,
+            WAIT,
+          );
+        }
+        await find.fill("");
+
+        assert.equal(await cukta.readsOnThePage(), 0, `${path}: missing section must not read the book on page thread`);
+
+        await startLink.click();
+        await cukta.section().waitFor(WAIT);
+        await page.waitForFunction(
+          (target) => window.location.pathname === target,
+          `${basePath}/cukta/section/section-what-is-lojban`,
+          WAIT,
+        );
+        assert.match(await cukta.section().locator("h1").innerText(), /^1\.1\./);
+        await page.waitForFunction(
+          () => (document.querySelector(".cll-main")?.scrollTop ?? 0) === 0,
+          null,
+          WAIT,
+        );
+        assert.equal(await cukta.readsOnThePage(), 0);
+      });
+    }
   });
 
   await t.test("a late answer for another section changes nothing", async () => {

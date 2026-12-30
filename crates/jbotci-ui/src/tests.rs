@@ -1400,8 +1400,111 @@ fn cukta_pages_and_their_metadata_need_no_book_on_the_page_thread() {
         "{aliases}"
     );
     assert!(html["/cukta/section/section-bridi"].contains("cll-chapter-prelude"));
+    let missing = &html["/cukta/section/no-such-section"];
+    assert!(missing.contains("CLL section not found."), "{missing}");
+    assert!(missing.contains("Start of the book"), "{missing}");
+    assert!(
+        missing.contains("href=\"/cukta/section/section-what-is-lojban\""),
+        "{missing}"
+    );
+    assert!(!missing.contains("cll-section-content"), "{missing}");
+    assert!(!missing.contains("cll-section-pager"), "{missing}");
     assert!(html["/cukta/index"].contains("cll-index-see-target"));
     assert!(html["/cukta/search?mode=valsi&q=klama"].contains("cll-search-result-title"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cukta_tables_render_in_scroll_wrappers_with_table_ids_and_find_order() {
+    let section_page = |reference: &str| {
+        jbotci_web_core::build_cukta_web_page(
+            "",
+            &CuktaWebState {
+                view: CuktaWebView::Section {
+                    reference: reference.to_owned(),
+                },
+            },
+        )
+    };
+
+    let html_3_1 = crate::page_find_view_tests::cukta_test_page_html(
+        &section_page("3.1"),
+        "",
+        GentufaOrthography::Latin,
+    );
+    assert!(
+        html_3_1.contains("<div class=\"cll-table-scroll\"><table"),
+        "simplelist table in 3.1 must sit inside .cll-table-scroll: {html_3_1}"
+    );
+    assert!(
+        html_3_1.contains("class=\"cll-simplelist cll-simplelist-horizontal\""),
+        "{html_3_1}"
+    );
+
+    let html_3_12 = crate::page_find_view_tests::cukta_test_page_html(
+        &section_page("3.12"),
+        "",
+        GentufaOrthography::Latin,
+    );
+    assert!(
+        html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"cll-table-"),
+        "outer chart table in 3.12 must sit inside .cll-table-scroll with its anchor ID on table: {html_3_12}"
+    );
+    assert!(
+        html_3_12.contains("class=\"cll-table cll-table-simplelist-chart\""),
+        "{html_3_12}"
+    );
+    assert!(
+        html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"\" class=\"cll-simplelist cll-simplelist-vertical\""),
+        "nested simplelist table in 3.12 must sit inside .cll-table-scroll: {html_3_12}"
+    );
+
+    let page = crate::page_find_fixtures::cukta_test_section(vec![
+        CllBlock::Table {
+            id: Some("tbl-alpha".to_owned()),
+            caption: None,
+            header_rows: Vec::new(),
+            body_rows: vec![vec![new!(struct jbotci_cll::CllTableCell {
+                language: None,
+                blocks: vec![CllBlock::SimpleListTable {
+                    id: Some("sl-nested".to_owned()),
+                    orientation: jbotci_cll::CllSimpleListOrientation::Vertical,
+                    rows: vec![vec![Some(vec![CllInline::Text("first-cell".to_owned())])]],
+                }],
+                col_span: None,
+                row_span: None,
+                parse_href: None,
+                parse_group: None,
+            })]],
+            classes: Vec::new(),
+        },
+        CllBlock::Lojbanization {
+            id: Some("ljb-one".to_owned()),
+            lines: vec![new!(struct jbotci_cll::CllLojbanizationLine {
+                kind: jbotci_cll::CllLojbanizationLineKind::Jbo,
+                body: vec![CllInline::Text("second-cell".to_owned())],
+                comment: None,
+            })],
+        },
+    ]);
+    let html =
+        crate::page_find_view_tests::cukta_test_page_html(&page, "", GentufaOrthography::Latin);
+    assert!(
+        html.contains("<div class=\"cll-table-scroll\"><table id=\"tbl-alpha\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("<div class=\"cll-table-scroll\"><table id=\"sl-nested\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("<div class=\"cll-table-scroll\"><table id=\"ljb-one\""),
+        "{html}"
+    );
+    let first_pos = html.find("first-cell").expect("first-cell present");
+    let second_pos = html.find("second-cell").expect("second-cell present");
+    assert!(first_pos < second_pos);
 }
 
 #[test]
@@ -5941,6 +6044,168 @@ fn vlacku_jvozba_storage_keeps_entry_selection_for_the_same_snapshot() {
             ..item
         }]
     );
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_vlacku_jvozba_pane_probe(open: bool) -> Element {
+    let pane = use_signal(move || VlackuJvozbaPaneState {
+        open,
+        mode: VlackuJvozbaMode::Lujvo,
+        items: vec![
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::Word,
+                value: "klama".to_owned(),
+                source: None,
+                indent_level: 0,
+            },
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::FixedRafsi,
+                value: "kla".to_owned(),
+                source: Some("klama".to_owned()),
+                indent_level: 0,
+            },
+        ],
+    });
+    let drag = use_signal(|| None);
+    render_vlacku_jvozba_pane(pane, drag, GentufaOrthography::Latin)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_jvozba_closed_pane_renders_no_body_controls() {
+    let mut closed = VirtualDom::new_with_props(render_vlacku_jvozba_pane_probe, false);
+    closed.rebuild_in_place();
+    let closed_html = dioxus::ssr::render(&closed);
+    assert!(
+        closed_html.contains("data-jvozba-toggle=\"1\""),
+        "{closed_html}"
+    );
+    assert!(
+        closed_html.contains("id=\"dictionary-jvozba-body\""),
+        "{closed_html}"
+    );
+    assert!(
+        !closed_html.contains("dictionary-jvozba-output"),
+        "{closed_html}"
+    );
+    assert!(
+        !closed_html.contains("dictionary-jvozba-clear"),
+        "{closed_html}"
+    );
+    assert!(
+        !closed_html.contains("dictionary-jvozba-list"),
+        "{closed_html}"
+    );
+    assert!(!closed_html.contains("lujvo"), "{closed_html}");
+
+    let mut open = VirtualDom::new_with_props(render_vlacku_jvozba_pane_probe, true);
+    open.rebuild_in_place();
+    let open_html = dioxus::ssr::render(&open);
+    assert!(
+        open_html.contains("dictionary-jvozba-output"),
+        "{open_html}"
+    );
+    assert!(open_html.contains("dictionary-jvozba-clear"), "{open_html}");
+    assert!(open_html.contains("dictionary-jvozba-list"), "{open_html}");
+    assert!(
+        open_html.contains("dictionary-jvozba-pane-item-row"),
+        "{open_html}"
+    );
+    assert!(open_html.contains("lujvo"), "{open_html}");
+    assert!(open_html.contains("klama"), "{open_html}");
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn run_vlacku_jvozba_drag_probe() -> Element {
+    let mut pane = use_signal(|| VlackuJvozbaPaneState {
+        open: true,
+        mode: VlackuJvozbaMode::Lujvo,
+        items: vec![
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::Word,
+                value: "klama".to_owned(),
+                source: None,
+                indent_level: 0,
+            },
+            VlackuJvozbaItem {
+                entry_index: None,
+                kind: VlackuJvozbaItemKind::FixedRafsi,
+                value: "kla".to_owned(),
+                source: Some("klama".to_owned()),
+                indent_level: 0,
+            },
+        ],
+    });
+    let mut drag = use_signal(|| None);
+
+    // Drag 0 over 1 then cancel via dragend: preview clears and order stays.
+    start_vlacku_jvozba_drag(&mut drag, 0);
+    set_vlacku_jvozba_drag_target(&mut drag, 1);
+    assert_eq!((*drag.read()).map(|state| state.target_index), Some(1));
+    finish_vlacku_jvozba_drag(&mut drag);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["klama", "kla"]
+    );
+
+    // Drop on the same index clears drag without changing order.
+    start_vlacku_jvozba_drag(&mut drag, 0);
+    commit_vlacku_jvozba_drag(&mut pane, &mut drag, 0);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["klama", "kla"]
+    );
+
+    // Drop on a distinct receiving index moves the item and clears drag.
+    start_vlacku_jvozba_drag(&mut drag, 0);
+    commit_vlacku_jvozba_drag(&mut pane, &mut drag, 1);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["kla", "klama"]
+    );
+
+    // Subsequent dragend after drop is a no-op.
+    finish_vlacku_jvozba_drag(&mut drag);
+    assert!(drag.read().is_none());
+    assert_eq!(
+        pane.read()
+            .items
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["kla", "klama"]
+    );
+
+    rsx! {}
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_jvozba_drag_commits_only_on_drop_and_clears_on_dragend() {
+    let mut dom = VirtualDom::new(run_vlacku_jvozba_drag_probe);
+    dom.rebuild_in_place();
 }
 
 #[requires(row_span > 0)]
