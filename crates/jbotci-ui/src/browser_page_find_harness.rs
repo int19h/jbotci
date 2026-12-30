@@ -652,6 +652,8 @@ fn inject_cukta(mut pages: RoutePageSignals, page: CuktaPageData) {
         page,
         meta: None,
         loading: false,
+        semantic_loading: false,
+        semantic_failed: false,
         error: None,
     });
 }

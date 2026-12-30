@@ -8,10 +8,11 @@
 //     --features web-cll-site-probe-tests --inject-loading-scripts false \
 //     --base-path /jbotci
 //
-// The tests also check the head of the document. The server writes the first
-// title and metadata, and the page replaces them. So serve the build with
-// jbotci-server, not with a static file server. A release build of the server
-// takes its base path when it is compiled:
+// These tests cover reading positions and index see links (#1499).
+// Run cukta-page-requests.browser.test.mjs against the same debug web build.
+//
+// The server writes the first title and metadata. The page replaces them.
+// Serve the app with jbotci-server. Set the base path when you build the server:
 //
 //   DIOXUS_ASSET_ROOT=/jbotci cargo build -r -p jbotci-server
 //   IP=127.0.0.1 PORT=18800 DIOXUS_PUBLIC_PATH=<the public folder of the build> \
@@ -22,8 +23,14 @@
 // module path. Set JBOTCI_TEST_BROWSER (chromium, firefox or webkit) and, if
 // needed, JBOTCI_TEST_EXECUTABLE for the browser under test.
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import test from "node:test";
+import {
+  assertPaneWrites, BOOK_PANE, panePosition, paneTrace, savePanePosition,
+  settleScroll, tracePaneScroll,
+} from "./pane-scroll-browser.mjs";
 
 const appUrl = process.env.JBOTCI_TEST_URL;
 const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
@@ -52,9 +59,14 @@ async function launch() {
 // all held replies and the later ones in the same way.
 const CONTROL_COMPUTE_REPLIES = () => {
   const NativeWorker = window.Worker;
-  const compute = { mode: "pass", error: null, held: [] };
-  compute.flush = () => {
-    for (const settle of compute.held.splice(0)) settle();
+  const compute = {
+    mode: sessionStorage.getItem("test.hold-page-replies") ? "hold" : "pass",
+    error: null,
+    held: [],
+    delivered: 0,
+  };
+  compute.flush = (error) => {
+    for (const settle of compute.held.splice(0)) settle(error);
   };
   window.__compute = compute;
   window.Worker = class extends NativeWorker {
@@ -69,8 +81,10 @@ const CONTROL_COMPUTE_REPLIES = () => {
           handler(event);
           return;
         }
-        const settle = () => {
-          if (compute.mode === "fail") handler({ data: { id: event.data.id, ok: false, error: compute.error } });
+        const settle = (lateError) => {
+          compute.delivered += 1;
+          const error = lateError ?? (compute.mode === "fail" ? compute.error : null);
+          if (error) handler({ data: { id: event.data.id, ok: false, error } });
           else handler(event);
         };
         if (compute.mode === "hold") compute.held.push(settle);
@@ -197,8 +211,9 @@ class CuktaPage {
   }
 }
 
-async function withCukta(browser, body) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+async function withCukta(browser, body, viewport = { width: 1280, height: 900 }) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
+  await context.addInitScript(tracePaneScroll);
   await context.addInitScript(CONTROL_COMPUTE_REPLIES);
   const page = await context.newPage();
   const errors = [];
@@ -523,6 +538,468 @@ test(`${engine}: a CLL page opens without the book on the page thread`, { skip: 
       await cukta.waitForTitle(`${CHAPTER_TITLE} 1.`);
       assert.match(await cukta.section().locator("h1").innerText(), /^1\.1\./);
       assert.equal(await cukta.readsOnThePage(), 0);
+    });
+  });
+});
+
+const A = "/cukta/section/section-pretty-school-groupings";
+const B = "/cukta/section/section-simple-sumti-kinds";
+const EXAMPLE = "/cukta/section/section-mi-series";
+
+async function heading(cukta, number) {
+  const title = cukta.section().locator("h1").filter({ hasText: new RegExp(`^${number.replace(".", "\\.")}\\.`) });
+  await title.waitFor(WAIT);
+  return title.textContent();
+}
+
+function nextWithoutScrolling(page) {
+  return page.locator(`.cll-section-pager a[href="${basePath}${B}"]`).evaluate((a) => a.click());
+}
+
+async function holdOnReload(page) {
+  await page.evaluate(() => sessionStorage.setItem("test.hold-page-replies", "yes"));
+  await page.reload();
+  await page.evaluate(() => sessionStorage.removeItem("test.hold-page-replies"));
+}
+
+test(`${engine}: the book restores only the destination pane`, { skip: !appUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+
+  for (const width of [1280, 390]) {
+    await t.test(`reload waits for the section at width ${width}`, async () => {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await cukta.open(A);
+        const title = await heading(cukta, "5.16");
+        // With no saved value the first visit starts at the top.
+        assert.equal(await panePosition(page, BOOK_PANE), 0);
+        await savePanePosition(page, BOOK_PANE, 1500);
+        await holdOnReload(page);
+        await cukta.waitForHeldReply();
+        await settleScroll(page);
+        const early = await paneTrace(page);
+        await cukta.answer();
+        await heading(cukta, "5.16");
+        await settleScroll(page);
+        assert.equal(await panePosition(page, BOOK_PANE), 1500);
+        assert.ok(!early.some((event) => event.kind === "write" || event.kind === "window" && event.y === 1500), early);
+        assertPaneWrites(await paneTrace(page), BOOK_PANE, [{ y: 1500, heading: title, path: basePath + A }]);
+      }, { width, height: 800 });
+    });
+  }
+
+  await t.test("the initial example fragment wins over zero, and Back uses the saved position", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      const path = `${EXAMPLE}#c7e2d1`;
+      const key = `jbotci.scroll.${basePath}${EXAMPLE}`;
+      await cukta.open("/settings");
+      await page.evaluate((key) => sessionStorage.setItem(key, "0"), key);
+      await cukta.open(path);
+      await page.locator("#c7e2d1 .cll-example-title").filter({ hasText: /^Example 7\.5$/ }).waitFor(WAIT);
+      await page.evaluate(() => document.fonts.ready);
+      await settleScroll(page);
+      const geometry = await page.locator("#c7e2d1").evaluate((example) => {
+        const pane = example.closest("[data-cukta-scroll]");
+        const offset = example.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+        return {
+          offset,
+          margin: parseFloat(getComputedStyle(example).scrollMarginTop),
+          y: pane.scrollTop,
+          maximum: pane.scrollHeight - pane.clientHeight,
+        };
+      });
+      const target = geometry.y + geometry.offset - geometry.margin;
+      const expected = Math.min(geometry.maximum, Math.max(0, Math.round(target)));
+      const trace = await paneTrace(page);
+      const diagnostic = JSON.stringify({ geometry, expected, trace });
+      assert.ok(Math.abs(geometry.y - expected) <= 1, diagnostic);
+      assert.ok(geometry.y > 0, diagnostic);
+      assert.ok(!trace.some((event) => event.kind === "read" && event.key === key), diagnostic);
+      assert.equal(trace.filter((event) => event.kind === "write" && event.pane === "book").length, 1, diagnostic);
+      const title = await heading(cukta, "7.2");
+      await savePanePosition(page, BOOK_PANE, 300);
+      await page.locator(`a[href="${basePath}/settings"]:visible`).first().click();
+      await page.locator(".settings-page").waitFor(WAIT);
+      const beforeBack = (await paneTrace(page)).length;
+      await page.goBack();
+      // The old article is visible while the new request waits. An answer
+      // to another request can arrive before the book page is ready.
+      await page.waitForFunction(
+        ({ start, path }) => window.__paneScroll.slice(start).some((event) =>
+          event.kind === "write" && event.pane === "book" && event.path === path && event.y === 300),
+        { start: beforeBack, path: basePath + path }, WAIT,
+      );
+      await settleScroll(page);
+      assert.equal(await panePosition(page, BOOK_PANE), 300);
+      assertPaneWrites(await paneTrace(page, beforeBack), BOOK_PANE, [{ y: 300, heading: title, path: basePath + path }]);
+    });
+  });
+
+  await t.test("Next and history wait for the matching section", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      await cukta.open(A);
+      const titleA = await heading(cukta, "5.16");
+      const keyA = await savePanePosition(page, BOOK_PANE, 1500);
+      await page.evaluate((key) => sessionStorage.setItem(key, "300"), `jbotci.scroll.${basePath}${B}`);
+      const start = (await paneTrace(page)).length;
+      await cukta.hold();
+      await nextWithoutScrolling(page);
+      await cukta.waitForHeldReply();
+      await settleScroll(page);
+      const heldNextY = await panePosition(page, BOOK_PANE);
+      await cukta.answer();
+      const titleB = await heading(cukta, "6.1");
+      await settleScroll(page);
+      assert.equal(await panePosition(page, BOOK_PANE), 0);
+
+      await savePanePosition(page, BOOK_PANE, 300);
+      const back = (await paneTrace(page)).length;
+      await cukta.hold();
+      await page.goBack();
+      await cukta.waitForHeldReply();
+      await page.locator("[data-cukta-toc-scroll]").evaluate((pane) => { pane.scrollTop = 200; });
+      await settleScroll(page);
+      await cukta.answer();
+      await heading(cukta, "5.16");
+      await settleScroll(page);
+      const savedBack = await panePosition(page, BOOK_PANE);
+      await page.goForward();
+      await heading(cukta, "6.1");
+      await settleScroll(page);
+
+      assert.equal(heldNextY, 1500);
+      assert.equal(savedBack, 1500);
+      assert.equal(await panePosition(page, BOOK_PANE), 300);
+      const trace = await paneTrace(page, start);
+      assertPaneWrites(trace, BOOK_PANE, [
+        { y: 0, heading: titleB, path: basePath + B },
+        { y: 300, heading: titleB, path: basePath + B },
+        { y: 1500, heading: titleA, path: basePath + A },
+        { y: 300, heading: titleB, path: basePath + B },
+      ]);
+      assert.ok(!(await paneTrace(page, back)).some((event) => event.kind === "save" && event.key === keyA && event.heading === titleB));
+    }, { width: 1280, height: 800 });
+  });
+
+  for (const outcome of ["Forward", "Settings", "worker error", "late worker error"]) {
+    await t.test(`a pending Back cannot scroll after ${outcome}`, async () => {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await cukta.open(A);
+        await heading(cukta, "5.16");
+        const keyA = await savePanePosition(page, BOOK_PANE, 1500);
+        await nextWithoutScrolling(page);
+        await heading(cukta, "6.1");
+        await savePanePosition(page, BOOK_PANE, 300);
+        await cukta.hold();
+        await page.goBack();
+        await cukta.waitForHeldReply();
+        const from = (await paneTrace(page)).length;
+        if (outcome === "worker error") {
+          await cukta.fail("forced restore failure");
+          await page.getByText("forced restore failure", { exact: true }).waitFor(WAIT);
+        } else {
+          await cukta.pass();
+          if (outcome === "Settings") {
+            await page.locator(`a[href="${basePath}/settings"]:visible`).first().click();
+            await page.locator(".settings-page").waitFor(WAIT);
+          } else {
+            const delivered = await page.evaluate(() => window.__compute.delivered);
+            await page.goForward();
+            await page.waitForFunction(
+              (delivered) => window.__compute.delivered > delivered, delivered, WAIT,
+            );
+            await heading(cukta, "6.1");
+          }
+          await settleScroll(page);
+          const marker = (await paneTrace(page)).length;
+          await page.evaluate((failure) => window.__compute.flush(failure),
+            outcome === "late worker error" ? "late restore failure" : null);
+          await settleScroll(page);
+          assert.ok(!(await paneTrace(page, marker)).some((event) => event.kind === "write"));
+          if (outcome !== "Settings") assert.equal(await panePosition(page, BOOK_PANE), 300);
+        }
+        await settleScroll(page);
+        const events = await paneTrace(page, from);
+        assert.ok(!events.some((event) => event.kind === "save" && event.key === keyA), events);
+        assert.ok(!events.some((event) => event.kind === "write" && event.path === basePath + A), events);
+        if (outcome === "worker error") {
+          await cukta.pass();
+          await page.goForward();
+          await heading(cukta, "6.1");
+          await page.goBack();
+          await heading(cukta, "5.16");
+          await settleScroll(page);
+          assert.equal(await panePosition(page, BOOK_PANE), 1500);
+        }
+      }, { width: 1280, height: 800 });
+    });
+  }
+
+  await t.test("word search restores on the final cards", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      const path = "/cukta/search?mode=valsi&q=lojban&count=10";
+      await cukta.open(path);
+      const card = page.locator(".cll-search-result-card").first();
+      await card.waitFor(WAIT);
+      await savePanePosition(page, BOOK_PANE, 600);
+      await holdOnReload(page);
+      await cukta.waitForHeldReply();
+      await settleScroll(page);
+      const early = await paneTrace(page);
+      await cukta.answer();
+      await card.waitFor(WAIT);
+      await settleScroll(page);
+      assert.equal(await panePosition(page, BOOK_PANE), 600);
+      assert.ok(!early.some((event) => (event.kind === "write" || event.kind === "window") && event.y === 600), early);
+    });
+  });
+});
+
+test(`${engine}: history loads a fresh book document at the saved position`, { skip: !appUrl }, async (t) => {
+  const server = createServer((_, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end("<!doctype html><title>Other site</title>");
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => new Promise((done) => server.close(done)));
+  await once(server, "listening");
+  const away = `http://127.0.0.1:${server.address().port}/`;
+  const browser = await launch();
+  t.after(() => browser.close());
+  const path = basePath + EXAMPLE + "#c7e2d1";
+  const bookUrl = new URL(path, appUrl).href;
+  const key = `jbotci.scroll.${basePath}${EXAMPLE}`;
+
+  for (const [name, forward, saved] of [
+    ["Back with a saved position", false, 1200],
+    ["Forward with a saved position", true, 1000],
+    ["Back with a saved zero", false, 0],
+    ["Back with a missing key", false, null],
+  ]) {
+    await t.test(name, async () => {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await page.addInitScript(({ bookUrl, key }) => {
+          if (location.href !== bookUrl) return;
+          window.__bookEntryScroll = sessionStorage.getItem(key);
+          addEventListener("pageshow", (event) => { window.__bookPageResumed = event.persisted; });
+          // Ask the browser to discard the document when leaving it.
+          addEventListener("unload", () => {});
+        }, { bookUrl, key });
+        if (forward) await page.goto(away);
+        await cukta.open(EXAMPLE + "#c7e2d1");
+        const title = await heading(cukta, "7.2");
+        await page.waitForFunction(() => window.__paneScroll.some(
+          (event) => event.kind === "write" && event.pane === "book" && event.y > 0,
+        ), null, WAIT);
+        await settleScroll(page);
+        if (saved === null) await page.evaluate((key) => sessionStorage.removeItem(key), key);
+        else await savePanePosition(page, BOOK_PANE, saved);
+        const departure = await page.evaluate(() => performance.timeOrigin);
+
+        if (forward) await page.goBack({ ...WAIT, waitUntil: "commit" });
+        else await page.goto(away);
+        assert.equal(page.url(), away);
+        if (forward) await page.goForward({ ...WAIT, waitUntil: "commit" });
+        else await page.goBack({ ...WAIT, waitUntil: "commit" });
+        await page.waitForURL(bookUrl, { ...WAIT, waitUntil: "commit" });
+        await page.waitForFunction(() => typeof window.__bookPageResumed === "boolean", null, WAIT);
+        const arrival = await page.evaluate(() => ({
+          document: performance.timeOrigin,
+          type: performance.getEntriesByType("navigation")[0]?.type,
+          resumed: window.__bookPageResumed,
+          saved: window.__bookEntryScroll,
+        }));
+        assert.notEqual(arrival.document, departure);
+        assert.equal(arrival.type, "back_forward");
+        assert.equal(arrival.resumed, false);
+        assert.equal(arrival.saved, saved === null ? null : String(saved));
+
+        await heading(cukta, "7.2");
+        await page.waitForFunction(() => window.__paneScroll.some(
+          (event) => event.kind === "write" && event.pane === "book",
+        ), null, WAIT);
+        await settleScroll(page);
+        assertPaneWrites(await paneTrace(page), BOOK_PANE, [{ y: saved ?? 0, heading: title, path }]);
+        assert.equal(await panePosition(page, BOOK_PANE), saved ?? 0);
+      });
+    });
+  }
+});
+
+test(`${engine}: a reader can take over while the example waits for fonts`, { skip: !appUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  await withCukta(browser, async (cukta) => {
+    const { page } = cukta;
+    await cukta.open(`${EXAMPLE}#c7e2d1`);
+    await page.locator("#c7e2d1 .cll-example-title").waitFor(WAIT);
+    await page.addInitScript(() => {
+      const fonts = document.fonts;
+      let release;
+      const pending = new Promise((resolve) => { release = resolve; });
+      let held = true;
+      window.__releaseBookFonts = () => { held = false; release(); };
+      window.__actualBookFontsReady = () => fonts.ready;
+      Object.defineProperty(document, "fonts", {
+        get: () => ({
+          get status() { return held ? "loading" : fonts.status; },
+          get ready() { return held ? pending : fonts.ready; },
+        }),
+      });
+    });
+    await page.reload();
+    await page.locator("#c7e2d1 .cll-example-title").waitFor(WAIT);
+    await page.evaluate(() => window.__actualBookFontsReady());
+    await settleScroll(page);
+    assertPaneWrites(await paneTrace(page), BOOK_PANE, []);
+    await savePanePosition(page, BOOK_PANE, 400);
+    await settleScroll(page);
+    await savePanePosition(page, BOOK_PANE, 450);
+    const afterReader = (await paneTrace(page)).length;
+    await page.evaluate(() => window.__releaseBookFonts());
+    await settleScroll(page);
+    assert.equal(await panePosition(page, BOOK_PANE), 450);
+    assertPaneWrites((await paneTrace(page)).slice(afterReader), BOOK_PANE, []);
+  });
+});
+
+async function indexGroups(cukta) {
+  const { page } = cukta;
+  const row = (key) => page.locator(".cll-index-entry").filter({
+    has: page.locator(".cll-index-key").filter({ hasText: new RegExp(`^${key}$`) }),
+  });
+  const groups = row("groups");
+  const see = row("masses").locator("a.cll-index-see-target");
+  await see.waitFor(WAIT);
+  const hash = `#${await groups.getAttribute("id")}`;
+  assert.equal(hash, "#cll-index-entry-1746");
+  assert.equal(await see.getAttribute("href"), hash);
+  assert.equal(await page.locator(`.cll-index-entry${hash}`).count(), 1);
+  return { groups, hash, see };
+}
+
+async function requireGroupsAtTop(page, groups, hash) {
+  await page.waitForFunction((hash) => {
+    if (location.hash !== hash) return false;
+    const row = document.getElementById(hash.slice(1));
+    const pane = row?.closest("[data-cukta-scroll]");
+    if (!pane) return false;
+    return Math.abs(row.getBoundingClientRect().top - pane.getBoundingClientRect().top) <= 1;
+  }, hash, WAIT);
+  await settleScroll(page);
+  const rect = await groups.evaluate((row) => {
+    const { top, bottom } = row.getBoundingClientRect();
+    const pane = row.closest("[data-cukta-scroll]").getBoundingClientRect();
+    return { top, bottom, paneTop: pane.top, paneBottom: pane.bottom };
+  });
+  assert.ok(Math.abs(rect.top - rect.paneTop) <= 1 && rect.bottom <= rect.paneBottom, JSON.stringify(rect));
+}
+
+async function centerMasses(page, see) {
+  await see.evaluate((link) => link.scrollIntoView({ block: "center" }));
+  const y = await panePosition(page, BOOK_PANE);
+  assert.ok(y > 0);
+  const key = `jbotci.scroll.${basePath}/cukta/index`;
+  await page.waitForFunction(
+    ({ key, y }) => sessionStorage.getItem(key) === String(y), { key, y }, WAIT,
+  );
+  return key;
+}
+
+test(`${engine}: an index see link keeps its target at the top`, { skip: !appUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+
+  for (const action of ["fresh click", "saved click", "Enter", "repeated hash"]) {
+    await t.test(action, async () => {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await cukta.open("/cukta/index");
+        const { groups, hash, see } = await indexGroups(cukta);
+        let key = `jbotci.scroll.${basePath}/cukta/index`;
+        if (action === "repeated hash") {
+          await see.evaluate((link) => link.click());
+          await page.waitForFunction((hash) => location.hash === hash, hash, WAIT);
+          await settleScroll(page);
+        }
+        if (action !== "fresh click") {
+          key = await centerMasses(page, see);
+        }
+        if (action === "Enter") await see.focus();
+        const length = await page.evaluate(() => history.length);
+        const from = (await paneTrace(page)).length;
+        if (action === "Enter") {
+          await see.press("Enter");
+        } else {
+          await see.evaluate((link) => link.click());
+        }
+        await requireGroupsAtTop(page, groups, hash);
+        assert.equal(new URL(page.url()).pathname, `${basePath}/cukta/index`);
+        assert.equal(await page.evaluate(() => history.length), length + (action === "repeated hash" ? 0 : 1));
+        const events = await paneTrace(page, from);
+        const reads = events.filter((event) => event.kind === "read" && event.key === key);
+        assert.deepEqual(reads, []);
+        const writes = events.filter((event) => event.kind === "write" && event.pane === "book");
+        assert.deepEqual(writes.map(({ path, y }) => ({ path, y })), [{
+          path: `${basePath}/cukta/index${hash}`,
+          y: await panePosition(page, BOOK_PANE),
+        }]);
+        assert.equal(await cukta.readsOnThePage(), 0);
+      });
+    });
+  }
+
+  await t.test("the direct anchor and its history entry use different choices", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      await cukta.open("/cukta/index#cll-index-entry-1746");
+      const { groups, hash } = await indexGroups(cukta);
+      await requireGroupsAtTop(page, groups, hash);
+      const position = await panePosition(page, BOOK_PANE);
+      assert.ok(position > 0);
+      const key = `jbotci.scroll.${basePath}/cukta/index`;
+      await page.waitForFunction(
+        ({ key, position }) => sessionStorage.getItem(key) === String(position), { key, position }, WAIT,
+      );
+      await groups.getByRole("link", { name: /6\.3/ }).first().click();
+      await heading(cukta, "6.3");
+      await page.goBack();
+      await groups.waitFor(WAIT);
+      await settleScroll(page);
+      assert.equal(new URL(page.url()).hash, hash);
+      assert.equal(await panePosition(page, BOOK_PANE), position);
+      await page.goForward();
+      await heading(cukta, "6.3");
+    });
+  });
+
+  await t.test("Ctrl-click opens the same anchor in a new tab", { skip: engine !== "chromium" }, async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      await cukta.open("/cukta/index");
+      const { hash, see } = await indexGroups(cukta);
+      await centerMasses(page, see);
+      const y = await panePosition(page, BOOK_PANE);
+      const url = page.url();
+      const popup = page.context().waitForEvent("page", WAIT);
+      await see.click({ modifiers: ["Control"] });
+      const next = await popup;
+      try {
+        const other = new CuktaPage(next);
+        const { groups } = await indexGroups(other);
+        await requireGroupsAtTop(next, groups, hash);
+        assert.equal(new URL(next.url()).pathname, `${basePath}/cukta/index`);
+        assert.equal(page.url(), url);
+        assert.equal(await panePosition(page, BOOK_PANE), y);
+      } finally {
+        await next.close();
+      }
     });
   });
 });

@@ -216,6 +216,19 @@ pub(super) fn critical_startup_css() -> &'static str {
 "#
 }
 
+#[requires(true)]
+#[ensures(ret.output == GentufaTextOutput::Groups)]
+fn gentufa_compute_state(inputs: &GentufaComputeInputs) -> GentufaWebState {
+    gentufa_state_from_parts(
+        &inputs.text,
+        &inputs.dialect_text,
+        inputs.view_mode,
+        GentufaTextOutput::Groups,
+        inputs.display,
+        inputs.text_explicit,
+    )
+}
+
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
@@ -340,8 +353,14 @@ pub(super) fn AppShell() -> Element {
     let cukta_page_task = use_signal(|| None::<LatestAsyncTask>);
     let mut cukta_page_request = use_signal(|| None::<WebComputeRequest>);
     let cukta_semantic_task = use_signal(|| None::<LatestAsyncTask>);
-    let initial_pending_cukta_scroll = current_cukta_pending_scroll(&current_route_location);
-    let pending_cukta_scroll = use_signal(move || initial_pending_cukta_scroll.clone());
+    let initial_scroll_location = current_route_location.clone();
+    let mut pending_cukta_scroll = use_signal(move || {
+        #[cfg(target_arch = "wasm32")]
+        let visit = initial_book_scroll_visit();
+        #[cfg(not(target_arch = "wasm32"))]
+        let visit = CuktaScrollVisit::Initial;
+        cukta_visit(&initial_scroll_location, visit)
+    });
     let initial_last_route_for_scroll = current_route_location.clone();
     let mut last_route_for_scroll = use_signal(move || initial_last_route_for_scroll.clone());
     let initial_last_page_find_route = current_route_location.app_route();
@@ -512,11 +531,80 @@ pub(super) fn AppShell() -> Element {
         gentufa_route_for_committed_state(&committed_gentufa_state, parsed_text_explicit_value);
     let topbar_settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
     #[cfg(target_arch = "wasm32")]
+    let (scroll_callback, scroll_history_callback) = {
+        let (pane, request) = match &current_route_location.web_route {
+            WebRoute::Cukta(state) => {
+                let status = if cukta_page_ready_for_scroll(&cukta_page_value, state)
+                    && *state == cukta_committed_state_value
+                {
+                    PaneRender::Ready
+                } else {
+                    PaneRender::for_result(
+                        *state == cukta_committed_state_value
+                            && cukta_page_value.state.as_ref() == Some(state),
+                        true,
+                        cukta_page_value.error.is_some() || cukta_page_value.semantic_failed,
+                    )
+                };
+                (status, None)
+            }
+            WebRoute::Vlacku(state) => (
+                PaneRender::for_result(
+                    *state == vlacku_committed_state_value
+                        && vlacku_result_value.state.as_ref() == Some(state),
+                    vlacku_result_value.loading,
+                    vlacku_result_value.error.is_some() || vlacku_result_value.semantic_failed,
+                ),
+                Some(StartupScrollRequest::Vlacku(
+                    vlacku_committed_state_value.clone(),
+                )),
+            ),
+            WebRoute::Gimfihi(_) => (
+                PaneRender::for_result(
+                    gimfihi_result_value.state.as_ref() == Some(&gimfihi_committed_state_value),
+                    gimfihi_result_value.loading,
+                    gimfihi_result_value.error.is_some(),
+                ),
+                Some(StartupScrollRequest::Gimfihi(
+                    gimfihi_committed_state_value.clone(),
+                )),
+            ),
+            WebRoute::Gentufa(_) => {
+                let state = gentufa_compute_state(&gentufa_compute_inputs);
+                (
+                    PaneRender::for_result(
+                        gentufa_page_value.state.as_ref() == Some(&state),
+                        gentufa_page_value.loading,
+                        gentufa_page_value.error.is_some(),
+                    ),
+                    Some(StartupScrollRequest::Gentufa(
+                        gentufa_compute_inputs.clone(),
+                    )),
+                )
+            }
+            WebRoute::Settings => (PaneRender::Ready, None),
+        };
+        use_shell_pane_scroll(
+            base_path.clone(),
+            new!(ScrollRender {
+                displayed: route_value,
+                location: current_route_location.clone(),
+                synchronized: *last_route_for_scroll.read() == current_route_location,
+                pane,
+                request,
+            }),
+            pending_cukta_scroll,
+        )
+    };
+    #[cfg(target_arch = "wasm32")]
     let mut mount_shell_dom_handlers = use_shell_dom_handlers(
         jvozba_available,
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         toolbar_layout,
+        scroll_callback,
+        scroll_history_callback,
+        current_route_location.app_route() == AppRoute::Settings,
     );
     #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
     let desktop_mount = use_desktop_mount_id();
@@ -541,27 +629,6 @@ pub(super) fn AppShell() -> Element {
     #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
     let mount_topbar_fit =
         use_topbar_fit_observer(desktop_mount, topbar_layout, topbar_settings_open);
-    let scroll_base_path = base_path.clone();
-    let scroll_route_location = current_route_location.clone();
-    use_effect(use_reactive(
-        (&scroll_route_location,),
-        move |(location,)| {
-            let previous = last_route_for_scroll.peek().clone();
-            if previous == location {
-                return;
-            }
-            let scroll_already_pending = pending_cukta_scroll.peek().is_some();
-            if !scroll_already_pending {
-                if let Some(scroll) =
-                    cukta_pending_scroll_for_route_change(&scroll_base_path, &location)
-                {
-                    let mut pending = pending_cukta_scroll;
-                    pending.set(Some(scroll));
-                }
-            }
-            last_route_for_scroll.set(location);
-        },
-    ));
     let document_meta_route_location = current_route_location.clone();
     let document_meta_base_path = base_path.clone();
     let cukta_failed = cukta_page_value.error.is_some();
@@ -590,6 +657,23 @@ pub(super) fn AppShell() -> Element {
     use_effect(use_reactive((&sync_route_location,), move |(location,)| {
         let is_local_route_write =
             pending_local_route_writes.with_mut(|pending| pending.consume(&location));
+        let last = last_route_for_scroll.peek().clone();
+        if last != location {
+            // A new visit can try again after the failed page.
+            if !is_local_route_write
+                && (cukta_page.peek().error.is_some() || cukta_page.peek().semantic_failed)
+            {
+                let mut page = cukta_page;
+                page.with_mut(|page| page.state = None);
+            }
+            let next = cukta_scroll_after_navigation(
+                pending_cukta_scroll.peek().as_ref(),
+                &location,
+                is_local_route_write,
+            );
+            pending_cukta_scroll.set(next);
+            last_route_for_scroll.set(location.clone());
+        }
         apply_web_route_to_client_state(
             &location,
             is_local_route_write,
@@ -709,14 +793,7 @@ pub(super) fn AppShell() -> Element {
             cancel_latest_task(gentufa_page_task);
             return;
         }
-        let state = gentufa_state_from_parts(
-            &inputs.text,
-            &inputs.dialect_text,
-            inputs.view_mode,
-            GentufaTextOutput::Groups,
-            inputs.display,
-            inputs.text_explicit,
-        );
+        let state = gentufa_compute_state(&inputs);
         let request = GentufaWebRequest {
             text: inputs.text.clone(),
             options: web_options(
@@ -806,6 +883,7 @@ pub(super) fn AppShell() -> Element {
             state: Some(state.clone()),
             hits: Vec::new(),
             message: None,
+            failed: false,
             loading: true,
         });
         cancel_embedding_channel(EMBEDDING_CHANNEL_VLACKU_SEMANTIC);
@@ -846,6 +924,7 @@ pub(super) fn AppShell() -> Element {
             });
             return;
         }
+        let semantic_failed = semantic.state.as_ref() == Some(&state) && semantic.failed;
         let request = vlacku_compute_request(&vlacku_page_base_path, &state, &semantic);
         if compute_request_is_open(vlacku_result_task, vlacku_result_request, &request) {
             return;
@@ -871,6 +950,7 @@ pub(super) fn AppShell() -> Element {
                             result,
                             meta: Some(meta),
                             loading: false,
+                            semantic_failed,
                             error: None,
                         });
                     }
@@ -1005,6 +1085,7 @@ pub(super) fn AppShell() -> Element {
             state: Some(search_state.clone()),
             hits: Vec::new(),
             message: None,
+            failed: false,
             loading: true,
         });
         cancel_embedding_channel(EMBEDDING_CHANNEL_CUKTA_SEMANTIC);
@@ -1025,18 +1106,31 @@ pub(super) fn AppShell() -> Element {
         if *route.read() != AppRoute::Cukta {
             cancel_compute_channel(COMPUTE_CHANNEL_CUKTA);
             cancel_latest_task(cukta_page_task);
+            let mut page = cukta_page;
+            if page.peek().state.is_some() {
+                page.with_mut(|page| page.state = None);
+            }
             return;
         }
         let state = cukta_committed_state.read().clone();
-        let request = cukta_compute_request(&cukta_page_base_path, &state, cukta_semantic_result);
+        let data!(CuktaComputePage {
+            request,
+            semantic_failed,
+        }) =
+            cukta_compute_request(&cukta_page_base_path, &state, cukta_semantic_result).into_data();
         if compute_request_is_open(cukta_page_task, cukta_page_request, &request) {
             return;
         }
         cukta_page_request.set(Some(request.clone()));
+        let semantic_loading = matches!(
+            &request,
+            WebComputeRequest::CuktaSemanticPage { loading: true, .. }
+        );
         let mut page_signal = cukta_page;
         page_signal.with_mut(|page| {
-            page.state = Some(state.clone());
+            // Keep the displayed page and its state together while the reply waits.
             page.loading = true;
+            page.semantic_failed = false;
             page.error = None;
         });
         let mut result_signal = cukta_page;
@@ -1054,6 +1148,8 @@ pub(super) fn AppShell() -> Element {
                             page,
                             meta: Some(meta),
                             loading: false,
+                            semantic_loading,
+                            semantic_failed,
                             error: None,
                         });
                     }
@@ -1069,29 +1165,6 @@ pub(super) fn AppShell() -> Element {
                 }
             },
         );
-    });
-    let cukta_scroll_route = route;
-    let cukta_scroll_state = cukta_committed_state;
-    let cukta_scroll_page = cukta_page;
-    let mut cukta_scroll_pending = pending_cukta_scroll;
-    use_effect(move || {
-        if cukta_scroll_pending.read().is_none() {
-            return;
-        }
-        if *cukta_scroll_route.read() != AppRoute::Cukta {
-            return;
-        }
-        let page_ready = {
-            let state = cukta_scroll_state.read();
-            let page = cukta_scroll_page.read();
-            cukta_page_ready_for_scroll(&page, &state)
-        };
-        if !page_ready {
-            return;
-        }
-        if let Some(scroll) = cukta_scroll_pending.write().take() {
-            apply_cukta_pending_scroll(scroll);
-        }
     });
     let vlacku_url_navigator = navigator();
     // The timeout runs outside Dioxus. In 0.7.10, navigation still needs a component context.
@@ -1324,7 +1397,7 @@ pub(super) fn render_topbar(
                     if layout == TopbarLayout::Carousel {
                         { render_topbar_nav_carousel(route, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
                     } else {
-                        { render_topbar_nav(route, cukta_route, vlacku_route, gimfihi_route, gentufa_route, base_path, pending_cukta_scroll) }
+                        { render_topbar_nav(route, cukta_route, vlacku_route, gimfihi_route, gentufa_route, pending_cukta_scroll) }
                     }
                 }
                 { render_topbar_fit_probes(settings, current, route) }
@@ -1361,10 +1434,8 @@ pub(super) fn render_topbar_nav(
     vlacku_route: JbotciRoute,
     gimfihi_route: JbotciRoute,
     gentufa_route: JbotciRoute,
-    base_path: &str,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
 ) -> Element {
-    let topbar_cukta_scroll_target = route_href_with_base_path(base_path, &cukta_route);
     let topbar_cukta_click_route = cukta_route.clone();
     rsx! {
         nav { class: "spa-nav", aria_label: "Primary navigation",
@@ -1376,7 +1447,7 @@ pub(super) fn render_topbar_nav(
                 onclick: move |_| {
                     push_route_with_cukta_scroll_intent(
                         pending_cukta_scroll,
-                        Some(cukta_stored_pending_scroll(topbar_cukta_scroll_target.clone())),
+                        cukta_visit(&topbar_cukta_click_route, CuktaScrollVisit::History),
                         topbar_cukta_click_route.clone(),
                     );
                 },
@@ -1498,7 +1569,7 @@ pub(super) fn render_topbar_nav_carousel_link(
     };
     let href = route_href_with_base_path(base_path, &target_route);
     let pending_scroll = if target == AppRoute::Cukta {
-        Some(cukta_stored_pending_scroll(href.clone()))
+        cukta_visit(&target_route, CuktaScrollVisit::History)
     } else {
         None
     };

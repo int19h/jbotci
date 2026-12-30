@@ -107,6 +107,19 @@ fn scheduler_root() -> Element {
     probe.committed.set(Some(committed));
     let cukta_committed = use_signal(CuktaWebState::default);
     probe.cukta_committed.set(Some(cukta_committed));
+    let mut anchor_pending = use_signal(|| false);
+    let font_wait = super::pane_scroll::BookFontWait::use_new();
+    use_effect(move || {
+        font_wait.cancel();
+        if *anchor_pending.read()
+            && let Some(pane) = super::cukta_scroll_container()
+            && let Some(anchor) = super::cukta_anchor_in_pane(&pane, "probe")
+            && !font_wait.defer(&anchor)
+        {
+            anchor_pending.set(false);
+            super::scroll_to_cukta_anchor_element(&pane, &anchor);
+        }
+    });
     let push = use_callback(|route: JbotciRoute| {
         let window = web_sys::window().unwrap();
         window
@@ -162,7 +175,7 @@ fn scheduler_root() -> Element {
                 super::schedule_route_push(push, target, 450, Some(70));
             }
             data!(Request::CancelPush) => super::clear_vlacku_url_timer(),
-            data!(Request::Scroll) => super::scroll_to_cukta_href("#probe"),
+            data!(Request::Scroll) => anchor_pending.set(true),
         }
     });
     let mut listener = use_hook(|| CopyValue::new(None::<DomListener>));

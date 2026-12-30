@@ -4943,36 +4943,77 @@ fn cukta_ebnf_section_links_use_v1_routes() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn cukta_hash_scroll_target_requires_cukta_route_and_anchor() {
+fn cukta_visits_choose_anchor_storage_or_top() {
+    use CuktaScrollChoice::{Anchor, Stored, Top};
+    use CuktaScrollVisit::{AnchorLink, History, Initial, PlainLink};
+    for (visit, found, missing) in [
+        (Initial, Anchor, Stored),
+        (AnchorLink, Anchor, Top),
+        (PlainLink, Top, Top),
+        (History, Stored, Stored),
+    ] {
+        assert_eq!(cukta_scroll_choice(visit, true), found);
+        assert_eq!(cukta_scroll_choice(visit, false), missing);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cukta_route_links_preserve_the_exact_destination() {
+    for href in [
+        "/jbotci/cukta/section/section-index#KE",
+        "/jbotci/cukta/section/section-index",
+    ] {
+        let route = parse_test_route("/jbotci", href);
+        let scroll = cukta_pending_scroll_for_explicit_route_link("/jbotci", &route).unwrap();
+        assert_eq!(scroll.destination, route);
+        assert_eq!(
+            scroll.visit,
+            if route.hash.is_some() {
+                CuktaScrollVisit::AnchorLink
+            } else {
+                CuktaScrollVisit::PlainLink
+            },
+        );
+    }
+    for href in ["/gentufa", "/vlacku/klama"] {
+        let route = parse_test_route("", href);
+        assert_eq!(
+            cukta_pending_scroll_for_explicit_route_link("", &route),
+            None
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cukta_navigation_replaces_an_unmatched_action() {
+    let a = parse_test_route("", "/cukta/section/section-index#KE");
+    let b = parse_test_route("", "/cukta/section/section-index#BAI");
+    let settings = parse_test_route("", "/settings");
+    let link = cukta_pending_scroll_for_route_link("", &a);
     assert_eq!(
-        cukta_hash_scroll_target(
-            "/cukta/section/section-index",
-            "",
-            Some("#KEhE"),
-            AppRoute::Cukta,
-        ),
-        Some("/cukta/section/section-index#KEhE".to_owned())
+        cukta_scroll_after_navigation(Some(&link), &a, false),
+        Some(link.clone())
     );
+
+    let back = cukta_scroll_after_navigation(Some(&link), &b, false).unwrap();
+    assert_eq!(back.destination, b);
+    assert_eq!(back.visit, CuktaScrollVisit::History);
+
+    assert_eq!(cukta_scroll_after_navigation(Some(&link), &b, true), None);
     assert_eq!(
-        cukta_hash_scroll_target(
-            "/jbotci/cukta/section/section-index",
-            "?q=unused",
-            Some("KEhE"),
-            AppRoute::Cukta,
-        ),
-        Some("/jbotci/cukta/section/section-index?q=unused#KEhE".to_owned())
+        cukta_scroll_after_navigation(Some(&back), &b, true),
+        Some(back.clone()),
     );
+
+    let again = cukta_scroll_after_navigation(Some(&back), &a, false).unwrap();
+    assert_eq!(again.destination, a);
+    assert_eq!(again.visit, CuktaScrollVisit::History);
     assert_eq!(
-        cukta_hash_scroll_target("/gentufa", "", Some("#KEhE"), AppRoute::Gentufa),
-        None
-    );
-    assert_eq!(
-        cukta_hash_scroll_target(
-            "/cukta/section/section-index",
-            "",
-            Some("#"),
-            AppRoute::Cukta,
-        ),
+        cukta_scroll_after_navigation(Some(&again), &settings, false),
         None
     );
 }
@@ -4980,80 +5021,15 @@ fn cukta_hash_scroll_target_requires_cukta_route_and_anchor() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn cukta_route_links_preserve_anchor_scroll_intent() {
-    let anchor_route = parse_test_route("", "/cukta/section/section-index#KE");
-    assert_eq!(
-        cukta_pending_scroll_for_route_link("", &anchor_route),
-        cukta_anchor_pending_scroll("/cukta/section/section-index#KE".to_owned())
-    );
-
-    let section_route = parse_test_route("", "/cukta/section/section-index");
-    assert_eq!(
-        cukta_pending_scroll_for_route_link("", &section_route),
-        cukta_top_pending_scroll()
-    );
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn explicit_route_links_only_set_cukta_scroll_intent_for_cukta_routes() {
-    let anchor_route = parse_test_route("", "/cukta/section/section-index#KE");
-    assert_eq!(
-        cukta_pending_scroll_for_explicit_route_link("", &anchor_route),
-        Some(cukta_anchor_pending_scroll(
-            "/cukta/section/section-index#KE".to_owned()
-        ))
-    );
-
-    let section_route = parse_test_route("", "/cukta/section/section-index");
-    assert_eq!(
-        cukta_pending_scroll_for_explicit_route_link("", &section_route),
-        Some(cukta_top_pending_scroll())
-    );
-
-    let prefixed_section_route =
-        parse_test_route("/jbotci", "/jbotci/cukta/section/section-index#KE");
-    assert_eq!(
-        cukta_pending_scroll_for_explicit_route_link("/jbotci", &prefixed_section_route),
-        Some(cukta_anchor_pending_scroll(
-            "/jbotci/cukta/section/section-index#KE".to_owned()
-        ))
-    );
-
-    let gentufa_route = parse_test_route("", "/gentufa");
-    assert_eq!(
-        cukta_pending_scroll_for_explicit_route_link("", &gentufa_route),
-        None
-    );
-
-    let vlacku_route = parse_test_route("", "/vlacku/klama");
-    assert_eq!(
-        cukta_pending_scroll_for_explicit_route_link("", &vlacku_route),
-        None
-    );
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn cukta_history_route_changes_restore_stored_scroll_even_with_hash() {
-    let anchor_route = parse_test_route("", "/cukta/section/section-index#KE");
-    assert_eq!(
-        cukta_pending_scroll_for_route_change("", &anchor_route),
-        Some(cukta_stored_pending_scroll(
-            "/cukta/section/section-index#KE".to_owned()
-        ))
-    );
-
-    let prefixed_anchor_route =
-        parse_test_route("/jbotci", "/jbotci/cukta/section/section-index#KE");
-    assert_eq!(
-        cukta_pending_scroll_for_route_change("/jbotci", &prefixed_anchor_route),
-        Some(cukta_stored_pending_scroll(
-            "/jbotci/cukta/section/section-index#KE".to_owned()
-        ))
-    );
+fn cukta_reader_scroll_cancels_only_the_displayed_destination() {
+    let a = parse_test_route("", "/cukta/section/section-index#KE");
+    let b = parse_test_route("", "/cukta/section/section-index#BAI");
+    let pending = cukta_visit(&a, CuktaScrollVisit::History).unwrap();
+    assert!(pane_scroll_moved(1500, 400, 2000));
+    assert!(!pane_scroll_moved(1500, 400, 400));
+    assert!(!pane_scroll_moved(400, 400, 2000));
+    assert!(!cukta_reader_owns_restore(&pending, &b));
+    assert!(cukta_reader_owns_restore(&pending, &a));
 }
 
 #[test]
@@ -5068,6 +5044,8 @@ fn cukta_scroll_waits_for_matching_rendered_page() {
         page: cukta_loading_page_data("Loaded CLL page."),
         meta: None,
         loading: false,
+        semantic_loading: false,
+        semantic_failed: false,
         error: None,
     };
     assert!(cukta_page_ready_for_scroll(&ready_page, &state));
@@ -5075,6 +5053,14 @@ fn cukta_scroll_waits_for_matching_rendered_page() {
     let mut loading_page = ready_page.clone();
     loading_page.loading = true;
     assert!(!cukta_page_ready_for_scroll(&loading_page, &state));
+
+    let mut waiting_controls = ready_page.clone();
+    waiting_controls.semantic_loading = true;
+    assert!(!cukta_page_ready_for_scroll(&waiting_controls, &state));
+
+    let mut semantic_error = ready_page.clone();
+    semantic_error.semantic_failed = true;
+    assert!(!cukta_page_ready_for_scroll(&semantic_error, &state));
 
     let mut error_page = ready_page.clone();
     error_page.error = Some("failed".to_owned());
@@ -5347,6 +5333,7 @@ fn vlacku_semantic_result_is_pending_for_stale_or_loading_results() {
         state: Some(state.clone()),
         hits: Vec::new(),
         message: Some("Loading semantic search model.".to_owned()),
+        failed: false,
         loading: true,
     };
     assert!(vlacku_semantic_result_is_pending(&state, &loading));
@@ -5374,6 +5361,7 @@ fn vlacku_semantic_pending_page_clears_previous_notice() {
         state: Some(previous_state.clone()),
         result: vlacku_loading_result(&previous_state, SEMANTIC_SEARCH_SETUP_MESSAGE),
         meta: None,
+        semantic_failed: false,
         loading: false,
         error: None,
     };
@@ -5406,6 +5394,7 @@ fn vlacku_semantic_result_ready_uses_compute_worker_path() {
         state: Some(state.clone()),
         hits: Vec::new(),
         message: None,
+        failed: false,
         loading: false,
     };
 
