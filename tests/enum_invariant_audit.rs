@@ -2590,10 +2590,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gimfihi scorer is a closed selector over the classic and phonetic algorithms",
     ),
     (
-        "crates/jbotci-gimfihi/src/transliterate.rs:Snap::Letters",
-        "Letters tags a static Lojban-letter string in the IPA segment table; the table is valid by construction",
-    ),
-    (
         "crates/jbotci-ide/src/snapshot/inlays.rs:InlayKind::Structure",
         "the structure kind delegates boundary validity to the closed StructureInlayKind selector",
     ),
