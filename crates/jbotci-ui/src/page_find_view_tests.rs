@@ -1308,6 +1308,11 @@ fn cukta_find_covers_the_index_search_and_error_pages() {
         assert_eq!(cukta_view_case(query, &search).1, 1, "{query}");
     }
 
+    let missing = cukta_test_page(CuktaPageKind::MissingSection);
+    for query in ["CLL section not found.", "Start of the book"] {
+        assert_eq!(cukta_view_case(query, &missing).1, 1, "{query}");
+    }
+
     let error = cukta_test_page(CuktaPageKind::Error {
         message: "needle".to_owned(),
     });

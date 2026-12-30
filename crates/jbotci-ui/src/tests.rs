@@ -1323,6 +1323,15 @@ fn cukta_pages_and_their_metadata_need_no_book_on_the_page_thread() {
         "{aliases}"
     );
     assert!(html["/cukta/section/section-bridi"].contains("cll-chapter-prelude"));
+    let missing = &html["/cukta/section/no-such-section"];
+    assert!(missing.contains("CLL section not found."), "{missing}");
+    assert!(missing.contains("Start of the book"), "{missing}");
+    assert!(
+        missing.contains("href=\"/cukta/section/section-what-is-lojban\""),
+        "{missing}"
+    );
+    assert!(!missing.contains("cll-section-content"), "{missing}");
+    assert!(!missing.contains("cll-section-pager"), "{missing}");
     assert!(html["/cukta/index"].contains("cll-index-see-target"));
     assert!(html["/cukta/search?mode=valsi&q=klama"].contains("cll-search-result-title"));
 }

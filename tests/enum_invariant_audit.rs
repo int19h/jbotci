@@ -4074,6 +4074,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "web Cukta page variants are presentation states produced by build_cukta_web_page",
     ),
     (
+        "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::MissingSection",
+        "web Cukta page variants are presentation states produced by build_cukta_web_page",
+    ),
+    (
         "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::Search",
         "web Cukta page variants are presentation states produced by build_cukta_web_page",
     ),

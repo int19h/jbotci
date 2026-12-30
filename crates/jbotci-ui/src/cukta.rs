@@ -1975,6 +1975,30 @@ pub(super) fn cukta_main_view(
                 *has_more,
             )
         }
+        CuktaPageKind::MissingSection => {
+            let start_href = jbotci_web_core::cukta_web_url(base_path, &CuktaWebState::default());
+            page_find_wrap(
+                page_find_seq(vec![
+                    page_find_wrap(page_find_text("CLL section not found."), |children| {
+                        rsx! { p { {children} } }
+                    }),
+                    page_find_wrap(
+                        cukta_route_link_view(
+                            context,
+                            Some("spa-cll-link spa-cll-link-section".to_owned()),
+                            &start_href,
+                            page_find_text("Start of the book"),
+                        ),
+                        |children| {
+                            rsx! { p { {children} } }
+                        },
+                    ),
+                ]),
+                |children| {
+                    rsx! { div { class: "spa-error", {children} } }
+                },
+            )
+        }
         CuktaPageKind::Error { message } => {
             page_find_wrap(page_find_text(message.as_str()), |children| {
                 rsx! { div { class: "spa-error", {children} } }
