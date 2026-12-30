@@ -325,12 +325,7 @@ pub(super) fn AppShell() -> Element {
     let initial_vlacku = initial_vlacku_state(&current_route_location);
     let vlacku_draft_state = use_signal(|| VlackuDraftState::from_state(initial_vlacku.clone()));
     let vlacku_committed_state = use_signal(|| initial_vlacku);
-    let pending_vlacku_scroll_restore = use_signal(|| None::<i32>);
-    let vlacku_semantic_result = use_signal(VlackuSemanticResultState::default);
     let vlacku_result = use_signal(VlackuAsyncResultState::default);
-    let vlacku_result_task = use_signal(|| None::<LatestAsyncTask>);
-    let mut vlacku_result_request = use_signal(|| None::<WebComputeRequest>);
-    let vlacku_semantic_task = use_signal(|| None::<LatestAsyncTask>);
     let initial_gimfihi = initial_gimfihi_state(&current_route_location);
     let initial_gimfihi_source_words = initial_gimfihi.clone();
     let gimfihi_source_word_memory =
@@ -346,13 +341,21 @@ pub(super) fn AppShell() -> Element {
             result: Some(gimfihi_result),
         });
     }
-    let gimfihi_result_cache = use_signal(BTreeMap::<String, GimfihiAsyncResultState>::new);
-    let gimfihi_result_task = use_signal(|| None::<LatestAsyncTask>);
-    let cukta_semantic_result = use_signal(CuktaSemanticResultState::default);
     let cukta_page = use_signal(CuktaAsyncPageState::default);
-    let cukta_page_task = use_signal(|| None::<LatestAsyncTask>);
-    let mut cukta_page_request = use_signal(|| None::<WebComputeRequest>);
-    let cukta_semantic_task = use_signal(|| None::<LatestAsyncTask>);
+    let lists = use_list_owner(
+        route,
+        &base_path,
+        embedding_settings,
+        activity,
+        vlacku_committed_state,
+        vlacku_draft_state,
+        vlacku_result,
+        cukta_committed_state,
+        cukta_draft_state,
+        cukta_page,
+        gimfihi_committed_state,
+        gimfihi_result,
+    );
     let initial_scroll_location = current_route_location.clone();
     let mut pending_cukta_scroll = use_signal(move || {
         #[cfg(target_arch = "wasm32")]
@@ -474,12 +477,12 @@ pub(super) fn AppShell() -> Element {
         jvozba_pane,
         jvozba_available,
         jvozba_drag,
-        pending_vlacku_scroll_restore,
         gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_result,
         gimfihi_source_word_memory,
         gimfihi_show_row_errors,
+        load_more: use_callback(move |()| lists.control()),
     };
     let route_view_base_path = base_path.clone();
     let route_find = use_page_find_presentation(route, page_find_state, move || {
@@ -782,10 +785,6 @@ pub(super) fn AppShell() -> Element {
             refresh_embedding_settings(embedding_settings, token).await;
         });
     });
-    // The search follows the model the worker is using. WebGPU discovery
-    // writes that key before the first search, so the search does not restart.
-    let embedding_model_key =
-        use_memo(move || embedding_settings.read().effective_model_key.clone());
     let gentufa_base_path = base_path.clone();
     use_effect(use_reactive((&gentufa_compute_inputs,), move |(inputs,)| {
         if inputs.route != AppRoute::Gentufa {
@@ -863,309 +862,7 @@ pub(super) fn AppShell() -> Element {
             },
         );
     }));
-    use_effect(move || {
-        if !*embedding_webgpu_known.read() {
-            return;
-        }
-        let model_key = embedding_model_key.read().clone();
-        let state = vlacku_committed_state.read().clone();
-        let mut result_signal = vlacku_semantic_result;
-        if *route.read() != AppRoute::Vlacku
-            || state.mode != VlackuWebMode::Meaning
-            || state.query.trim().is_empty()
-        {
-            cancel_embedding_channel(EMBEDDING_CHANNEL_VLACKU_SEMANTIC);
-            cancel_latest_task(vlacku_semantic_task);
-            result_signal.set(VlackuSemanticResultState::default());
-            return;
-        }
-        result_signal.set(VlackuSemanticResultState {
-            state: Some(state.clone()),
-            hits: Vec::new(),
-            message: None,
-            failed: false,
-            loading: true,
-        });
-        cancel_embedding_channel(EMBEDDING_CHANNEL_VLACKU_SEMANTIC);
-        let during_setup = embedding_settings.peek().phase.is_setup();
-        spawn_latest_tracked(
-            vlacku_semantic_task,
-            activity,
-            AsyncTaskKind::Vlacku,
-            async move {
-                let result = load_vlacku_semantic_result(state, &model_key, during_setup).await;
-                result_signal.set(result);
-            },
-        );
-    });
-    let vlacku_page_base_path = base_path.clone();
-    use_effect(move || {
-        if *route.read() != AppRoute::Vlacku {
-            cancel_compute_channel(COMPUTE_CHANNEL_VLACKU);
-            cancel_latest_task(vlacku_result_task);
-            return;
-        }
-        let state = vlacku_committed_state.read().clone();
-        // Only a meaning search depends on the search result. The effect above
-        // writes that result for the other pages too. A second run would then
-        // cancel the request and end its worker, which can hold the imported
-        // book (#1498).
-        let semantic = if state.mode == VlackuWebMode::Meaning {
-            vlacku_semantic_result.read().clone()
-        } else {
-            VlackuSemanticResultState::default()
-        };
-        let mut page_signal = vlacku_result;
-        if vlacku_semantic_result_is_pending(&state, &semantic) {
-            cancel_compute_channel(COMPUTE_CHANNEL_VLACKU);
-            cancel_latest_task(vlacku_result_task);
-            page_signal.with_mut(|page| {
-                apply_vlacku_semantic_pending_page(page, &vlacku_page_base_path, &state, &semantic);
-            });
-            return;
-        }
-        let semantic_failed = semantic.state.as_ref() == Some(&state) && semantic.failed;
-        let request = vlacku_compute_request(&vlacku_page_base_path, &state, &semantic);
-        if compute_request_is_open(vlacku_result_task, vlacku_result_request, &request) {
-            return;
-        }
-        vlacku_result_request.set(Some(request.clone()));
-        page_signal.with_mut(|page| {
-            page.state = Some(state.clone());
-            page.loading = true;
-            page.error = None;
-        });
-        let mut result_signal = vlacku_result;
-        cancel_compute_channel(COMPUTE_CHANNEL_VLACKU);
-        spawn_latest_tracked(
-            vlacku_result_task,
-            activity,
-            AsyncTaskKind::Vlacku,
-            async move {
-                let response = compute_request(COMPUTE_CHANNEL_VLACKU, request).await;
-                match response {
-                    Ok(WebComputeResponse::VlackuPage { result, meta }) => {
-                        result_signal.set(VlackuAsyncResultState {
-                            state: Some(state),
-                            result,
-                            meta: Some(meta),
-                            loading: false,
-                            semantic_failed,
-                            error: None,
-                        });
-                    }
-                    Ok(_) => {
-                        result_signal.set(vlacku_async_error_state(
-                            &state,
-                            "compute worker returned the wrong vlacku response",
-                        ));
-                    }
-                    Err(error) => {
-                        result_signal.set(vlacku_async_error_state(&state, &error));
-                    }
-                }
-                schedule_vlacku_jvozba_pane_metrics_sync();
-            },
-        );
-    });
-    let gimfihi_page_base_path = base_path.clone();
-    use_effect(move || {
-        if *route.read() != AppRoute::Gimfihi {
-            cancel_compute_channel(COMPUTE_CHANNEL_GIMFIHI);
-            cancel_latest_task(gimfihi_result_task);
-            return;
-        }
-        let state = gimfihi_committed_state.read().clone();
-        if !gimfihi_state_has_any_source_word(&state) {
-            cancel_compute_channel(COMPUTE_CHANNEL_GIMFIHI);
-            cancel_latest_task(gimfihi_result_task);
-            let mut idle_result_signal = gimfihi_result;
-            idle_result_signal.set(gimfihi_idle_result_state(&state));
-            return;
-        }
-        let cache_key = gimfihi_generation_cache_key(&state);
-        if let Some(cached) = gimfihi_result_cache.peek().get(&cache_key).cloned()
-            && let Some(cached_result) =
-                gimfihi_cached_result_for_state(&gimfihi_page_base_path, &state, cached)
-        {
-            cancel_compute_channel(COMPUTE_CHANNEL_GIMFIHI);
-            cancel_latest_task(gimfihi_result_task);
-            let mut cached_result_signal = gimfihi_result;
-            cached_result_signal.set(cached_result);
-            return;
-        }
-        let mut page_signal = gimfihi_result;
-        // A cache miss starts from an empty result for this request. The
-        // previous candidates stay out of the pending view, so their buttons
-        // cannot start another request.
-        let mut pending = gimfihi_idle_result_state(&state);
-        pending.loading = true;
-        page_signal.set(pending);
-        let mut result_signal = gimfihi_result;
-        let mut cache_signal = gimfihi_result_cache;
-        let request = WebComputeRequest::GimfihiPage {
-            base_path: gimfihi_page_base_path.clone(),
-            state: state.clone(),
-        };
-        cancel_compute_channel(COMPUTE_CHANNEL_GIMFIHI);
-        spawn_latest_tracked(
-            gimfihi_result_task,
-            activity,
-            AsyncTaskKind::Gimfihi,
-            async move {
-                let response = compute_request(COMPUTE_CHANNEL_GIMFIHI, request).await;
-                match response {
-                    Ok(WebComputeResponse::GimfihiPage { result, meta }) => {
-                        let next = GimfihiAsyncResultState {
-                            state: Some(state),
-                            result,
-                            meta: Some(meta),
-                            loading: false,
-                            error: None,
-                        };
-                        // The cache projection requires a candidate output so it
-                        // can reapply highlights. Caching an output-less error
-                        // response would miss that projection and immediately
-                        // relaunch this effect for the same committed state.
-                        if next.result.output.is_some() {
-                            cache_signal.with_mut(|cache| {
-                                cache.insert(cache_key, next.clone());
-                                while cache.len() > 16 {
-                                    if let Some(first_key) = cache.keys().next().cloned() {
-                                        cache.remove(&first_key);
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            });
-                        }
-                        result_signal.set(next);
-                    }
-                    Ok(_) => {
-                        result_signal.set(gimfihi_async_error_state(
-                            &state,
-                            "compute worker returned the wrong gimfihi response",
-                        ));
-                    }
-                    Err(error) => {
-                        result_signal.set(gimfihi_async_error_state(&state, &error));
-                    }
-                }
-            },
-        );
-    });
-    use_effect(move || {
-        if !*embedding_webgpu_known.read() {
-            return;
-        }
-        let model_key = embedding_model_key.read().clone();
-        let mut result_signal = cukta_semantic_result;
-        let state = cukta_committed_state.read().clone();
-        let search_state = match state.view {
-            CuktaWebView::Search(search_state)
-                if search_state.mode == CuktaWebMode::Meaning
-                    && !search_state.query.trim().is_empty() =>
-            {
-                search_state
-            }
-            _ => {
-                cancel_embedding_channel(EMBEDDING_CHANNEL_CUKTA_SEMANTIC);
-                cancel_latest_task(cukta_semantic_task);
-                result_signal.set(CuktaSemanticResultState::default());
-                return;
-            }
-        };
-        if *route.read() != AppRoute::Cukta {
-            cancel_embedding_channel(EMBEDDING_CHANNEL_CUKTA_SEMANTIC);
-            cancel_latest_task(cukta_semantic_task);
-            result_signal.set(CuktaSemanticResultState::default());
-            return;
-        }
-        result_signal.set(CuktaSemanticResultState {
-            state: Some(search_state.clone()),
-            hits: Vec::new(),
-            message: None,
-            failed: false,
-            loading: true,
-        });
-        cancel_embedding_channel(EMBEDDING_CHANNEL_CUKTA_SEMANTIC);
-        let during_setup = embedding_settings.peek().phase.is_setup();
-        spawn_latest_tracked(
-            cukta_semantic_task,
-            activity,
-            AsyncTaskKind::Cukta,
-            async move {
-                let result =
-                    load_cukta_semantic_result(search_state, &model_key, during_setup).await;
-                result_signal.set(result);
-            },
-        );
-    });
-    let cukta_page_base_path = base_path.clone();
-    use_effect(move || {
-        if *route.read() != AppRoute::Cukta {
-            cancel_compute_channel(COMPUTE_CHANNEL_CUKTA);
-            cancel_latest_task(cukta_page_task);
-            let mut page = cukta_page;
-            if page.peek().state.is_some() {
-                page.with_mut(|page| page.state = None);
-            }
-            return;
-        }
-        let state = cukta_committed_state.read().clone();
-        let data!(CuktaComputePage {
-            request,
-            semantic_failed,
-        }) =
-            cukta_compute_request(&cukta_page_base_path, &state, cukta_semantic_result).into_data();
-        if compute_request_is_open(cukta_page_task, cukta_page_request, &request) {
-            return;
-        }
-        cukta_page_request.set(Some(request.clone()));
-        let semantic_loading = matches!(
-            &request,
-            WebComputeRequest::CuktaSemanticPage { loading: true, .. }
-        );
-        let mut page_signal = cukta_page;
-        page_signal.with_mut(|page| {
-            // Keep the displayed page and its state together while the reply waits.
-            page.loading = true;
-            page.semantic_failed = false;
-            page.error = None;
-        });
-        let mut result_signal = cukta_page;
-        cancel_compute_channel(COMPUTE_CHANNEL_CUKTA);
-        spawn_latest_tracked(
-            cukta_page_task,
-            activity,
-            AsyncTaskKind::Cukta,
-            async move {
-                let response = compute_request(COMPUTE_CHANNEL_CUKTA, request).await;
-                match response {
-                    Ok(WebComputeResponse::CuktaPage { page, meta }) => {
-                        result_signal.set(CuktaAsyncPageState {
-                            state: Some(state),
-                            page,
-                            meta: Some(meta),
-                            loading: false,
-                            semantic_loading,
-                            semantic_failed,
-                            error: None,
-                        });
-                    }
-                    Ok(_) => {
-                        result_signal.set(cukta_async_error_state(
-                            state,
-                            "compute worker returned the wrong cukta response",
-                        ));
-                    }
-                    Err(error) => {
-                        result_signal.set(cukta_async_error_state(state, &error));
-                    }
-                }
-            },
-        );
-    });
+    use_effect(move || lists.sync());
     let vlacku_url_navigator = navigator();
     // The timeout runs outside Dioxus. In 0.7.10, navigation still needs a component context.
     // The callback restores that context before navigation.
@@ -1173,17 +870,10 @@ pub(super) fn AppShell() -> Element {
         push_vlacku_route(vlacku_url_navigator, pending_local_route_writes, target);
     });
     let vlacku_url_route_location = current_route_location.clone();
-    let mut vlacku_url_scroll_restore = pending_vlacku_scroll_restore;
     use_effect(move || {
         if *route.read() == AppRoute::Vlacku {
             let state = vlacku_committed_state.read().clone();
-            let restore_scroll_y = vlacku_url_scroll_restore.write().take();
-            schedule_vlacku_url_push(
-                vlacku_push_route,
-                &vlacku_url_route_location,
-                &state,
-                restore_scroll_y,
-            );
+            schedule_vlacku_url_push(vlacku_push_route, &vlacku_url_route_location, &state, None);
         }
     });
     let gimfihi_url_route_location = current_route_location.clone();
@@ -2220,12 +1910,12 @@ pub(super) struct RoutePageSignals {
     pub(super) jvozba_pane: Signal<VlackuJvozbaPaneState>,
     pub(super) jvozba_available: Signal<bool>,
     pub(super) jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
-    pub(super) pending_vlacku_scroll_restore: Signal<Option<i32>>,
     pub(super) gimfihi_draft_state: Signal<GimfihiWebState>,
     pub(super) gimfihi_committed_state: Signal<GimfihiWebState>,
     pub(super) gimfihi_result: Signal<GimfihiAsyncResultState>,
     pub(super) gimfihi_source_word_memory: Signal<BTreeMap<String, String>>,
     pub(super) gimfihi_show_row_errors: Signal<bool>,
+    pub(super) load_more: Callback<(), LoadMore>,
 }
 
 /// The page view of `route`: the one description of the searchable
@@ -2250,10 +1940,9 @@ pub(super) fn route_find_view(
         AppRoute::Gimfihi => gimfihi_results_view(
             &pages.gimfihi_committed_state.read(),
             &pages.gimfihi_result.read(),
-            pages.gimfihi_committed_state,
-            pages.gimfihi_result,
             base_path,
             orthography,
+            pages.load_more.call(()),
         ),
         AppRoute::Vlacku => vlacku_page_view(
             &pages.vlacku_committed_state.read(),
@@ -2266,9 +1955,9 @@ pub(super) fn route_find_view(
                 pending_cukta_scroll: pages.pending_cukta_scroll,
             },
             pages.jvozba_drag,
-            pages.pending_vlacku_scroll_restore,
             base_path,
             orthography,
+            pages.load_more.call(()),
         ),
         AppRoute::Gentufa => {
             let page = pages.gentufa_page.read();
@@ -2306,6 +1995,7 @@ pub(super) fn route_find_view(
             pages.pending_cukta_scroll,
             base_path,
             orthography,
+            pages.load_more.call(()),
         ),
     }
 }

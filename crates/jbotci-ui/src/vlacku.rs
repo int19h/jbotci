@@ -2127,11 +2127,20 @@ pub(super) fn vlacku_page_view(
     mut vlacku_committed_state: Signal<VlackuWebState>,
     cards: VlackuCardSignals,
     jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
-    mut pending_vlacku_scroll_restore: Signal<Option<i32>>,
     base_path: &str,
     orthography: GentufaOrthography,
+    load_more: LoadMore,
 ) -> PageFindView {
-    let result = if result_state.state.as_ref() == Some(committed_state) {
+    // A committed state with no reply yet keeps the cards already on screen:
+    // an expansion and a changed query both replace the list only when the
+    // reply or its error arrives. The page state names the new query as
+    // soon as it starts loading, while the shown result still belongs to
+    // the old one, so staleness reads the shown result, not the page
+    // state (M2).
+    let stale = result_state.loading || result_state.result.state != *committed_state;
+    let result = if !stale {
+        result_state.result.clone()
+    } else if !result_state.result.cards.is_empty() {
         result_state.result.clone()
     } else {
         vlacku_loading_result(committed_state, "Loading dictionary results.")
@@ -2142,7 +2151,7 @@ pub(super) fn vlacku_page_view(
             render_dictionary_info(&info)
         }));
     }
-    if result.hidden_by_vote_filter {
+    if !stale && result.hidden_by_vote_filter {
         children.push(page_find_wrap(
             page_find_seq(vec![
                 page_find_text(vote_filter_empty_text(result.state.min_votes)),
@@ -2158,14 +2167,16 @@ pub(super) fn vlacku_page_view(
             ]),
             |children| rsx! { p { class: "dictionary-empty", {children} } },
         ));
-    } else if let Some(message) = &result.message {
+    } else if !stale && let Some(message) = &result.message {
         children.push(semantic_search_message_view("dictionary-empty", message));
     }
-    children.extend(result.errors.iter().map(|error| {
-        page_find_wrap(page_find_text(error.as_str()), |children| {
-            rsx! { div { class: "spa-error dictionary-error", {children} } }
-        })
-    }));
+    if !stale {
+        children.extend(result.errors.iter().map(|error| {
+            page_find_wrap(page_find_text(error.as_str()), |children| {
+                rsx! { div { class: "spa-error dictionary-error", {children} } }
+            })
+        }));
+    }
     let mut body = Vec::new();
     if !result.cards.is_empty() {
         body.push(page_find_wrap(
@@ -2183,28 +2194,7 @@ pub(super) fn vlacku_page_view(
             },
         ));
     }
-    if result.has_more {
-        body.push(page_find_wrap(page_find_text("Load more"), move |children| {
-            rsx! {
-                div { class: "load-more-wrap",
-                    button {
-                        class: "btn-parse load-more-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            pending_vlacku_scroll_restore.set(Some(current_scroll_y()));
-                            let next = vlacku_load_more_state(&vlacku_draft_state.read().web_state());
-                            set_vlacku_state_immediate(
-                                &mut vlacku_draft_state,
-                                &mut vlacku_committed_state,
-                                next,
-                            );
-                        },
-                        {children}
-                    }
-                }
-            }
-        }));
-    }
+    load_more.append(&mut body, result.has_more);
     children.push(page_find_wrap(
         page_find_seq(vec![
             page_find_wrap(page_find_seq(body), |children| {
