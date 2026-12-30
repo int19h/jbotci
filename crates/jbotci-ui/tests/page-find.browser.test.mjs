@@ -1370,6 +1370,150 @@ const HOST_CASES = [
     },
   },
   {
+    case: "gentufa-mekso-division-named",
+    name: "gentufa-mekso-division-then-named",
+    run: async (host) => {
+      // A division on the left of a named operation keeps its grouping in
+      // every linear surface, and the picture keeps its fraction.
+      const expected = "(2 ÷ 3) geĭ 4";
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.settle();
+      await host.until(() => document.__jbotciMeksoController === true, null, "formula controller");
+      const formula = host.page.locator(".mekso-formula");
+      assert.equal(await formula.count(), 1);
+      assert.equal(await formula.getAttribute("data-mekso-linear"), expected);
+      assert.equal(await formula.getAttribute("aria-label"), expected);
+      const copy = (selection) =>
+        host.page.evaluate((selection) => {
+          const output = document.querySelector("#gentufa-text-output");
+          const denominator = output.querySelector(".mekso-formula mfrac > :last-child");
+          const walker = document.createTreeWalker(denominator, NodeFilter.SHOW_TEXT);
+          const inside = walker.nextNode();
+          const range = document.createRange();
+          if (selection === "denominator") {
+            range.selectNodeContents(inside);
+          } else {
+            range.selectNodeContents(output);
+          }
+          return window.__copyRange(range);
+        }, selection);
+      // A selection inside the denominator copies the whole formula once,
+      // and the whole output adds the word before it.
+      assert.deepEqual(await copy("denominator"), { prevented: true, text: expected });
+      assert.deepEqual(await copy("output"), { prevented: true, text: `li ${expected}` });
+      checkFound(await host.find(expected), "the grouped formula", { count: 1, wholeMarks: true });
+      assert.deepEqual(await copy("denominator"), { prevented: true, text: expected });
+      await host.clear();
+      await formula.click();
+      const lojban = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="lojban"]').textContent();
+      assert.equal(lojban, "re fe'i ci geĭ vo");
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="linear"]').click();
+      const linear = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="linear"]').textContent();
+      assert.equal(linear, expected);
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="markdown"]').click();
+      const markdown = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="markdown"]').textContent();
+      assert.match(markdown, /^\$[^$\n]+\$$/);
+      assert.ok(markdown.includes("\\frac{2}{3}"), markdown);
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="mathml"]').click();
+      const mathml = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="mathml"]').textContent();
+      assert.ok(mathml.startsWith('<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">'), mathml);
+      assert.ok(mathml.includes("<mfrac><mn>2</mn><mn>3</mn></mfrac>"), mathml);
+      // The linear fallback shows the same reading as its text.
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "plain", false));
+      await host.settle();
+      await host.page.evaluate(() => {
+        window.__jbotciMathmlSupport = false;
+        window.__originalBoundingClientRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+          const rect = window.__originalBoundingClientRect.call(this);
+          if (this.namespaceURI !== "http://www.w3.org/1998/Math/MathML") return rect;
+          return { ...rect, height: 0 };
+        };
+      });
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.until(() => {
+        const formulas = Array.from(document.querySelectorAll(".mekso-formula"));
+        return formulas.length === 1 && formulas.every((node) => !node.querySelector("math") && node.textContent === node.dataset.meksoLinear);
+      }, null, "forced linear MathML fallback");
+      assert.equal(await host.page.locator(".mekso-formula").textContent(), expected);
+      await host.page.evaluate(() => {
+        Element.prototype.getBoundingClientRect = window.__originalBoundingClientRect;
+      });
+    },
+  },
+  {
+    case: "gentufa-mekso-named-division",
+    name: "gentufa-mekso-named-in-denominator",
+    run: async (host) => {
+      // A named operation in a denominator keeps its grouping in every
+      // linear surface, and the picture keeps its fraction.
+      const expected = "2 ÷ (3 geĭ 4)";
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.settle();
+      await host.until(() => document.__jbotciMeksoController === true, null, "formula controller");
+      const formula = host.page.locator(".mekso-formula");
+      assert.equal(await formula.count(), 1);
+      assert.equal(await formula.getAttribute("data-mekso-linear"), expected);
+      assert.equal(await formula.getAttribute("aria-label"), expected);
+      const copy = (selection) =>
+        host.page.evaluate((selection) => {
+          const output = document.querySelector("#gentufa-text-output");
+          const denominator = output.querySelector(".mekso-formula mfrac > :last-child");
+          const walker = document.createTreeWalker(denominator, NodeFilter.SHOW_TEXT);
+          const inside = walker.nextNode();
+          const range = document.createRange();
+          if (selection === "denominator") {
+            range.selectNodeContents(inside);
+          } else {
+            range.selectNodeContents(output);
+          }
+          return window.__copyRange(range);
+        }, selection);
+      // A selection inside the denominator copies the whole formula once,
+      // and the whole output adds the word before it.
+      assert.deepEqual(await copy("denominator"), { prevented: true, text: expected });
+      assert.deepEqual(await copy("output"), { prevented: true, text: `li ${expected}` });
+      checkFound(await host.find(expected), "the grouped formula", { count: 1, wholeMarks: true });
+      assert.deepEqual(await copy("denominator"), { prevented: true, text: expected });
+      await host.clear();
+      await formula.click();
+      const lojban = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="lojban"]').textContent();
+      assert.equal(lojban, "re fe'i ci bi'e geĭ vo");
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="linear"]').click();
+      const linear = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="linear"]').textContent();
+      assert.equal(linear, expected);
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="markdown"]').click();
+      const markdown = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="markdown"]').textContent();
+      assert.match(markdown, /^\$[^$\n]+\$$/);
+      assert.ok(markdown.includes("\\frac{2}{"), markdown);
+      await host.page.locator('.mekso-popup .mekso-tab[data-mekso-tab="mathml"]').click();
+      const mathml = await host.page.locator('.mekso-popup .mekso-pane[data-mekso-tab="mathml"]').textContent();
+      assert.ok(mathml.startsWith('<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">'), mathml);
+      assert.ok(mathml.includes("<mfrac>"), mathml);
+      // The linear fallback shows the same reading as its text.
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "plain", false));
+      await host.settle();
+      await host.page.evaluate(() => {
+        window.__jbotciMathmlSupport = false;
+        window.__originalBoundingClientRect = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+          const rect = window.__originalBoundingClientRect.call(this);
+          if (this.namespaceURI !== "http://www.w3.org/1998/Math/MathML") return rect;
+          return { ...rect, height: 0 };
+        };
+      });
+      await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
+      await host.until(() => {
+        const formulas = Array.from(document.querySelectorAll(".mekso-formula"));
+        return formulas.length === 1 && formulas.every((node) => !node.querySelector("math") && node.textContent === node.dataset.meksoLinear);
+      }, null, "forced linear MathML fallback");
+      assert.equal(await host.page.locator(".mekso-formula").textContent(), expected);
+      await host.page.evaluate(() => {
+        Element.prototype.getBoundingClientRect = window.__originalBoundingClientRect;
+      });
+    },
+  },
+  {
     case: "gentufa-mekso-quadratic",
     name: "gentufa-mekso-folded",
     run: async (host) => {

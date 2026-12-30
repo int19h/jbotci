@@ -169,6 +169,9 @@ fn node_record(expression: &MeksoExpr) -> Value {
         data!(MeksoExpr::NamedGroup { words, .. }) => {
             json("named-group", [("words", words_to_json(words))])
         }
+        data!(MeksoExpr::NamedInfix { words, .. }) => {
+            json("named-infix", [("words", words_to_json(words))])
+        }
     }
 }
 
@@ -245,6 +248,12 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
             body,
             ..
         }) => pending.extend([&**body, &**introducer]),
+        data!(MeksoExpr::NamedInfix {
+            left,
+            operator,
+            right,
+            ..
+        }) => pending.extend([&**right, &**operator, &**left]),
     }
 }
 
@@ -508,6 +517,18 @@ fn node_from_record(
                 right,
                 operator,
                 words,
+            })
+        }
+        "named-infix" => {
+            let words = words_field(object)?;
+            let left = Box::new(take_child(built)?);
+            let operator = Box::new(take_child(built)?);
+            let right = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::NamedInfix {
+                left,
+                operator,
+                right,
+                words
             })
         }
         "named-group" => {

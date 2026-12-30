@@ -64,6 +64,14 @@ pub(crate) enum Slot {
     Introducer,
     /// The body of a named group, inside its parentheses.
     NamedBody,
+    /// The left operand of a named infix operation.
+    NamedLeft,
+    /// The operator of a named infix operation.
+    NamedOperator,
+    /// The right operand of a named infix operation.
+    NamedRight,
+    /// The first operand of a ratio, whose single link is a ratio.
+    RatioFirst,
 }
 
 /// A writer of formula notation. The stream opens and closes every node in
@@ -141,7 +149,16 @@ fn push_children_reversed<'a>(
             for link in links.iter().rev() {
                 push(&link.operand, Slot::Operand(link.operator));
             }
-            push(first, Slot::First);
+            // A ratio has one link, so this tells its first operand apart
+            // from the first operand of an ordinary chain.
+            push(
+                first,
+                if links[0].operator == HorizontalOperator::Ratio {
+                    Slot::RatioFirst
+                } else {
+                    Slot::First
+                },
+            );
         }
         data!(MeksoExpr::Fraction {
             kind,
@@ -218,6 +235,16 @@ fn push_children_reversed<'a>(
         }) => {
             push(body, Slot::NamedBody);
             push(introducer, Slot::Introducer);
+        }
+        data!(MeksoExpr::NamedInfix {
+            left,
+            operator,
+            right,
+            ..
+        }) => {
+            push(right, Slot::NamedRight);
+            push(operator, Slot::NamedOperator);
+            push(left, Slot::NamedLeft);
         }
     }
 }
