@@ -1164,3 +1164,122 @@ test("vlacku and cukta mode buttons stay inside the viewport with large text", {
     assert.equal(await wordBtn.evaluate((el) => el === document.activeElement), true);
   });
 });
+
+test("vlacku controls stay settled across scrollbar boundaries and result lengths", { skip: !url, timeout: 120_000 }, async (t) => {
+  const browser = await launch(t);
+
+  const sampleFrames = (page, count = 30) => page.evaluate(async (frames) => {
+    const controls = document.querySelector(".vlacku-page .dictionary-form > .dictionary-controls");
+    const pane = document.querySelector(".spa-main");
+    const query = document.querySelector(".vlacku-page .dictionary-form .query-input");
+    const samples = [];
+    for (let i = 0; i < frames; i++) {
+      await new Promise(requestAnimationFrame);
+      samples.push({
+        controlsClass: controls.className,
+        paneClientWidth: pane.clientWidth,
+        gutter: pane.offsetWidth - pane.clientWidth,
+        queryTop: Math.round(query.getBoundingClientRect().top),
+        hasFilters: Boolean(controls.querySelector(".filters-button")),
+      });
+    }
+    return samples;
+  }, count);
+
+  const checkBoundary = async (targetWidth, height, fromWidths) => {
+    const context = await browser.newContext({ viewport: { width: 700, height: 900 } });
+    t.after(() => context.close());
+    const page = await openPath(context, "/vlacku/plise", ".dictionary-result-card, .result-card");
+    const settled = [];
+    for (const startWidth of fromWidths) {
+      await page.setViewportSize({ width: startWidth, height });
+      await painted(page);
+      await page.setViewportSize({ width: targetWidth, height });
+      await painted(page);
+      const frames = await sampleFrames(page, 30);
+      const first = frames[0];
+      for (let i = 1; i < frames.length; i++) {
+        assert.deepEqual(frames[i], first,
+          `${targetWidth}x${height} from ${startWidth}: frame ${i} drifted (${JSON.stringify(frames[i])} vs ${JSON.stringify(first)})`);
+      }
+      settled.push({ startWidth, first });
+    }
+    assert.deepEqual(settled[0].first, settled[1].first,
+      `${targetWidth}x${height}: settled layout differs by approach direction (${JSON.stringify(settled[0])} vs ${JSON.stringify(settled[1])})`);
+    if (headed && engine === "chromium") {
+      assert.ok(settled[0].first.gutter > 0, `${targetWidth}x${height}: classic scrollbar reserves gutter width`);
+    }
+  };
+
+  await t.test("vlacku 371x411 settles identically from 359 and 387 without moving the query input", async () => {
+    await checkBoundary(371, 411, [359, 387]);
+  });
+
+  await t.test("vlacku 725x418 settles identically from 713 and 741 without moving the query input", async () => {
+    await checkBoundary(725, 418, [713, 741]);
+  });
+
+  await t.test("vlacku reserves stable scrollbar gutter so 1280px content does not shift when results arrive", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+    t.after(() => context.close());
+
+    const snapshotVlacku = (page) => page.evaluate(() => {
+      const pane = document.querySelector(".spa-main");
+      const appPage = document.querySelector(".app-page");
+      const controls = document.querySelector(".vlacku-page .dictionary-form > .dictionary-controls");
+      const query = document.querySelector(".vlacku-page .dictionary-form .query-input");
+      const rect = (el) => el.getBoundingClientRect().toJSON();
+      return {
+        gutter: pane.offsetWidth - pane.clientWidth,
+        paneClientWidth: pane.clientWidth,
+        overflow: pane.scrollHeight > pane.clientHeight,
+        gutterMode: getComputedStyle(pane).scrollbarGutter,
+        paneColor: getComputedStyle(pane).backgroundColor,
+        pageColor: getComputedStyle(appPage).backgroundColor,
+        controls: rect(controls),
+        query: rect(query),
+      };
+    });
+
+    const shortPage = await openPath(context, "/vlacku/plise", ".dictionary-result-card, .result-card");
+    const shortBox = await snapshotVlacku(shortPage);
+    await shortPage.close();
+
+    const longPage = await openPath(context, "/vlacku?mode=word&q=%2Fa%2F", ".dictionary-result-card, .result-card");
+    const longBox = await snapshotVlacku(longPage);
+    await longPage.close();
+
+    assert.equal(shortBox.overflow, false, "short result does not overflow vertically at 1280x760");
+    assert.equal(longBox.overflow, true, "long result overflows vertically at 1280x760");
+    assert.equal(shortBox.paneClientWidth, longBox.paneClientWidth,
+      "pane clientWidth stays constant when results arrive");
+    assert.equal(shortBox.gutter, longBox.gutter,
+      "scrollbar gutter stays constant when results arrive");
+    assert.ok(Math.abs(shortBox.controls.left - longBox.controls.left) <= 0.5,
+      `controls left stays still (${shortBox.controls.left} vs ${longBox.controls.left})`);
+    assert.ok(Math.abs(shortBox.query.left - longBox.query.left) <= 0.5,
+      `query input left stays still (${shortBox.query.left} vs ${longBox.query.left})`);
+    assert.ok(Math.abs(shortBox.query.width - longBox.query.width) <= 0.5,
+      `query input width stays still (${shortBox.query.width} vs ${longBox.query.width})`);
+    assert.equal(shortBox.gutterMode, "stable", "vlacku scroll pane uses scrollbar-gutter: stable");
+    assert.equal(shortBox.paneColor, shortBox.pageColor, "vlacku scroll pane background matches page background");
+    if (headed && engine === "chromium") {
+      assert.ok(shortBox.gutter > 0, "classic scrollbar takes width even with a short result");
+    }
+
+    const mobileContext = await browser.newContext({
+      viewport: { width: 393, height: 760 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      const mobilePage = await openPath(mobileContext, "/vlacku/plise", ".dictionary-result-card, .result-card");
+      const mobileBox = await snapshotVlacku(mobilePage);
+      assert.equal(mobileBox.gutterMode, "stable", "mobile vlacku keeps scrollbar-gutter: stable");
+      assert.equal(mobileBox.gutter, 0, "overlay scrollbars on phones reserve no gutter width");
+      await mobilePage.close();
+    } finally {
+      await mobileContext.close();
+    }
+  });
+});

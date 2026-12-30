@@ -393,9 +393,10 @@ body::-webkit-scrollbar-thumb:hover,
   overflow-y: auto;
 }
 
-/* A toolbar layout can add enough height to need a scrollbar. Reserve its
-   width before measuring, so the result is the same in either direction. */
-.app-page .spa-main:has(.spa-gentufa-page) {
+/* A toolbar or filter controls layout can add enough height to need a
+   scrollbar. Reserve its width before measuring, so the result is the same in
+   either direction. */
+.app-page .spa-main:has(.spa-gentufa-page, .vlacku-page) {
   scrollbar-gutter: stable;
   background: var(--page-bg);
 }
