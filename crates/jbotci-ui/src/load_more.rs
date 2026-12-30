@@ -948,6 +948,57 @@ pub(super) fn load_more_error_view(error: &str) -> PageFindNode {
 }
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web-page-find-tests")))]
+impl ListOwner {
+    /// Seed the owner from injected test signals without starting a worker.
+    ///
+    /// Displayed cases record a completed request for the live key and cache
+    /// finished gimfi'i outputs so candidate clicks run the app's highlight
+    /// path. Waiting cases leave `current` empty so `control()` reports
+    /// `waiting_for_replacement()`.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn seed_injected(mut self) {
+        let Some(key) = self.key() else {
+            self.current.set(None);
+            return;
+        };
+        let displayed = match &key.input {
+            WebRoute::Vlacku(state) => {
+                let page = self.words.peek();
+                !page.loading && page.state.as_ref() == Some(state)
+            }
+            WebRoute::Cukta(state) => {
+                let page = self.chapter.peek();
+                !page.loading && !page.semantic_loading && page.state.as_ref() == Some(state)
+            }
+            WebRoute::Gimfihi(state) => {
+                let page = self.candidates.peek();
+                !page.loading && page.state.as_ref() == Some(state)
+            }
+            _ => false,
+        };
+        if !displayed {
+            self.current.set(None);
+            return;
+        }
+        if let WebRoute::Gimfihi(state) = &key.input {
+            let page = self.candidates.peek().clone();
+            if page.result.output.is_some() {
+                self.cache
+                    .write()
+                    .insert(gimfihi_generation_cache_key(state), page);
+            }
+        }
+        self.current.set(Some(new!(ListRequest {
+            id: 1,
+            key,
+            expand: false,
+            stage: new!(ListStage::Displayed),
+        })));
+    }
+}
+
+#[cfg(test)]
 impl LoadMore {
     #[requires(true)]
     #[ensures(true)]

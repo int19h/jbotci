@@ -237,10 +237,11 @@ fn request(request: HostRequest) {
     });
 }
 
-/// Route page signals with the initial values of a fresh shell.
-#[requires(true)]
+/// Route page signals with the initial values of a fresh shell and the real
+/// list owner seeded from `case`.
+#[requires(!case.is_empty())]
 #[ensures(true)]
-fn use_host_route_page_signals() -> RoutePageSignals {
+fn use_host_route_page_signals(case: &str) -> (Signal<AppRoute>, RoutePageSignals) {
     let gentufa = GentufaWebState::default();
     let embedding_settings = use_signal(EmbeddingSettingsState::default);
     let activity = use_signal(AsyncActivityState::default);
@@ -256,7 +257,31 @@ fn use_host_route_page_signals() -> RoutePageSignals {
             dispatch_embedding_settings_action(embedding_settings, activity, action);
         }
     });
-    RoutePageSignals {
+    let cukta_page = use_signal(CuktaAsyncPageState::default);
+    let cukta_draft_state = use_signal(CuktaWebState::default);
+    let cukta_committed_state = use_signal(CuktaWebState::default);
+    let vlacku_draft_state = use_signal(|| VlackuDraftState::from_state(VlackuWebState::default()));
+    let vlacku_committed_state = use_signal(VlackuWebState::default);
+    let vlacku_result = use_signal(VlackuAsyncResultState::default);
+    let gimfihi_draft_state = use_signal(GimfihiWebState::default);
+    let gimfihi_committed_state = use_signal(GimfihiWebState::default);
+    let gimfihi_result = use_signal(GimfihiAsyncResultState::default);
+    let route = use_signal(|| AppRoute::Settings);
+    let lists = use_list_owner(
+        route,
+        "",
+        embedding_settings,
+        activity,
+        vlacku_committed_state,
+        vlacku_draft_state,
+        vlacku_result,
+        cukta_committed_state,
+        cukta_draft_state,
+        cukta_page,
+        gimfihi_committed_state,
+        gimfihi_result,
+    );
+    let pages = RoutePageSignals {
         settings: use_signal(UserSettings::default),
         dialect_settings: use_signal(DialectSettings::default),
         settings_dialect_selection: use_signal(|| {
@@ -286,9 +311,9 @@ fn use_host_route_page_signals() -> RoutePageSignals {
         }),
         reference_hover: use_signal(ReferenceInteractionState::default),
         export_task: use_signal(|| None),
-        cukta_page: use_signal(CuktaAsyncPageState::default),
-        cukta_draft_state: use_signal(CuktaWebState::default),
-        cukta_committed_state: use_signal(CuktaWebState::default),
+        cukta_page,
+        cukta_draft_state,
+        cukta_committed_state,
         cukta_toc_filter: use_signal(String::new),
         cukta_toc_pinned: use_signal(|| false),
         cukta_toc_expansion: use_signal(load_cukta_toc_expansion),
@@ -301,20 +326,28 @@ fn use_host_route_page_signals() -> RoutePageSignals {
             claim: use_signal(CuktaEditionFitClaim::new),
         },
         pending_cukta_scroll: use_signal(|| None),
-        vlacku_draft_state: use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
-        vlacku_committed_state: use_signal(VlackuWebState::default),
-        vlacku_result: use_signal(VlackuAsyncResultState::default),
+        vlacku_draft_state,
+        vlacku_committed_state,
+        vlacku_result,
         vlacku_controls: VlackuControlsState::use_new(),
         jvozba_pane: use_signal(VlackuJvozbaPaneState::default),
         jvozba_available: use_signal(|| false),
         jvozba_drag: use_signal(|| None),
-        gimfihi_draft_state: use_signal(GimfihiWebState::default),
-        gimfihi_committed_state: use_signal(GimfihiWebState::default),
-        gimfihi_result: use_signal(GimfihiAsyncResultState::default),
+        gimfihi_draft_state,
+        gimfihi_committed_state,
+        gimfihi_result,
         gimfihi_source_word_memory: use_signal(BTreeMap::new),
         gimfihi_show_row_errors: use_signal(|| false),
-        load_more: use_callback(|()| LoadMore::test_control()),
-    }
+        load_more: use_callback(move |()| lists.control()),
+    };
+    let case = case.to_owned();
+    let mut route_init = route;
+    use_hook(move || {
+        let injected = inject_case(&case, pages);
+        route_init.set(injected);
+        lists.seed_injected();
+    });
+    (route, pages)
 }
 
 /// The custom dialect of the `settings-stale` case: its definition does
@@ -549,8 +582,21 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             pages.vlacku_result.set(vlacku_test_result_state(&result));
             AppRoute::Vlacku
         }
+        "vlacku-loading" => {
+            // An empty result from another query waits with the loading notice.
+            let result = vlacku_card_test_result().with_data(data! {
+                cards: Vec::new(),
+            });
+            let mut stale = vlacku_test_result_state(&result);
+            stale.state = Some(VlackuWebState {
+                query: "other".to_owned(),
+                ..VlackuWebState::default()
+            });
+            pages.vlacku_result.set(stale);
+            AppRoute::Vlacku
+        }
         "vlacku-stale" => {
-            // The result is for another query, so the page waits for its own.
+            // A result with cards from another query keeps its cards while waiting.
             let result = vlacku_card_test_result();
             let mut stale = vlacku_test_result_state(&result);
             stale.state = Some(VlackuWebState {
@@ -668,8 +714,19 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
 #[requires(true)]
 #[ensures(true)]
 fn inject_cukta(mut pages: RoutePageSignals, page: CuktaPageData) {
+    let state = match &page.page_kind {
+        CuktaPageKind::Index { .. } => CuktaWebState {
+            view: CuktaWebView::Index,
+        },
+        CuktaPageKind::Search { state, .. } => CuktaWebState {
+            view: CuktaWebView::Search(state.clone()),
+        },
+        _ => CuktaWebState::default(),
+    };
+    pages.cukta_draft_state.set(state.clone());
+    pages.cukta_committed_state.set(state.clone());
     pages.cukta_page.set(CuktaAsyncPageState {
-        state: Some(CuktaWebState::default()),
+        state: Some(state),
         page,
         meta: None,
         loading: false,
@@ -729,10 +786,8 @@ fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebRes
 #[ensures(true)]
 fn Host() -> Element {
     let slot = use_context::<Rc<HostSlot>>();
-    let pages = use_host_route_page_signals();
     let keyed_rows = slot.case == "keyed-rows";
-    let case = slot.case.clone();
-    let route = use_signal(move || inject_case(&case, pages));
+    let (route, pages) = use_host_route_page_signals(&slot.case);
     let page_find_state = use_signal(PageFindState::default);
 
     let on_request = use_callback({

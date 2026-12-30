@@ -904,10 +904,22 @@ const HOST_CASES = [
     run: async (host) => checkFound(await host.find("Show all entries"), "Show all entries", { count: 1 }),
   },
   {
-    case: "vlacku-stale",
+    case: "vlacku-loading",
     run: async (host) => {
       checkFound(await host.find("Loading dictionary results."), "loading", { count: 1 });
-      checkFound(await host.find("broda"), "broda", { count: 0 });
+      for (const query of ["Load more", "semantic message", "visible error", "broda"]) {
+        checkFound(await host.find(query), query, { count: 0 });
+      }
+    },
+  },
+  {
+    case: "vlacku-stale",
+    run: async (host) => {
+      checkFound(await host.find("broda"), "broda", { count: 2 });
+      checkFound(await host.find("fa'onai"), "fa'onai", { count: 1 });
+      for (const query of ["Load more", "Loading dictionary results.", "semantic message", "visible error"]) {
+        checkFound(await host.find(query), query, { count: 0 });
+      }
     },
   },
   {
