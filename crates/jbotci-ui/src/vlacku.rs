@@ -1582,47 +1582,49 @@ pub(super) fn render_jvozba_item(
                 commit_vlacku_jvozba_drag(&mut jvozba_pane, &mut jvozba_drag, index);
             },
             ondragend: move |_| finish_vlacku_jvozba_drag(&mut jvozba_drag),
-            div { class: "dictionary-jvozba-item-reorder",
-                div {
-                    class: "dictionary-jvozba-drag-handle",
-                    role: "button",
-                    aria_label: "Drag to reorder",
-                    "data-jvozba-drag-handle": "1",
-                    "::"
-                }
-                button {
-                    class: "sr-only",
-                    r#type: "button",
-                    aria_label: "Move item later",
-                    onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, 1),
-                    "Move later"
-                }
-                button {
-                    class: "sr-only",
-                    r#type: "button",
-                    aria_label: "Move item earlier",
-                    onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, -1),
-                    "Move earlier"
-                }
-            }
-            div {
-                class: "dictionary-jvozba-pane-item-content",
-                style: "--rafsi-indent-level:{item.indent_level};",
-                if item.indent_level > 0 {
-                    span { class: "dictionary-jvozba-indent-markers", aria_hidden: "true",
-                        for _ in 0..item.indent_level.min(4) {
-                            span { class: "dictionary-jvozba-indent-marker-step", "⇥" }
-                        }
+            div { class: "dictionary-jvozba-pane-item-row",
+                div { class: "dictionary-jvozba-item-reorder",
+                    div {
+                        class: "dictionary-jvozba-drag-handle",
+                        role: "button",
+                        aria_label: "Drag to reorder",
+                        "data-jvozba-drag-handle": "1",
+                        "::"
+                    }
+                    button {
+                        class: "sr-only",
+                        r#type: "button",
+                        aria_label: "Move item later",
+                        onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, 1),
+                        "Move later"
+                    }
+                    button {
+                        class: "sr-only",
+                        r#type: "button",
+                        aria_label: "Move item earlier",
+                        onclick: move |_| move_vlacku_jvozba_item(&mut jvozba_pane, index, -1),
+                        "Move earlier"
                     }
                 }
-                { render_jvozba_item_chip(item, orthography) }
-            }
-            button {
-                class: "dictionary-jvozba-item-remove",
-                r#type: "button",
-                aria_label: "Remove",
-                onclick: move |_| remove_vlacku_jvozba_item(&mut jvozba_pane, index),
-                "×"
+                div {
+                    class: "dictionary-jvozba-pane-item-content",
+                    style: "--rafsi-indent-level:{item.indent_level};",
+                    if item.indent_level > 0 {
+                        span { class: "dictionary-jvozba-indent-markers", aria_hidden: "true",
+                            for _ in 0..item.indent_level.min(4) {
+                                span { class: "dictionary-jvozba-indent-marker-step", "⇥" }
+                            }
+                        }
+                    }
+                    { render_jvozba_item_chip(item, orthography) }
+                }
+                button {
+                    class: "dictionary-jvozba-item-remove",
+                    r#type: "button",
+                    aria_label: "Remove",
+                    onclick: move |_| remove_vlacku_jvozba_item(&mut jvozba_pane, index),
+                    "×"
+                }
             }
         }
     }

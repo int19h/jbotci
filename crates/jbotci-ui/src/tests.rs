@@ -6255,6 +6255,10 @@ fn vlacku_jvozba_closed_pane_renders_no_body_controls() {
     );
     assert!(open_html.contains("dictionary-jvozba-clear"), "{open_html}");
     assert!(open_html.contains("dictionary-jvozba-list"), "{open_html}");
+    assert!(
+        open_html.contains("dictionary-jvozba-pane-item-row"),
+        "{open_html}"
+    );
     assert!(open_html.contains("lujvo"), "{open_html}");
     assert!(open_html.contains("klama"), "{open_html}");
 }

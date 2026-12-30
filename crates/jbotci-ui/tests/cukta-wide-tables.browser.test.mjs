@@ -29,7 +29,17 @@ async function withViewport(browser, width, height, body) {
   const context = await browser.newContext({ viewport: { width, height } });
   const page = await context.newPage();
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    // WebKit fires this pre-existing ResizeObserver notification on narrow 320 px
+    // cukta pages before any table scroll runs.
+    if (
+      engine === "webkit"
+      && error.message === "ResizeObserver loop completed with undelivered notifications."
+    ) {
+      return;
+    }
+    errors.push(error.message);
+  });
   try {
     await body(page);
     assert.deepEqual(errors, []);
@@ -186,33 +196,39 @@ test(`${engine}: wide CLL tables scroll inside their wrapper without page overfl
         const initial = await chart.evaluate((tableEl) => {
           const wrapper = tableEl.closest(".cll-table-scroll");
           const rows = Array.from(tableEl.querySelectorAll(":scope > tbody > tr, :scope > tr"));
-          const tincoCell = rows
-            .flatMap((row) => Array.from(row.children))
-            .find((cell) => cell.textContent.includes("tinco"));
+          const tincoNestedCell = Array.from(tableEl.querySelectorAll("table.cll-simplelist td"))
+            .find((cell) => cell.textContent.trim() === "tinco");
+          const tincoInnerWrapper = tincoNestedCell?.closest(".cll-table-scroll") ?? null;
           const lastRow = rows[rows.length - 1];
           const lastCell = lastRow.children[lastRow.children.length - 1];
           const nestedCells = Array.from(lastCell.querySelectorAll("td"));
           const vilyaRect = nestedCells[0]?.getBoundingClientRect();
           const dashRect = nestedCells[1]?.getBoundingClientRect();
-          const tincoRect = tincoCell.getBoundingClientRect();
+          const tincoRect = tincoNestedCell.getBoundingClientRect();
           const lastRect = lastCell.getBoundingClientRect();
           const wrapperRect = wrapper ? wrapper.getBoundingClientRect() : null;
+          const tincoPoint = {
+            x: tincoRect.left + tincoRect.width / 2,
+            y: tincoRect.top + tincoRect.height / 2,
+          };
+          const hit = document.elementFromPoint(tincoPoint.x, tincoPoint.y);
           return {
             hasWrapper: Boolean(wrapper),
+            hasDistinctInnerWrapper: Boolean(tincoInnerWrapper && tincoInnerWrapper !== wrapper),
+            hitInsideNestedList: Boolean(hit?.closest?.("table.cll-simplelist")),
             wrapperScrollWidth: wrapper?.scrollWidth ?? 0,
             wrapperClientWidth: wrapper?.clientWidth ?? 0,
             wrapperRight: wrapperRect?.right ?? 0,
             lastRight: lastRect.right,
             lastTexts: nestedCells.map((c) => c.textContent.trim()),
             vilyaAboveDash: Boolean(vilyaRect && dashRect && vilyaRect.top < dashRect.top),
-            tincoPoint: {
-              x: Math.max(tincoRect.left + 8, (wrapperRect?.left ?? 0) + 12),
-              y: tincoRect.top + tincoRect.height / 2,
-            },
+            tincoPoint,
           };
         });
 
         assert.equal(initial.hasWrapper, true, `3.12 (${width}) chart must sit in .cll-table-scroll`);
+        assert.equal(initial.hasDistinctInnerWrapper, true, `3.12 (${width}) nested list must have its own wrapper`);
+        assert.equal(initial.hitInsideNestedList, true, `3.12 (${width}) pointer must sit over a nested simplelist cell`);
         assert.ok(
           initial.wrapperScrollWidth > initial.wrapperClientWidth,
           `3.12 (${width}) chart wrapper must overflow`,
@@ -226,6 +242,9 @@ test(`${engine}: wide CLL tables scroll inside their wrapper without page overfl
 
         const scrolledRight = await chart.evaluate((tableEl) => {
           const wrapper = tableEl.closest(".cll-table-scroll");
+          const tincoInnerWrapper = Array.from(tableEl.querySelectorAll("table.cll-simplelist td"))
+            .find((cell) => cell.textContent.trim() === "tinco")
+            ?.closest(".cll-table-scroll");
           const rows = Array.from(tableEl.querySelectorAll(":scope > tbody > tr, :scope > tr"));
           const lastRow = rows[rows.length - 1];
           const lastCell = lastRow.children[lastRow.children.length - 1];
@@ -236,6 +255,7 @@ test(`${engine}: wide CLL tables scroll inside their wrapper without page overfl
           const wrapperRect = wrapper.getBoundingClientRect();
           return {
             scrollLeft: wrapper.scrollLeft,
+            innerScrollLeft: tincoInnerWrapper?.scrollLeft ?? -1,
             lastLeft: lastRect.left,
             lastRight: lastRect.right,
             wrapperLeft: wrapperRect.left,
@@ -246,6 +266,7 @@ test(`${engine}: wide CLL tables scroll inside their wrapper without page overfl
         });
 
         assert.ok(scrolledRight.scrollLeft > 0, `3.12 (${width}) outer chart wrapper must scroll`);
+        assert.equal(scrolledRight.innerScrollLeft, 0, `3.12 (${width}) nested list wrapper must stay at scrollLeft 0`);
         assert.equal(scrolledRight.vilyaAboveDash, true);
         assert.ok(
           scrolledRight.lastLeft >= scrolledRight.wrapperLeft - 1

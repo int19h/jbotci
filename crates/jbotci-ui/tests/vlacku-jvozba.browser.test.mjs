@@ -89,45 +89,214 @@ async function openPopulatedJvozba(page) {
   assert.deepEqual(await readStoredOrder(page), ["word:klama", "rafsi:kla"]);
 }
 
-async function dragFirstOverSecondUntilGap(page) {
-  const item0 = page.locator("[data-jvozba-item-index='0']");
-  const item1 = page.locator("[data-jvozba-item-index='1']");
-  const box0 = await item0.boundingBox();
-  const box1 = await item1.boundingBox();
-  assert.ok(box0 && box1, "both jvozba list items must have bounding boxes");
+async function installDragTrace(page) {
+  await page.evaluate(() => {
+    window.__jvozbaStorageWrites = [];
+    window.__jvozbaDragEvents = [];
+    if (!window.__jvozbaDragTraceInstalled) {
+      window.__jvozbaDragTraceInstalled = true;
+      for (const type of ["dragover", "drop", "dragend"]) {
+        document.addEventListener(type, (event) => {
+          const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+          const item = target?.closest?.("[data-jvozba-item-index]");
+          window.__jvozbaDragEvents.push({
+            type,
+            targetClass: target?.className ?? "",
+            itemIndex: item ? item.getAttribute("data-jvozba-item-index") : null,
+            dropEffect: event.dataTransfer?.dropEffect ?? null,
+          });
+        });
+      }
+    }
+  });
+}
 
-  await page.mouse.move(box0.x + box0.width / 2, box0.y + box0.height / 2);
+async function readDragSummary(page) {
+  return page.evaluate((key) => {
+    const events = window.__jvozbaDragEvents ?? [];
+    const dragovers = events.filter((event) => event.type === "dragover");
+    const drops = events.filter((event) => event.type === "drop");
+    const dragends = events.filter((event) => event.type === "dragend");
+    return {
+      dropCount: drops.length,
+      drops,
+      lastDragover: dragovers[dragovers.length - 1] ?? null,
+      dragends,
+      allWrites: window.__jvozbaStorageWrites.length,
+      itemWrites: window.__jvozbaStorageWrites.filter((entry) => entry.key === key).length,
+      previewCount: document.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").length,
+    };
+  }, ITEMS_STORAGE_KEY);
+}
+
+async function readItemRowBox(page, index) {
+  return page.evaluate((idx) => {
+    const item = document.querySelector(`[data-jvozba-item-index='${idx}']`);
+    if (!item) return null;
+    const row = item.querySelector(".dictionary-jvozba-pane-item-row") ?? item;
+    const itemRect = item.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    return {
+      item: { x: itemRect.x, y: itemRect.y, width: itemRect.width, height: itemRect.height },
+      row: { x: rowRect.x, y: rowRect.y, width: rowRect.width, height: rowRect.height },
+    };
+  }, index);
+}
+
+async function dragFirstOverSecondUntilGap(page) {
+  const boxes0 = await readItemRowBox(page, 0);
+  const boxes1 = await readItemRowBox(page, 1);
+  assert.ok(boxes0 && boxes1, "both jvozba list items must have bounding boxes");
+
+  await page.mouse.move(boxes0.row.x + boxes0.row.width / 2, boxes0.row.y + boxes0.row.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box1.x + box1.width / 2, box1.y + box1.height / 2, { steps: 12 });
+  await page.mouse.move(boxes1.row.x + boxes1.row.width / 2, boxes1.row.y + boxes1.row.height / 2, { steps: 12 });
   await page.locator("li.is-drop-after[data-jvozba-item-index='1']").waitFor({ timeout: 10000 });
-  return { box0, box1 };
+  await waitForSettled(page);
+  return { boxes0, boxes1 };
 }
 
 test(`${engine}: jvozba drag cancel, drop, keyboard move, and closed focus`, { skip: !appUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
 
-  for (const cancelKind of ["escape", "release-outside"]) {
+  await t.test("upward drag released in the before-gap drops on item 0 and saves once", async () => {
+    await withContextPage(browser, async (page) => {
+      await openPopulatedJvozba(page);
+      const initialTexts = await readListTexts(page);
+      await installDragTrace(page);
+
+      const initial0 = await readItemRowBox(page, 0);
+      const initial1 = await readItemRowBox(page, 1);
+      assert.ok(initial0 && initial1, "both items must have initial boxes");
+
+      const targetX = initial0.row.x + initial0.row.width / 2;
+      const targetY = initial0.row.y + initial0.row.height / 2;
+
+      await page.mouse.move(initial1.row.x + initial1.row.width / 2, initial1.row.y + initial1.row.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(targetX, targetY, { steps: 12 });
+      await page.locator("li.is-drop-before[data-jvozba-item-index='0']").waitFor({ timeout: 10000 });
+      await waitForSettled(page);
+
+      // Confirm item 0's visible row shifted below the pointer so the pointer sits in the gap.
+      const shifted0 = await readItemRowBox(page, 0);
+      assert.ok(
+        shifted0.row.y > targetY,
+        `expected item 0 row (${shifted0.row.y}) to shift below pointer (${targetY})`,
+      );
+
+      // Send one more pointer move inside the gap after the preview has settled, then release.
+      await page.mouse.move(targetX + 2, targetY, { steps: 2 });
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+
+      await page.waitForFunction(
+        () => document.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").length === 0,
+        null,
+        { timeout: 10000 },
+      );
+      await waitForSettled(page);
+
+      const summary = await readDragSummary(page);
+      assert.equal(summary.dropCount, 1, `before-gap release must fire a real drop: ${JSON.stringify(summary)}`);
+      assert.equal(summary.drops[0].itemIndex, "0", `drop must land on item 0: ${JSON.stringify(summary.drops)}`);
+      assert.equal(summary.lastDragover?.itemIndex, "0", `last dragover must hit item 0: ${JSON.stringify(summary.lastDragover)}`);
+      assert.equal(summary.dragends.at(-1)?.itemIndex, "1");
+      assert.equal(summary.itemWrites, 1, "before-gap drop must save items exactly once");
+      assert.equal(summary.previewCount, 0, "preview must clear after drop");
+      assert.deepEqual(await readStoredOrder(page), ["rafsi:kla", "word:klama"]);
+      assert.deepEqual(await readListTexts(page), [initialTexts[1], initialTexts[0]]);
+
+      await page.reload();
+      await page.locator("[data-jvozba-item-index='1']").waitFor(WAIT);
+      await waitForSettled(page);
+      assert.deepEqual(await readStoredOrder(page), ["rafsi:kla", "word:klama"]);
+      assert.deepEqual(await readListTexts(page), [initialTexts[1], initialTexts[0]]);
+    });
+  });
+
+  await t.test("downward drag released in the after-gap drops on item 1 and saves once", async () => {
+    await withContextPage(browser, async (page) => {
+      await openPopulatedJvozba(page);
+      const initialTexts = await readListTexts(page);
+      await installDragTrace(page);
+
+      await dragFirstOverSecondUntilGap(page);
+      const after1 = await readItemRowBox(page, 1);
+      const gapX = after1.row.x + after1.row.width / 2;
+      const gapY = after1.row.y + after1.row.height + 12;
+
+      await page.mouse.move(gapX, gapY, { steps: 6 });
+      await waitForSettled(page);
+      // Send one more pointer move inside the gap after the preview has settled, then release.
+      await page.mouse.move(gapX + 2, gapY, { steps: 2 });
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+
+      await page.waitForFunction(
+        () => document.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").length === 0,
+        null,
+        { timeout: 10000 },
+      );
+      await waitForSettled(page);
+
+      const summary = await readDragSummary(page);
+      assert.equal(summary.dropCount, 1, `after-gap release must fire a real drop: ${JSON.stringify(summary)}`);
+      assert.equal(summary.drops[0].itemIndex, "1", `drop must land on item 1: ${JSON.stringify(summary.drops)}`);
+      assert.equal(summary.lastDragover?.itemIndex, "1", `last dragover must hit item 1: ${JSON.stringify(summary.lastDragover)}`);
+      assert.equal(summary.dragends.at(-1)?.itemIndex, "0");
+      assert.equal(summary.itemWrites, 1, "after-gap drop must save items exactly once");
+      assert.equal(summary.previewCount, 0, "preview must clear after drop");
+      assert.deepEqual(await readStoredOrder(page), ["rafsi:kla", "word:klama"]);
+      assert.deepEqual(await readListTexts(page), [initialTexts[1], initialTexts[0]]);
+
+      await page.reload();
+      await page.locator("[data-jvozba-item-index='1']").waitFor(WAIT);
+      await waitForSettled(page);
+      assert.deepEqual(await readStoredOrder(page), ["rafsi:kla", "word:klama"]);
+      assert.deepEqual(await readListTexts(page), [initialTexts[1], initialTexts[0]]);
+    });
+  });
+
+  for (const cancelKind of ["escape", "release-outside", "release-unused-list-space"]) {
     await t.test(`canceled drag (${cancelKind}) leaves order and storage unchanged`, async () => {
       await withContextPage(browser, async (page) => {
         await openPopulatedJvozba(page);
         const initialTexts = await readListTexts(page);
-
-        await page.evaluate(() => {
-          window.__jvozbaStorageWrites = [];
-          window.__jvozbaDropCount = 0;
-          document.addEventListener("drop", () => {
-            window.__jvozbaDropCount += 1;
-          });
-        });
+        await installDragTrace(page);
 
         await dragFirstOverSecondUntilGap(page);
 
         if (cancelKind === "escape") {
           await page.keyboard.press("Escape");
           await page.mouse.up();
-        } else {
+        } else if (cancelKind === "release-outside") {
           await page.mouse.move(40, 120, { steps: 10 });
+          await page.mouse.up();
+        } else {
+          const unusedPoint = await page.evaluate(() => {
+            const list = document.querySelector("[data-jvozba-list='1']");
+            const item1 = document.querySelector("[data-jvozba-item-index='1']");
+            const listRect = list.getBoundingClientRect();
+            const item1Rect = item1.getBoundingClientRect();
+            const marginBottom = parseFloat(getComputedStyle(item1).marginBottom) || 0;
+            const belowGap = Math.max(item1Rect.bottom + marginBottom + 24, listRect.bottom - 24);
+            const y = Math.min(belowGap, listRect.bottom - 8);
+            return {
+              x: listRect.left + listRect.width / 2,
+              y,
+              item1Bottom: item1Rect.bottom + marginBottom,
+              listBottom: listRect.bottom,
+            };
+          });
+          assert.ok(
+            unusedPoint.y > unusedPoint.item1Bottom + 4 && unusedPoint.y < unusedPoint.listBottom,
+            `expected unused list space below preview (${JSON.stringify(unusedPoint)})`,
+          );
+          await page.mouse.move(unusedPoint.x, unusedPoint.y, { steps: 10 });
+          await page.mouse.move(unusedPoint.x + 2, unusedPoint.y, { steps: 2 });
+          await page.waitForTimeout(80);
           await page.mouse.up();
         }
 
@@ -138,13 +307,7 @@ test(`${engine}: jvozba drag cancel, drop, keyboard move, and closed focus`, { s
         );
         await waitForSettled(page);
 
-        const state = await page.evaluate((key) => ({
-          dropCount: window.__jvozbaDropCount,
-          allWrites: window.__jvozbaStorageWrites.length,
-          itemWrites: window.__jvozbaStorageWrites.filter((entry) => entry.key === key).length,
-          previewCount: document.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").length,
-        }), ITEMS_STORAGE_KEY);
-
+        const state = await readDragSummary(page);
         assert.equal(state.dropCount, 0, "canceled drag must not fire drop");
         assert.equal(state.previewCount, 0, "canceled drag must clear preview");
         assert.equal(state.allWrites, 0, "canceled drag must not write jvozba storage");
@@ -161,14 +324,11 @@ test(`${engine}: jvozba drag cancel, drop, keyboard move, and closed focus`, { s
     });
   }
 
-  await t.test("real drop saves once and Move item earlier restores original order (control)", async () => {
+  await t.test("direct drop saves once and Move item earlier restores original order (control)", async () => {
     await withContextPage(browser, async (page) => {
       await openPopulatedJvozba(page);
       const initialTexts = await readListTexts(page);
-
-      await page.evaluate(() => {
-        window.__jvozbaStorageWrites = [];
-      });
+      await installDragTrace(page);
 
       await dragFirstOverSecondUntilGap(page);
       await page.mouse.up();
@@ -180,11 +340,9 @@ test(`${engine}: jvozba drag cancel, drop, keyboard move, and closed focus`, { s
       );
       await waitForSettled(page);
 
-      const itemWrites = await page.evaluate(
-        (key) => window.__jvozbaStorageWrites.filter((entry) => entry.key === key),
-        ITEMS_STORAGE_KEY,
-      );
-      assert.equal(itemWrites.length, 1, "drop must save items exactly once");
+      const summary = await readDragSummary(page);
+      assert.equal(summary.dropCount, 1, "direct drop must fire drop once");
+      assert.equal(summary.itemWrites, 1, "drop must save items exactly once");
       assert.deepEqual(await readStoredOrder(page), ["rafsi:kla", "word:klama"]);
       assert.deepEqual(await readListTexts(page), [initialTexts[1], initialTexts[0]]);
 
@@ -201,6 +359,34 @@ test(`${engine}: jvozba drag cancel, drop, keyboard move, and closed focus`, { s
 
       assert.deepEqual(await readStoredOrder(page), ["word:klama", "rafsi:kla"]);
       assert.deepEqual(await readListTexts(page), initialTexts);
+
+      // Direct upward drop: drag item 1 over item 0, follow item 0's row down, and release.
+      await installDragTrace(page);
+      const boxes0 = await readItemRowBox(page, 0);
+      const boxes1 = await readItemRowBox(page, 1);
+      await page.mouse.move(boxes1.row.x + boxes1.row.width / 2, boxes1.row.y + boxes1.row.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(boxes0.row.x + boxes0.row.width / 2, boxes0.row.y + boxes0.row.height / 2, { steps: 12 });
+      await page.locator("li.is-drop-before[data-jvozba-item-index='0']").waitFor({ timeout: 10000 });
+      await waitForSettled(page);
+      const moved0 = await readItemRowBox(page, 0);
+      await page.mouse.move(moved0.row.x + moved0.row.width / 2, moved0.row.y + moved0.row.height / 2, { steps: 6 });
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+
+      await page.waitForFunction(
+        () => document.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").length === 0,
+        null,
+        { timeout: 10000 },
+      );
+      await waitForSettled(page);
+
+      const upSummary = await readDragSummary(page);
+      assert.equal(upSummary.dropCount, 1, "direct upward drop must fire drop once");
+      assert.equal(upSummary.drops[0].itemIndex, "0");
+      assert.equal(upSummary.itemWrites, 1, "direct upward drop must save items exactly once");
+      assert.deepEqual(await readStoredOrder(page), ["rafsi:kla", "word:klama"]);
+      assert.deepEqual(await readListTexts(page), [initialTexts[1], initialTexts[0]]);
     });
   });
 
