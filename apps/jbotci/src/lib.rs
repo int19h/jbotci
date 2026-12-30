@@ -1126,7 +1126,7 @@ pub struct VlataiInput {
         default_value_t = VlataiFormat::Text,
         value_enum,
         help = "Output format.",
-        long_help = "Output format. In JSON, `classification.stage` is `null` or `{\"stage-3-form\": [{\"classifier\", \"hyphen\", \"rest\"}]}` with every exact stage-3 split. It replaces the earlier stage string."
+        long_help = "Output format. In JSON, `classification.stage` is `null` when no stage-3 form fits, or an object such as `{\"stage-3-form\":[{\"classifier\":\"ler\",\"hyphen\":\"l\",\"rest\":\"djámo\"}]}`. Each entry is one possible split of the same word into classifier, joining consonant, and rest, with the shortest classifier first. This object replaces the earlier stage string."
     )]
     pub format: VlataiFormat,
     #[arg(

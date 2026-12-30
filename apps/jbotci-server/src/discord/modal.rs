@@ -598,7 +598,7 @@ fn vlatai_controls(request: &VlataiRequest) -> Result<Vec<ModalComponent>, Bound
                     option(
                         FLAG_DETAILS,
                         "Formation details",
-                        Some("Possible rafsi, lujvo parts, fu'ivla stage."),
+                        Some("Possible rafsi, lujvo parts, stage-3 form splits."),
                         options.show_details,
                     ),
                 ],
@@ -2211,5 +2211,20 @@ mod tests {
             ),
             Err(SubmissionError::MissingControl { control: "view" })
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlatai_modal_describes_stage_3_form_splits_instead_of_stage_label() {
+        let request = DiscordRequest::Vlatai(VlataiRequest {
+            text: source("le,rl,djamo"),
+            dialect: None,
+            options: VlataiOptions::default(),
+        });
+        let modal = build(&published(request), None).expect("vlatai modal");
+        let rendered = modal.to_json().to_string();
+        assert!(rendered.contains("stage-3 form splits"), "{rendered}");
+        assert!(!rendered.contains("fu'ivla stage"), "{rendered}");
     }
 }

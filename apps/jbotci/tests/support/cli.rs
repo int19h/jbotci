@@ -355,7 +355,24 @@ fn vlatai_reports_exact_stage_3_forms_in_text_json_and_orthographies() {
         .render_long_help()
         .to_string();
     assert!(help.contains("classification.stage"), "{help}");
-    assert!(help.contains("stage-3-form"), "{help}");
+    let stage_pos = help
+        .find("\"stage-3-form\"")
+        .unwrap_or_else(|| panic!("missing stage-3-form example in help: {help}"));
+    let json_start = help[..stage_pos]
+        .rfind('{')
+        .unwrap_or_else(|| panic!("missing opening brace for stage example in help: {help}"));
+    let json_end = help[json_start..]
+        .find('`')
+        .map(|offset| json_start + offset)
+        .unwrap_or_else(|| panic!("missing closing backtick for stage example in help: {help}"));
+    let help_example: serde_json::Value = serde_json::from_str(&help[json_start..json_end])
+        .unwrap_or_else(|error| {
+            panic!(
+                "vlatai --help stage example is not valid JSON ({error}): {}",
+                &help[json_start..json_end]
+            )
+        });
+    assert_eq!(help_example, default_value[0]["classification"]["stage"]);
 }
 
 #[test]

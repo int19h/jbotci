@@ -466,7 +466,7 @@ pub(crate) struct VlataiOptions {
     pub(crate) mark_stress: bool,
     /// Mark glides with breves in phoneme text (shared default on).
     pub(crate) mark_glides: bool,
-    /// Show formation details: possible rafsi, lujvo parts, fu'ivla stage.
+    /// Show formation details: possible rafsi, lujvo parts, stage-3 form splits.
     pub(crate) show_details: bool,
 }
 
