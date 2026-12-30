@@ -1249,15 +1249,18 @@ body::-webkit-scrollbar-thumb:hover,
   min-width: 0;
 }
 
-/* Hold the border and horizontal padding on the wrapper so scrolling text
-   and its colored copy stay clipped inside the field padding. */
+/* Hold the border and horizontal padding on the wrapper label so scrolling
+   text and its colored copy stay clipped inside the field padding while
+   padding clicks focus the textarea. */
 .gentufa-dialect-formula-wrap {
+  display: block;
   position: relative;
   height: var(--gentufa-dialect-field-height);
   padding: 0 0.5rem;
   border: 1px solid var(--border-color);
   border-radius: 6px;
   box-sizing: border-box;
+  cursor: text;
 }
 
 .gentufa-dialect-formula-wrap:focus-within {

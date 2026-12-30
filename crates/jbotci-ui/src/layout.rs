@@ -1629,41 +1629,9 @@ pub(super) fn dialect_highlight_scroll_style(scroll_left: f64) -> String {
 fn GentufaDialectFormulaInput(mut dialect: Signal<String>) -> Element {
     let formula_text = dialect.read().clone();
     let mut scroll_left = use_signal(|| 0.0_f64);
-    let mut mounted = use_signal(|| None::<Rc<MountedData>>);
-    let mut scroll_sync_generation = use_hook(|| CopyValue::new(0_u64));
-
-    let sync_from_mounted = move || {
-        let Some(element) = mounted.peek().clone() else {
-            return;
-        };
-        let mut generation_slot = scroll_sync_generation;
-        let generation = generation_slot.peek().wrapping_add(1);
-        generation_slot.set(generation);
-        let mut scroll_left = scroll_left;
-        spawn(async move {
-            if let Ok(offset) = element.get_scroll_offset().await
-                && *generation_slot.peek() == generation
-            {
-                let next = normalize_horizontal_scroll_offset(offset.x);
-                if *scroll_left.peek() != next {
-                    scroll_left.set(next);
-                }
-            }
-        });
-    };
-
-    // Reconcile the horizontal offset after programmatic formula updates (such
-    // as dialect list choices) in case a host clamps scrollLeft without firing
-    // a scroll event.
-    use_effect(move || {
-        let _ = dialect.read();
-        let _ = mounted.read();
-        sync_from_mounted();
-    });
-
     let highlight_style = dialect_highlight_scroll_style(*scroll_left.read());
     rsx! {
-        div { class: "gentufa-dialect-formula-wrap",
+        label { class: "gentufa-dialect-formula-wrap",
             div { class: "gentufa-dialect-formula-viewport",
                 pre {
                     class: "settings-dialect-definition-highlight gentufa-dialect-formula-highlight",
@@ -1681,20 +1649,12 @@ fn GentufaDialectFormulaInput(mut dialect: Signal<String>) -> Element {
                     placeholder: "baseline (CLL + xorlo + LTR-magic)",
                     spellcheck: "false",
                     aria_label: "Dialect formula",
-                    onmounted: move |event| {
-                        mounted.set(Some(event.data()));
-                    },
                     onscroll: move |event| {
                         event.stop_propagation();
-                        let generation = scroll_sync_generation.peek().wrapping_add(1);
-                        scroll_sync_generation.set(generation);
                         let next = normalize_horizontal_scroll_offset(event.data().scroll_left());
                         if *scroll_left.peek() != next {
                             scroll_left.set(next);
                         }
-                    },
-                    onresize: move |_| {
-                        sync_from_mounted();
                     },
                     oninput: move |event| {
                         dialect.set(event.value());
