@@ -393,9 +393,10 @@ body::-webkit-scrollbar-thumb:hover,
   overflow-y: auto;
 }
 
-/* A toolbar layout can add enough height to need a scrollbar. Reserve its
-   width before measuring, so the result is the same in either direction. */
-.app-page .spa-main:has(.spa-gentufa-page) {
+/* A toolbar or filter controls layout can add enough height to need a
+   scrollbar. Reserve its width before measuring, so the result is the same in
+   either direction. */
+.app-page .spa-main:has(.spa-gentufa-page, .vlacku-page) {
   scrollbar-gutter: stable;
   background: var(--page-bg);
 }
@@ -3583,6 +3584,7 @@ body::-webkit-scrollbar-thumb:hover,
 
 .dictionary-page .dictionary-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.8rem;
   width: 100%;
   max-width: 50rem;
@@ -3602,29 +3604,33 @@ body::-webkit-scrollbar-thumb:hover,
 
 .dictionary-page .dictionary-mode-control {
   min-width: 0;
+  max-width: 100%;
   flex: 0 0 auto;
 }
 
 .dictionary-page .mode-toggle-row {
   display: flex;
   align-items: center;
+  max-width: 100%;
 }
 
 .dictionary-page .mode-selector-wrap {
-  display: grid;
-  gap: 0.12rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 0;
+  row-gap: 0.45rem;
   width: max-content;
+  max-width: 100%;
 }
 
-.dictionary-page .mode-bracket-row {
+.dictionary-page .mode-bracket-group {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0;
-  padding: 0;
-  color: var(--app-muted);
-  font-size: 0.68rem;
-  line-height: 1;
-  text-transform: uppercase;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--vlacku-label-gap, 0.12rem);
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .dictionary-page .mode-bracket-label {
@@ -3632,6 +3638,10 @@ body::-webkit-scrollbar-thumb:hover,
   display: grid;
   justify-items: center;
   padding-top: 0.33rem;
+  color: var(--app-muted);
+  font-size: 0.68rem;
+  line-height: 1;
+  text-transform: uppercase;
 }
 
 .dictionary-page .mode-bracket-label::before {
@@ -3647,7 +3657,24 @@ body::-webkit-scrollbar-thumb:hover,
   border-radius: 0.45rem 0.45rem 0 0;
 }
 
-.dictionary-page .mode-toggle-group,
+.dictionary-page .mode-toggle-subgroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  max-width: 100%;
+  border: 1px solid var(--app-border);
+  background: var(--app-border);
+  overflow: hidden;
+}
+
+.dictionary-page .mode-toggle-subgroup.is-similar {
+  border-radius: 9px 0 0 9px;
+}
+
+.dictionary-page .mode-toggle-subgroup.is-exact {
+  border-radius: 0 9px 9px 0;
+}
+
 .dictionary-page .dictionary-jvozba-mode-toggle-group {
   display: inline-flex;
   border: 1px solid var(--app-border);
@@ -3671,14 +3698,27 @@ body::-webkit-scrollbar-thumb:hover,
   user-select: none;
 }
 
-.dictionary-page .dictionary-mode-toggle:first-child,
 .dictionary-page .dictionary-jvozba-mode-toggle:first-child {
   border-radius: 8px 0 0 8px;
 }
 
-.dictionary-page .dictionary-mode-toggle:last-child,
 .dictionary-page .dictionary-jvozba-mode-toggle:last-child {
   border-right: 0;
+  border-radius: 0 8px 8px 0;
+}
+
+.dictionary-page .mode-toggle-subgroup .dictionary-mode-toggle {
+  flex: 1 0 auto;
+  border: 0;
+  border-radius: 0;
+  background: var(--app-surface-2);
+}
+
+.dictionary-page .cll-mode-selector .mode-toggle-subgroup.is-similar .dictionary-mode-toggle {
+  border-radius: 8px 0 0 8px;
+}
+
+.dictionary-page .cll-mode-selector .mode-toggle-subgroup.is-exact .dictionary-mode-toggle {
   border-radius: 0 8px 8px 0;
 }
 
@@ -7660,13 +7700,8 @@ body::-webkit-scrollbar-thumb:hover,
   --vlacku-mode-padding-inline: 0.4rem;
 }
 
-/* The mode selector: two bracket groups. */
-.dictionary-page .mode-selector-wrap.vlacku-mode-selector {
-  grid-template-columns: max-content max-content;
-  column-gap: 0;
-  row-gap: var(--vlacku-label-gap);
-}
-
+/* The mode selector: two bracket groups that wrap between groups first, and
+   inside a group only when that group alone is wider than the available room. */
 .dictionary-page .vlacku-mode-selector .mode-bracket-label,
 .dictionary-page .vote-filter-caption {
   padding: var(--vlacku-label-inset-top) 0 0;
@@ -7676,69 +7711,31 @@ body::-webkit-scrollbar-thumb:hover,
   text-transform: uppercase;
 }
 
-.dictionary-page .vlacku-mode-selector .mode-bracket-label {
-  grid-row: 1;
-}
-
-.dictionary-page .vlacku-mode-selector .mode-bracket-label.is-similar,
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup.is-similar {
-  grid-column: 1;
-}
-
-.dictionary-page .vlacku-mode-selector .mode-bracket-label.is-exact,
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup.is-exact {
-  grid-column: 2;
-}
-
-/* Each group is as wide as its wider button, and only that: the two groups are
-   drawn as one segmented control, so the second has no left border. */
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup {
-  grid-row: 2;
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  border: 1px solid var(--app-border);
-  background: var(--app-surface-2);
-  overflow: hidden;
-}
-
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup.is-similar {
-  border-radius: 9px 0 0 9px;
-}
-
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup.is-exact {
-  border-left: 0;
-  border-radius: 0 9px 9px 0;
-}
-
 .dictionary-page .vlacku-mode-selector .mode-toggle-subgroup .dictionary-mode-toggle {
   display: inline-grid;
   justify-items: center;
   min-width: 0;
   padding-inline: var(--vlacku-mode-padding-inline);
-  border-right: 1px solid var(--app-border);
-  border-radius: 0;
 }
 
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup.is-similar .dictionary-mode-toggle:first-child {
-  border-radius: 8px 0 0 8px;
-}
-
-.dictionary-page .vlacku-mode-selector .mode-toggle-subgroup.is-exact .dictionary-mode-toggle:last-child {
-  border-right: 0;
-  border-radius: 0 8px 8px 0;
-}
-
-/* Reserve the bold width of the label in every button: the selected button is
-   bold, and a width that changed with the selection would move the controls and
-   change what the probes measure. */
+/* Reserve the bold width of both labels in the pair: the selected button is
+   bold, and equal intrinsic widths keep both buttons matched on one row while
+   letting the pair wrap only when the group alone does not fit. */
+.dictionary-page .vlacku-mode-selector .dictionary-mode-toggle::before,
 .dictionary-page .vlacku-mode-selector .dictionary-mode-toggle::after {
-  content: attr(data-label);
   display: block;
   height: 0;
   overflow: hidden;
   visibility: hidden;
   font-weight: 700;
+}
+
+.dictionary-page .vlacku-mode-selector .dictionary-mode-toggle::before {
+  content: attr(data-peer-label);
+}
+
+.dictionary-page .vlacku-mode-selector .dictionary-mode-toggle::after {
+  content: attr(data-label);
 }
 
 /* The min-votes stepper. */
@@ -7971,5 +7968,10 @@ body::-webkit-scrollbar-thumb:hover,
 
 .dictionary-page.vlacku-page .dictionary-controls.vlacku-controls-probe {
   width: max-content;
+  flex-wrap: nowrap;
+}
+
+.dictionary-page.vlacku-page .dictionary-controls.vlacku-controls-probe .vlacku-mode-selector,
+.dictionary-page.vlacku-page .dictionary-controls.vlacku-controls-probe .mode-toggle-subgroup {
   flex-wrap: nowrap;
 }
