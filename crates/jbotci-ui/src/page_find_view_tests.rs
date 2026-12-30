@@ -35,7 +35,7 @@ fn ViewCasePage() -> Element {
     let view = build();
     let route_state = new!(PageFindRouteState {
         query,
-        active_index: None,
+        active: None,
         result_content: None,
         scroll_request: 0,
     });
@@ -477,15 +477,12 @@ fn gimfihi_view_case(
     orthography: GentufaOrthography,
 ) -> (String, usize) {
     render_page_find_view_case(query, move || {
-        let committed_signal = use_signal(GimfihiWebState::default);
-        let result_signal = use_signal(GimfihiAsyncResultState::default);
         gimfihi_results_view(
             &committed,
             &result_state,
-            committed_signal,
-            result_signal,
             "",
             orthography,
+            LoadMore::test_control(),
         )
     })
 }
@@ -660,6 +657,33 @@ fn vlacku_find_indexes_card_text_without_controls() {
     }
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completed_dictionary_notices_survive_normalization() {
+    let mut lost = Vec::new();
+    for query in [
+        "q=%2Fzzzzzzzzz%2F+",
+        "q=fa%27onai+",
+        "q=%2F%5Elojbangirzu%24%2F+&minVotes=20",
+        "mode=rafsi&q=zzzzzzzzz+",
+        "mode=sound&q=zzzzzzzzz+",
+        "q=%2Fzzzzzzzzz%2F&wordType=brivla",
+        "q=%2Fzzzzzzzzz%2F&wordType=gismu&wordType=gismu",
+        "q=%2Fzzzzzzzzz%2F&count=2049",
+    ] {
+        let state = jbotci_web_core::parse_vlacku_web_route("/vlacku", query);
+        let result = jbotci_web_core::build_vlacku_web_result(&state);
+        let control = vlacku_view_leaf_texts(&result, GentufaOrthography::Latin);
+        assert!(!control.is_empty(), "{query}");
+        let shown = submitted_dictionary_texts(state, &result, GentufaOrthography::Latin);
+        if shown != control {
+            lost.push(query);
+        }
+    }
+    assert!(lost.is_empty(), "lost dictionary text for {lost:?}");
+}
+
 /// The leaf texts of the dictionary page for `result`, in page order.
 #[requires(true)]
 #[ensures(true)]
@@ -667,19 +691,29 @@ fn vlacku_view_leaf_texts(
     result: &VlackuWebResult,
     orthography: GentufaOrthography,
 ) -> Vec<String> {
-    let result = result.clone();
+    submitted_dictionary_texts(result.state.clone(), result, orthography)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn submitted_dictionary_texts(
+    state: VlackuWebState,
+    result: &VlackuWebResult,
+    orthography: GentufaOrthography,
+) -> Vec<String> {
+    let mut page = vlacku_test_result_state(result);
+    page.state = Some(state.clone());
     page_find_view_leaf_texts(move || {
-        let state = result.state.clone();
         vlacku_page_view(
             &state,
-            &vlacku_test_result_state(&result),
+            &page,
             use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
             use_signal(VlackuWebState::default),
             vlacku_test_signals(false),
             use_signal(|| None),
-            use_signal(|| None),
             "",
             orthography,
+            LoadMore::test_control(),
         )
     })
 }
@@ -1093,20 +1127,17 @@ pub(crate) fn render_cll_test_block(
     let view = cll_test_block_view(block, orthography);
     let mut route_state = new!(PageFindRouteState {
         query: query.to_owned(),
-        active_index: None,
+        active: None,
         result_content: None,
         scroll_request: 0,
     });
-    if present_page_find_view(view.clone(), &route_state)
-        .paint()
-        .match_count()
-        > 0
+    let drawn = present_page_find_view(view.clone(), &route_state);
+    if let Some(index) = &drawn.paint().index
+        && let Some(first) = index.matches.first()
     {
-        // The shell keeps the active result only for the content it was
-        // chosen in.
         route_state = route_state.with_data(data! {
-            active_index: Some(0),
-            result_content: Some(page_find_view_content(&view)),
+            active: Some(first.clone()),
+            result_content: Some(index.content.clone()),
         });
     }
     let presentation = present_page_find_view(view, &route_state);
@@ -1134,6 +1165,7 @@ pub(crate) fn cukta_test_page_texts(
             use_signal(|| None),
             "",
             orthography,
+            LoadMore::test_control(),
         )
     })
 }
@@ -1155,6 +1187,7 @@ pub(crate) fn cukta_test_page_html(
             use_signal(|| None),
             base_path,
             orthography,
+            LoadMore::test_control(),
         )
     })
     .0
@@ -1172,6 +1205,7 @@ fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
             use_signal(|| None),
             "",
             GentufaOrthography::Latin,
+            LoadMore::test_control(),
         )
     });
     assert_marks_follow_index(&html, count);
@@ -1499,12 +1533,7 @@ fn page_find_work_grows_linearly_and_a_highlight_keeps_the_view() {
         for expected in [0, 1 % count] {
             dom.in_runtime(|| {
                 state.with_mut(|state| {
-                    update_page_find_active(
-                        state,
-                        AppRoute::Settings,
-                        PageFindDirection::Next,
-                        count,
-                    );
+                    step_find_host(state, AppRoute::Settings, PageFindDirection::Next, count);
                 })
             });
             settle_find_host(&mut dom);
@@ -1550,7 +1579,7 @@ fn a_child_only_rerender_keeps_the_ids_and_the_active_mark() {
     for _ in 0..2 {
         dom.in_runtime(|| {
             state.with_mut(|state| {
-                update_page_find_active(state, AppRoute::Settings, PageFindDirection::Previous, 2)
+                step_find_host(state, AppRoute::Settings, PageFindDirection::Previous, 2)
             })
         });
     }
@@ -1559,9 +1588,8 @@ fn a_child_only_rerender_keeps_the_ids_and_the_active_mark() {
     assert_eq!(page_find_mark_indexes(&html), vec![0, 1]);
     assert_eq!(active_mark_indexes(&html), vec![0]);
     dom.in_runtime(|| {
-        state.with_mut(|state| {
-            update_page_find_active(state, AppRoute::Settings, PageFindDirection::Next, 2)
-        })
+        state
+            .with_mut(|state| step_find_host(state, AppRoute::Settings, PageFindDirection::Next, 2))
     });
     settle_find_host(&mut dom);
 
@@ -1607,12 +1635,35 @@ fn a_new_query_with_the_same_results_still_steps() {
     });
     settle_find_host(&mut dom);
     dom.in_runtime(|| {
-        state.with_mut(|state| {
-            update_page_find_active(state, AppRoute::Settings, PageFindDirection::Next, 2)
-        })
+        state
+            .with_mut(|state| step_find_host(state, AppRoute::Settings, PageFindDirection::Next, 2))
     });
     settle_find_host(&mut dom);
     let html = dioxus::ssr::render(&dom);
     assert_eq!(page_find_mark_indexes(&html), vec![0, 1], "{html}");
     assert_eq!(active_mark_indexes(&html), vec![0], "{html}");
+}
+
+/// Each leaf in FindHost has one match on its single byte.
+#[requires(count > 0)]
+#[ensures(true)]
+fn step_find_host(
+    state: &mut PageFindState,
+    route: AppRoute,
+    direction: PageFindDirection,
+    count: usize,
+) {
+    let matches: Vec<_> = (0..count)
+        .map(|index| {
+            new!(PageFindMatch {
+                leaf: PageFindLeafId(index),
+                index,
+                range: new!(PageFindTextRange {
+                    byte_start: 0,
+                    byte_end: 1
+                }),
+            })
+        })
+        .collect();
+    update_page_find_active(state, route, direction, &matches);
 }

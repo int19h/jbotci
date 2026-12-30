@@ -3498,6 +3498,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gentufa page snapshots group memoized diagnostic render inputs whose source state owns validity",
     ),
     (
+        "crates/jbotci-ui/src/load_more.rs:ListOwner",
+        "The shell supplies Dioxus handles. The live key and the request constrain their values at the transition.",
+    ),
+    (
         "crates/jbotci-ui/src/lib.rs:GimfihiTestSlot",
         "the gimfihi test slot groups the two shell-owned gimfihi signals a DOM test reads back; either may still be unset before the app mounts",
     ),

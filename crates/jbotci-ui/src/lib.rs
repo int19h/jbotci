@@ -141,6 +141,8 @@ mod desktop_dom;
 use desktop_dom::*;
 mod layout;
 use layout::*;
+mod load_more;
+use load_more::*;
 
 include!("page_find.rs");
 
