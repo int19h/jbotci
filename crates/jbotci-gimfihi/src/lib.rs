@@ -3391,6 +3391,8 @@ mod tests {
             ("ˈĩ.ɐ̃", "ĩɐ̃", "inan"),
             ("mɐ̃.j", "mɐ̃j", "main"),
             ("kã.w̃pa", "kãw̃pa", "kaumpa"),
+            ("ˈpɐ̃.ʊ̯̃", "ˈpɐ̃ʊ̯̃", "paun"),
+            ("ˈmɐ̃.ɪ̯̃", "ˈmɐ̃ɪ̯̃", "main"),
             ("œ̃.ja.uʁ", "œ̃jauʁ", "eniaur"),
             ("kã.wa", "kãwa", "kanua"),
         ] {

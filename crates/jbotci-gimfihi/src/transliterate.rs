@@ -128,6 +128,8 @@ enum Modifier {
     Nasalize,
     /// Rhoticity `˞` → a following `'r'` inside a vowel unit.
     Rhotic,
+    /// Non-syllabic `◌̯` (`U+032F`) or `◌̑` (`U+0311`) → turns a non-rhotic vowel into a glide.
+    NonSyllabic,
 }
 
 /// Base IPA segment → Lojban snap. Matched greedily longest-first, so the
@@ -265,6 +267,7 @@ fn is_ignored_mark(value: char) -> bool {
 fn classify_modifier(value: char) -> Option<Modifier> {
     match value {
         '\u{0303}' => Some(Modifier::Nasalize), // combining tilde ◌̃
+        '\u{032F}' | '\u{0311}' => Some(Modifier::NonSyllabic), // non-syllabic ◌̯ / ◌̑
         'ʲ' => Some(Modifier::Palatalize),
         'ʷ' => Some(Modifier::Labialize),
         '˞' => Some(Modifier::Rhotic),
@@ -293,7 +296,7 @@ fn is_labial_consonant(value: char) -> bool {
 ///
 /// A consonant tilde never coexists with buffered glides: it settles before
 /// any separate glide enters `Glides`.
-#[invariant(::Glides => !letters.is_empty() && letters.chars().all(|letter| matches!(letter, 'i' | 'u')))]
+#[invariant(::Glides => !letters.is_empty() && letters.chars().all(is_vowel))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingState {
     Idle,
@@ -371,7 +374,7 @@ impl PendingState {
 
     /// Buffer a glide until the next surviving segment or stop decides whether
     /// it belongs to a following vowel or to the preceding unit.
-    #[requires(matches!(letter, 'i' | 'u'))]
+    #[requires(is_vowel(letter))]
     #[ensures(true)]
     fn push_glide(&mut self, letter: char, nasal: bool, out: &mut String) {
         *self = match std::mem::replace(self, new!(PendingState::Idle)).into_data() {
@@ -440,7 +443,7 @@ fn apply_trailing_glide_or_rhotic(
     out: &mut String,
 ) {
     match modifier {
-        Modifier::Ignore => {}
+        Modifier::Ignore | Modifier::NonSyllabic => {}
         Modifier::Nasalize => {
             if let Some((_, nasal)) = pending_glide {
                 *nasal = true;
@@ -570,7 +573,7 @@ pub fn transliterate_ipa_to_lojban(ipa: &str) -> Result<String, GimfihiError> {
                     };
                     if !base_emitted {
                         match modifier {
-                            Modifier::Ignore => {}
+                            Modifier::Ignore | Modifier::NonSyllabic => {}
                             Modifier::Nasalize => consonant_nasal = true,
                             Modifier::Palatalize | Modifier::Labialize | Modifier::Rhotic => {
                                 state.push_consonant(letters, consonant_nasal, &mut out);
@@ -603,8 +606,24 @@ pub fn transliterate_ipa_to_lojban(ipa: &str) -> Result<String, GimfihiError> {
             data!(Snap::Vowel(letters)) => {
                 let mut vowel_nasal = false;
                 let mut rhotic_count = 0usize;
+                let mut non_syllabic = false;
                 let mut base_emitted = false;
                 let mut pending_glide = None;
+                let emit_vowel_base = |state: &mut PendingState,
+                                       out: &mut String,
+                                       rhotic_count: usize,
+                                       vowel_nasal: bool,
+                                       non_syllabic: bool| {
+                    if non_syllabic && rhotic_count == 0 && letters.len() == 1 {
+                        let vowel_letter = letters
+                            .chars()
+                            .next()
+                            .expect("a single-byte vowel mapping has one vowel letter");
+                        state.push_glide(vowel_letter, vowel_nasal, out);
+                    } else {
+                        state.push_vowel(letters, rhotic_count, vowel_nasal, out);
+                    }
+                };
                 while let Some(modifier_char) = remaining.chars().next() {
                     let Some(modifier) = classify_modifier(modifier_char) else {
                         break;
@@ -614,8 +633,15 @@ pub fn transliterate_ipa_to_lojban(ipa: &str) -> Result<String, GimfihiError> {
                             Modifier::Ignore => {}
                             Modifier::Nasalize => vowel_nasal = true,
                             Modifier::Rhotic => rhotic_count += 1,
+                            Modifier::NonSyllabic => non_syllabic = true,
                             Modifier::Palatalize | Modifier::Labialize => {
-                                state.push_vowel(letters, rhotic_count, vowel_nasal, &mut out);
+                                emit_vowel_base(
+                                    &mut state,
+                                    &mut out,
+                                    rhotic_count,
+                                    vowel_nasal,
+                                    non_syllabic,
+                                );
                                 base_emitted = true;
                                 apply_trailing_glide_or_rhotic(
                                     modifier,
@@ -636,7 +662,13 @@ pub fn transliterate_ipa_to_lojban(ipa: &str) -> Result<String, GimfihiError> {
                     remaining = &remaining[modifier_char.len_utf8()..];
                 }
                 if !base_emitted {
-                    state.push_vowel(letters, rhotic_count, vowel_nasal, &mut out);
+                    emit_vowel_base(
+                        &mut state,
+                        &mut out,
+                        rhotic_count,
+                        vowel_nasal,
+                        non_syllabic,
+                    );
                 }
                 if let Some((letter, nasal)) = pending_glide {
                     state.push_glide(letter, nasal, &mut out);
@@ -1307,6 +1339,38 @@ mod tests {
             ("kã.ə", None),
             ("ˈkɐ̃.pu", Some("kampu")),
             ("ˈkɐ̃pu", Some("kampu")),
+            // Non-syllabic vowels (U+032F / U+0311): off-glides, onset glides,
+            // homorganic collapse, and no-op controls on non-vowels / rhotics.
+            ("ˈpɐ̃ʊ̯̃", Some("paun")),
+            ("ˈpɐ̃.ʊ̯̃", Some("paun")),
+            ("ˈmɐ̃ɪ̯̃", Some("main")),
+            ("ˈmɐ̃.ɪ̯̃", Some("main")),
+            ("kɐ̃ˈsɐ̃ʊ̯̃", Some("kansaun")),
+            ("ˈpõɪ̯̃", Some("poin")),
+            ("pɐ̃y̑̃", Some("pain")),
+            ("ˈmũɪ̯̃.tu", Some("muintu")),
+            ("ˈmũɪ̯̃tu", Some("muintu")),
+            ("ˈlĩɪ̯̃.pu", Some("limpu")),
+            ("ˈsĩɪ̯̃", Some("sin")),
+            ("ˈũʊ̯̃", Some("un")),
+            ("ˈpɐ̃ʊ̯", Some("paun")),
+            ("ˈmɐ̃ɪ̯", Some("main")),
+            ("ˈɡão̯", Some("gaon")),
+            ("kãʊ̯pa", Some("kaumpa")),
+            ("kã.ʊ̯pa", Some("kaumpa")),
+            ("pɐʊ̯̃", Some("paun")),
+            ("kãʊ̯a", Some("kanua")),
+            ("kã.ʊ̯a", Some("kanua")),
+            ("kãʊ̯̃a", Some("kanuan")),
+            ("ˈpõɪ̯̃.ẽɪ̯̃", Some("poniein")),
+            ("u̯ebo", Some("uebo")),
+            ("kã.pu̯a", Some("kampua")),
+            ("leɪ̯t", Some("leit")),
+            ("aʊ̯ɚ̯", Some("auer")),
+            ("kãp̯a", Some("kampa")),
+            ("kãj̯a", Some("kania")),
+            ("kãʔ̯a", Some("kana")),
+            ("kãe˞̯", Some("kaner")),
         ];
 
         for &(input, expected) in rows {
@@ -1465,6 +1529,36 @@ mod tests {
             "kã.ə",
             "ˈkɐ̃.pu",
             "ˈkɐ̃pu",
+            "ˈpɐ̃ʊ̯̃",
+            "ˈpɐ̃.ʊ̯̃",
+            "ˈmɐ̃ɪ̯̃",
+            "ˈmɐ̃.ɪ̯̃",
+            "kɐ̃ˈsɐ̃ʊ̯̃",
+            "ˈpõɪ̯̃",
+            "pɐ̃y̑̃",
+            "ˈmũɪ̯̃.tu",
+            "ˈmũɪ̯̃tu",
+            "ˈlĩɪ̯̃.pu",
+            "ˈsĩɪ̯̃",
+            "ˈũʊ̯̃",
+            "ˈpɐ̃ʊ̯",
+            "ˈmɐ̃ɪ̯",
+            "ˈɡão̯",
+            "kãʊ̯pa",
+            "kã.ʊ̯pa",
+            "pɐʊ̯̃",
+            "kãʊ̯a",
+            "kã.ʊ̯a",
+            "kãʊ̯̃a",
+            "ˈpõɪ̯̃.ẽɪ̯̃",
+            "u̯ebo",
+            "kã.pu̯a",
+            "leɪ̯t",
+            "aʊ̯ɚ̯",
+            "kãp̯a",
+            "kãj̯a",
+            "kãʔ̯a",
+            "kãe˞̯",
         ];
 
         for &input in separator_free_inputs {
