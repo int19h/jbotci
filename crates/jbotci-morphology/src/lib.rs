@@ -3860,34 +3860,28 @@ pub fn is_separator_character(value: char) -> bool {
 }
 
 /// Whether a period in the gap touches either surviving span through separators.
+///
+/// If erasure removes a decimal `pi`, its period stays in the gap and counts as a separator.
 #[requires(true)]
 #[ensures(!ret || (left.byte_end < right.byte_start && left.source_id == right.source_id))]
 pub fn has_period_separator_between(source: &str, left: &SourceSpan, right: &SourceSpan) -> bool {
     if left.source_id != right.source_id {
         return false;
     }
-    let start = left.byte_end;
-    let Some(gap) = source.get(start..right.byte_start) else {
+    let Some(gap) = source.get(left.byte_end..right.byte_start) else {
         return false;
     };
-    let is_separator = |&(_, value): &(usize, char)| value == ',' || is_separator_character(value);
-    let is_pause = |(offset, value): (usize, char)| {
-        let point = start + offset;
-        is_period_character(value)
-            && !is_digit_sequence_point(
-                source[..point].chars().next_back(),
-                value,
-                source[point + value.len_utf8()..].chars().next(),
-            )
-    };
+    let is_separator = |&value: &char| value == ',' || is_separator_character(value);
 
     // Speech erased between the spans can contain its own separators.
-    gap.char_indices().take_while(is_separator).any(is_pause)
+    gap.chars()
+        .take_while(is_separator)
+        .any(is_period_character)
         || gap
-            .char_indices()
+            .chars()
             .rev()
             .take_while(is_separator)
-            .any(is_pause)
+            .any(is_period_character)
 }
 
 /// Can this character be read as `pi` inside a digit sequence?

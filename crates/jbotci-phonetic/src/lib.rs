@@ -4538,6 +4538,19 @@ mod bounded_ipa_tests {
             ("mi ӏ klama", "mi ˈʔkla.ma"),
             ("mi do si . klama", "mi ˈʔkla.ma"),
             ("mi 3.4", "mi ʃi pi vo"),
+            ("3.4", "ʃi pi vo"),
+            ("lo'ai 3.4 le'ai", "ˈlo.haj ʃi pi vo ˈle.haj"),
+            ("zo 3.4", "zo ʃi ʔvo"),
+            ("zo y 3.4", "zo ʃi ʔvo"),
+            ("zo 3 .4", "zo ʃi ʔvo"),
+            ("ma'oi 3.4", "ˈma.hoj ʃi ʔvo"),
+            ("mi zei 3.4", "mi zej ʃi ʔvo"),
+            ("lo'u 3.4 le'u", "ˈlo.hu ʃi ʔvo ˈle.hu"),
+            ("lo'u 3.4", "ˈlo.hu ʃi ʔvo"),
+            ("zoi 1.1", "zoj pa ʔpa"),
+            ("zoi 1. hello .1.2", "zoj pa ʔhello ʔpa ʔre"),
+            ("zo 3.4 si klama", "zo ʃi ˈʔkla.ma"),
+            ("zo 3.4.5", "zo ʃi ʔvo pi mu"),
         ] {
             assert_display(source, expected);
             assert_sound(source, expected, true);
