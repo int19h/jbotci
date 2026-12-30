@@ -1034,14 +1034,17 @@ pub(super) fn CuktaSearchControls(
             div { class: "dictionary-controls cll-search-controls",
                 div { class: "dictionary-mode-control",
                     div { class: "mode-toggle-row",
-                        div { class: "mode-selector-wrap",
-                            div { class: "mode-bracket-row", aria_hidden: "true",
-                                span { class: "mode-bracket-label", "similar" }
-                                span { class: "mode-bracket-label", "contains" }
-                            }
-                            div { class: "mode-toggle-group", role: "group", aria_label: "CLL search mode",
-                                for option in mode_options.iter() {
-                                    { render_cukta_mode_button(cukta_draft_state, cukta_committed_state, &committed, option) }
+                        div { class: "mode-selector-wrap cll-mode-selector", role: "group", aria_label: "CLL search mode",
+                            for option in mode_options.iter() {
+                                div {
+                                    class: if option.value == "valsi" { "mode-bracket-group is-exact" } else { "mode-bracket-group is-similar" },
+                                    span { class: "mode-bracket-label", aria_hidden: "true",
+                                        if option.value == "valsi" { "contains" } else { "similar" }
+                                    }
+                                    div {
+                                        class: if option.value == "valsi" { "mode-toggle-subgroup is-exact" } else { "mode-toggle-subgroup is-similar" },
+                                        { render_cukta_mode_button(cukta_draft_state, cukta_committed_state, &committed, option) }
+                                    }
                                 }
                             }
                         }
