@@ -2453,8 +2453,15 @@ fn definite_remote_catalog_miss_falls_back_in_auto_and_fails_in_always() {
             }
             "catalog-schema-1-empty" => {
                 assert!(
-                    matches!(always_error, EmbeddingError::MissingCompatiblePack { .. }),
+                    matches!(always_error, EmbeddingError::InvalidIndex { .. }),
                     "{label} always: {always_error}"
+                );
+                assert_eq!(
+                    always_error.to_string(),
+                    format!(
+                        "no compatible embedding vector pack found for `{}` in remote catalog",
+                        spec.model_key
+                    )
                 );
             }
             _ => unreachable!(),
@@ -2536,6 +2543,296 @@ fn auto_setup_recovers_after_catalog_503_and_then_reuses_without_requests() {
     assert_eq!(manifest, desired);
     validate_pack_dir(&installed).unwrap();
     server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn auto_miss_progress_uses_plain_cause_without_local_advice() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    write_sized_dummy_model(models.path(), &spec);
+    let mut server = PackServer::start(remote.path().to_owned());
+    server.set_override(
+        "catalog.json",
+        new!(PackOverride::Status {
+            code: 200,
+            reason: "OK".to_owned(),
+            body: br#"{"schema_version":1,"models":[]}"#.to_vec(),
+        }),
+    );
+    let options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+    let mut updates = Vec::new();
+    let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+        updates.push(update);
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error, EmbeddingError::InvalidModel { .. }),
+        "{error}"
+    );
+    let indexing_detail = updates
+        .iter()
+        .find(|update| update.phase == SetupProgressPhase::Indexing)
+        .map(|update| update.detail.as_str())
+        .expect("Auto catalog miss emits Indexing progress");
+    let expected = format!(
+        "Precomputed embedding index unavailable: no compatible embedding vector pack found for `{}` in remote catalog",
+        spec.model_key
+    );
+    assert_eq!(indexing_detail, expected);
+    assert!(!indexing_detail.contains("jbotci setup --embedding"));
+    assert!(!indexing_detail.contains("--force"));
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn remote_download_omits_local_repair_advice_for_strict_miss_and_outdated_manifests() {
+    let remote = setup_test_dir();
+    let index = setup_test_dir();
+    let models = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let desired = current_fixture(remote.path(), &spec);
+    write_sized_dummy_model(models.path(), &spec);
+
+    let manifest_rel = format!(
+        "models/{}/packs/{}/manifest.json",
+        spec.model_key, desired.pack_id
+    );
+    let mut old_vector_space = desired.clone();
+    old_vector_space.vector_space =
+        NativeVectorSpaceKey("jbotci-native-f2llm-q4-k-m-windowed-2048-v2".to_owned());
+    let mut wrong_model_hash = desired.clone();
+    wrong_model_hash.model_sha256 = Some("0".repeat(64));
+    let mut wrong_preprocessing = desired.clone();
+    wrong_preprocessing.vector_parameters = Some(new!(NativeVectorParameters {
+        window_size: NATIVE_MAX_WINDOW_TOKENS,
+        window_scheme: "nfc-content-windows-with-eos-single-sequence-v2".to_owned(),
+        pooling: "token_weighted_mean_normalized_windows".to_owned(),
+    }));
+    let mut legacy_missing_hash = desired.clone();
+    legacy_missing_hash.model_sha256 = None;
+    let mut legacy_missing_params = desired.clone();
+    legacy_missing_params.vector_parameters = None;
+
+    let mut server = PackServer::start(remote.path().join(INDEX_BASE_VERSION));
+    let base_options = SetupOptions {
+        model_key: spec.model_key.clone(),
+        use_precomputed: UsePrecomputed::Auto,
+        skip_validation: true,
+        index_dir: Some(index.path().to_owned()),
+        model_dir: Some(models.path().to_owned()),
+        precomputed_base_url: format!("http://{}", server.address),
+        ..SetupOptions::default()
+    };
+
+    let cases: [(&str, UsePrecomputed, &str, Vec<u8>, String); 6] = [
+        (
+            "catalog-missing-model-always",
+            UsePrecomputed::Always,
+            "catalog.json",
+            br#"{"schema_version":1,"models":[]}"#.to_vec(),
+            format!(
+                "no compatible embedding vector pack found for `{}` in remote catalog",
+                spec.model_key
+            ),
+        ),
+        (
+            "manifest-vector-space",
+            UsePrecomputed::Auto,
+            manifest_rel.as_str(),
+            serde_json::to_vec(&old_vector_space).unwrap(),
+            format!(
+                "native vector space `jbotci-native-f2llm-q4-k-m-windowed-2048-v2` differs from `{F2LLM_NATIVE_VECTOR_SPACE_KEY}`"
+            ),
+        ),
+        (
+            "manifest-model-hash",
+            UsePrecomputed::Auto,
+            manifest_rel.as_str(),
+            serde_json::to_vec(&wrong_model_hash).unwrap(),
+            "embedding pack GGUF SHA-256 mismatch".to_owned(),
+        ),
+        (
+            "manifest-preprocessing",
+            UsePrecomputed::Auto,
+            manifest_rel.as_str(),
+            serde_json::to_vec(&wrong_preprocessing).unwrap(),
+            "embedding pack preprocessing, window, or pooling differs".to_owned(),
+        ),
+        (
+            "manifest-legacy-missing-hash",
+            UsePrecomputed::Auto,
+            manifest_rel.as_str(),
+            serde_json::to_vec(&legacy_missing_hash).unwrap(),
+            "embedding pack manifest is missing GGUF SHA-256".to_owned(),
+        ),
+        (
+            "manifest-legacy-missing-params",
+            UsePrecomputed::Auto,
+            manifest_rel.as_str(),
+            serde_json::to_vec(&legacy_missing_params).unwrap(),
+            "embedding pack manifest is missing preprocessing, window, or pooling parameters"
+                .to_owned(),
+        ),
+    ];
+
+    for (label, policy, target, body, expected_cause) in cases {
+        server.clear_overrides();
+        server.set_override(
+            target,
+            new!(PackOverride::Status {
+                code: 200,
+                reason: "OK".to_owned(),
+                body,
+            }),
+        );
+        let options = SetupOptions {
+            use_precomputed: policy,
+            ..base_options.clone()
+        };
+        let mut updates = Vec::new();
+        let error = native::setup_embeddings_with_progress(&options, &mut |update| {
+            updates.push(update);
+        })
+        .unwrap_err();
+        let phases: Vec<SetupProgressPhase> = updates.iter().map(|update| update.phase).collect();
+        assert_terminal_error_without_local_work(&phases);
+        assert!(
+            matches!(error, EmbeddingError::InvalidIndex { .. }),
+            "{label}: {error}"
+        );
+        assert_eq!(error.to_string(), expected_cause, "{label}");
+        let terminal_detail = updates
+            .last()
+            .map(|update| update.detail.as_str())
+            .expect("terminal error progress");
+        assert_eq!(terminal_detail, expected_cause, "{label}");
+        for forbidden in [
+            "jbotci setup --embedding",
+            "Rebuild with --force",
+            "--force",
+            "--adopt-legacy-pack",
+            "--reuse-index-dir",
+        ] {
+            assert!(
+                !error.to_string().contains(forbidden),
+                "{label} error contains `{forbidden}`: {error}"
+            );
+            for update in &updates {
+                assert!(
+                    !update.detail.contains(forbidden),
+                    "{label} progress contains `{forbidden}`: {}",
+                    update.detail
+                );
+            }
+        }
+    }
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn local_pack_faults_keep_local_repair_advice_word_for_word() {
+    let index = setup_test_dir();
+    let spec = model_spec("f2llm-v2-80m-q4-k-m-320").unwrap();
+    let dictionary = jbotci_dictionary_data::english();
+    let cll_site = jbotci_cll::embedded_cll_site().unwrap();
+    let cll_chunks = jbotci_cll::cll_search_all_chunks(cll_site);
+
+    let missing_search = load_model_pack_for_search(index.path(), &spec).unwrap_err();
+    assert!(matches!(
+        missing_search,
+        EmbeddingError::MissingCompatiblePack { .. }
+    ));
+    assert_eq!(
+        missing_search.to_string(),
+        format!(
+            "no compatible embedding vector pack found for `{}`; run `jbotci setup --embedding`",
+            spec.model_key
+        )
+    );
+    let missing_read = read_latest_pack_manifest(index.path(), &spec.model_key).unwrap_err();
+    assert_eq!(missing_read.to_string(), missing_search.to_string());
+
+    let valid = current_fixture(index.path(), &spec);
+    let pack_dir = pack_root(index.path(), &spec.model_key, &valid.pack_id);
+    let manifest_path = pack_dir.join("manifest.json");
+
+    let mut old_vector_space = valid.clone();
+    old_vector_space.vector_space =
+        NativeVectorSpaceKey("jbotci-native-f2llm-q4-k-m-windowed-2048-v2".to_owned());
+    let mut wrong_model_hash = valid.clone();
+    wrong_model_hash.model_sha256 = Some("0".repeat(64));
+    let mut wrong_preprocessing = valid.clone();
+    wrong_preprocessing.vector_parameters = Some(new!(NativeVectorParameters {
+        window_size: NATIVE_MAX_WINDOW_TOKENS,
+        window_scheme: "nfc-content-windows-with-eos-single-sequence-v2".to_owned(),
+        pooling: "token_weighted_mean_normalized_windows".to_owned(),
+    }));
+    let mut legacy_missing_hash = valid.clone();
+    legacy_missing_hash.model_sha256 = None;
+    let mut legacy_missing_params = valid.clone();
+    legacy_missing_params.vector_parameters = None;
+
+    for (label, broken, expected) in [
+        (
+            "local-vector-space",
+            old_vector_space,
+            format!(
+                "native vector space `jbotci-native-f2llm-q4-k-m-windowed-2048-v2` differs from `{F2LLM_NATIVE_VECTOR_SPACE_KEY}`. Rebuild with --force"
+            ),
+        ),
+        (
+            "local-model-hash",
+            wrong_model_hash,
+            "embedding pack GGUF SHA-256 mismatch. Rebuild with --force".to_owned(),
+        ),
+        (
+            "local-preprocessing",
+            wrong_preprocessing,
+            "embedding pack preprocessing, window, or pooling differs. Rebuild with --force"
+                .to_owned(),
+        ),
+        (
+            "local-legacy-missing-hash",
+            legacy_missing_hash,
+            "legacy pack requires --adopt-legacy-pack with --reuse-index-dir, or rebuild with --force"
+                .to_owned(),
+        ),
+        (
+            "local-legacy-missing-params",
+            legacy_missing_params,
+            "legacy pack requires --adopt-legacy-pack with --reuse-index-dir, or rebuild with --force"
+                .to_owned(),
+        ),
+    ] {
+        write_json_file(&manifest_path, &broken).unwrap();
+        let search_error = load_model_pack_for_search(index.path(), &spec).unwrap_err();
+        assert_eq!(search_error.to_string(), expected, "{label} search");
+        let setup_error = reuse_existing_embedding_pack_with_progress(
+            dictionary,
+            cll_chunks,
+            index.path(),
+            &spec,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(setup_error.to_string(), expected, "{label} setup");
+    }
 }
 
 #[test]

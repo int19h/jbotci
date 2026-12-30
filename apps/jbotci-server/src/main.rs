@@ -169,6 +169,15 @@ fn run_setup_args(args: &[OsString]) -> Result<()> {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn run_embedding_setup(options: &SetupOptions) -> Result<SetupReport> {
+    run_embedding_setup_with_stderr(options, &mut std::io::stderr())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn run_embedding_setup_with_stderr(
+    options: &SetupOptions,
+    stderr: &mut impl std::io::Write,
+) -> Result<SetupReport> {
     let mut last_progress_key = String::new();
     let mut in_index_download = false;
     let mut progress = |progress: SetupProgress| {
@@ -176,6 +185,9 @@ fn run_embedding_setup(options: &SetupOptions) -> Result<SetupReport> {
             SetupProgressPhase::DownloadingIndex => in_index_download = true,
             SetupProgressPhase::ValidatingIndex | SetupProgressPhase::Error => {}
             _ => in_index_download = false,
+        }
+        if progress.phase == SetupProgressPhase::Error {
+            return;
         }
         let progress_key = format!(
             "{:?}:{}:{:?}",
@@ -186,12 +198,17 @@ fn run_embedding_setup(options: &SetupOptions) -> Result<SetupReport> {
         }
         last_progress_key = progress_key;
         if let Some(percent) = progress.percent {
-            eprintln!(
+            let _ = writeln!(
+                stderr,
                 "embedding setup: {}: {} ({percent}%)",
                 progress.label, progress.detail
             );
         } else {
-            eprintln!("embedding setup: {}: {}", progress.label, progress.detail);
+            let _ = writeln!(
+                stderr,
+                "embedding setup: {}: {}",
+                progress.label, progress.detail
+            );
         }
     };
     setup_embeddings_with_progress(options, &mut progress).map_err(|error| {
@@ -337,24 +354,217 @@ mod setup_recovery_tests {
             precomputed_base_url: format!("http://{address}"),
             ..SetupOptions::default()
         };
-        let error = run_embedding_setup(&options)
+        let mut stderr = Vec::new();
+        let error = run_embedding_setup_with_stderr(&options, &mut stderr)
             .expect_err("catalog 503 fails server setup")
             .to_string();
+        let _ = writeln!(stderr, "jbotci-server: {error}");
         worker.join().expect("503 server thread finishes");
 
         let retry = "Retry with `jbotci-server setup --embedding` and the same embedding options.";
-        assert_eq!(error.matches("503").count(), 1, "{error}");
+        let expected_cause =
+            format!("failed to fetch `http://{address}/catalog.json`: http status: 503");
+        let full_stderr = String::from_utf8(stderr).expect("utf8 stderr");
+        assert_eq!(error.matches(&expected_cause).count(), 1, "{error}");
         assert_eq!(error.matches(retry).count(), 1, "{error}");
+        assert_eq!(
+            full_stderr.matches(&expected_cause).count(),
+            1,
+            "{full_stderr}"
+        );
+        assert!(
+            full_stderr.ends_with(&format!("jbotci-server: {expected_cause}. {retry}\n")),
+            "{full_stderr}"
+        );
 
         let unknown = SetupOptions {
             model_key: "unknown-model".to_owned(),
             ..SetupOptions::default()
         };
-        let unknown_error = run_embedding_setup(&unknown)
+        let mut unknown_stderr = Vec::new();
+        let unknown_error = run_embedding_setup_with_stderr(&unknown, &mut unknown_stderr)
             .expect_err("unknown model fails")
             .to_string();
         assert!(unknown_error.contains("unsupported embedding model"));
         assert!(!unknown_error.contains(retry));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn server_setup_remote_miss_and_outdated_manifests_stderr_omit_local_advice() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let index_dir = root.path().join("index");
+        let model_dir = root.path().join("models");
+        std::fs::create_dir_all(&index_dir).expect("index dir");
+        let spec = jbotci_embeddings::model_spec("f2llm-v2-80m-q4-k-m-320").expect("80M spec");
+        let model_path = jbotci_embeddings::model_file_path(&model_dir, &spec);
+        std::fs::create_dir_all(model_path.parent().expect("model parent")).expect("model parent");
+        std::fs::File::create(&model_path)
+            .expect("create dummy model")
+            .set_len(spec.native_size_bytes)
+            .expect("size dummy model");
+
+        let make_manifest = |vector_space: &str, model_sha256: &str, window_scheme: &str| {
+            serde_json::json!({
+                "vector_space": vector_space,
+                "model_sha256": model_sha256,
+                "vector_parameters": {
+                    "window_size": 2048,
+                    "window_scheme": window_scheme,
+                    "pooling": "token_weighted_mean_normalized_windows"
+                },
+                "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+                "model_key": spec.model_key,
+                "model_revision": spec.model_revision,
+                "pack_id": "test-pack-id",
+                "input_format_version": spec.input_format_version,
+                "built_by": { "runtime": "fixture", "version": "test" },
+                "dimensions": spec.dimensions,
+                "element_type": "f32le",
+                "normalized": true,
+                "distance": "dot",
+                "compatible_query_runtimes": [],
+                "corpora": []
+            })
+            .to_string()
+            .into_bytes()
+        };
+        let catalog_with_model = serde_json::json!({
+            "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+            "models": [{
+                "model_key": spec.model_key,
+                "latest_pack_id": "test-pack-id",
+                "manifest_url": "manifest.json"
+            }]
+        })
+        .to_string()
+        .into_bytes();
+
+        let retry = "Retry with `jbotci-server setup --embedding` and the same embedding options.";
+        let cases: [(&str, UsePrecomputed, Vec<u8>, Option<Vec<u8>>, String); 4] = [
+            (
+                "catalog-without-model-always",
+                UsePrecomputed::Always,
+                br#"{"schema_version":1,"models":[]}"#.to_vec(),
+                None,
+                format!(
+                    "no compatible embedding vector pack found for `{}` in remote catalog",
+                    spec.model_key
+                ),
+            ),
+            (
+                "manifest-vector-space",
+                UsePrecomputed::Auto,
+                catalog_with_model.clone(),
+                Some(make_manifest(
+                    "jbotci-native-f2llm-q4-k-m-windowed-2048-v2",
+                    &spec.native_sha256,
+                    "nfc-content-windows-with-eos-single-sequence-v3",
+                )),
+                format!(
+                    "native vector space `jbotci-native-f2llm-q4-k-m-windowed-2048-v2` differs from `{}`",
+                    jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY
+                ),
+            ),
+            (
+                "manifest-model-hash",
+                UsePrecomputed::Auto,
+                catalog_with_model.clone(),
+                Some(make_manifest(
+                    jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY,
+                    &"0".repeat(64),
+                    "nfc-content-windows-with-eos-single-sequence-v3",
+                )),
+                "embedding pack GGUF SHA-256 mismatch".to_owned(),
+            ),
+            (
+                "manifest-preprocessing",
+                UsePrecomputed::Auto,
+                catalog_with_model,
+                Some(make_manifest(
+                    jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY,
+                    &spec.native_sha256,
+                    "nfc-content-windows-with-eos-single-sequence-v2",
+                )),
+                "embedding pack preprocessing, window, or pooling differs".to_owned(),
+            ),
+        ];
+
+        for (label, policy, catalog_body, manifest_body, expected_cause) in cases {
+            let listener = xtask_common::stub_io::bind_loopback(TcpListener::bind)
+                .expect("bind loopback server");
+            let address = listener.local_addr().expect("loopback address");
+            let expected_requests = if manifest_body.is_some() { 2 } else { 1 };
+            let worker = std::thread::spawn(move || {
+                for step in 0..expected_requests {
+                    let (mut stream, _) = listener.accept().expect("accept request");
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .expect("read timeout");
+                    stream
+                        .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                        .expect("write timeout");
+                    let mut buf = [0_u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let body = if step == 0 {
+                        &catalog_body
+                    } else {
+                        manifest_body.as_ref().expect("manifest body")
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(header.as_bytes()).expect("write header");
+                    stream.write_all(body).expect("write body");
+                }
+            });
+
+            let options = SetupOptions {
+                model_key: spec.model_key.clone(),
+                use_precomputed: policy,
+                skip_validation: true,
+                index_dir: Some(index_dir.clone()),
+                model_dir: Some(model_dir.clone()),
+                precomputed_base_url: format!("http://{address}"),
+                ..SetupOptions::default()
+            };
+            let mut stderr = Vec::new();
+            let error = run_embedding_setup_with_stderr(&options, &mut stderr)
+                .expect_err("remote setup fails")
+                .to_string();
+            let _ = writeln!(stderr, "jbotci-server: {error}");
+            worker.join().expect("server thread finishes");
+
+            let full_stderr = String::from_utf8(stderr).expect("utf8 stderr");
+            let expected_final = format!("jbotci-server: {expected_cause}. {retry}\n");
+            assert!(
+                full_stderr.ends_with(&expected_final),
+                "{label}: {full_stderr}"
+            );
+            assert_eq!(
+                full_stderr.matches(&expected_cause).count(),
+                1,
+                "{label}: {full_stderr}"
+            );
+            assert!(
+                !full_stderr.contains("embedding setup: Embedding setup failed:"),
+                "{label}: {full_stderr}"
+            );
+            for forbidden in [
+                "jbotci setup --embedding",
+                "Rebuild with --force",
+                "--force",
+                "--adopt-legacy-pack",
+                "--reuse-index-dir",
+            ] {
+                assert!(
+                    !full_stderr.contains(forbidden),
+                    "{label} stderr contains `{forbidden}`: {full_stderr}"
+                );
+            }
+        }
     }
 }
 

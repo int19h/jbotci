@@ -271,15 +271,21 @@ mod tests {
         .to_string();
         worker.join().expect("503 server thread finishes");
 
+        let expected_cause =
+            format!("failed to fetch `http://{address}/catalog.json`: http status: 503");
         assert!(stdout.is_empty(), "{}", String::from_utf8_lossy(&stdout));
         assert!(!report_path.exists());
-        assert_eq!(error.matches("503").count(), 1, "{error}");
+        assert_eq!(error.matches(&expected_cause).count(), 1, "{error}");
         assert_eq!(
             error
                 .matches("To retry, run the same command again.")
                 .count(),
             1,
             "{error}"
+        );
+        assert_eq!(
+            format!("jbotci: {error}\n"),
+            format!("jbotci: {expected_cause}. To retry, run the same command again.\n")
         );
 
         let unknown = SetupOptions {
@@ -315,5 +321,172 @@ mod tests {
         .to_string();
         assert!(bad_stdout.is_empty());
         assert!(!bad_error.contains("To retry, run the same command again."));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cli_setup_remote_miss_and_outdated_manifests_stderr_omit_local_advice() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let index_dir = root.path().join("index");
+        let model_dir = root.path().join("models");
+        std::fs::create_dir_all(&index_dir).expect("index dir");
+        let spec = jbotci_embeddings::model_spec("f2llm-v2-80m-q4-k-m-320").expect("80M spec");
+        let model_path = jbotci_embeddings::model_file_path(&model_dir, &spec);
+        std::fs::create_dir_all(model_path.parent().expect("model parent")).expect("model parent");
+        std::fs::File::create(&model_path)
+            .expect("create dummy model")
+            .set_len(spec.native_size_bytes)
+            .expect("size dummy model");
+
+        let make_manifest = |vector_space: &str, model_sha256: &str, window_scheme: &str| {
+            serde_json::json!({
+                "vector_space": vector_space,
+                "model_sha256": model_sha256,
+                "vector_parameters": {
+                    "window_size": 2048,
+                    "window_scheme": window_scheme,
+                    "pooling": "token_weighted_mean_normalized_windows"
+                },
+                "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+                "model_key": spec.model_key,
+                "model_revision": spec.model_revision,
+                "pack_id": "test-pack-id",
+                "input_format_version": spec.input_format_version,
+                "built_by": { "runtime": "fixture", "version": "test" },
+                "dimensions": spec.dimensions,
+                "element_type": "f32le",
+                "normalized": true,
+                "distance": "dot",
+                "compatible_query_runtimes": [],
+                "corpora": []
+            })
+            .to_string()
+            .into_bytes()
+        };
+        let catalog_with_model = serde_json::json!({
+            "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+            "models": [{
+                "model_key": spec.model_key,
+                "latest_pack_id": "test-pack-id",
+                "manifest_url": "manifest.json"
+            }]
+        })
+        .to_string()
+        .into_bytes();
+
+        let cases: [(&str, UsePrecomputed, Vec<u8>, Option<Vec<u8>>, String); 4] = [
+            (
+                "catalog-without-model-always",
+                UsePrecomputed::Always,
+                br#"{"schema_version":1,"models":[]}"#.to_vec(),
+                None,
+                format!(
+                    "no compatible embedding vector pack found for `{}` in remote catalog",
+                    spec.model_key
+                ),
+            ),
+            (
+                "manifest-vector-space",
+                UsePrecomputed::Auto,
+                catalog_with_model.clone(),
+                Some(make_manifest(
+                    "jbotci-native-f2llm-q4-k-m-windowed-2048-v2",
+                    &spec.native_sha256,
+                    "nfc-content-windows-with-eos-single-sequence-v3",
+                )),
+                format!(
+                    "native vector space `jbotci-native-f2llm-q4-k-m-windowed-2048-v2` differs from `{}`",
+                    jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY
+                ),
+            ),
+            (
+                "manifest-model-hash",
+                UsePrecomputed::Auto,
+                catalog_with_model.clone(),
+                Some(make_manifest(
+                    jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY,
+                    &"0".repeat(64),
+                    "nfc-content-windows-with-eos-single-sequence-v3",
+                )),
+                "embedding pack GGUF SHA-256 mismatch".to_owned(),
+            ),
+            (
+                "manifest-preprocessing",
+                UsePrecomputed::Auto,
+                catalog_with_model,
+                Some(make_manifest(
+                    jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY,
+                    &spec.native_sha256,
+                    "nfc-content-windows-with-eos-single-sequence-v2",
+                )),
+                "embedding pack preprocessing, window, or pooling differs".to_owned(),
+            ),
+        ];
+
+        for (label, policy, catalog_body, manifest_body, expected_cause) in cases {
+            let listener = xtask_common::stub_io::bind_loopback(TcpListener::bind)
+                .expect("bind loopback server");
+            let address = listener.local_addr().expect("loopback address");
+            let expected_requests = if manifest_body.is_some() { 2 } else { 1 };
+            let worker = std::thread::spawn(move || {
+                for step in 0..expected_requests {
+                    let (mut stream, _) = listener.accept().expect("accept request");
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .expect("read timeout");
+                    stream
+                        .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                        .expect("write timeout");
+                    let mut buf = [0_u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let body = if step == 0 {
+                        &catalog_body
+                    } else {
+                        manifest_body.as_ref().expect("manifest body")
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(header.as_bytes()).expect("write header");
+                    stream.write_all(body).expect("write body");
+                }
+            });
+
+            let options = SetupOptions {
+                model_key: spec.model_key.clone(),
+                use_precomputed: policy,
+                skip_validation: true,
+                index_dir: Some(index_dir.clone()),
+                model_dir: Some(model_dir.clone()),
+                precomputed_base_url: format!("http://{address}"),
+                ..SetupOptions::default()
+            };
+            let mut stdout = Vec::new();
+            let error =
+                run_setup_with_options(&options, None, &mut stdout, CliProgressPolicy::disabled())
+                    .expect_err("remote setup fails")
+                    .to_string();
+            worker.join().expect("server thread finishes");
+
+            assert!(stdout.is_empty(), "{label}");
+            let full_stderr = format!("jbotci: {error}\n");
+            let expected_stderr =
+                format!("jbotci: {expected_cause}. To retry, run the same command again.\n");
+            assert_eq!(full_stderr, expected_stderr, "{label}");
+            for forbidden in [
+                "jbotci setup --embedding",
+                "Rebuild with --force",
+                "--force",
+                "--adopt-legacy-pack",
+                "--reuse-index-dir",
+            ] {
+                assert!(
+                    !full_stderr.contains(forbidden),
+                    "{label} stderr contains `{forbidden}`: {full_stderr}"
+                );
+            }
+        }
     }
 }
