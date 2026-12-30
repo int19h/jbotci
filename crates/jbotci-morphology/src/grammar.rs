@@ -1882,7 +1882,13 @@ impl<'a> Segmenter<'a> {
                 || Some(raw.to_owned()),
             );
             // A later check can still reject this candidate. Keep that spelling.
-            return match self.build_word(start, end, kind, phonemes) {
+            return match self.build_word_with_candidate(
+                start,
+                end,
+                kind,
+                phonemes,
+                Some(normalized_candidate),
+            ) {
                 Ok(word) => {
                     self.pending_attempt = None;
                     Ok(word)
@@ -2504,8 +2510,7 @@ impl<'a> Segmenter<'a> {
             }) else {
                 continue;
             };
-            let phonemes =
-                crate::segment::canonicalize_brivla_phonemes(&normalized.prefix_text(boundary));
+            let phonemes = normalized.render_prefix(boundary, true);
             // The rendering reads the prefix and writes one letter for each
             // letter of it. Each start renders at most one candidate.
             count_recognition_work!(Emission, Emit, phonemes.chars().count() as u64);
@@ -2617,8 +2622,7 @@ impl<'a> Segmenter<'a> {
             if !self.candidate_is_cmevla(start, normalized, boundary) {
                 continue;
             }
-            let phonemes =
-                crate::segment::canonicalize_word_phonemes(&normalized.prefix_text(boundary));
+            let phonemes = normalized.render_prefix(boundary, false);
             // The rendering reads the prefix and writes one letter for each
             // letter of it. Each start renders at most one candidate.
             count_recognition_work!(Emission, Emit, phonemes.chars().count() as u64);
@@ -4272,12 +4276,30 @@ impl<'a> Segmenter<'a> {
         kind: WordKind,
         phonemes: String,
     ) -> Result<Word, MorphologyError> {
-        let normalized = self.normalized_source_chars(start, end);
-        if let Some(range) = crate::segment::required_breve_not_glide_source_range(&normalized) {
+        self.build_word_with_candidate(start, end, kind, phonemes, None)
+    }
+
+    #[requires(start <= end && end <= self.chars().len() && !phonemes.is_empty())]
+    #[ensures(true)]
+    fn build_word_with_candidate(
+        &mut self,
+        start: usize,
+        end: usize,
+        kind: WordKind,
+        phonemes: String,
+        candidate: Option<&NormalizedCandidate>,
+    ) -> Result<Word, MorphologyError> {
+        let mut normalized = self.normalized_source_chars(start, end);
+        let marks = crate::segment::read_breves(
+            &mut normalized,
+            candidate.and_then(|c| c.shared_marks(end - start)),
+        );
+        if let Some(mark) = marks.iter().find(|m| m.failed()) {
+            let range = &mark.source;
             return Err(self.invalid_span_with_detail(
                 MorphologyErrorKind::BreveNotGlide,
-                range.start,
-                range.end,
+                range.source_start,
+                range.source_end,
                 self.context(word_context_kind(kind), start, end),
                 crate::phonotactic_error_detail(MorphologyErrorKind::BreveNotGlide),
             ));
@@ -4308,7 +4330,7 @@ impl<'a> Segmenter<'a> {
         } else {
             Word::from_kind(kind, phonemes, span)
         };
-        self.warn_word_morphology(start, end, kind, &normalized);
+        self.warn_word_morphology(start, end, kind, &normalized, &marks);
         Ok(word)
     }
 
@@ -4339,19 +4361,9 @@ impl<'a> Segmenter<'a> {
         end: usize,
         kind: WordKind,
         normalized: &[crate::segment::NormalizedSourceChar],
+        marks: &[crate::segment::Breve],
     ) {
-        let mut warnings = Vec::new();
-        if let Some(range) = crate::segment::cgv_source_range(normalized) {
-            warnings.push((MorphologyWarningKind::ExperimentalCgv, range));
-        }
-        if let Some(range) = crate::segment::experimental_mz_source_range(normalized) {
-            warnings.push((MorphologyWarningKind::ExperimentalMz, range));
-        }
-        if let Some(range) = crate::segment::latin_breve_not_glide_source_range(normalized) {
-            warnings.push((MorphologyWarningKind::BreveNotGlide, range));
-        }
-        warnings.sort_by_key(|(_, range)| (range.start, range.end));
-        for (warning_kind, range) in warnings {
+        for (warning_kind, range) in crate::segment::word_warnings(normalized, marks) {
             self.warnings.push(MorphologyWarning::new(
                 warning_kind,
                 range.start,
@@ -4521,8 +4533,9 @@ impl<'a> Segmenter<'a> {
             mode: self.boundary_mode,
         });
         self.source_index.diagnostic(query, || {
-            let normalized = self.normalized_source_chars(start, end);
-            match crate::segment::diagnose_word(&normalized, || {
+            let mut normalized = self.normalized_source_chars(start, end);
+            let marks = crate::segment::read_breves(&mut normalized, None);
+            match crate::segment::diagnose_word(&normalized, &marks, || {
                 self.emission_spelling(start, end, &normalized)
             }) {
                 crate::segment::WordDiagnosis::Phonotactic(violation) => {
@@ -4820,6 +4833,8 @@ mod candidate {
     /// `boundary_at`, `boundaries_after` and the slices of a `UnitBoundary`, so
     /// "inside a unit" never shares a type with "past the end".
     #[invariant(!boundaries.is_empty())]
+    #[expensive_invariant(marks.iter().all(|mark| normalized_chars.get(mark.position)==Some(&mark.effective()))
+        && marks.windows(2).all(|pair|pair[0].position<pair[1].position))]
     #[invariant(boundaries[0].is_some_and(|start| start.relative_end() == 0 && start.text_end == 0 && start.normalized_end == 0 && start.stripped_end() == 0))]
     #[invariant(boundaries.last().is_some_and(Option::is_some))]
     #[expensive_invariant(
@@ -4870,6 +4885,7 @@ mod candidate {
     struct CandidateText {
         text: String,
         normalized_chars: Vec<char>,
+        marks: Vec<crate::segment::Breve>,
         stripped: IndexedNuclei<Box<[char]>>,
         boundaries: Vec<Option<UnitBoundary>>,
         synthetic_apostrophes: Vec<SyntheticApostrophe>,
@@ -4886,6 +4902,7 @@ mod candidate {
         #[ensures(true)]
         fn eq(&self, other: &Self) -> bool {
             self.text == other.text
+                && self.marks == other.marks
                 && self.normalized_chars == other.normalized_chars
                 && self.stripped.chars() == other.stripped.chars()
                 && self.boundaries == other.boundaries
@@ -4999,8 +5016,9 @@ mod candidate {
         #[ensures(ret.source_char_count == source_char_count)]
         pub(super) fn from_normalized_source_chars(
             source_char_count: usize,
-            chars: Vec<NormalizedSourceChar>,
+            mut chars: Vec<NormalizedSourceChar>,
         ) -> Self {
+            let marks = crate::segment::read_breves(&mut chars, None);
             let mut text = String::new();
             let mut normalized_chars = Vec::with_capacity(chars.len());
             let mut stripped_chars = Vec::with_capacity(chars.len());
@@ -5111,6 +5129,7 @@ mod candidate {
                     candidate: new!(CandidateText {
                         text: text,
                         normalized_chars: normalized_chars,
+                        marks,
                         stripped: IndexedNuclei::from_boxed(stripped_chars.into_boxed_slice()),
                         boundaries: boundaries,
                         synthetic_apostrophes: synthetic_apostrophes,
@@ -5178,6 +5197,17 @@ mod candidate {
                 .binary_search_by_key(&origin.stripped_end(), |apostrophe| apostrophe.stripped)
                 .ok()
                 .map(|index| synthetic[index]);
+            // An off-glide can lose its partner at the left edge.
+            // No other letter loses a neighbor when the end stays fixed.
+            let first = origin.stripped_end() + usize::from(dropped.is_some());
+            let letters = self.text.stripped.chars();
+            if first > 0
+                && matches!(letters.get(first), Some('ĭ' | 'ŭ'))
+                && !self.text.stripped.read().starts(first + 1)
+                && crate::segment::diphthong_semivowel(letters[first - 1], letters[first]).is_some()
+            {
+                return None;
+            }
             Some(new!(NormalizedCandidate {
                 source_char_count: self.source_char_count - relative_start,
                 text: Rc::clone(&self.text),
@@ -5185,6 +5215,49 @@ mod candidate {
                 head: head,
                 dropped: dropped,
             }))
+        }
+
+        #[requires(end.normalized_end<=self.text.normalized_chars.len()-self.origin.normalized_end)]
+        #[ensures(true)]
+        pub(super) fn render_prefix(&self, end: UnitBoundary, brivla: bool) -> String {
+            let start = self.origin.normalized_end;
+            let letters = &self.text.normalized_chars;
+            if let Some(drop) = self.dropped
+                && drop.normalized < start + end.normalized_end
+            {
+                // Only commas can precede the inserted apostrophe.
+                let copy = crate::segment::text_chars(&self.prefix_text(end));
+                return crate::segment::render_spelling(&copy, &self.text.marks, start + 1, brivla);
+            }
+            crate::segment::render_spelling(
+                &letters[start..start + end.normalized_end],
+                &self.text.marks,
+                start,
+                brivla,
+            )
+        }
+
+        #[requires(end <= self.source_char_count)]
+        #[ensures(true)]
+        pub(super) fn shared_marks(&self, end: usize) -> Option<(&[crate::segment::Breve], usize)> {
+            if self.text.marks.is_empty() {
+                return None;
+            }
+            let boundary = self.boundary_at(end)?;
+            let after = self.shared_stripped_start() + boundary.stripped_end();
+            if self
+                .text
+                .stripped
+                .chars()
+                .get(after)
+                .is_some_and(|&c| crate::segment::single_vowel(c))
+            {
+                return None;
+            }
+            Some((
+                &self.text.marks,
+                self.origin.normalized_end + usize::from(self.dropped.is_some()),
+            ))
         }
 
         /// Whether two candidates give the same text, letters and boundaries.
@@ -6037,6 +6110,21 @@ fn is_indicator_cmavo_text(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn breve_views_follow_both_word_edges() {
+        let options = MorphologyOptions::default();
+        let reader = Segmenter::new("caĭbrĭvla", &options, None);
+        let run = reader.checked_normalized_candidate(0, 9).unwrap();
+        assert_eq!(run.prefix_text(run.end_boundary()), "caĭbrivla");
+        let suffix = reader.checked_normalized_candidate(2, 9).unwrap();
+        assert_eq!(suffix.prefix_text(suffix.end_boundary()), "ibrivla");
+        let compound = reader.checked_normalized_candidate(3, 9).unwrap();
+        assert!(run.contains_view(&compound));
+        assert_eq!(compound.prefix_text(compound.end_boundary()), "brivla");
+    }
     use super::*;
     use crate::LujvoParseExpectation;
     use crate::PhonotacticDetailKind;
