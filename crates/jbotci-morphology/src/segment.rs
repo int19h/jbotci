@@ -1060,13 +1060,14 @@ impl RecognitionSpelling {
 #[ensures(true)]
 pub(crate) fn diagnose_word(
     normalized: &[NormalizedSourceChar],
+    marks: &[Breve],
     spelling: impl FnOnce() -> RecognitionSpelling,
 ) -> WordDiagnosis {
     let prepared = std::cell::OnceCell::new();
     let mut spelling = Some(spelling);
     let mut owner =
         || prepared.get_or_init(|| spelling.take().expect("initialize the spelling once")());
-    if let Some(violation) = first_morphology_violation(normalized, || {
+    if let Some(violation) = first_morphology_violation(normalized, marks, || {
         let spelling = owner();
         slinkuhi_slice_with_cache(spelling.span.start, spelling.span.end, &spelling.cache)
     }) {
@@ -1095,6 +1096,7 @@ pub(crate) fn diagnose_word(
     })))]
 fn first_morphology_violation(
     chars: &[NormalizedSourceChar],
+    marks: &[Breve],
     is_slinkuhi: impl FnOnce() -> bool,
 ) -> Option<MorphologyViolation> {
     let values = normalized_values(chars);
@@ -1111,8 +1113,10 @@ fn first_morphology_violation(
                 .map(|range| (MorphologyErrorKind::DigitVowel, range))
         })
         .or_else(|| {
-            breve_not_glide_range(nuclei)
-                .filter(|range| !is_latin_breve_source(chars[range.start].source_value))
+            marks
+                .iter()
+                .find(|m| m.failed())
+                .map(|m| m.position..m.position + 1)
                 .map(|range| (MorphologyErrorKind::BreveNotGlide, range))
         })
         .or_else(|| {
@@ -1144,50 +1148,130 @@ fn first_morphology_violation(
     })
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
-pub(crate) fn cgv_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
-    let values = normalized_values(chars);
-    cgv_range(NucleusIndex::new(&values).read()).map(|range| {
-        source_range_from_normalized_range(chars, range)
-            .expect("a CGV warning starts at a written consonant")
-    })
+/// Only marked letters need extra storage. Keep the converter record even
+/// when the reader uses a plain vowel in its place.
+#[invariant(matches!(source.value, 'ĭ' | 'ŭ') && source.source_start < source.source_end)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Breve {
+    pub position: usize,
+    pub source: NormalizedSourceChar,
+    pub glide: bool,
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
-pub(crate) fn experimental_mz_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
-    let values = normalized_values(chars);
-    mz_pair_range(&values).map(|range| {
-        source_range_from_normalized_range(chars, range)
-            .expect("an mz warning covers two written consonants")
-    })
+impl Breve {
+    #[requires(true)]
+    #[ensures(ret == (!self.glide && !is_latin_breve_source(self.source.source_value)))]
+    pub(crate) fn failed(&self) -> bool {
+        !self.glide && !is_latin_breve_source(self.source.source_value)
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.source.value || (is_latin_breve_source(self.source.source_value) && !self.glide && ret == normalize_vowel(self.source.value)))]
+    pub(crate) fn effective(&self) -> char {
+        if self.glide || self.failed() {
+            self.source.value
+        } else {
+            normalize_vowel(self.source.value)
+        }
+    }
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
-pub(crate) fn latin_breve_not_glide_source_range(
-    chars: &[NormalizedSourceChar],
-) -> Option<SourceRange> {
-    latin_breve_not_glide_range(chars).map(|range| {
-        source_range_from_normalized_range(chars, range)
-            .expect("a Latin breve warning covers a written vowel with a breve")
-    })
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
-pub(crate) fn required_breve_not_glide_source_range(
-    chars: &[NormalizedSourceChar],
-) -> Option<SourceRange> {
+/// A suffix can reuse the decisions of the run when it keeps the same
+/// neighbors. A shorter word can end inside a vowel sequence.
+#[requires(shared.is_none_or(|(_,offset)| offset <= usize::MAX - chars.len()))]
+#[bityzba::expensive_requires(shared.is_none_or(|(prior,offset)| {
+    let first=prior.partition_point(|mark|mark.position<offset);
+    prior[first..].iter().take_while(|mark|mark.position<offset+chars.len())
+        .map(|mark|(mark.position-offset,mark.source.value,mark.source.source_value))
+        .eq(chars.iter().enumerate().filter(|(_,c)|matches!(c.value,'ĭ'|'ŭ')).map(|(i,c)|(i,c.value,c.source_value)))
+}))]
+#[ensures(ret.len() <= chars.len())]
+#[bityzba::expensive_ensures({
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    breve_not_glide_range(index.read())
-        .filter(|range| !is_latin_breve_source(chars[range.start].source_value))
-        .map(|range| {
-            source_range_from_normalized_range(chars, range)
-                .expect("a required breve warning covers a written vowel")
-        })
+    ret.iter().all(|mark| mark.position < chars.len()
+        && chars[mark.position].value == mark.effective()
+        && mark.glide == index.read().semivowel(mark.position).is_some())
+})]
+pub(crate) fn read_breves(
+    chars: &mut [NormalizedSourceChar],
+    shared: Option<(&[Breve], usize)>,
+) -> Vec<Breve> {
+    let mut marks = Vec::new();
+    if let Some((prior, offset)) = shared {
+        let first = prior.partition_point(|m| m.position < offset);
+        for mark in prior[first..]
+            .iter()
+            .take_while(|m| m.position < offset + chars.len())
+        {
+            let position = mark.position - offset;
+            marks.push(new!(Breve {
+                position,
+                source: chars[position].clone(),
+                glide: mark.glide
+            }));
+        }
+    } else {
+        let Some(first) = chars.iter().position(|c| matches!(c.value, 'ĭ' | 'ŭ')) else {
+            return marks;
+        };
+        let values = normalized_values(chars);
+        let index = NucleusIndex::new(&values);
+        for (position, letter) in chars.iter().enumerate().skip(first) {
+            if !matches!(letter.value, 'ĭ' | 'ŭ') {
+                continue;
+            }
+            let glide = index.read().semivowel(position).is_some();
+            let mark = new!(Breve {
+                position,
+                source: letter.clone(),
+                glide
+            });
+            marks.push(mark);
+        }
+    }
+    for mark in &marks {
+        let letter = &mut chars[mark.position];
+        let value = mark.effective();
+        if value != letter.value {
+            *letter = letter.clone().with_data(data! {value:value});
+        }
+    }
+    marks
+}
+
+#[requires(marks.last().is_none_or(|mark| mark.position < chars.len()))]
+#[bityzba::expensive_requires(marks.iter().all(|m| chars.get(m.position).is_some_and(|c| c.value == m.effective() && c.source_start == m.source.source_start && c.source_end == m.source.source_end)))]
+#[ensures(ret.len() <= 3)]
+pub(crate) fn word_warnings(
+    chars: &[NormalizedSourceChar],
+    marks: &[Breve],
+) -> Vec<(crate::MorphologyWarningKind, SourceRange)> {
+    use crate::MorphologyWarningKind::*;
+    let values = normalized_values(chars);
+    let index = NucleusIndex::new(&values);
+    let mut warnings = Vec::new();
+    for (kind, range) in [
+        (ExperimentalCgv, cgv_range(index.read())),
+        (ExperimentalMz, mz_pair_range(&values)),
+        (
+            BreveNotGlide,
+            marks
+                .iter()
+                .find(|m| !m.glide && !m.failed())
+                .map(|m| m.position..m.position + 1),
+        ),
+    ] {
+        if let Some(range) = range {
+            warnings.push((
+                kind,
+                source_range_from_normalized_range(chars, range)
+                    .expect("a warning covers a written letter"),
+            ));
+        }
+    }
+    warnings.sort_by_key(|(_, range)| (range.start, range.end));
+    warnings
 }
 
 #[requires(true)]
@@ -1222,7 +1306,17 @@ fn source_range_from_normalized_range(
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
+#[cfg(test)]
 pub(crate) fn classify_word(normalized_word: &str) -> Option<(WordKind, String)> {
+    classify_spelling(normalized_word, &[])
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
+pub(crate) fn classify_spelling(
+    normalized_word: &str,
+    marks: &[Breve],
+) -> Option<(WordKind, String)> {
     let normalized_chars = text_chars(normalized_word);
     let stripped_chars = normalized_chars
         .iter()
@@ -1234,12 +1328,12 @@ pub(crate) fn classify_word(normalized_word: &str) -> Option<(WordKind, String)>
     }
     let cache = MorphologyRecognitionCache::new(&stripped_chars);
     if let Some(kind) = recognize_brivla(0, stripped_chars.len(), &cache) {
-        return Some((kind, canonicalize_brivla_phonemes(normalized_word)));
+        return Some((kind, render_spelling(&normalized_chars, marks, 0, true)));
     }
     if is_cmevla_chars(&normalized_chars) {
         return Some((
             WordKind::Cmevla,
-            mark_predictable_stress(&canonicalize_word_phonemes(normalized_word)),
+            mark_predictable_stress(&render_spelling(&normalized_chars, marks, 0, false)),
         ));
     }
     None
@@ -1274,41 +1368,65 @@ pub(crate) fn recognize_brivla(
 #[requires(true)]
 #[ensures(!ret.is_empty() || normalized_word.is_empty())]
 pub(crate) fn canonicalize_word_phonemes(normalized_word: &str) -> String {
-    let chars: Vec<char> = normalized_word.chars().collect();
-    let index = NucleusIndex::new(&chars);
+    render_spelling(&text_chars(normalized_word), &[], 0, false)
+}
+
+/// The reader has already resolved every written hint. Only letters
+/// without a hint still need a glide for the phoneme text.
+#[requires(offset <= usize::MAX - chars.len())]
+#[ensures(ret.len() <= chars.len()*4)]
+#[bityzba::expensive_ensures(!brivla || !ret.contains(','))]
+pub(crate) fn render_spelling(
+    chars: &[char],
+    marks: &[Breve],
+    offset: usize,
+    brivla: bool,
+) -> String {
+    let mut next = marks.partition_point(|m| m.position < offset);
+    let index = NucleusIndex::new(chars);
     let nuclei = index.read();
     let mut out = String::new();
     for (index, value) in chars.iter().copied().enumerate() {
         count_recognition_work!(Emission, Read);
         count_recognition_work!(Emission, Emit);
         if value == ',' {
-            out.push(value);
+            if !brivla {
+                out.push(value);
+            }
             continue;
         }
-        let output = nuclei
-            .semivowel(index)
-            .unwrap_or_else(|| normalize_vowel(value));
+        let output = if marks
+            .get(next)
+            .is_some_and(|m| m.position == offset + index)
+        {
+            next += 1;
+            value
+        } else {
+            nuclei
+                .semivowel(index)
+                .unwrap_or_else(|| normalize_vowel(value))
+        };
         // A falling diphthong is one nucleus. Put the acute on its first vowel.
         let marked = nuclei
             .diphthong_end(index, chars.len())
-            .is_some_and(|(_, end)| syllable_has_explicit_stress(&chars, index, end));
+            .is_some_and(|(_, end)| syllable_has_explicit_stress(chars, index, end));
         out.push(if marked { acute_vowel(output) } else { output });
     }
-    out
+    if brivla {
+        mark_predictable_stress(&out)
+    } else {
+        out
+    }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(normalized_word.is_empty() -> ret.is_empty())]
 #[bityzba::expensive_ensures(
     !ret.contains(',') && ret.is_empty() == normalized_word.chars().all(|value| value == ',')
 )]
 pub(crate) fn canonicalize_brivla_phonemes(normalized_word: &str) -> String {
-    mark_predictable_stress(
-        &canonicalize_word_phonemes(normalized_word)
-            .chars()
-            .filter(|value| *value != ',')
-            .collect::<String>(),
-    )
+    render_spelling(&text_chars(normalized_word), &[], 0, true)
 }
 
 #[requires(true)]
@@ -1389,6 +1507,7 @@ fn acute_vowel(ch: char) -> char {
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[bityzba::expensive_requires(!word.contains(','))]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
@@ -3516,31 +3635,6 @@ fn digit_apostrophe_range(chars: &[char]) -> Option<Range<usize>> {
         }
         let next = next_non_comma_index(chars, index + 1)?;
         (chars[next] == '\'').then_some(index..next + 1)
-    })
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= nuclei.chars.len()))]
-fn breve_not_glide_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
-    let chars = nuclei.chars;
-    chars.iter().enumerate().find_map(|(index, value)| {
-        count_recognition_work!(WordShape, Read);
-        let invalid = match *value {
-            'ĭ' | 'ŭ' => nuclei.semivowel(index).is_none(),
-            _ => false,
-        };
-        invalid.then_some(index..index + 1)
-    })
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
-fn latin_breve_not_glide_range(chars: &[NormalizedSourceChar]) -> Option<Range<usize>> {
-    let values = normalized_values(chars);
-    breve_not_glide_range(NucleusIndex::new(&values).read()).filter(|range| {
-        chars
-            .get(range.start)
-            .is_some_and(|source| is_latin_breve_source(source.source_value))
     })
 }
 
@@ -7275,7 +7369,7 @@ fn raw_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
 
 #[requires(true)]
 #[ensures(true)]
-fn diphthong_semivowel(first: char, second: char) -> Option<char> {
+pub(crate) fn diphthong_semivowel(first: char, second: char) -> Option<char> {
     match (base_vowel(first), second) {
         (Some('a' | 'e' | 'o'), 'i' | 'í' | 'ĭ') => Some('ĭ'),
         (Some('a'), 'u' | 'ú' | 'ŭ') => Some('ŭ'),
@@ -7295,7 +7389,7 @@ fn accepted_diphthong_pair(first: char, second: Option<char>, third: Option<char
 
 #[requires(true)]
 #[ensures(true)]
-fn single_vowel(value: char) -> bool {
+pub(crate) fn single_vowel(value: char) -> bool {
     is_vowel(value) || is_y(value) || matches!(value, 'ĭ' | 'ŭ')
 }
 
@@ -7476,7 +7570,7 @@ mod tests {
             assert_eq!(letter.is_ok(), inserted);
             assert_eq!(normalized.is_ok(), inserted);
             if let Ok(normalized) = normalized {
-                let violation = first_morphology_violation(&[normalized], || false).unwrap();
+                let violation = first_morphology_violation(&[normalized], &[], || false).unwrap();
                 assert_eq!(violation.kind, MorphologyErrorKind::InvalidApostrophe);
                 assert_eq!(violation.source, Err(SourceInsertion { position: 1 }));
             }
