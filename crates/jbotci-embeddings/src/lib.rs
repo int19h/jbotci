@@ -5719,7 +5719,13 @@ mod tests {
             );
             assert_eq!(dictionary_result.is_ok(), !stale_dictionary);
             if let Err(error) = dictionary_result {
-                assert!(error.to_string().contains(VLACKU_CORPUS_ID));
+                let EmbeddingError::InvalidIndex { message } = error else {
+                    panic!("unexpected index error: {error}");
+                };
+                assert_eq!(
+                    message,
+                    format!("corpus `{VLACKU_CORPUS_ID}` fingerprint mismatch")
+                );
             }
             let result = semantic_cukta_output_with_identity(
                 &mut backend,
@@ -5737,7 +5743,13 @@ mod tests {
             );
             assert_eq!(result.is_ok(), stale_dictionary);
             if let Err(error) = result {
-                assert!(error.to_string().contains(CUKTA_CORPUS_ID));
+                let EmbeddingError::InvalidIndex { message } = error else {
+                    panic!("unexpected index error: {error}");
+                };
+                assert_eq!(
+                    message,
+                    format!("corpus `{CUKTA_CORPUS_ID}` fingerprint mismatch")
+                );
             }
         }
     }

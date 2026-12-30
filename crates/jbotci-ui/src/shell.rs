@@ -254,11 +254,10 @@ pub(super) fn AppShell() -> Element {
     let settings_dialect_selection = use_signal(move || initial_settings_dialect_selection.clone());
     let gentufa_dialect_picker_open = use_signal(|| false);
     let embedding_settings = use_signal(EmbeddingSettingsState::default);
-    let embedding_runs = use_signal(EmbeddingRunLedger::default);
     let activity = use_signal(AsyncActivityState::default);
     // The callback is created here, so its tasks stay with the shell after Settings unmounts.
     let embedding_action = use_callback(move |action: EmbeddingSettingsAction| {
-        dispatch_embedding_settings_action(embedding_settings, embedding_runs, activity, action);
+        dispatch_embedding_settings_action(embedding_settings, activity, action);
     });
     let activity_line = use_signal(|| ActivityLine::Hidden);
     let activity_indicator_delay_task = use_signal(|| None::<Task>);
@@ -690,14 +689,13 @@ pub(super) fn AppShell() -> Element {
         if phase.is_busy() || phase == EmbeddingSettingsPhase::Refresh {
             return;
         }
-        let runs = embedding_runs.peek().clone();
         let Some(token) = embedding_settings
-            .with_mut(|state| begin_embedding_run(state, &runs, EmbeddingSettingsPhase::Refresh))
+            .with_mut(|state| begin_embedding_run(state, EmbeddingSettingsPhase::Refresh))
         else {
             return;
         };
         spawn_tracked(activity, AsyncTaskKind::Settings, async move {
-            refresh_embedding_settings(embedding_settings, runs, token, activity).await;
+            refresh_embedding_settings(embedding_settings, token).await;
         });
     });
     // The search follows the model the worker is using. WebGPU discovery
@@ -792,7 +790,7 @@ pub(super) fn AppShell() -> Element {
         if !*embedding_webgpu_known.read() {
             return;
         }
-        let _selected_model = embedding_model_key.read().clone();
+        let model_key = embedding_model_key.read().clone();
         let state = vlacku_committed_state.read().clone();
         let mut result_signal = vlacku_semantic_result;
         if *route.read() != AppRoute::Vlacku
@@ -811,20 +809,13 @@ pub(super) fn AppShell() -> Element {
             loading: true,
         });
         cancel_embedding_channel(EMBEDDING_CHANNEL_VLACKU_SEMANTIC);
-        let runs = embedding_runs.peek().clone();
+        let during_setup = embedding_settings.peek().phase.is_setup();
         spawn_latest_tracked(
             vlacku_semantic_task,
             activity,
             AsyncTaskKind::Vlacku,
             async move {
-                let result = load_vlacku_semantic_result(
-                    state,
-                    result_signal,
-                    embedding_settings,
-                    runs,
-                    activity,
-                )
-                .await;
+                let result = load_vlacku_semantic_result(state, &model_key, during_setup).await;
                 result_signal.set(result);
             },
         );
@@ -987,7 +978,7 @@ pub(super) fn AppShell() -> Element {
         if !*embedding_webgpu_known.read() {
             return;
         }
-        let _selected_model = embedding_model_key.read().clone();
+        let model_key = embedding_model_key.read().clone();
         let mut result_signal = cukta_semantic_result;
         let state = cukta_committed_state.read().clone();
         let search_state = match state.view {
@@ -1017,20 +1008,14 @@ pub(super) fn AppShell() -> Element {
             loading: true,
         });
         cancel_embedding_channel(EMBEDDING_CHANNEL_CUKTA_SEMANTIC);
-        let runs = embedding_runs.peek().clone();
+        let during_setup = embedding_settings.peek().phase.is_setup();
         spawn_latest_tracked(
             cukta_semantic_task,
             activity,
             AsyncTaskKind::Cukta,
             async move {
-                let result = load_cukta_semantic_result(
-                    search_state,
-                    result_signal,
-                    embedding_settings,
-                    runs,
-                    activity,
-                )
-                .await;
+                let result =
+                    load_cukta_semantic_result(search_state, &model_key, during_setup).await;
                 result_signal.set(result);
             },
         );

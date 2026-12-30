@@ -34,8 +34,11 @@ async function launch() {
 // Runs in the page before the app. It logs what the compute workers get and
 // answer, holds the answer about WebGPU, and answers the semantic search in
 // place of the embedding worker.
-const WATCH_WORKERS = () => {
-  const watch = { requests: [], posts: [], replies: [], ended: [], searches: [] };
+const WATCH_WORKERS = ({ holdPending } = {}) => {
+  const watch = {
+    requests: [], posts: [], replies: [], ended: [], searches: [],
+    pendingIds: new Set(), held: new Map(),
+  };
   window.__watch = watch;
   const adapter = new Promise((resolve) => (watch.answerWebGpu = () => resolve({ features: new Set(["shader-f16"]) })));
   Object.defineProperty(navigator, "gpu", { configurable: true, get: () => ({ requestAdapter: () => adapter }) });
@@ -48,7 +51,13 @@ const WATCH_WORKERS = () => {
       this.number = ++workers;
       this.isCompute = String(url).includes("compute-worker");
       if (this.isCompute) {
-        this.addEventListener("message", ({ data }) => {
+        this.addEventListener("message", (event) => {
+          const { data } = event;
+          if (watch.pendingIds.delete(data?.id)) {
+            event.stopImmediatePropagation();
+            watch.held.set(data.id, () => this.dispatchEvent(new MessageEvent("message", { data })));
+            return;
+          }
           if (data?.kind !== "ready") watch.replies.push({ worker: this.number, id: data.id });
         });
       }
@@ -56,7 +65,11 @@ const WATCH_WORKERS = () => {
 
     postMessage(message, ...rest) {
       if (this.isCompute && message.requestJson) {
-        watch.posts.push({ worker: this.number, id: message.id, type: JSON.parse(message.requestJson).type });
+        const request = JSON.parse(message.requestJson);
+        watch.posts.push({ worker: this.number, id: message.id, type: request.type });
+        if (holdPending && request.type === "cukta-semantic-page" && request.loading) {
+          watch.pendingIds.add(message.id);
+        }
       }
       if (!this.isCompute && message.type === "search") {
         const answer = (reply) => this.onmessage({ data: { id: message.id, ...reply } });
@@ -167,9 +180,9 @@ class CuktaPage {
   }
 }
 
-async function withCukta(browser, body) {
+async function withCukta(browser, body, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
-  await context.addInitScript(WATCH_WORKERS);
+  await context.addInitScript(WATCH_WORKERS, options);
   await context.route(/\/worker-client\.js$/, (route) =>
     route.fulfill({ contentType: "text/javascript", body: COUNTING_WORKER_CLIENT }));
   const page = await context.newPage();
@@ -283,6 +296,43 @@ test(`${engine}: a CLL page asks the compute worker once`, { skip: !appUrl }, as
     });
   });
 
+  await t.test("a slow first meaning search keeps its pending book request open", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      await cukta.open("/cukta/search?q=first");
+      const held = await page.waitForFunction(() => {
+        const id = window.__watch.held.keys().next().value;
+        return id === undefined ? null : { id };
+      }, null, WAIT);
+      const { id } = await held.jsonValue();
+      await held.dispose();
+      await page.evaluate(() => window.__watch.answerWebGpu());
+      await cukta.waitForSearch("first");
+      await page.locator(".sr-only").filter({ hasText: /^Working$/ }).waitFor(WAIT);
+      // Hold the search past the old update delay even if the page was already busy.
+      await page.waitForTimeout(150);
+      const pending = await cukta.news();
+      assert.deepEqual(pending.requests, ["cukta-semantic-page"]);
+      assert.deepEqual(pending.ended, []);
+      assert.equal(pending.workers.length, 1);
+
+      await page.evaluate((id) => {
+        const reply = window.__watch.held.get(id);
+        window.__watch.held.delete(id);
+        reply();
+      }, id);
+      await page.getByRole("searchbox", { name: "CLL search query" }).waitFor(WAIT);
+      assert.equal(await cukta.cards().count(), 0);
+      assert.equal(await page.getByText("No matches found.", { exact: true }).count(), 0);
+      await cukta.answerSearch("first", hits(0, 1));
+      await cukta.cards().nth(1).waitFor(WAIT);
+      assert.equal(await cukta.cards().count(), 2);
+      assert.deepEqual(await cukta.news(), {
+        requests: ["cukta-semantic-page"], workers: pending.workers, ended: [],
+      });
+    }, { holdPending: true });
+  });
+
   await t.test("a meaning search shows its results, its error and the results after the error", async () => {
     await withCukta(browser, async (cukta) => {
       const { page } = cukta;
@@ -299,12 +349,11 @@ test(`${engine}: a CLL page asks the compute worker once`, { skip: !appUrl }, as
       assert.equal(await cukta.cards().count(), 2);
       assert.match(await cukta.cards().first().innerText(), /100%/);
       await cukta.settle();
-      // The first search can end a worker: the page changes its message while
-      // the worker still imports the book.
+      // The final page can replace a pending page that still imports the book.
       const first = await cukta.news();
       const workers = first.workers.filter((worker) => !first.ended.includes(worker));
       // The workers that hold the book answer all requests since the last check.
-      // A search sends one request for each message and one for the result.
+      // A search sends a pending page and a final page.
       const checkSameWorkers = async (name) => {
         const news = await cukta.news();
         assert.ok(news.workers.every((worker) => workers.includes(worker)), `${name}: ${news.workers}`);

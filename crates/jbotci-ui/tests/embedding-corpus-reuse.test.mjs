@@ -34,6 +34,11 @@ export function countVectorHashes() {
 export function stubEmbeddings(embed) {
   ensureModel = async () => ({ embedTexts: embed });
 }
+export function loadModelOnSearch() {
+  ensureModel = async () => {
+    await updateStatus("loading-model", "Opening the stored model.");
+  };
+}
 export function takeLocalBuildCount() {
   let count = 0;
   const original = buildLocalPack;
@@ -198,7 +203,7 @@ for (const changed of ["vlacku-en", "cukta-cll"]) {
     const remote = remoteFixture([corpus("vlacku-en", Number(changed === "vlacku-en")), corpus("cukta-cll", Number(changed === "cukta-cll"))]);
     const oldFetch = globalThis.fetch; globalThis.fetch = remote.fetch;
     try {
-      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, false);
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
       assert.equal(result.corpora["vlacku-en"], "verified-current");
       assert.equal(result.corpora["cukta-cll"], "verified-current");
     }
@@ -213,7 +218,10 @@ test("a finished corpus survives interruption of the other corpus", async () => 
   const remote = remoteFixture([corpus("vlacku-en", 1), corpus("cukta-cll", 1)], "cukta-cll");
   const oldFetch = globalThis.fetch; globalThis.fetch = remote.fetch;
   try {
-    const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, false);
+    const setup = w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
+    await assert.rejects(setup, /interrupted download/);
+    const live = w.corpusIdentityFromCorpus(w.normalizeCorpus(remote.doc));
+    const result = await w.status(live);
     assert.equal(result.corpora["vlacku-en"], "verified-current");
     assert.equal(result.corpora["cukta-cll"], "stale");
   }
@@ -236,7 +244,7 @@ for (const damage of ["wrong-vector", "wrong-items", "missing-vector", "missing-
     const remote = remoteFixture([data, corpus("cukta-cll")]);
     const oldFetch = globalThis.fetch; globalThis.fetch = remote.fetch;
     try {
-      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, false);
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
       assert.equal(result.corpora["vlacku-en"], "verified-current");
       assert.equal(result.corpora["cukta-cll"], "verified-current");
     } finally { globalThis.fetch = oldFetch; }
@@ -279,7 +287,7 @@ test("public setup migrates legacy bytes once even when the pack ID already matc
   const oldFetch = globalThis.fetch; globalThis.fetch = remote.fetch;
   try {
     for (let update = 0; update < 2; update++) {
-      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, false);
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
       assert.equal(result.corpora["vlacku-en"], "verified-current");
       assert.equal(result.corpora["cukta-cll"], "verified-current");
       assert.equal(oldReads, 1);
@@ -300,7 +308,13 @@ for (const stale of ["vlacku-en", "cukta-cll"]) {
     assert.equal(good.hits.length, 1);
     const bad = await w.search(identity, stale, "query", 1, "[]", false);
     assert.equal(bad.hits.length, 0);
-    assert.match(bad.message, new RegExp(stale));
+    assert.equal(bad.error.code, "embedding-index-needs-update");
+    assert.equal(bad.error.compatibilityIssue.corpusId, stale);
+    assert.equal(bad.error.compatibilityIssue.field, "inputHash");
+    const refresh = await w.status(identity);
+    assert.equal(refresh.status, "needs-update");
+    assert.equal(refresh.corpora[current], "verified-current");
+    assert.equal(refresh.corpora[stale], "stale");
     const pack = db.maps.get("meta").get("pack:test");
     assert.equal((await w.corpusState(pack, identity, current)).kind, "verified-current");
     assert.equal((await w.corpusState(pack, identity, stale)).kind, "stale");
@@ -323,7 +337,7 @@ test("public setup repairs partial OPFS eviction", async () => {
   const remote = remoteFixture([data, corpus("cukta-cll")]);
   const oldFetch = globalThis.fetch; globalThis.fetch = remote.fetch;
   try {
-    const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, false);
+    const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
     assert.equal(result.corpora["vlacku-en"], "verified-current");
     assert.equal(result.corpora["cukta-cll"], "verified-current");
   } finally { globalThis.fetch = oldFetch; delete navigator.storage.getDirectory; }
@@ -378,7 +392,7 @@ for (const omitted of ["vlacku-en", "cukta-cll"]) {
     const oldFetch = globalThis.fetch;
     globalThis.fetch = remote.fetch;
     try {
-      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, true);
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
       assert.equal(result.corpora[present], "verified-current");
       assert.equal(result.corpora[omitted], "absent");
     } finally {
@@ -397,7 +411,7 @@ for (const omitted of ["vlacku-en", "cukta-cll"]) {
     const oldFetch = globalThis.fetch;
     globalThis.fetch = remote.fetch;
     try {
-      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, true);
+      const result = await w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false);
       assert.equal(result.corpora[present], "verified-current");
       assert.equal(result.corpora[omitted], "stale");
     } finally {
@@ -421,7 +435,7 @@ function localCorpus(generation, dictionaryGeneration = generation) {
 }
 
 async function buildLocal(w, doc) {
-  return w.setup(JSON.stringify(doc), "https://fixture.invalid", false, true);
+  return w.setup(JSON.stringify(doc), "https://fixture.invalid", false);
 }
 
 // Each step opens a new worker. The workers share one database.
@@ -525,19 +539,32 @@ test("an interrupted remote CLL download retries only that corpus", async () => 
   try {
     const interrupted = await worker();
     interrupted.configureTestStore(db);
-    const result = await interrupted.setup(JSON.stringify(failed.doc), "https://fixture.invalid", false, false);
+    const setup = interrupted.setup(JSON.stringify(failed.doc), "https://fixture.invalid", false);
+    await assert.rejects(setup, /interrupted download/);
+    const live = interrupted.corpusIdentityFromCorpus(interrupted.normalizeCorpus(failed.doc));
+    const result = await interrupted.status(live);
     assert.equal(result.corpora["vlacku-en"], "verified-current");
     assert.equal(result.corpora["cukta-cll"], "stale");
+    assert.equal(result.lastSetupFailure, "interrupted download");
+    const reopened = await worker();
+    reopened.configureTestStore(db);
+    assert.equal((await reopened.status(live)).lastSetupFailure, "interrupted download");
   } finally {
     globalThis.fetch = oldFetch;
   }
   const retry = remoteFixture(data);
-  globalThis.fetch = retry.fetch;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/catalog.json")) {
+      assert.equal(db.maps.get("meta").has("lastSetupFailure:test"), false);
+    }
+    return retry.fetch(url);
+  };
   try {
     const fresh = await worker();
     fresh.configureTestStore(db);
-    const result = await fresh.setup(JSON.stringify(retry.doc), "https://fixture.invalid", false, false);
+    const result = await fresh.setup(JSON.stringify(retry.doc), "https://fixture.invalid", false);
     assertReadyPair(result);
+    assert.equal(result.lastSetupFailure, null);
   } finally {
     globalThis.fetch = oldFetch;
   }
@@ -546,6 +573,55 @@ test("an interrupted remote CLL download retries only that corpus", async () => 
     "https://fixture.invalid/packs/new/cukta-cll/vectors.f32",
   ].sort());
 });
+
+for (const installed of [true, false]) {
+  const availability = installed ? "ready" : "not-installed";
+  test(`failed setup preserves ${availability} through a cold search and retry`, async () => {
+    const db = new Database();
+    const data = [corpus("vlacku-en"), corpus("cukta-cll")];
+    const remote = remoteFixture(data);
+    const installer = await worker();
+    installer.configureTestStore(db);
+    const payload = JSON.stringify(remote.doc);
+    const base = "https://fixture.invalid";
+    const live = installer.corpusIdentityFromCorpus(installer.normalizeCorpus(remote.doc));
+    const reason = "Could not read remote catalog: HTTP 503.";
+    const previousFetch = globalThis.fetch;
+    try {
+      if (installed) {
+        globalThis.fetch = remote.fetch;
+        assertReadyPair(await installer.setup(payload, base, false));
+      }
+      const before = await installer.status(live);
+      assert.equal(before.status, availability);
+      globalThis.fetch = async () => new Response(null, { status: 503 });
+      await assert.rejects(installer.setup(payload, base, false), { message: reason });
+      const assertFailedStatus = async (worker) => {
+        const status = await worker.status(live);
+        assert.equal(status.status, availability);
+        assert.equal(status.detail, before.detail);
+        assert.deepEqual(status.corpora, before.corpora);
+        assert.equal(status.lastSetupFailure, reason);
+      };
+      await assertFailedStatus(installer);
+
+      const cold = await worker();
+      cold.configureTestStore(db);
+      cold.loadModelOnSearch();
+      const result = await cold.search(live, "vlacku-en", "query", 1, "[]", false);
+      assert.equal(result.hits.length, Number(installed));
+      assert.equal(result.error?.code, installed ? undefined : "embedding-pack-absent");
+      await assertFailedStatus(cold);
+
+      globalThis.fetch = remote.fetch;
+      const ready = await cold.setup(payload, base, false);
+      assertReadyPair(ready);
+      assert.equal(ready.lastSetupFailure, null);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+}
 
 test("an interrupted CLL download keeps the committed dictionary and does not build locally", async () => {
   const w = await worker();
@@ -557,7 +633,7 @@ test("an interrupted CLL download keeps the committed dictionary and does not bu
   globalThis.fetch = remote.fetch;
   try {
     await assert.rejects(
-      () => w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false, true),
+      () => w.setup(JSON.stringify(remote.doc), "https://fixture.invalid", false),
       /interrupted download/,
     );
     const identity = w.corpusIdentityFromCorpus(w.normalizeCorpus(remote.doc));
@@ -605,4 +681,74 @@ test("a removal keeps an installed small model when a larger model is selected",
   for (const key of beforeBlobs) {
     assert.equal(db.maps.get("blobs").has(key), true, key);
   }
+});
+
+for (const [name, catalogReply] of [
+  ["404", () => new Response("missing", { status: 404 })],
+  ["without this model", () => Response.json({ models: [] })],
+]) {
+  test(`setup builds locally when the catalog is ${name}`, async () => {
+    const w = await openLocalStep(new Database(), [], () => false);
+    const localBuilds = w.takeLocalBuildCount();
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      assert.ok(url.endsWith("/catalog.json"), url);
+      return catalogReply();
+    };
+    try {
+      assertReadyPair(await buildLocal(w, localCorpus(1)));
+      assert.equal(localBuilds(), 1);
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+  });
+}
+
+for (const [name, fail, reason] of [
+  ["catalog 503", () => new Response("unavailable", { status: 503 }), /remote catalog: HTTP 503/],
+  ["network failure", () => { throw new TypeError("offline"); }, /offline/],
+  ["abort", () => { throw new DOMException("interrupted", "AbortError"); }, /interrupted/],
+  ["missing manifest", (url, remote) => url.endsWith("/catalog.json")
+    ? remote.fetch(url)
+    : new Response("missing", { status: 404 }), /remote manifest: HTTP 404/],
+  ["broken manifest", (url, remote) => url.endsWith("/catalog.json")
+    ? remote.fetch(url)
+    : new Response("<html>"), /Could not read remote manifest/],
+]) {
+  test(`setup preserves data and refuses local fallback after ${name}`, async () => {
+    const db = new Database();
+    const w = await openLocalStep(db, [], () => false);
+    for (const id of ["vlacku-en", "cukta-cll"]) await install(w, db, corpus(id), null, packInfo());
+    const localBuilds = w.takeLocalBuildCount();
+    const originalPack = db.maps.get("meta").get("pack:test");
+    const remote = remoteFixture([corpus("vlacku-en", 1), corpus("cukta-cll", 1)]);
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => fail(url, remote);
+    try {
+      await assert.rejects(buildLocal(w, remote.doc), reason);
+      assert.equal(localBuilds(), 0);
+      assert.deepEqual(db.maps.get("meta").get("pack:test"), originalPack);
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+  });
+}
+
+test("status rejects damaged bytes even when both corpus records match", async () => {
+  const w = await worker();
+  const db = new Database();
+  w.configureTestStore(db);
+  const data = [corpus("vlacku-en"), corpus("cukta-cll", 1)];
+  for (const entry of data) await install(w, db, entry, null, packInfo("new"));
+  const live = w.corpusIdentityFromCorpus(w.normalizeCorpus(remoteFixture(data).doc));
+  const ready = await w.status(live);
+  assertReadyPair(ready);
+
+  const pack = db.maps.get("meta").get("pack:test");
+  const bytes = db.maps.get("blobs").get(pack.corpora["cukta-cll"].shards[0].key);
+  new Uint8Array(bytes)[0] ^= 1;
+  const result = await w.status(live);
+  assert.equal(result.status, "needs-update");
+  assert.equal(result.corpora["vlacku-en"], "verified-current");
+  assert.equal(result.corpora["cukta-cll"], "stale");
 });

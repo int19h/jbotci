@@ -1804,6 +1804,7 @@ fn run_tool_command_with_context(
         None,
         tool_context,
         None,
+        false,
         &jbotci_interrupt::CancellationToken::never(),
     )?;
     let stderr =
@@ -2569,6 +2570,7 @@ fn run_tool_command_with_limits(
         None,
         context,
         Some(limits),
+        false,
         cancellation,
     )?;
     let stderr = stderr

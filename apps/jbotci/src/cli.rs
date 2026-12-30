@@ -239,6 +239,7 @@ fn run_cli_command<WOut: Write, WErr: Write>(
         stdin_text,
         None,
         None,
+        true,
         &jbotci_interrupt::CancellationToken::never(),
     )
 }
@@ -258,6 +259,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
     stdin_text: Option<&str>,
     mut tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
+    show_embedding_setup_hint: bool,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
     // Commands whose own loops are bounded by a result cap still refuse to
@@ -317,6 +319,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
                 output_terminal_width,
                 tool_context.as_deref_mut(),
                 limits,
+                show_embedding_setup_hint,
                 cancellation,
             )
         }
@@ -324,9 +327,14 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
             run_jvozba(input, stdout, color_policy.stdout, limits, cancellation)
         }
         Command::Gimfihi(input) => run_gimfihi(input, stdout, limits, cancellation),
-        Command::Cukta(input) => {
-            run_cukta(input, stdout, stderr, tool_context.as_deref_mut(), limits)
-        }
+        Command::Cukta(input) => run_cukta(
+            input,
+            stdout,
+            stderr,
+            tool_context.as_deref_mut(),
+            limits,
+            show_embedding_setup_hint,
+        ),
         Command::Setup(input) => run_setup(input, stdout, progress_policy),
         Command::Lsp { .. } => bail!("lsp requires the process standard input/output streams"),
     }
@@ -420,6 +428,7 @@ mod tests {
             None,
             None,
             None,
+            true,
             &cancellation,
         )
         .expect("strict gentufa output");
@@ -520,6 +529,7 @@ mod tests {
             Some(&stdin_text),
             None,
             Some(&limits),
+            false,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("vlasei raw compact output must fit a limit between printed size and old charge");
@@ -544,6 +554,7 @@ mod tests {
             Some(&stdin_text),
             None,
             Some(&tight_limits),
+            false,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect_err("a limit below the printed raw output must fail");
