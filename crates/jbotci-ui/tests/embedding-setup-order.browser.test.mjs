@@ -4,6 +4,7 @@
 //
 // Each row holds worker replies by request id and releases them in the order
 // the case describes. A wait for the word "ready" is not the check.
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -24,6 +25,56 @@ const DICTIONARY_READY = "Dictionary ready. The CLL pack for this version is not
 const CLL_READY = "The dictionary pack for this version is not available. CLL ready.";
 const VLACKU_QUERY = "geologist";
 const CUKTA_QUERY = "announce which dialect a text is written in";
+
+const BLOCKED = "This browser cannot store model files. See Settings.";
+const BLOCKED_DETAIL = "This browser cannot store model files. Allow site storage or use another browser for semantic search.";
+const MISSING_DETAIL = "Model files are missing. Press Download.";
+const REPLACE_DETAIL = "Model files need to be replaced. Press Update.";
+
+// Run the worker's durable check in a separate realm with the browser's cache.
+async function evictFixture(page) {
+  const script = await readFile(new URL("../assets/embedding-worker.js", import.meta.url), "utf8");
+  const probe = async () => {
+    const base = new URL(self.location.href).origin + "/fixture";
+    const spec = { modelKey: "fixture", dimensions: 2, maxSequenceLength: 512,
+      customRuntime: { runtime: "gpu", version: "1", artifactBaseUrl: base } };
+    const bytes = new TextEncoder().encode("abc");
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+      b => b.toString(16).padStart(2, "0")).join("");
+    const manifest = { schema_version: 1, runtime: "gpu", model_key: "fixture", artifact_version: "1",
+      model: { hidden_size: 2 }, source_revision: "rev", max_sequence_length: 512, q4_onnx_sha256: digest,
+      tokenizer: { url: "tokenizer", byte_length: 3, canonical_json_sha256: digest },
+      tensors: { weight: { kind: "f32", data: { byte_length: 3, chunks: [
+        { url: "chunk", byte_offset: 0, byte_length: 3, sha256: digest },
+      ] } } } };
+    self.fetch = async req => {
+      if (req.url !== base + "/manifest.json") throw new Error("unexpected fetch " + req.url);
+      return Response.json(manifest);
+    };
+    const cache = await caches.open("jbotci-f2llm-models-v1");
+    for (const path of ["tokenizer", "chunk"]) await cache.put(base + "/" + path, new Response(bytes));
+    const check = () => checkModelFiles(spec, { modelIdentity: { modelRevision: "rev", modelSha256: digest } }, null);
+    const intact = await check();
+    if (intact.state !== "ready") throw new Error(JSON.stringify(intact));
+    await cache.delete(base + "/chunk");
+    self.postMessage(await check());
+  };
+  // Give the module a normal same-origin URL so the worker has site storage.
+  const url = origin + "/assets/embedding-storage-probe.js";
+  await page.context().route(url, route => route.fulfill({
+    contentType: "text/javascript",
+    body: script + "\n(" + probe.toString() + ")().catch(e => self.postMessage(String(e)));",
+  }));
+  return page.evaluate(async url => {
+    const worker = new Worker(url, { type: "module" });
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = event => resolve(event.data);
+        worker.onerror = event => reject(new Error(event.message || "Storage probe failed to start"));
+      });
+    } finally { worker.terminate(); }
+  }, url);
+}
 
 function installEmbeddingHook(options) {
   const modelKey = options && typeof options === "object" ? options.modelKey : options;
@@ -350,6 +401,62 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
 
+  await t.test("model files override partial success and clear on selection", async () => {
+    const { context, page, entry } = await openSettings(browser, { modelKey: MODEL_330, holdEntry: true });
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addStyleTag({ content: "html { font-size: 150% !important }" });
+      const partial = readyValue("verified-current", "absent");
+      await release(page, entry.index, { value: { ...partial, modelFiles: { state: "unavailable" } } });
+      await page.getByText(BLOCKED_DETAIL, { exact: true }).waitFor({ timeout: SHORT });
+      const snapshot = await readSettings(page);
+      assert.deepEqual(snapshot.buttons.map(button => button.disabled), [true, true, false]);
+      assert.equal(snapshot.selectDisabled, false);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const before = await callCount(page);
+      for (const n of [1, 2]) await fireDisabled(page, `.embeddings-settings .settings-actions button:nth-child(${n})`);
+      await page.locator("select.settings-select").selectOption(MODEL_160);
+      const next = await waitCall(page, { type: "status", after: before, modelKey: MODEL_160 });
+      assert.deepEqual(await callsSince(page, before), ["status"]);
+      assert.equal(await page.getByText(BLOCKED_DETAIL).count(), 0);
+      await release(page, next.index, { value: { ...partial, modelFiles: { state: "damaged" } } });
+      await page.getByText(REPLACE_DETAIL, { exact: true }).waitFor({ timeout: SHORT });
+      assertControls(await readSettings(page), true);
+    } finally { await context.close(); }
+  });
+
+  await t.test("failed manual write keeps the denial through the final status and late poll", async () => {
+    const { context, page } = await openSettings(browser);
+    try {
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup" });
+      const poll = await waitCall(page, { type: "status", setupActive: true, after: setup.index });
+      await release(page, setup.index, { error: "write denied" });
+      const final = await waitCall(page, { type: "status", setupActive: false, after: setup.index });
+      await release(page, final.index, { value: {
+        ...readyValue("verified-current", "absent"), modelFiles: { state: "ready" },
+        lastSetupFailure: "write denied", lastSetupModelFiles: { state: "unavailable" },
+      } });
+      await page.getByText(BLOCKED_DETAIL, { exact: true }).waitFor({ timeout: SHORT });
+      await release(page, poll.index, { value: readyValue("verified-current", "verified-current") });
+      await renderTurn(page);
+      assert.equal((await readSettings(page)).detail, BLOCKED_DETAIL);
+      await page.getByText("The last download failed: write denied", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.__emb.calls.filter(c => c.type === "status" && !c.setupActive).length), 2);
+    } finally { await context.close(); }
+  });
+
+  await t.test("a manifest error shows the cause without blocking retry", async () => {
+    const { context, page, entry } = await openSettings(browser, { holdEntry: true });
+    try {
+      await release(page, entry.index, { value: {
+        ...readyValue("verified-current", "verified-current"), modelFiles: { state: "check-error", cause: "offline" },
+      } });
+      await page.getByText("Could not check model files. offline", { exact: true }).waitFor({ timeout: SHORT });
+      assertControls(await readSettings(page), true);
+    } finally { await context.close(); }
+  });
+
   await t.test("a late poll does not revive Download or Update", async () => {
     const { context, page, errors } = await openSettings(browser);
     try {
@@ -651,7 +758,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         assert.equal(busy.progress, "Embedding setup");
         assertControls(busy, false);
         await release(page, setup.index, {
-          value: statusValue("ready", "setup finished", dictionary, cll),
+          value: { ...statusValue("ready", "setup finished", dictionary, cll), modelFiles: { state: "ready" } },
         });
         await page.getByText(sentence, { exact: true }).waitFor();
         const done = await readSettings(page);
@@ -1110,6 +1217,31 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     ["dictionary", DICTIONARY_PATH, ".dictionary-empty", ".dictionary-results .result-card", "Dictionary query", "vlacku-en"],
     ["book", CLL_PATH, ".cll-search-message", ".cll-search-result-card", "CLL search query", "cukta-cll"],
   ]) {
+    for (const blocked of [true, false]) {
+      await t.test(`${name} links recovery for ${blocked ? "blocked storage" : "eviction"}`, async () => {
+        const { context, page } = await openApp(browser, path, MODEL_330);
+        try {
+          const search = await waitCall(page, { type: "search" });
+          const files = blocked ? { state: "unavailable" } : await evictFixture(page);
+          assert.equal(files.state, blocked ? "unavailable" : "missing", JSON.stringify(files));
+          await release(page, search.index, { value: { hits: [], error: {
+            code: blocked ? "embedding-model-storage-unavailable" : PACK_ABSENT,
+            reason: files.state, message: "worker fallback",
+          } } });
+          const label = blocked ? "Settings" : "Download";
+          const notice = await assertNotice(page, message, blocked ? BLOCKED : DOWNLOAD_MESSAGE, label);
+          const find = page.getByRole("searchbox", { name: "Find on this page" });
+          await find.fill(label);
+          await notice.locator("a .page-find-hit").waitFor({ timeout: SHORT });
+          await find.fill("");
+          await notice.getByRole("link").click();
+          const refresh = await waitCall(page, { type: "status", setupActive: false });
+          await release(page, refresh.index, { value: { ...readyValue("verified-current", "verified-current"), modelFiles: files } });
+          await page.getByText(blocked ? BLOCKED_DETAIL : MISSING_DETAIL, { exact: true }).waitFor({ timeout: SHORT });
+          assert.deepEqual(await callsSince(page, 0), ["search", "status"]);
+        } finally { await context.close(); }
+      });
+    }
     await t.test(`${name} stale search links to manual Update`, async () => {
       const { context, page, errors } = await openApp(browser, path, MODEL_330);
       try {
@@ -1257,7 +1389,7 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         const status = await waitCall(page, { type: "status", after: before, modelKey: MODEL_160, setupActive: false });
         await release(page, status.index, { value: statusValue("needs-update", "old", "stale", "stale", { source }) });
         await page.getByText(UPDATE_ADVICE, { exact: true }).waitFor();
-        await release(page, entry.index, { value: readyValue("verified-current", "verified-current") });
+        await release(page, entry.index, { value: { ...readyValue("verified-current", "verified-current"), modelFiles: { state: "unavailable" } } });
         await renderTurn(page);
         const settings = await readSettings(page);
         assertControls(settings, true);

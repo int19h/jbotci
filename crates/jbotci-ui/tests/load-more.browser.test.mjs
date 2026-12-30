@@ -1583,3 +1583,24 @@ test(`${engine}: empty dictionary wait shows Loading dictionary results`, { skip
     await browser.close();
   }
 });
+
+for (const [path, selector] of meanings) {
+  scenario("blocked storage keeps rows and links Settings on " + path, async browser => {
+    const page = await initialMeaning(browser, path, selector);
+    await showButton(page);
+    await page.locator("button.load-more-link").press("Enter");
+    await waitSearch(page, 1);
+    await releaseSearch(page, 1, { value: { hits: [], error: {
+      code: "embedding-model-storage-unavailable", reason: "unavailable", message: "blocked",
+    } } });
+    const alert = page.locator(".load-more-error[role=alert]");
+    await alert.waitFor(WAIT);
+    assert.equal(await alert.innerText(), "This browser cannot store model files. See Settings.");
+    assert.equal(await page.locator(selector).count(), 10);
+    const link = alert.getByRole("link", { name: "Settings" });
+    await page.getByRole("searchbox", { name: "Find on this page" }).fill("Settings");
+    await link.locator(".page-find-hit").waitFor(WAIT);
+    assert.equal(await searchCount(page), 2);
+    assert.ok((await link.getAttribute("href")).endsWith("/settings"));
+  });
+}

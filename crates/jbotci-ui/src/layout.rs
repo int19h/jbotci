@@ -2169,6 +2169,12 @@ pub(super) fn record_embedding_webgpu(state: &mut EmbeddingSettingsState, availa
     {
         return;
     }
+    if state.model_files.is_some() {
+        state.model_files = None;
+        state.last_setup_model_files = None;
+        state.last_setup_failure = None;
+        state.detail = "Checking embedding storage.".to_owned();
+    }
     state.selected_model_key = F2LLM_80M_MODEL_KEY.to_owned();
     state.selected_model_label = embedding_model_label(F2LLM_80M_MODEL_KEY).to_owned();
     state.effective_model_key = F2LLM_80M_MODEL_KEY.to_owned();
@@ -3843,7 +3849,21 @@ pub(super) fn embedding_settings_from_json(
         .and_then(|progress| progress.get("percent"))
         .and_then(serde_json::Value::as_u64)
         .map(|percent| percent.min(100) as u8);
+    let file_state = |key: &str| {
+        <ModelFileState as serde::Deserialize>::deserialize(value.get(key)?.get("state")?).ok()
+    };
+    let model_files = file_state("modelFiles");
+    let detail = if model_files == Some(ModelFileState::CheckError) {
+        let cause = value["modelFiles"]["cause"].as_str().unwrap_or_default();
+        format!("Could not check model files. {cause}")
+            .trim_end()
+            .to_owned()
+    } else {
+        detail
+    };
     EmbeddingSettingsState {
+        model_files,
+        last_setup_model_files: file_state("lastSetupModelFiles"),
         corpora: ["vlacku-en", "cukta-cll"]
             .into_iter()
             .map(|id| {
@@ -4006,12 +4026,35 @@ pub(super) fn accept_embedding_final(
                 .unwrap_or_else(|_| setup_error.map(str::to_owned))
                 .filter(|reason| !reason.is_empty());
     }
-    if token.phase.is_setup() && setup_error.is_none() {
-        if let Some(detail) = embedding_partial_ready_detail(&decoded.corpora) {
-            decoded.detail = detail.to_owned();
+    // A denied put can be followed by a successful read. Keep the denial
+    // for this attempt, but let a later refresh check access again.
+    if setup_error.is_some() && decoded.last_setup_model_files == Some(ModelFileState::Unavailable)
+    {
+        decoded.model_files = Some(ModelFileState::Unavailable);
+    }
+    match decoded.model_files {
+        Some(ModelFileState::Unavailable) => {
+            decoded.status = "unavailable".to_owned();
+            decoded.detail = "This browser cannot store model files. Allow site storage or use another browser for semantic search.".to_owned();
         }
-    } else if token.phase == EmbeddingSettingsPhase::Refresh || setup_error.is_some() {
-        apply_embedding_refresh_advice(&mut decoded);
+        Some(ModelFileState::Missing) => {
+            decoded.status = "not-installed".to_owned();
+            decoded.detail = "Model files are missing. Press Download.".to_owned();
+        }
+        Some(ModelFileState::Damaged | ModelFileState::Outdated) => {
+            decoded.status = "needs-update".to_owned();
+            decoded.detail = "Model files need to be replaced. Press Update.".to_owned();
+        }
+        Some(ModelFileState::CheckError) => decoded.status = "error".to_owned(),
+        _ if token.phase.is_setup() && setup_error.is_none() => {
+            if let Some(detail) = embedding_partial_ready_detail(&decoded.corpora) {
+                decoded.detail = detail.to_owned();
+            }
+        }
+        _ if token.phase == EmbeddingSettingsPhase::Refresh || setup_error.is_some() => {
+            apply_embedding_refresh_advice(&mut decoded);
+        }
+        _ => {}
     }
     if decoded.webgpu_available == Some(false)
         && decoded.selected_model_key != F2LLM_80M_MODEL_KEY
@@ -4224,7 +4267,19 @@ fn semantic_search_response_message(
     let code = error
         .and_then(|error| error.get("code"))
         .and_then(serde_json::Value::as_str);
+    let reason = error
+        .and_then(|error| error.get("reason"))
+        .and_then(|reason| <ModelFileState as serde::Deserialize>::deserialize(reason).ok());
+    let code = match reason {
+        Some(ModelFileState::Unavailable) => Some(EMBEDDING_STORAGE_UNAVAILABLE_CODE),
+        Some(ModelFileState::Missing) => Some(EMBEDDING_PACK_ABSENT_CODE),
+        Some(ModelFileState::Outdated | ModelFileState::Damaged) => {
+            Some(EMBEDDING_INDEX_NEEDS_UPDATE_CODE)
+        }
+        _ => code,
+    };
     let notice = match code {
+        Some(EMBEDDING_STORAGE_UNAVAILABLE_CODE) => SEMANTIC_SEARCH_STORAGE_MESSAGE,
         Some(EMBEDDING_INDEX_NEEDS_UPDATE_CODE | EMBEDDING_PACK_ABSENT_CODE) if during_setup => {
             SEMANTIC_SEARCH_DURING_SETUP_MESSAGE
         }

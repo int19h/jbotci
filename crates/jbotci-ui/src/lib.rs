@@ -263,6 +263,9 @@ const EMBEDDING_DICTIONARY_READY_DETAIL: &str =
 const EMBEDDING_CLL_READY_DETAIL: &str =
     "The dictionary pack for this version is not available. CLL ready.";
 const EMBEDDING_INDEX_NEEDS_UPDATE_CODE: &str = "embedding-index-needs-update";
+const EMBEDDING_STORAGE_UNAVAILABLE_CODE: &str = "embedding-model-storage-unavailable";
+const SEMANTIC_SEARCH_STORAGE_MESSAGE: &str =
+    "This browser cannot store model files. See Settings.";
 const EMBEDDING_PACK_ABSENT_CODE: &str = "embedding-pack-absent";
 const EMBEDDING_CORPUS_VLACKU: &str = "vlacku-en";
 const EMBEDDING_CORPUS_CUKTA: &str = "cukta-cll";
@@ -646,6 +649,25 @@ enum EmbeddingCorpusState {
     Stale,
 }
 
+#[invariant(::CheckError => true)]
+#[invariant(::Damaged => true)]
+#[invariant(::Missing => true)]
+#[invariant(::Outdated => true)]
+#[invariant(::Quota => true)]
+#[invariant(::Ready => true)]
+#[invariant(::Unavailable => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ModelFileState {
+    Ready,
+    Missing,
+    Outdated,
+    Damaged,
+    Unavailable,
+    Quota,
+    CheckError,
+}
+
 /// The operation that currently owns embedding settings.
 ///
 /// Manual setup and removal own the controls. A click can replace a refresh.
@@ -705,6 +727,8 @@ struct EmbeddingSettingsState {
     status: String,
     detail: String,
     last_setup_failure: Option<String>,
+    model_files: Option<ModelFileState>,
+    last_setup_model_files: Option<ModelFileState>,
     model_size: String,
     index_size: String,
     progress_kind: Option<String>,
@@ -718,6 +742,12 @@ struct EmbeddingSettingsState {
 }
 
 impl EmbeddingSettingsState {
+    #[requires(true)]
+    #[ensures(ret == (self.model_files == Some(ModelFileState::Unavailable)))]
+    fn model_storage_blocked(&self) -> bool {
+        self.model_files == Some(ModelFileState::Unavailable)
+    }
+
     #[requires(true)]
     #[ensures(ret == self.phase.is_busy())]
     fn is_busy(&self) -> bool {
@@ -743,7 +773,10 @@ fn begin_embedding_run(
     state: &mut EmbeddingSettingsState,
     phase: EmbeddingSettingsPhase,
 ) -> Option<EmbeddingRunToken> {
-    if state.is_busy() || (phase.is_setup() && state.effective_model_key.is_empty()) {
+    if state.is_busy()
+        || (phase.is_setup()
+            && (state.effective_model_key.is_empty() || state.model_storage_blocked()))
+    {
         return None;
     }
     let generation = state.generation.saturating_add(1).max(1);
@@ -1226,6 +1259,8 @@ impl Default for EmbeddingSettingsState {
             corpora: std::collections::BTreeMap::new(),
             detail: "Checking embedding storage.".to_owned(),
             last_setup_failure: None,
+            model_files: None,
+            last_setup_model_files: None,
             model_size: "unknown".to_owned(),
             index_size: "unknown".to_owned(),
             progress_kind: None,
