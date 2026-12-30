@@ -692,3 +692,226 @@ test("the activity line delays, fades, and stops drawing when idle", { skip: !ur
   }
   await context.close();
 });
+
+function boxesOverlap(a, b) {
+  const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return x > 0.5 && y > 0.5;
+}
+
+test("the dialect field, its picker, and Parse stay inside the viewport without overlap", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+  const page = await open(context);
+  t.after(() => context.close());
+  const cases = [
+    [320, 200], [320, 150], [320, 100],
+    [360, 200], [360, 150], [360, 100],
+    [393, 200], [393, 150], [393, 100],
+    [760, 200], [760, 150], [760, 100],
+    [1280, 100],
+  ];
+
+  await t.test("dialect row controls stay inside the viewport without overlap", async () => {
+    for (const [width, percent] of cases) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      const boxes = await page.evaluate(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
+        return {
+          innerWidth: window.innerWidth,
+          label: rect("button.gentufa-dialect-label"),
+          field: rect(".gentufa-dialect-formula-input"),
+          parse: rect(".parse-page .btn-parse"),
+        };
+      });
+
+      const contextLabel = `${width}px at ${percent}%`;
+      const items = [
+        ["label", boxes.label],
+        ["field", boxes.field],
+        ["parse", boxes.parse],
+      ];
+      for (const [name, box] of items) {
+        assert.ok(box.width > 0 && box.height > 0, `${contextLabel}: ${name} has a positive box`);
+        assert.ok(box.left >= -0.5, `${contextLabel}: ${name} left ${box.left} stays inside the viewport`);
+        assert.ok(box.right <= boxes.innerWidth + 0.5,
+          `${contextLabel}: ${name} right ${box.right} stays inside ${boxes.innerWidth}`);
+      }
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          assert.equal(boxesOverlap(items[i][1], items[j][1]), false,
+            `${contextLabel}: ${items[i][0]} and ${items[j][0]} do not overlap`);
+        }
+      }
+
+      if (width === 320 && percent === 200) {
+        assert.ok(boxes.parse.top >= boxes.field.bottom - 0.5,
+          `${contextLabel}: Parse top ${boxes.parse.top} is below field bottom ${boxes.field.bottom}`);
+        assert.ok(boxes.field.width > 100,
+          `${contextLabel}: dialect field keeps usable width (${boxes.field.width}px)`);
+      }
+      if (percent === 100 && [393, 760, 1280].includes(width)) {
+        assert.ok(boxes.parse.left >= boxes.field.right - 0.5,
+          `${contextLabel}: Parse stays to the right of the dialect field`);
+        assert.ok(boxes.parse.top < boxes.field.bottom && boxes.field.top < boxes.parse.bottom,
+          `${contextLabel}: Parse stays on the same row as the dialect field`);
+      }
+    }
+  });
+
+  await t.test("open dialect picker stays inside the viewport", async () => {
+    const toggle = page.locator("button.gentufa-dialect-label");
+    const picker = page.locator(".gentufa-dialect-picker");
+    const pickerCases = [
+      [393, 100], [320, 200], [320, 150], [320, 100],
+      [360, 200], [360, 150], [360, 100],
+      [393, 200], [393, 150],
+      [760, 200], [760, 150], [760, 100],
+      [1280, 100],
+    ];
+    for (const [width, percent] of pickerCases) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      await toggle.click();
+      await picker.waitFor({ state: "visible" });
+      await painted(page);
+      const { innerWidth, pickerBox } = await page.evaluate(() => ({
+        innerWidth: window.innerWidth,
+        pickerBox: document.querySelector(".gentufa-dialect-picker").getBoundingClientRect().toJSON(),
+      }));
+      const contextLabel = `${width}px at ${percent}%`;
+      assert.ok(pickerBox.left >= -0.5, `${contextLabel}: picker left ${pickerBox.left} stays inside the viewport`);
+      assert.ok(pickerBox.right <= innerWidth + 0.5,
+        `${contextLabel}: picker right ${pickerBox.right} stays inside ${innerWidth}`);
+      await toggle.click();
+      await picker.waitFor({ state: "hidden" });
+    }
+  });
+
+  const checkTabOut = async (width, percent, expectWrapped) => {
+    const toggle = page.locator("button.gentufa-dialect-label");
+    const field = page.locator(".gentufa-dialect-formula-input");
+    const picker = page.locator(".gentufa-dialect-picker");
+    const checkboxes = page.locator('.gentufa-dialect-picker input[type="checkbox"]');
+    const parse = page.locator(".parse-page .btn-parse");
+    const firstResultLink = page.locator(".brackets-output a").first();
+    const contextLabel = `${width}px at ${percent}%`;
+
+    const centerHits = (locator) => locator.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return Boolean(hit && el.contains(hit));
+    });
+
+    await page.setViewportSize({ width, height: 760 });
+    await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+    await painted(page);
+
+    const wrapped = await page.evaluate(() => {
+      const f = document.querySelector(".gentufa-dialect-formula-input").getBoundingClientRect();
+      const p = document.querySelector(".parse-page .btn-parse").getBoundingClientRect();
+      return p.top >= f.bottom - 0.5;
+    });
+    assert.equal(wrapped, expectWrapped, `${contextLabel}: expected wrapped=${expectWrapped}`);
+
+    try {
+      await toggle.focus();
+      await page.keyboard.press("Enter");
+      await picker.waitFor({ state: "visible" });
+      await painted(page);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true", `${contextLabel}: picker opens on Enter`);
+
+      await page.keyboard.press("Tab");
+      await painted(page);
+      assert.equal(await field.evaluate((el) => el === document.activeElement), true,
+        `${contextLabel}: Tab moves focus from Dialect button to field`);
+      assert.equal(await picker.isVisible(), true, `${contextLabel}: picker stays open when field gets focus`);
+
+      const count = await checkboxes.count();
+      assert.ok(count >= 2, `${contextLabel}: dialect picker has at least two checkboxes`);
+      for (let i = 0; i < count; i++) {
+        await page.keyboard.press("Tab");
+        await painted(page);
+        assert.equal(await checkboxes.nth(i).evaluate((el) => el === document.activeElement), true,
+          `${contextLabel}: Tab reaches checkbox ${i}`);
+        assert.equal(await picker.isVisible(), true,
+          `${contextLabel}: picker stays open on checkbox ${i}`);
+        assert.equal(await toggle.getAttribute("aria-expanded"), "true",
+          `${contextLabel}: aria-expanded stays true on checkbox ${i}`);
+      }
+
+      await page.keyboard.press("Tab");
+      await painted(page);
+      assert.equal(await picker.count(), 0, `${contextLabel}: Tab past last checkbox closes the picker`);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false",
+        `${contextLabel}: aria-expanded becomes false after Tab leaves`);
+      assert.equal(await parse.evaluate((el) => el === document.activeElement), true,
+        `${contextLabel}: Parse receives focus after the last checkbox`);
+      assert.equal(await centerHits(parse), true,
+        `${contextLabel}: Parse center is not covered`);
+
+      // Tab moves from Parse through the bracket output container to the first result link.
+      let reachedLink = false;
+      for (let step = 0; step < 3 && !reachedLink; step++) {
+        await page.keyboard.press("Tab");
+        await painted(page);
+        reachedLink = await firstResultLink.evaluate((el) => el === document.activeElement);
+      }
+      assert.equal(reachedLink, true,
+        `${contextLabel}: Tab after Parse reaches the first result link`);
+      assert.equal(await centerHits(firstResultLink), true,
+        `${contextLabel}: first result link center is not covered`);
+    } finally {
+      if (await picker.count() > 0) {
+        await toggle.click();
+        await picker.waitFor({ state: "hidden" });
+      }
+    }
+  };
+
+  await t.test("Tab out of the open dialect picker at 360px and 150%", () => checkTabOut(360, 150, true));
+  await t.test("Tab out of the open dialect picker at 393px and 100%", () => checkTabOut(393, 100, false));
+
+  await t.test("mouse clicks on two dialect checkboxes keep the picker open", async () => {
+    const toggle = page.locator("button.gentufa-dialect-label");
+    const field = page.locator(".gentufa-dialect-formula-input");
+    const picker = page.locator(".gentufa-dialect-picker");
+    const checkboxes = page.locator('.gentufa-dialect-picker input[type="checkbox"]');
+
+    await page.setViewportSize({ width: 393, height: 760 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = "100%"; });
+    await painted(page);
+
+    try {
+      await toggle.click();
+      await picker.waitFor({ state: "visible" });
+      await painted(page);
+      await field.focus();
+      await painted(page);
+
+      const firstBefore = await checkboxes.nth(0).isChecked();
+      await checkboxes.nth(0).click();
+      await painted(page);
+      assert.equal(await picker.isVisible(), true, "picker stays open after clicking first checkbox");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true", "aria-expanded stays true after first click");
+      assert.equal(await checkboxes.nth(0).isChecked(), !firstBefore, "first checkbox toggled");
+
+      const secondBefore = await checkboxes.nth(1).isChecked();
+      await checkboxes.nth(1).click();
+      await painted(page);
+      assert.equal(await picker.isVisible(), true, "picker stays open after clicking second checkbox");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true", "aria-expanded stays true after second click");
+      assert.equal(await checkboxes.nth(1).isChecked(), !secondBefore, "second checkbox toggled");
+    } finally {
+      if (await picker.count() > 0) {
+        await toggle.click();
+        await picker.waitFor({ state: "hidden" });
+      }
+    }
+  });
+});
