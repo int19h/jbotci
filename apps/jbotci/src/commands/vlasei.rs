@@ -90,26 +90,25 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
     }
     let morphology = morphology.into_data();
     let words = morphology.words;
-    stderr.write_all(trace_stderr.as_bytes())?;
     let diagnostics = morphology_warning_diagnostics(
         &morphology.warnings,
         Some(SourceId(source_label.clone())),
         &source,
     );
-    stderr.write_all(
-        render_source_diagnostics_with_limit(
-            &source_label,
-            &source,
-            &diagnostics,
-            color_policy.stderr,
-            diagnostic_detail,
-            glyphs,
-            diagnostic_terminal_width,
-            render_limits.text,
-        )?
-        .as_bytes(),
+    let rendered_diagnostics = render_source_diagnostics_with_limit(
+        &source_label,
+        &source,
+        &diagnostics,
+        color_policy.stderr,
+        diagnostic_detail,
+        glyphs,
+        diagnostic_terminal_width,
+        render_limits.text,
     )?;
-    match input.format {
+    let stderr_result = stderr
+        .write_all(trace_stderr.as_bytes())
+        .and_then(|()| stderr.write_all(rendered_diagnostics.as_bytes()));
+    let stdout_result: Result<()> = match input.format {
         VlaseiFormat::Json => {
             let rendered = compact_morphology_json_string_with_limits(
                 &words,
@@ -122,7 +121,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                 render_limits.text,
                 render_limits.projection,
             )?;
-            writeln!(stdout, "{rendered}")?;
+            writeln!(stdout, "{rendered}").map_err(anyhow::Error::from)
         }
         VlaseiFormat::Brackets => {
             let rendered = pretty_morphology_brackets_with_limit(
@@ -140,7 +139,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                 render_limits.text,
                 cancellation,
             )?;
-            writeln!(stdout, "{rendered}")?;
+            writeln!(stdout, "{rendered}").map_err(anyhow::Error::from)
         }
         VlaseiFormat::Tree => {
             let rendered = pretty_morphology_tree_with_limit(
@@ -161,15 +160,17 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                 render_limits.text,
                 cancellation,
             )?;
-            writeln!(stdout, "{rendered}")?;
+            writeln!(stdout, "{rendered}").map_err(anyhow::Error::from)
         }
         VlaseiFormat::Ipa => {
             let rendered =
                 jbotci_output::ipa_morphology_text_with_limit(&words, &text, render_limits.text)?;
-            writeln!(stdout, "{rendered}")?;
+            writeln!(stdout, "{rendered}").map_err(anyhow::Error::from)
         }
-        VlaseiFormat::Raw => write_debug_output(stdout, &words, input.indent)?,
-    }
+        VlaseiFormat::Raw => write_debug_output(stdout, &words, input.indent),
+    };
+    stdout_result?;
+    stderr_result?;
     Ok(CliStatus::Success)
 }
 

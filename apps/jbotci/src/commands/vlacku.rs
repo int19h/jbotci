@@ -30,26 +30,27 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
         run_vlacku_requests(jbotci_dictionary_data::english(), &input.requests, &options)
             .map_err(|error| anyhow!(error))?
     };
+    let mut stderr_result = Ok(());
     for diagnostic in &output.diagnostics {
-        writeln!(stderr, "vlacku: {diagnostic}")?;
+        if stderr_result.is_ok() {
+            stderr_result = writeln!(stderr, "vlacku: {diagnostic}");
+        }
     }
     if !output.cards.is_empty() || output.outcome != VlackuOutcome::Invalid {
-        write!(
-            stdout,
-            "{}",
-            render_vlacku_output_with_limit(
-                &output,
-                new!(VlackuRenderOptions {
-                    color,
-                    glyphs,
-                    output_terminal_width,
-                    places: input.places,
-                    show_etymology: input.show_etymology,
-                }),
-                tool_render_limits(limits).text,
-            )?
+        let rendered = render_vlacku_output_with_limit(
+            &output,
+            new!(VlackuRenderOptions {
+                color,
+                glyphs,
+                output_terminal_width,
+                places: input.places,
+                show_etymology: input.show_etymology,
+            }),
+            tool_render_limits(limits).text,
         )?;
+        write!(stdout, "{rendered}")?;
     }
+    stderr_result?;
     Ok(cli_status_from_vlacku_outcome(output.outcome))
 }
 
