@@ -181,7 +181,7 @@ pub(crate) fn gentufa_test_values(
 
 #[requires(true)]
 #[ensures(true)]
-fn settings_view_case(
+pub(super) fn settings_view_case(
     query: &str,
     dialects: DialectSettings,
     selection: DialectEditorSelection,
@@ -207,7 +207,7 @@ fn settings_view_case(
 
 #[requires(true)]
 #[ensures(true)]
-fn default_dialect_editor() -> DialectEditorSelection {
+pub(super) fn default_dialect_editor() -> DialectEditorSelection {
     initial_dialect_settings_selection(&DialectSettings::default())
 }
 

@@ -321,13 +321,28 @@ fn native_vector_space_key() -> NativeVectorSpaceKey {
 #[requires(true)]
 #[ensures(ret.is_ok() == (key.0 == F2LLM_NATIVE_VECTOR_SPACE_KEY))]
 fn validate_native_vector_space(key: &NativeVectorSpaceKey) -> Result<(), EmbeddingError> {
+    validate_native_vector_space_with_advice(key, true)
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() == (key.0 == F2LLM_NATIVE_VECTOR_SPACE_KEY))]
+fn validate_native_vector_space_with_advice(
+    key: &NativeVectorSpaceKey,
+    include_local_advice: bool,
+) -> Result<(), EmbeddingError> {
     if key.0 != F2LLM_NATIVE_VECTOR_SPACE_KEY {
-        return Err(EmbeddingError::InvalidIndex {
-            message: format!(
+        let message = if include_local_advice {
+            format!(
                 "native vector space `{}` differs from `{F2LLM_NATIVE_VECTOR_SPACE_KEY}`. Rebuild with --force",
                 key.0
-            ),
-        });
+            )
+        } else {
+            format!(
+                "native vector space `{}` differs from `{F2LLM_NATIVE_VECTOR_SPACE_KEY}`",
+                key.0
+            )
+        };
+        return Err(EmbeddingError::InvalidIndex { message });
     }
     Ok(())
 }
@@ -3168,6 +3183,20 @@ pub fn download_precomputed_embedding_pack_with_progress(
     )
 }
 
+#[invariant(::Model { entry } => !entry.model_key.is_empty())]
+#[invariant(::Absent { reason } => matches!(reason, EmbeddingError::Http { .. } | EmbeddingError::InvalidIndex { .. }))]
+enum RemoteCatalogLookup {
+    Model { entry: EmbeddingCatalogModel },
+    Absent { reason: EmbeddingError },
+}
+
+#[invariant(::Installed { report } => report.index_source == SetupIndexSource::DownloadedPrecomputed)]
+#[invariant(::Absent { reason } => matches!(reason, EmbeddingError::Http { .. } | EmbeddingError::InvalidIndex { .. }))]
+pub(crate) enum PrecomputedDownloadOutcome {
+    Installed { report: SetupReport },
+    Absent { reason: EmbeddingError },
+}
+
 #[requires(!base_url.trim().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|report| report.index_source == SetupIndexSource::DownloadedPrecomputed) || ret.is_err())]
 #[allow(clippy::too_many_arguments)]
@@ -3181,6 +3210,29 @@ fn download_precomputed_native_pack(
     inputs: &PackFileInventory,
     progress: &mut SetupProgressCallback<'_>,
 ) -> Result<SetupReport, EmbeddingError> {
+    match try_download_precomputed_native_pack(
+        dictionary, cll_chunks, index_root, spec, base_url, force, inputs, progress,
+    )?
+    .into_data()
+    {
+        data!(PrecomputedDownloadOutcome::Installed { report }) => Ok(report),
+        data!(PrecomputedDownloadOutcome::Absent { reason }) => Err(reason),
+    }
+}
+
+#[requires(!base_url.trim().is_empty())]
+#[ensures(true)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_download_precomputed_native_pack(
+    dictionary: &Dictionary<'_>,
+    cll_chunks: &[CllSearchChunk],
+    index_root: &Path,
+    spec: &EmbeddingModelSpec,
+    base_url: &str,
+    force: bool,
+    inputs: &PackFileInventory,
+    progress: &mut SetupProgressCallback<'_>,
+) -> Result<PrecomputedDownloadOutcome, EmbeddingError> {
     let identity = native_corpus_identity(dictionary, cll_chunks);
     let expected_pack_id = native_pack_id(spec, &identity);
     let destination = plan_install(
@@ -3201,22 +3253,12 @@ fn download_precomputed_native_pack(
         "Downloading precomputed index",
         "Fetching native embedding catalog.",
     ));
-    let catalog: EmbeddingCatalog = fetch_json_url(&catalog_url)?;
-    if catalog.schema_version != INDEX_SCHEMA_VERSION {
-        return Err(EmbeddingError::InvalidIndex {
-            message: format!(
-                "remote embedding catalog schema version {} is unsupported",
-                catalog.schema_version
-            ),
-        });
-    }
-    let model = catalog
-        .models
-        .iter()
-        .find(|model| model.model_key == spec.model_key)
-        .ok_or_else(|| EmbeddingError::MissingCompatiblePack {
-            model_key: spec.model_key.clone(),
-        })?;
+    let model = match fetch_remote_catalog_entry(&catalog_url, &spec.model_key)?.into_data() {
+        data!(RemoteCatalogLookup::Model { entry }) => entry,
+        data!(RemoteCatalogLookup::Absent { reason }) => {
+            return Ok(new!(PrecomputedDownloadOutcome::Absent { reason }));
+        }
+    };
     let manifest_url = remote_pack_url(base_url, &model.manifest_url)?;
     progress(SetupProgress::indeterminate(
         SetupProgressPhase::DownloadingIndex,
@@ -3225,7 +3267,7 @@ fn download_precomputed_native_pack(
         "Fetching native embedding vector pack manifest.",
     ));
     let manifest: EmbeddingPackManifest = fetch_json_url(&manifest_url)?;
-    validate_native_pack_manifest(
+    validate_native_pack_manifest_with_advice(
         &manifest,
         spec,
         &expected_pack_id,
@@ -3234,6 +3276,7 @@ fn download_precomputed_native_pack(
         &identity.cll_fingerprint,
         cll_chunks.len(),
         NativePackValidation::CurrentCorpus,
+        false,
     )?;
     if model.latest_pack_id != manifest.pack_id {
         return Err(EmbeddingError::InvalidIndex {
@@ -3280,7 +3323,7 @@ fn download_precomputed_native_pack(
         identity: Some(&identity),
         row_source: None,
     };
-    reader.require_staged_pack(index_root, &work_pack_root, spec, &manifest.pack_id)?;
+    require_staged_remote_pack(&work_pack_root, spec, &manifest.pack_id, &identity)?;
     publish_native_pack(
         &work_pack_root,
         index_root,
@@ -3300,15 +3343,17 @@ fn download_precomputed_native_pack(
         total_rows,
         total_rows,
     ));
-    Ok(SetupReport {
-        row_counts: reused_corpus_counts(dictionary.entries().len(), cll_chunks.len()),
-        index_root: index_root.to_owned(),
-        model_path: None,
-        pack_id: manifest.pack_id,
-        dictionary_rows: dictionary.entries().len(),
-        cll_rows: cll_chunks.len(),
-        index_source: SetupIndexSource::DownloadedPrecomputed,
-    })
+    Ok(new!(PrecomputedDownloadOutcome::Installed {
+        report: SetupReport {
+            row_counts: reused_corpus_counts(dictionary.entries().len(), cll_chunks.len()),
+            index_root: index_root.to_owned(),
+            model_path: None,
+            pack_id: manifest.pack_id,
+            dictionary_rows: dictionary.entries().len(),
+            cll_rows: cll_chunks.len(),
+            index_source: SetupIndexSource::DownloadedPrecomputed,
+        },
+    }))
 }
 
 #[requires(!base_url.trim().is_empty())]
@@ -3556,7 +3601,35 @@ fn validate_native_pack_manifest(
     cll_rows: usize,
     purpose: NativePackValidation,
 ) -> Result<(), EmbeddingError> {
-    validate_native_model_manifest(manifest, spec, purpose)?;
+    validate_native_pack_manifest_with_advice(
+        manifest,
+        spec,
+        expected_pack_id,
+        dictionary_fingerprint,
+        dictionary_rows,
+        cll_fingerprint,
+        cll_rows,
+        purpose,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[requires(!expected_pack_id.is_empty())]
+#[requires(spec.dimensions > 0)]
+#[ensures(true)]
+fn validate_native_pack_manifest_with_advice(
+    manifest: &EmbeddingPackManifest,
+    spec: &EmbeddingModelSpec,
+    expected_pack_id: &str,
+    dictionary_fingerprint: &str,
+    dictionary_rows: usize,
+    cll_fingerprint: &str,
+    cll_rows: usize,
+    purpose: NativePackValidation,
+    include_local_advice: bool,
+) -> Result<(), EmbeddingError> {
+    validate_native_model_manifest_with_advice(manifest, spec, purpose, include_local_advice)?;
     if manifest.pack_id != expected_pack_id {
         return Err(EmbeddingError::InvalidIndex {
             message: format!(
@@ -3578,7 +3651,18 @@ fn validate_native_model_manifest(
     spec: &EmbeddingModelSpec,
     purpose: NativePackValidation,
 ) -> Result<(), EmbeddingError> {
-    validate_native_vector_space(&manifest.vector_space)?;
+    validate_native_model_manifest_with_advice(manifest, spec, purpose, true)
+}
+
+#[requires(spec.dimensions > 0)]
+#[ensures(true)]
+fn validate_native_model_manifest_with_advice(
+    manifest: &EmbeddingPackManifest,
+    spec: &EmbeddingModelSpec,
+    purpose: NativePackValidation,
+    include_local_advice: bool,
+) -> Result<(), EmbeddingError> {
+    validate_native_vector_space_with_advice(&manifest.vector_space, include_local_advice)?;
     if manifest.schema_version != INDEX_SCHEMA_VERSION {
         return Err(EmbeddingError::InvalidIndex {
             message: format!(
@@ -3596,21 +3680,49 @@ fn validate_native_model_manifest(
         });
     }
     match manifest.model_sha256.as_deref() {
-        Some(hash) if hash != spec.native_sha256 => return Err(EmbeddingError::InvalidIndex {
-            message: "embedding pack GGUF SHA-256 mismatch. Rebuild with --force".to_owned(),
-        }),
-        None if purpose != NativePackValidation::LegacyRows => return Err(EmbeddingError::InvalidIndex {
-            message: "legacy pack requires --adopt-legacy-pack with --reuse-index-dir, or rebuild with --force".to_owned(),
-        }),
+        Some(hash) if hash != spec.native_sha256 => {
+            let message = if include_local_advice {
+                "embedding pack GGUF SHA-256 mismatch. Rebuild with --force"
+            } else {
+                "embedding pack GGUF SHA-256 mismatch"
+            };
+            return Err(EmbeddingError::InvalidIndex {
+                message: message.to_owned(),
+            });
+        }
+        None if purpose != NativePackValidation::LegacyRows => {
+            let message = if include_local_advice {
+                "legacy pack requires --adopt-legacy-pack with --reuse-index-dir, or rebuild with --force"
+            } else {
+                "embedding pack manifest is missing GGUF SHA-256"
+            };
+            return Err(EmbeddingError::InvalidIndex {
+                message: message.to_owned(),
+            });
+        }
         _ => {}
     }
     match &manifest.vector_parameters {
-        Some(parameters) if parameters != &native_vector_parameters() => return Err(EmbeddingError::InvalidIndex {
-            message: "embedding pack preprocessing, window, or pooling differs. Rebuild with --force".to_owned(),
-        }),
-        None if purpose != NativePackValidation::LegacyRows => return Err(EmbeddingError::InvalidIndex {
-            message: "legacy pack requires --adopt-legacy-pack with --reuse-index-dir, or rebuild with --force".to_owned(),
-        }),
+        Some(parameters) if parameters != &native_vector_parameters() => {
+            let message = if include_local_advice {
+                "embedding pack preprocessing, window, or pooling differs. Rebuild with --force"
+            } else {
+                "embedding pack preprocessing, window, or pooling differs"
+            };
+            return Err(EmbeddingError::InvalidIndex {
+                message: message.to_owned(),
+            });
+        }
+        None if purpose != NativePackValidation::LegacyRows => {
+            let message = if include_local_advice {
+                "legacy pack requires --adopt-legacy-pack with --reuse-index-dir, or rebuild with --force"
+            } else {
+                "embedding pack manifest is missing preprocessing, window, or pooling parameters"
+            };
+            return Err(EmbeddingError::InvalidIndex {
+                message: message.to_owned(),
+            });
+        }
         _ => {}
     }
     if manifest.corpora.len() != 2 {
@@ -3726,12 +3838,10 @@ fn validate_native_corpus_identity(
 
 #[requires(!url.is_empty())]
 #[ensures(true)]
-fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
-    let response = ureq::get(url)
-        .call()
-        .map_err(|source| EmbeddingError::Http {
-            message: format!("failed to fetch `{url}`: {source}"),
-        })?;
+fn read_json_response<T: DeserializeOwned>(
+    url: &str,
+    response: ureq::http::Response<ureq::Body>,
+) -> Result<T, EmbeddingError> {
     let mut reader = response.into_body().into_reader();
     let mut bytes = Vec::new();
     // `read_to_end` retries an interrupt inside std.
@@ -3746,6 +3856,69 @@ fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
         context: format!("failed to parse `{url}`"),
         source,
     })
+}
+
+#[requires(!url.is_empty())]
+#[ensures(true)]
+fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
+    let response = ureq::get(url)
+        .call()
+        .map_err(|source| EmbeddingError::Http {
+            message: format!("failed to fetch `{url}`: {source}"),
+        })?;
+    read_json_response(url, response)
+}
+
+#[requires(!catalog_url.is_empty())]
+#[requires(!model_key.is_empty())]
+#[ensures(true)]
+fn fetch_remote_catalog_entry(
+    catalog_url: &str,
+    model_key: &str,
+) -> Result<RemoteCatalogLookup, EmbeddingError> {
+    // Only HTTP 404 for the catalog itself or a valid schema 1 catalog that omits
+    // the model counts as a definite remote miss. Every other failure propagates.
+    let response = match ureq::get(catalog_url).call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(404)) => {
+            return Ok(new!(RemoteCatalogLookup::Absent {
+                reason: EmbeddingError::Http {
+                    message: format!(
+                        "failed to fetch `{catalog_url}`: {}",
+                        ureq::Error::StatusCode(404)
+                    ),
+                },
+            }));
+        }
+        Err(source) => {
+            return Err(EmbeddingError::Http {
+                message: format!("failed to fetch `{catalog_url}`: {source}"),
+            });
+        }
+    };
+    let catalog: EmbeddingCatalog = read_json_response(catalog_url, response)?;
+    if catalog.schema_version != INDEX_SCHEMA_VERSION {
+        return Err(EmbeddingError::InvalidIndex {
+            message: format!(
+                "remote embedding catalog schema version {} is unsupported",
+                catalog.schema_version
+            ),
+        });
+    }
+    match catalog
+        .models
+        .into_iter()
+        .find(|model| model.model_key == model_key)
+    {
+        Some(entry) => Ok(new!(RemoteCatalogLookup::Model { entry })),
+        None => Ok(new!(RemoteCatalogLookup::Absent {
+            reason: EmbeddingError::InvalidIndex {
+                message: format!(
+                    "no compatible embedding vector pack found for `{model_key}` in remote catalog"
+                ),
+            },
+        })),
+    }
 }
 
 #[requires(!url.is_empty())]
@@ -3920,7 +4093,17 @@ fn validate_pack_files(
     path: &Path,
     manifest: &EmbeddingPackManifest,
 ) -> Result<(), EmbeddingError> {
-    validate_native_vector_space(&manifest.vector_space)?;
+    validate_pack_files_with_advice(path, manifest, true)
+}
+
+#[requires(path.is_dir())]
+#[ensures(true)]
+fn validate_pack_files_with_advice(
+    path: &Path,
+    manifest: &EmbeddingPackManifest,
+    include_local_advice: bool,
+) -> Result<(), EmbeddingError> {
+    validate_native_vector_space_with_advice(&manifest.vector_space, include_local_advice)?;
     if manifest.schema_version != INDEX_SCHEMA_VERSION {
         return Err(EmbeddingError::InvalidIndex {
             message: format!(
@@ -4507,6 +4690,38 @@ fn read_cached_manifest_if_present(
             source,
         }),
     }
+}
+
+#[requires(spec.dimensions > 0 && !pack_id.is_empty())]
+#[ensures(true)]
+fn require_staged_remote_pack(
+    directory: &Path,
+    spec: &EmbeddingModelSpec,
+    pack_id: &str,
+    identity: &NativeCorpusIdentity,
+) -> Result<(), EmbeddingError> {
+    let manifest_path = directory.join("manifest.json");
+    let Some(manifest) = read_cached_manifest_if_present(&manifest_path, &spec.model_key, pack_id)?
+    else {
+        return Err(EmbeddingError::InvalidIndex {
+            message: format!(
+                "staged remote embedding pack manifest for `{}` is missing",
+                spec.model_key
+            ),
+        });
+    };
+    validate_native_pack_manifest_with_advice(
+        &manifest,
+        spec,
+        pack_id,
+        &identity.dictionary_fingerprint,
+        identity.dictionary_rows,
+        &identity.cll_fingerprint,
+        identity.cll_rows,
+        NativePackValidation::CurrentCorpus,
+        false,
+    )?;
+    validate_pack_files_with_advice(directory, &manifest, false)
 }
 
 #[requires(path.parent().is_some())]
