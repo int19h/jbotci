@@ -166,12 +166,17 @@ impl StructureConstructFilter {
 impl DocumentSnapshot {
     /// Return profile decorations whose anchor positions lie in `range`.
     ///
-    /// Both input and output remain in source coordinates. Transport adapters
-    /// resolve their requested ranges and the returned zero-width anchors via
-    /// [`LineIndex`] using their negotiated position encoding.
+    /// An empty `range` returns no decorations.
+    /// A nonempty `range` includes its start byte, and it includes its end byte
+    /// only at the end of the document.
+    /// Adjacent requests therefore return each decoration once.
+    ///
+    /// Both input and output stay in source coordinates.
+    /// Transport adapters resolve requested ranges and returned zero-width
+    /// anchors through [`LineIndex`] with their negotiated position encoding.
     #[requires(range.byte_end <= self.text.len())]
     #[requires(range.char_end <= self.line_index.char_len())]
-    #[ensures(ret.iter().all(|inlay| range.byte_start <= inlay.anchor.byte_start && inlay.anchor.byte_start < range.byte_end))]
+    #[ensures(ret.iter().all(|inlay| anchor_is_in_range(inlay.anchor.byte_start, range, self.line_index.byte_len())))]
     pub fn structure_inlays(
         &self,
         profile: &DecorationProfile,
@@ -429,7 +434,7 @@ fn collect_decoration_fragments(
     Ok(collected)
 }
 
-#[requires(true)]
+#[requires(query_range.byte_end <= line_index.byte_len())]
 #[ensures(true)]
 fn collect_structure_inlays(
     fragments: &[DecorationFragment],
@@ -442,7 +447,7 @@ fn collect_structure_inlays(
     for fragment in fragments {
         let labels = profile.boundary_labels(depth, &fragment.constructs);
         if let (Some(range), Some(labels)) = (fragment.range, labels)
-            && anchor_is_in_range(range.byte_start, query_range)
+            && anchor_is_in_range(range.byte_start, query_range, line_index.byte_len())
         {
             inlays.push(structure_inlay(
                 range.byte_start,
@@ -464,7 +469,7 @@ fn collect_structure_inlays(
         );
 
         if let (Some(range), Some(labels)) = (fragment.range, labels)
-            && anchor_is_in_range(range.byte_end, query_range)
+            && anchor_is_in_range(range.byte_end, query_range, line_index.byte_len())
         {
             inlays.push(structure_inlay(
                 range.byte_end,
@@ -476,10 +481,17 @@ fn collect_structure_inlays(
     }
 }
 
-#[requires(query_range.byte_start <= query_range.byte_end)]
-#[ensures(true)]
-pub(super) fn anchor_is_in_range(byte_offset: usize, query_range: &SourceSpan) -> bool {
-    query_range.byte_start <= byte_offset && byte_offset < query_range.byte_end
+#[requires(query_range.byte_end <= document_byte_len)]
+#[ensures(ret -> (query_range.byte_start < query_range.byte_end && query_range.byte_start <= byte_offset && byte_offset <= query_range.byte_end))]
+pub(super) fn anchor_is_in_range(
+    byte_offset: usize,
+    query_range: &SourceSpan,
+    document_byte_len: usize,
+) -> bool {
+    query_range.byte_start < query_range.byte_end
+        && query_range.byte_start <= byte_offset
+        && (byte_offset < query_range.byte_end
+            || (byte_offset == query_range.byte_end && query_range.byte_end == document_byte_len))
 }
 
 #[requires(byte_offset <= line_index.byte_len())]
@@ -522,7 +534,7 @@ mod tests {
     use bityzba::data;
 
     use super::*;
-    use crate::{PositionEncoding, PositionRange};
+    use crate::{InlayKind, InlayOptions, Position, PositionEncoding, PositionRange};
 
     const STRUCTURE_INLAY_SNAPSHOT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -637,6 +649,234 @@ mod tests {
         }
 
         assert_eq!(actual, STRUCTURE_INLAY_SNAPSHOT);
+    }
+
+    #[requires(start <= end)]
+    #[ensures(true)]
+    fn default_inlays_for_positions(
+        snapshot: &DocumentSnapshot,
+        start: Position,
+        end: Position,
+        encoding: PositionEncoding,
+    ) -> Vec<(usize, String)> {
+        let positions = PositionRange::new(start, end);
+        let range = snapshot
+            .line_index
+            .span_for_positions(&positions, encoding, None);
+        let structure = snapshot.structure_inlays(&DecorationProfile::default(), &range);
+        let all = snapshot.inlays(&InlayOptions::default(), &range);
+        assert_eq!(all.len(), structure.len());
+        for (inlay, expected) in all.iter().zip(&structure) {
+            assert_eq!(inlay.anchor, expected.anchor);
+            assert_eq!(inlay.label, expected.label);
+            assert_eq!(
+                inlay.kind,
+                InlayKind::Structure {
+                    boundary: expected.kind,
+                }
+            );
+        }
+        structure
+            .into_iter()
+            .map(|inlay| {
+                let inlay = inlay.into_data();
+                let anchor_positions = snapshot
+                    .line_index
+                    .positions_for_span(&inlay.anchor, encoding);
+                assert_eq!(anchor_positions.start, anchor_positions.end);
+                assert_eq!(anchor_positions.start.line, 0);
+                (anchor_positions.start.column, inlay.label)
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_closing_inlays_include_full_and_clamped_requests_without_newline() {
+        let snapshot = DocumentSnapshot::new("mi klama".to_owned(), 1);
+        let expected = vec![(0, "(".to_owned()), (8, ")".to_owned())];
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 0),
+                Position::new(0, 8),
+                PositionEncoding::Utf16,
+            ),
+            expected,
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 0),
+                Position::new(10, 0),
+                PositionEncoding::Utf16,
+            ),
+            expected,
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_closing_inlays_include_final_byte_request() {
+        let snapshot = DocumentSnapshot::new("mi klama".to_owned(), 1);
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 7),
+                Position::new(0, 8),
+                PositionEncoding::Utf8,
+            ),
+            vec![(8, ")".to_owned())],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_inlay_controls_keep_empty_and_newline_requests_unchanged() {
+        let no_eol = DocumentSnapshot::new("mi klama".to_owned(), 1);
+        assert_eq!(
+            default_inlays_for_positions(
+                &no_eol,
+                Position::new(0, 8),
+                Position::new(0, 8),
+                PositionEncoding::Utf16,
+            ),
+            Vec::<(usize, String)>::new(),
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &no_eol,
+                Position::new(0, 8),
+                Position::new(10, 0),
+                PositionEncoding::Utf16,
+            ),
+            Vec::<(usize, String)>::new(),
+        );
+
+        let expected = vec![(0, "(".to_owned()), (8, ")".to_owned())];
+        let lf = DocumentSnapshot::new("mi klama\n".to_owned(), 1);
+        let crlf = DocumentSnapshot::new("mi klama\r\n".to_owned(), 1);
+        assert_eq!(
+            default_inlays_for_positions(
+                &lf,
+                Position::new(0, 0),
+                Position::new(1, 0),
+                PositionEncoding::Utf16,
+            ),
+            expected,
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &crlf,
+                Position::new(0, 0),
+                Position::new(1, 0),
+                PositionEncoding::Utf16,
+            ),
+            expected,
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &lf,
+                Position::new(0, 0),
+                Position::new(0, 8),
+                PositionEncoding::Utf16,
+            ),
+            vec![(0, "(".to_owned())],
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &lf,
+                Position::new(0, 8),
+                Position::new(1, 0),
+                PositionEncoding::Utf16,
+            ),
+            vec![(8, ")".to_owned())],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_closing_inlays_split_adjacent_requests_without_duplication() {
+        let snapshot = DocumentSnapshot::new("mi viska lo mlatu".to_owned(), 1);
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 0),
+                Position::new(0, 9),
+                PositionEncoding::Utf8,
+            ),
+            vec![(0, "(".to_owned()), (3, "[".to_owned())],
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 9),
+                Position::new(0, 17),
+                PositionEncoding::Utf8,
+            ),
+            vec![
+                (9, "{".to_owned()),
+                (17, "}".to_owned()),
+                (17, "]".to_owned()),
+                (17, ")".to_owned()),
+            ],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_closing_inlays_keep_all_recovered_closes_at_eof() {
+        let snapshot = DocumentSnapshot::new("mi ku i do viska le mlatu".to_owned(), 1);
+        assert!(matches!(
+            snapshot.parse.as_data(),
+            data!(SyntaxRecoveryParse::Recovered { .. })
+        ));
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 24),
+                Position::new(0, 25),
+                PositionEncoding::Utf8,
+            ),
+            vec![
+                (25, "}".to_owned()),
+                (25, "]".to_owned()),
+                (25, ")".to_owned()),
+                (25, "}".to_owned()),
+                (25, "]".to_owned()),
+                (25, ")".to_owned()),
+            ],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_closing_inlays_keep_multibyte_close_in_utf8_and_utf16() {
+        let snapshot = DocumentSnapshot::new("mí klama".to_owned(), 1);
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 0),
+                Position::new(0, 9),
+                PositionEncoding::Utf8,
+            ),
+            vec![(0, "(".to_owned()), (9, ")".to_owned())],
+        );
+        assert_eq!(
+            default_inlays_for_positions(
+                &snapshot,
+                Position::new(0, 0),
+                Position::new(0, 8),
+                PositionEncoding::Utf16,
+            ),
+            vec![(0, "(".to_owned()), (8, ")".to_owned())],
+        );
     }
 
     #[test]

@@ -80,13 +80,18 @@ pub struct Inlay {
 impl DocumentSnapshot {
     /// Return enabled inlays whose anchor positions lie in `range`.
     ///
-    /// Structure brackets use recovered syntax fragments. Word and rafsi
-    /// boundaries use only the recovered morphology word stream, so sparse or
-    /// degenerate syntax recovery cannot suppress them.
+    /// An empty `range` returns no inlays.
+    /// A nonempty `range` includes its start byte, and it includes its end byte
+    /// only at the end of the document.
+    /// Adjacent requests therefore return each inlay once.
+    ///
+    /// Structure brackets use recovered syntax fragments.
+    /// Word and rafsi boundaries use only the recovered morphology word stream,
+    /// so sparse or degenerate syntax recovery cannot suppress them.
     #[requires(range.byte_end <= self.text.len())]
     #[requires(range.char_end <= self.line_index.char_len())]
     #[ensures(ret.windows(2).all(|inlays| inlays[0].anchor.byte_start <= inlays[1].anchor.byte_start))]
-    #[ensures(ret.iter().all(|inlay| range.byte_start <= inlay.anchor.byte_start && inlay.anchor.byte_start < range.byte_end))]
+    #[ensures(ret.iter().all(|inlay| anchor_is_in_range(inlay.anchor.byte_start, range, self.line_index.byte_len())))]
     pub fn inlays(&self, options: &InlayOptions, range: &SourceSpan) -> Vec<Inlay> {
         let mut inlays = Vec::new();
         if options.structure_brackets.enabled {
@@ -130,7 +135,9 @@ fn append_word_boundary_inlays(
         let right = &words[1];
         // Span adjacency is the complete definition. In particular, do not
         // duplicate morphology here with a separator or character-class list.
-        if left.char_end == right.char_start && anchor_is_in_range(left.byte_end, query_range) {
+        if left.char_end == right.char_start
+            && anchor_is_in_range(left.byte_end, query_range, snapshot.line_index.byte_len())
+        {
             inlays.push(inlay_at_byte(
                 left.byte_end,
                 "-",
@@ -190,6 +197,7 @@ impl<'tree> TreeVisitor<'tree> for RafsiBoundaryInlayCollector<'_, '_> {
 
 #[requires(word.span().byte_end <= source.len())]
 #[requires(query_range.byte_end <= source.len())]
+#[requires(source.len() == line_index.byte_len())]
 #[ensures(inlays.len() >= old(inlays.len()))]
 fn append_lujvo_inlays(
     inlays: &mut Vec<Inlay>,
@@ -235,7 +243,7 @@ fn append_lujvo_inlays(
         if contributes_phoneme {
             if pending_boundary {
                 let byte_offset = span.byte_start + relative_byte;
-                if anchor_is_in_range(byte_offset, query_range) {
+                if anchor_is_in_range(byte_offset, query_range, line_index.byte_len()) {
                     inlays.push(inlay_at_byte(
                         byte_offset,
                         "·",
