@@ -3566,10 +3566,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "async page state is transient UI cache data keyed and replaced by latest-wins worker tasks",
     ),
     (
-        "crates/jbotci-ui/src/lib.rs:CuktaPendingScroll",
-        "pending scroll state is transient browser navigation state normalized by the cukta scroll handlers",
-    ),
-    (
         "crates/jbotci-ui/src/lib.rs:CuktaSemanticResultState",
         "cukta semantic result state mirrors browser worker hits and is keyed by the committed search state",
     ),
@@ -3636,6 +3632,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:VlackuSemanticResultState",
         "vlacku semantic result state mirrors browser worker hits and is keyed by the committed search state",
+    ),
+    (
+        "crates/jbotci-ui/src/pane_scroll.rs:BookFontWait",
+        "the task slot holds a handle until the effect or unmount cancels it; the handle may already have finished, and the availability signal records the last wait result independently",
     ),
     (
         "crates/jbotci-ui/src/page_find.rs:PageFindWork",

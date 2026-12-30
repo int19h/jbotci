@@ -4054,6 +4054,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This serialized UI state is a unit selector with no data to constrain.",
     ),
     (
+        "crates/jbotci-ui/src/pane_scroll.rs:StartupScrollRequest::Gentufa",
+        "the payload is the exact committed parser input, including empty text and implicit defaults; the visit checks the destination separately",
+    ),
+    (
+        "crates/jbotci-ui/src/pane_scroll.rs:StartupScrollRequest::Gimfihi",
+        "the payload is the committed form state, which can have empty sources or incomplete rows before generation",
+    ),
+    (
+        "crates/jbotci-ui/src/pane_scroll.rs:StartupScrollRequest::Vlacku",
+        "the payload is the committed dictionary state, including idle queries and every supported search mode",
+    ),
+    (
         "crates/jbotci-ui/src/platform.rs:PlatformAvailability::Available",
         "platform availability success state is a unit discriminant with no payload to constrain",
     ),

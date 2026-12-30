@@ -46,7 +46,13 @@ impl PaneRender {
     }
 }
 
-#[invariant(true)]
+#[invariant(matches!(
+    (request.as_ref(), location.app_route()),
+    (None, AppRoute::Cukta | AppRoute::Settings)
+        | (Some(StartupScrollRequest::Vlacku(_)), AppRoute::Vlacku)
+        | (Some(StartupScrollRequest::Gimfihi(_)), AppRoute::Gimfihi)
+        | (Some(StartupScrollRequest::Gentufa(_)), AppRoute::Gentufa)
+))]
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ScrollRender {
     pub(super) location: JbotciRoute,
@@ -62,7 +68,9 @@ enum RestoreVisit {
     Startup,
 }
 
-#[invariant(true)]
+#[invariant(url.starts_with('/'))]
+#[invariant(*y >= 0)]
+#[invariant(applied_y.is_none_or(|applied| applied >= 0))]
 struct BoundPane {
     element: web_sys::HtmlElement,
     url: String,
@@ -125,7 +133,7 @@ impl BookFontWait {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.starts_with('/'))]
 fn browser_scroll_url() -> String {
     format!(
         "{}{}{}",
@@ -157,12 +165,12 @@ fn bound_pane_for_render(base_path: &str, render: &ScrollRender) -> Option<Bound
     }
     let element = main_pane(render.displayed)?;
     let y = element.scroll_top().max(0);
-    Some(BoundPane {
+    Some(new!(BoundPane {
         element,
         url,
         y,
         applied_y: None,
-    })
+    }))
 }
 
 #[requires(true)]
@@ -201,19 +209,17 @@ pub(super) fn use_shell_pane_scroll(
     });
     let on_scroll = use_callback(move |event: web_sys::Event| {
         let mut bound = callback_pane.borrow_mut();
-        let Some(bound) = bound
-            .as_mut()
-            .filter(|bound| bound.url == browser_scroll_url())
-        else {
+        let Some(current) = bound.take_if(|current| {
+            current.url == browser_scroll_url()
+                && event.target().as_ref() == Some(current.element.as_ref())
+        }) else {
             return;
         };
-        if event.target().as_ref() != Some(bound.element.as_ref()) {
-            return;
-        }
-        let y = bound.element.scroll_top().max(0);
-        let max = (bound.element.scroll_height() - bound.element.client_height()).max(0);
-        let prior = std::mem::replace(&mut bound.y, y);
-        let applied = bound.applied_y.take() == Some(y);
+        let y = current.element.scroll_top().max(0);
+        let max = (current.element.scroll_height() - current.element.client_height()).max(0);
+        let prior = current.y;
+        let applied = current.applied_y == Some(y);
+        let bound = bound.insert(current.with_data(data! { y: y, applied_y: None }));
         if !pane_scroll_moved(prior, y, max) {
             return;
         }
@@ -312,7 +318,8 @@ pub(super) fn use_shell_pane_scroll(
                 None => {}
             }
             let y = next_pane.element.scroll_top().max(0);
-            next_pane.applied_y = (y != next_pane.y).then_some(y);
+            let applied_y = (y != next_pane.y).then_some(y);
+            next_pane = next_pane.with_data(data! { applied_y: applied_y });
         }
         let mut bound = pane.borrow_mut();
         if !applies
@@ -320,8 +327,7 @@ pub(super) fn use_shell_pane_scroll(
             && previous.element == next_pane.element
             && previous.url == next_pane.url
         {
-            next_pane.y = previous.y;
-            next_pane.applied_y = previous.applied_y;
+            next_pane = next_pane.with_data(data! { y: previous.y, applied_y: previous.applied_y });
         }
         bound.replace(next_pane);
     }));

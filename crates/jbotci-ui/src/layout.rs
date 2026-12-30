@@ -2626,7 +2626,14 @@ pub(super) fn vlacku_compute_request(
     }
 }
 
-#[invariant(true)]
+#[invariant(matches!(
+    request,
+    WebComputeRequest::CuktaPage { .. } | WebComputeRequest::CuktaSemanticPage { .. }
+))]
+#[invariant(!semantic_failed || matches!(
+    request,
+    WebComputeRequest::CuktaSemanticPage { loading: false, .. }
+))]
 pub(super) struct CuktaComputePage {
     pub(super) request: WebComputeRequest,
     pub(super) semantic_failed: bool,
@@ -2648,13 +2655,13 @@ pub(super) fn cukta_compute_request(
     let search_state = match &state.view {
         CuktaWebView::Search(search) if search.mode == CuktaWebMode::Meaning => search,
         _ => {
-            return CuktaComputePage {
+            return new!(CuktaComputePage {
                 request: WebComputeRequest::CuktaPage {
                     base_path: base_path.to_owned(),
                     state: state.clone(),
                 },
                 semantic_failed: false,
-            };
+            });
         }
     };
     let semantic = semantic.read();
@@ -2670,7 +2677,7 @@ pub(super) fn cukta_compute_request(
     } else {
         Vec::new()
     };
-    CuktaComputePage {
+    new!(CuktaComputePage {
         request: WebComputeRequest::CuktaSemanticPage {
             base_path: base_path.to_owned(),
             state: state.clone(),
@@ -2681,7 +2688,7 @@ pub(super) fn cukta_compute_request(
         semantic_failed: !loading
             && semantic.state.as_ref() == Some(search_state)
             && semantic.failed,
-    }
+    })
 }
 
 #[cfg(target_arch = "wasm32")]

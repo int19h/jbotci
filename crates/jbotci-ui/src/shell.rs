@@ -581,13 +581,13 @@ pub(super) fn AppShell() -> Element {
         };
         use_shell_pane_scroll(
             base_path.clone(),
-            ScrollRender {
+            new!(ScrollRender {
                 displayed: route_value,
                 location: current_route_location.clone(),
                 synchronized: *last_route_for_scroll.read() == current_route_location,
                 pane,
                 request,
-            },
+            }),
             pending_cukta_scroll,
         )
     };
@@ -1108,10 +1108,11 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let state = cukta_committed_state.read().clone();
-        let CuktaComputePage {
+        let data!(CuktaComputePage {
             request,
             semantic_failed,
-        } = cukta_compute_request(&cukta_page_base_path, &state, cukta_semantic_result);
+        }) =
+            cukta_compute_request(&cukta_page_base_path, &state, cukta_semantic_result).into_data();
         if compute_request_is_open(cukta_page_task, cukta_page_request, &request) {
             return;
         }
