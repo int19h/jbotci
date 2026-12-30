@@ -262,6 +262,51 @@ pub(super) fn schedule_gentufa_toolbar_layout_measure(layout: Signal<GentufaTool
     let _ = layout;
 }
 
+/// Close the open Gentufa dialect picker when focus arrives on an element
+/// outside `.gentufa-dialect-control`.
+///
+/// The listener exists only while the picker is open. Dropping it when the
+/// picker closes or the page unmounts removes it from the document.
+#[requires(true)]
+#[ensures(true)]
+#[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
+pub(super) fn use_gentufa_dialect_picker_dismissal(picker_open: Signal<bool>) {
+    let mut dismissal = use_signal(|| None::<GentufaDialectPickerDismissal>);
+    #[cfg(target_arch = "wasm32")]
+    let install = use_gentufa_dialect_picker_handlers(picker_open);
+    #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+    let install = move || install_gentufa_dialect_picker_dismissal(picker_open);
+    use_effect(move || {
+        let open = *picker_open.read();
+        let installed = dismissal.peek().is_some();
+        if open && !installed {
+            dismissal.set(install());
+        } else if !open && installed {
+            dismissal.set(None);
+        }
+    });
+    use_drop(move || {
+        let _ = dismissal.write().take();
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_gentufa_dialect_picker_dismissal(
+    picker_open: Signal<bool>,
+    mount: DesktopMountId,
+) {
+    let slot = use_desktop_bridge_slot();
+    use_effect(move || {
+        if *picker_open.read() {
+            mount_gentufa_dialect_picker_dismissal(slot, mount, picker_open);
+        } else {
+            clear_desktop_bridge(slot);
+        }
+    });
+}
+
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
@@ -310,6 +355,11 @@ pub(super) fn GentufaPage(
         observe_toolbar();
         schedule_gentufa_toolbar_layout_measure(toolbar_layout);
     });
+    use_gentufa_dialect_picker_dismissal(
+        dialect_picker_open,
+        #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+        desktop_mount,
+    );
     use_reference_overlay_frame_loop(reference_hover);
     rsx! {
         section {

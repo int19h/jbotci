@@ -1296,6 +1296,93 @@ pub(super) fn install_vlacku_filters_dismissal(
     None
 }
 
+/// Listener on the document that closes the open Gentufa dialect picker when
+/// focus arrives on an element outside `.gentufa-dialect-control`.
+#[cfg(target_arch = "wasm32")]
+pub(super) type GentufaDialectPickerDismissal = super::browser_dom::DomListener;
+
+/// Whether `event` reports focus arriving on a known element outside
+/// `.gentufa-dialect-control`.
+///
+/// A focus loss without an element target returns false so browsers that do
+/// not focus buttons or checkboxes on mouse clicks keep the picker open.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn focusin_is_outside_gentufa_dialect_control(event: &web_sys::Event) -> bool {
+    let Some(target) = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+    else {
+        return false;
+    };
+    let Some(control) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.query_selector(".gentufa-dialect-control").ok())
+        .flatten()
+    else {
+        return false;
+    };
+    !control.contains(Some(&target))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_gentufa_dialect_picker_handlers(
+    mut picker_open: Signal<bool>,
+) -> impl Fn() -> Option<GentufaDialectPickerDismissal> {
+    use super::browser_dom::DomListener;
+
+    let dismiss_outside = use_callback(move |event: web_sys::Event| {
+        if focusin_is_outside_gentufa_dialect_control(&event) {
+            picker_open.set(false);
+        }
+    });
+    move || {
+        let document = web_sys::window()?.document()?;
+        DomListener::attach(
+            document.as_ref(),
+            "focusin",
+            true,
+            dismiss_outside.into_closure(),
+        )
+        .ok()
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn mount_gentufa_dialect_picker_dismissal(
+    slot: DesktopBridgeSlot,
+    mount: DesktopMountId,
+    mut picker_open: Signal<bool>,
+) {
+    mount_bridge(
+        slot,
+        "gentufa-dialect-picker",
+        mount,
+        include_str!("desktop/dialect_picker.js"),
+        move |(): (), _| picker_open.set(false),
+    );
+}
+
+/// The headless build has no document to listen on, so the dialect picker has
+/// no focus listener to install.
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+pub(super) type GentufaDialectPickerDismissal = std::convert::Infallible;
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+#[requires(true)]
+#[ensures(ret.is_none())]
+pub(super) fn install_gentufa_dialect_picker_dismissal(
+    picker_open: Signal<bool>,
+) -> Option<GentufaDialectPickerDismissal> {
+    let _ = picker_open;
+    None
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_page_find_match_scroll(
