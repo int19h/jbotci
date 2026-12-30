@@ -1212,20 +1212,22 @@ body::-webkit-scrollbar-thumb:hover,
 
 .parse-page .form-actions {
   --gentufa-dialect-field-height: 2rem;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
 }
 
+/* Move Parse below the dialect control before the field gets too narrow or
+   overlaps on small screens and large text. */
 .gentufa-dialect-control {
   position: relative;
   z-index: 30;
+  flex: 1 1 8.5rem;
   display: grid;
-  grid-template-columns: max-content minmax(12rem, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
   gap: 0.45rem;
-  width: 100%;
   min-width: 0;
 }
 
@@ -1244,7 +1246,6 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-input-shell {
-  position: relative;
   min-width: 0;
 }
 
@@ -1321,6 +1322,8 @@ body::-webkit-scrollbar-thumb:hover,
   transform: translateY(0.08rem);
 }
 
+/* Anchor the picker to .gentufa-dialect-control so it opens under the Dialect
+   button and stays inside the viewport. */
 .gentufa-dialect-picker {
   position: absolute;
   z-index: 31;
@@ -1328,7 +1331,7 @@ body::-webkit-scrollbar-thumb:hover,
   top: calc(100% + 0.28rem);
   display: grid;
   gap: 0.12rem;
-  width: min(22rem, 100vw - 2rem);
+  width: min(22rem, 100%);
   max-height: 18rem;
   overflow: auto;
   padding: 0.35rem;
@@ -1353,6 +1356,8 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .parse-page .btn-parse {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
   align-self: center;
   display: inline-flex;
   align-items: center;
@@ -6265,11 +6270,6 @@ body::-webkit-scrollbar-thumb:hover,
     padding: 0.75rem var(--page-padding-inline);
   }
 
-  .parse-page .form-actions {
-    align-items: center;
-    gap: 0.75rem;
-  }
-
   .dictionary-page .dictionary-layout {
     grid-template-columns: 1fr;
     padding-right: 0;
@@ -6401,11 +6401,6 @@ body::-webkit-scrollbar-thumb:hover,
   .cll-page .cll-search-controls {
     grid-template-columns: 1fr;
     justify-items: start;
-  }
-
-  .gentufa-dialect-control {
-    width: 100%;
-    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .btn-parse {
