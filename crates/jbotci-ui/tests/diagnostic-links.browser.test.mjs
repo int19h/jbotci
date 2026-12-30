@@ -103,4 +103,37 @@ test(`${engine}: diagnostic links navigate once and keep scroll behavior`, { ski
       }, null, WAIT);
     });
   });
+
+  await t.test("primary click on a grammar rule link opens its subsection and shows the rule", async () => {
+    await withPage(browser, async (page) => {
+      await page.goto(new URL(`${basePath}/gentufa?text=ga+mi+klama`, appUrl).href);
+      const freeLink = page.locator(".gentufa-diagnostic-card a.diagnostic-text-link", { hasText: /^free modifier$/ }).first();
+      await freeLink.waitFor(WAIT);
+      await waitForSettled(page);
+
+      const expectedHref = `${basePath}/cukta/section/ebnf-free#ebnf-rule-free`;
+      assert.equal(await freeLink.getAttribute("href"), expectedHref);
+
+      await freeLink.click();
+      await page.waitForFunction(
+        (prefix) =>
+          window.location.pathname === `${prefix}/cukta/section/ebnf-free`
+          && window.location.hash === "#ebnf-rule-free",
+        basePath,
+        WAIT,
+      );
+      await page.waitForFunction(() => {
+        const heading = document.querySelector("article.cll-section-content h1")?.textContent ?? "";
+        const target = document.getElementById("ebnf-rule-free");
+        if (!heading.startsWith("21.3.12.") || !target) return false;
+        const rect = target.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+        const pane = target.closest("[data-cukta-scroll]");
+        if (!pane) return true;
+        const paneRect = pane.getBoundingClientRect();
+        return rect.bottom > paneRect.top && rect.top < paneRect.bottom;
+      }, null, WAIT);
+    });
+  });
 });

@@ -11,6 +11,8 @@ use bityzba::{ensures, invariant, requires};
 
 // The vendored identity records are parsed by the same code the crate's tests
 // use, so a test cannot pass against a laxer parse than the build performed.
+#[path = "src/ebnf_index.rs"]
+mod ebnf_index;
 #[path = "src/reading.rs"]
 mod reading;
 #[path = "src/vendor_metadata.rs"]
@@ -104,9 +106,11 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
     // and appendices never need one synthesized for them. An appendix's `NN`
     // is upstream's stable file id, not a running count: colojban 1.3.5 moved
     // `a02` into chapter 21 and kept `a03`, so the ids may have gaps.
+    println!("cargo:rerun-if-changed=src/ebnf_index.rs");
     println!("cargo:rerun-if-changed=src/reading.rs");
     println!("cargo:rerun-if-changed=src/xml_space.rs");
     let mut readings = reading::Table::new();
+    let mut ebnf_rules = std::collections::BTreeMap::<String, String>::new();
     for (chapter_index, path) in chapters.into_iter().enumerate() {
         let file_name = path
             .file_name()
@@ -139,6 +143,18 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
                 .entry(text)
                 .or_insert_with_key(|input| reading::read(input, mode));
         });
+        let fallback_chapter_id = match division {
+            EmbeddedDivision::Chapter { number } => format!("chapter-{number}"),
+            EmbeddedDivision::Appendix => {
+                format!("appendix-{}", file_name.trim_end_matches(".xml"))
+            }
+        };
+        collect_document_ebnf_rules(
+            &document,
+            &fallback_chapter_id,
+            &import_metadata.ebnf_section_id,
+            &mut ebnf_rules,
+        )?;
         let compressed = compress_bzip2(&source)?;
         let compressed_file_name = format!("{file_name}.bz2");
         let compressed_path = out_dir.join(&compressed_file_name);
@@ -159,6 +175,7 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
         out_dir.join("readings.json.bz2"),
         compress_bzip2(&serde_json::to_vec(&readings)?)?,
     )?;
+    write_embedded_ebnf_rules(&out_dir.join("embedded_cll_ebnf_rules.rs"), &ebnf_rules)?;
     fs::write(out_dir.join("embedded_cll.rs"), generated)?;
     Ok(())
 }
@@ -323,4 +340,69 @@ fn compress_bzip2(source: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     let mut encoder = BzEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(source)?;
     encoder.finish()
+}
+
+/// Collects every EBNF rule-to-section mapping from a parsed chapter document
+/// using the same section ID and rule-name logic as the runtime importer.
+#[requires(!fallback_chapter_id.is_empty())]
+#[requires(!ebnf_section_id.is_empty())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn collect_document_ebnf_rules(
+    document: &roxmltree::Document<'_>,
+    fallback_chapter_id: &str,
+    ebnf_section_id: &str,
+    rules: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = document.root_element();
+    let chapter_id = ebnf_index::xml_id(root).unwrap_or_else(|| fallback_chapter_id.to_owned());
+    let mut section_ids = std::collections::HashMap::new();
+    ebnf_index::collect_section_ids(root, &chapter_id, &mut section_ids);
+
+    for section in root
+        .descendants()
+        .filter(|node| ebnf_index::is_ebnf_section(*node, ebnf_section_id))
+    {
+        if section
+            .ancestors()
+            .any(|ancestor| ancestor.is_element() && ebnf_index::is_display_none_element(ancestor))
+        {
+            continue;
+        }
+        for (rule_name, section_id) in ebnf_index::collect_ebnf_rule_sections(section, &section_ids)
+        {
+            if let Some(existing) = rules.insert(rule_name.clone(), section_id.clone())
+                && existing != section_id
+            {
+                return Err(format!(
+                    "EBNF rule {rule_name:?} is defined in two sections: {existing:?} and {section_id:?}"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes the build-time table that maps each EBNF rule name to its section ID
+/// and anchor ID.
+#[requires(path.file_name().is_some())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn write_embedded_ebnf_rules(
+    path: &Path,
+    rules: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if rules.is_empty() {
+        return Err("no EBNF rules were found in vendored CLL chapters".into());
+    }
+    let mut generated =
+        String::from("pub(crate) const EMBEDDED_CLL_EBNF_RULES: &[(&str, &str, &str)] = &[\n");
+    for (rule_name, section_id) in rules {
+        let anchor_id = ebnf_index::ebnf_rule_anchor_id(rule_name);
+        generated.push_str(&format!(
+            "    ({rule_name:?}, {section_id:?}, {anchor_id:?}),\n"
+        ));
+    }
+    generated.push_str("];\n");
+    fs::write(path, generated)?;
+    Ok(())
 }
