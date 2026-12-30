@@ -56,7 +56,7 @@ pub use jbotci_orthography::{
     render_lojban_text_for_orthography_with_options, render_lujvo_fragment_for_orthography,
 };
 use jbotci_syntax::TextSyntax;
-pub use json::compact_valsi_words_json_value;
+pub use json::{compact_valsi_words_json_value, compact_valsi_words_json_value_with_options};
 pub use markdown::{
     DEFAULT_MARKDOWN_LINK_BASE, render_diagnostic_text_segments_markdown,
     render_diagnostic_text_segments_markdown_with_link_base, render_vlacku_card_markdown,

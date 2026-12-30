@@ -130,6 +130,45 @@ fn vlatai_json_reports_machine_readable_statuses() {
             .is_some_and(|value| !value.is_empty())
     );
     assert!(json[1]["words"].is_array());
+
+    // ASCII marks also apply to derived lujvo pieces and nested words throughout.
+    let ascii_json = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--ascii",
+            "--format",
+            "json",
+            "jetcybolxada",
+            "coibroda",
+        ],
+        false,
+    );
+    assert_eq!(ascii_json.status, CliStatus::Failure);
+    let ascii_value: serde_json::Value =
+        serde_json::from_str(&ascii_json.stdout).expect("valid ASCII JSON");
+    assert_eq!(ascii_value[0]["classification"]["phonemes"], "jetcybolxada");
+    assert_eq!(ascii_value[0]["classification"]["split"], "jetc-y-bolxada");
+    assert_eq!(
+        ascii_value[0]["classification"]["parts"][2]["text"],
+        "bolxada"
+    );
+    assert_eq!(
+        ascii_value[0]["word"][0]["PlainWord"]["Lujvo"]["parts"],
+        serde_json::json!([
+            {"Rafsi": "jetc"},
+            {"Hyphen": "y"},
+            {"Rafsi": "bolxada"},
+        ])
+    );
+    assert_eq!(
+        ascii_value[1]["words"][0]["PlainWord"]["Cmavo"]["phonemes"],
+        "coi"
+    );
+    assert_eq!(
+        ascii_value[1]["words"][1]["PlainWord"]["Gismu"]["phonemes"],
+        "broda"
+    );
 }
 
 #[test]
@@ -311,6 +350,29 @@ fn vlatai_reports_hesitation_in_text_and_json() {
         })
     );
 
+    let ascii_hesitation = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--ascii",
+            "--format",
+            "json",
+            "mi y klama",
+        ],
+        false,
+    );
+    assert_eq!(ascii_hesitation.status, CliStatus::Failure);
+    let ascii_value: serde_json::Value =
+        serde_json::from_str(&ascii_hesitation.stdout).expect("valid JSON");
+    assert_eq!(
+        ascii_value[0]["words"][1],
+        serde_json::json!({"Hesitation": {"phonemes": "y", "span": [3, 4]}})
+    );
+    assert_eq!(
+        ascii_value[0]["words"][2]["PlainWord"]["Gismu"]["phonemes"],
+        "klama"
+    );
+
     for input in ["y y", "y.y"] {
         let text = run_cli_capture(&["jbotci", "vlatai", input], false);
         assert_eq!(text.status, CliStatus::Failure, "{input}");
@@ -461,6 +523,14 @@ fn vlatai_joins_only_y_followed_by_bu_in_the_raw_reader() {
             }]),
             "{input}"
         );
+        let ascii_json = run_cli_capture(
+            &["jbotci", "vlatai", "--ascii", "--format", "json", input],
+            false,
+        );
+        assert_eq!(ascii_json.status, CliStatus::Success, "{input}");
+        let ascii_value: serde_json::Value =
+            serde_json::from_str(&ascii_json.stdout).expect("valid JSON");
+        assert_eq!(ascii_value[0]["word"], value[0]["word"], "{input}");
     }
 
     for (input, bracket_words, count) in [
@@ -3789,6 +3859,67 @@ fn ascii_rejects_incompatible_diacritic_flags() {
     let error = run_cli(glide_cli, &mut Vec::new(), &mut Vec::new(), false)
         .expect_err("ASCII glide conflict rejected");
     assert!(error.to_string().contains("`--mark-glides breve`"));
+
+    for format in ["text", "json"] {
+        for (extra_args, word) in [
+            (["--mark-stress", "acute"], "klama"),
+            (["--mark-stress", "caps"], "klama"),
+            (["--mark-glides", "breve"], "ia"),
+        ] {
+            let vlatai_cli = Cli::try_parse_from([
+                "jbotci",
+                "vlatai",
+                "--ascii",
+                "--format",
+                format,
+                extra_args[0],
+                extra_args[1],
+                word,
+            ])
+            .expect("vlatai ASCII conflict parses");
+            let vlasei_cli = Cli::try_parse_from([
+                "jbotci",
+                "vlasei",
+                "--ascii",
+                "--format",
+                "tree",
+                extra_args[0],
+                extra_args[1],
+                word,
+            ])
+            .expect("vlasei ASCII conflict parses");
+            let mut vlatai_stdout = Vec::new();
+            let vlatai_err = run_cli(vlatai_cli, &mut vlatai_stdout, &mut Vec::new(), false)
+                .expect_err("vlatai ASCII conflict rejected");
+            let vlasei_err = run_cli(vlasei_cli, &mut Vec::new(), &mut Vec::new(), false)
+                .expect_err("vlasei ASCII conflict rejected");
+            assert!(vlatai_stdout.is_empty(), "{format} {extra_args:?}");
+            assert_eq!(
+                vlatai_err.to_string(),
+                vlasei_err.to_string(),
+                "{format} {extra_args:?}"
+            );
+        }
+
+        let explicit_none = run_cli_capture(
+            &[
+                "jbotci",
+                "vlatai",
+                "--ascii",
+                "--format",
+                format,
+                "--mark-stress",
+                "none",
+                "--mark-glides",
+                "none",
+                "klama",
+                "ia",
+            ],
+            false,
+        );
+        assert_eq!(explicit_none.status, CliStatus::Success, "{format}");
+        assert!(explicit_none.stderr.is_empty(), "{format}");
+    }
 }
 
 #[test]
@@ -9119,4 +9250,257 @@ fn gentufa_help_documents_output_file_and_png_terminal_restriction() {
     assert!(help.contains("status 1"), "{help}");
     assert!(help.contains("no result"), "{help}");
     assert!(help.contains("PNG output requires"), "{help}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_ascii_uses_unmarked_phonemes_across_all_result_shapes_in_json_and_text() {
+    let json_run = run_cli_capture(
+        &[
+            "jbotci", "vlatai", "--ascii", "--format", "json", "--indent", "0", "klama", "ia",
+            "mi klama", "y", "ybu", "@@@",
+        ],
+        false,
+    );
+    assert_eq!(json_run.status, CliStatus::Failure);
+    assert!(json_run.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_str(&json_run.stdout).expect("valid JSON");
+    let items = report.as_array().expect("JSON array of 6 items");
+    assert_eq!(items.len(), 6);
+
+    assert_eq!(items[0]["status"], "valid");
+    assert_eq!(items[0]["classification"]["phonemes"], "klama");
+    assert_eq!(
+        items[0]["word"][0]["PlainWord"]["Gismu"]["phonemes"],
+        "klama"
+    );
+
+    assert_eq!(items[1]["status"], "valid");
+    assert_eq!(items[1]["classification"]["phonemes"], "ia");
+    assert_eq!(items[1]["word"][0]["PlainWord"]["Cmavo"]["phonemes"], "ia");
+
+    assert_eq!(items[2]["status"], "not-single-word");
+    assert_eq!(
+        items[2]["words"],
+        serde_json::json!([
+            {"PlainWord": {"Cmavo": {"phonemes": "mi", "span": [0, 2]}}},
+            {"PlainWord": {"Gismu": {"phonemes": "klama", "span": [3, 8]}}},
+        ])
+    );
+
+    assert_eq!(items[3]["status"], "valid");
+    assert_eq!(items[3]["classification"]["phonemes"], "y");
+    assert_eq!(
+        items[3]["word"],
+        serde_json::json!([{"Hesitation": {"phonemes": "y", "span": [0, 1]}}])
+    );
+
+    assert_eq!(items[4]["status"], "valid");
+    assert_eq!(items[4]["classification"]["phonemes"], "y bu");
+    assert_eq!(
+        items[4]["word"],
+        serde_json::json!([{
+            "LerfuWord": {
+                "base": {"PlainWord": {"Cmavo": {"phonemes": "y", "span": [0, 1]}}},
+                "bu": {"Cmavo": {"phonemes": "bu", "span": [1, 3]}},
+            }
+        }])
+    );
+
+    assert_eq!(items[5]["status"], "invalid");
+    let invalid_obj = items[5].as_object().expect("invalid object");
+    assert_eq!(invalid_obj.len(), 3, "{invalid_obj:?}");
+    assert!(invalid_obj.contains_key("input"));
+    assert!(invalid_obj.contains_key("status"));
+    assert!(
+        invalid_obj["diagnostics"]
+            .as_array()
+            .is_some_and(|diags| !diags.is_empty())
+    );
+
+    let text_run = run_cli_capture(
+        &[
+            "jbotci", "vlatai", "--ascii", "klama", "ia", "mi klama", "y", "ybu", "@@@",
+        ],
+        false,
+    );
+    assert_eq!(text_run.status, CliStatus::Failure);
+    assert!(text_run.stderr.is_empty());
+    assert_in_order(
+        &text_run.stdout,
+        &[
+            "valsi: klama\nstatus: valid\ncategory: gismu\nphonemes: klama\n",
+            "valsi: ia\nstatus: valid\ncategory: cmavo\nphonemes: ia\n",
+            "valsi: mi klama\nstatus: not-single-word\n",
+            "words: (mi klama)\n",
+            "valsi: y\nstatus: valid\ncategory: hesitation\nphonemes: y\n",
+            "valsi: ybu\nstatus: valid\ncategory: lerfu-word\nphonemes: y bu\n",
+            "valsi: @@@\nstatus: invalid\n",
+        ],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_stress_and_glide_flags_govern_classification_and_nested_words_with_literal_input() {
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["--mark-stress", "none", "--mark-glides", "none"],
+            "klama",
+            "ia",
+        ),
+        (&["--mark-stress", "caps"], "klAma", "ĭa"),
+        (&[], "kláma", "ĭa"),
+    ];
+    for &(flags, expected_klama, expected_ia) in cases {
+        let mut json_args = vec!["jbotci", "vlatai", "--format", "json"];
+        json_args.extend_from_slice(flags);
+        json_args.extend(["klama", "ia"]);
+        let json_run = run_cli_capture(&json_args, false);
+        assert_eq!(json_run.status, CliStatus::Success, "{flags:?}");
+        let report: serde_json::Value = serde_json::from_str(&json_run.stdout).expect("valid JSON");
+        assert_eq!(
+            report[0]["classification"]["phonemes"], expected_klama,
+            "{flags:?}"
+        );
+        assert_eq!(
+            report[0]["word"][0]["PlainWord"]["Gismu"]["phonemes"], expected_klama,
+            "{flags:?}"
+        );
+        assert_eq!(
+            report[1]["classification"]["phonemes"], expected_ia,
+            "{flags:?}"
+        );
+        assert_eq!(
+            report[1]["word"][0]["PlainWord"]["Cmavo"]["phonemes"], expected_ia,
+            "{flags:?}"
+        );
+
+        let mut text_args = vec!["jbotci", "vlatai"];
+        text_args.extend_from_slice(flags);
+        text_args.extend(["klama", "ia"]);
+        let text_run = run_cli_capture(&text_args, false);
+        assert_eq!(text_run.status, CliStatus::Success, "{flags:?}");
+        assert!(
+            text_run
+                .stdout
+                .contains(&format!("phonemes: {expected_klama}\n")),
+            "{flags:?}: {}",
+            text_run.stdout
+        );
+        assert!(
+            text_run
+                .stdout
+                .contains(&format!("phonemes: {expected_ia}\n")),
+            "{flags:?}: {}",
+            text_run.stdout
+        );
+    }
+
+    // Input `kláma` stays literal even under `--ascii`, while phonemes and span follow the rules.
+    let literal_json = run_cli_capture(
+        &["jbotci", "vlatai", "--ascii", "--format", "json", "kláma"],
+        false,
+    );
+    assert_eq!(literal_json.status, CliStatus::Success);
+    let literal_value: serde_json::Value =
+        serde_json::from_str(&literal_json.stdout).expect("valid JSON");
+    assert_eq!(literal_value[0]["input"], "kláma");
+    assert_eq!(literal_value[0]["classification"]["phonemes"], "klama");
+    assert_eq!(
+        literal_value[0]["word"][0]["PlainWord"]["Gismu"]["phonemes"],
+        "klama"
+    );
+    assert_eq!(
+        literal_value[0]["word"][0]["PlainWord"]["Gismu"]["span"],
+        serde_json::json!([0, "kláma".chars().count()])
+    );
+
+    let literal_text = run_cli_capture(&["jbotci", "vlatai", "--ascii", "kláma"], false);
+    assert_eq!(literal_text.status, CliStatus::Success);
+    assert!(literal_text.stdout.starts_with("valsi: kláma\n"));
+    assert!(literal_text.stdout.contains("phonemes: klama\n"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_lujvo_pieces_follow_ascii_and_stress_marks_in_text_and_json() {
+    let ascii_text = run_cli_capture(&["jbotci", "vlatai", "--ascii", "jetcybolxada"], false);
+    assert_eq!(ascii_text.status, CliStatus::Success);
+    assert!(ascii_text.stdout.contains("phonemes: jetcybolxada\n"));
+    assert!(ascii_text.stdout.contains("split: jetc-y-bolxada\n"));
+    assert!(ascii_text.stdout.contains("  - rafsi: jetc "));
+    assert!(ascii_text.stdout.contains("  - hyphen: y\n"));
+    assert!(ascii_text.stdout.contains("  - rafsi: bolxada "));
+    assert!(!ascii_text.stdout.contains("bolxáda"));
+
+    let ascii_json = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--ascii",
+            "--format",
+            "json",
+            "jetcybolxada",
+        ],
+        false,
+    );
+    assert_eq!(ascii_json.status, CliStatus::Success);
+    let ascii_value: serde_json::Value =
+        serde_json::from_str(&ascii_json.stdout).expect("valid JSON");
+    assert_eq!(ascii_value[0]["classification"]["phonemes"], "jetcybolxada");
+    assert_eq!(ascii_value[0]["classification"]["split"], "jetc-y-bolxada");
+    let ascii_parts: Vec<&str> = ascii_value[0]["classification"]["parts"]
+        .as_array()
+        .expect("lujvo parts")
+        .iter()
+        .map(|part| part["text"].as_str().expect("part text"))
+        .collect();
+    assert_eq!(ascii_parts, ["jetc", "y", "bolxada"]);
+    assert_eq!(
+        ascii_value[0]["word"][0]["PlainWord"]["Lujvo"]["parts"],
+        serde_json::json!([
+            {"Rafsi": "jetc"},
+            {"Hyphen": "y"},
+            {"Rafsi": "bolxada"},
+        ])
+    );
+
+    let caps_text = run_cli_capture(
+        &["jbotci", "vlatai", "--mark-stress", "caps", "jetcybolxada"],
+        false,
+    );
+    assert_eq!(caps_text.status, CliStatus::Success);
+    assert!(caps_text.stdout.contains("phonemes: jetcybolxAda\n"));
+    assert!(caps_text.stdout.contains("split: jetc-y-bolxAda\n"));
+    assert!(caps_text.stdout.contains("  - rafsi: bolxAda "));
+
+    let caps_json = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "--mark-stress",
+            "caps",
+            "--format",
+            "json",
+            "jetcybolxada",
+        ],
+        false,
+    );
+    assert_eq!(caps_json.status, CliStatus::Success);
+    let caps_value: serde_json::Value =
+        serde_json::from_str(&caps_json.stdout).expect("valid JSON");
+    assert_eq!(caps_value[0]["classification"]["phonemes"], "jetcybolxAda");
+    assert_eq!(caps_value[0]["classification"]["split"], "jetc-y-bolxAda");
+    assert_eq!(
+        caps_value[0]["classification"]["parts"][2]["text"],
+        "bolxAda"
+    );
+    assert_eq!(
+        caps_value[0]["word"][0]["PlainWord"]["Lujvo"]["parts"][2],
+        serde_json::json!({"Rafsi": "bolxAda"})
+    );
 }
