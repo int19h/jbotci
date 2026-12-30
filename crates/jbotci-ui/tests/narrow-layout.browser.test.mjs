@@ -915,3 +915,371 @@ test("the dialect field, its picker, and Parse stay inside the viewport without 
     }
   });
 });
+
+async function openPath(context, path, waitSelector) {
+  const page = await context.newPage();
+  const base = url.endsWith("/") ? url : url + "/";
+  await page.goto(new URL(path.replace(/^\//, ""), base).href);
+  await page.waitForSelector(waitSelector, { timeout: 120_000 });
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await painted(page);
+  return page;
+}
+
+test("vlacku and cukta mode buttons stay inside the viewport with large text", { skip: !url, timeout: 120_000 }, async (t) => {
+  const browser = await launch(t);
+  const issueVlackuCases = [
+    [320, 150], [320, 200],
+    [360, 150], [360, 200],
+    [393, 150], [393, 200],
+  ];
+  const allCases = [
+    [320, 100], [320, 150], [320, 200],
+    [360, 100], [360, 150], [360, 200],
+    [393, 100], [393, 150], [393, 200],
+    [760, 100], [760, 150], [760, 200],
+    [1280, 100],
+  ];
+
+  const assertButtonsInViewport = (contextLabel, innerWidth, buttons) => {
+    for (const btn of buttons) {
+      assert.ok(btn.box.width > 0 && btn.box.height > 0, `${contextLabel}: ${btn.text} has a positive box`);
+      assert.ok(btn.box.left >= -0.5, `${contextLabel}: ${btn.text} left ${btn.box.left} stays inside viewport`);
+      assert.ok(btn.box.right <= innerWidth + 0.5,
+        `${contextLabel}: ${btn.text} right ${btn.box.right} stays inside ${innerWidth}`);
+    }
+    for (let i = 0; i < buttons.length; i++) {
+      for (let j = i + 1; j < buttons.length; j++) {
+        assert.equal(boxesOverlap(buttons[i].box, buttons[j].box), false,
+          `${contextLabel}: ${buttons[i].text} and ${buttons[j].text} do not overlap`);
+      }
+    }
+  };
+
+  const assertBracketCoversGroup = (contextLabel, labelName, labelBox, groupButtons) => {
+    const groupLeft = Math.min(...groupButtons.map((btn) => btn.box.left));
+    const groupRight = Math.max(...groupButtons.map((btn) => btn.box.right));
+    const groupTop = Math.min(...groupButtons.map((btn) => btn.box.top));
+    assert.ok(labelBox.bottom <= groupTop + 0.5,
+      `${contextLabel}: ${labelName} bracket sits above its buttons (${labelBox.bottom} <= ${groupTop})`);
+    assert.ok(Math.abs(labelBox.left - groupLeft) <= 2.5,
+      `${contextLabel}: ${labelName} bracket left ${labelBox.left} aligns with group left ${groupLeft}`);
+    assert.ok(Math.abs(labelBox.right - groupRight) <= 2.5,
+      `${contextLabel}: ${labelName} bracket right ${labelBox.right} aligns with group right ${groupRight}`);
+  };
+
+  await t.test("vlacku mode buttons and brackets fit across all modes and sizes", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+    t.after(() => context.close());
+    const page = await openPath(context, "/vlacku?mode=sound", ".vlacku-mode-selector");
+
+    const measureVlacku = () => page.evaluate(() => {
+      const rect = (el) => el.getBoundingClientRect().toJSON();
+      const wrap = document.querySelector(".vlacku-mode-selector");
+      const pane = document.querySelector(".spa-main");
+      const buttons = Array.from(wrap.querySelectorAll("button.dictionary-mode-toggle"), (btn) => ({
+        text: btn.textContent.trim(),
+        pressed: btn.getAttribute("aria-pressed"),
+        box: rect(btn),
+      }));
+      return {
+        innerWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth,
+        paneScrollWidth: pane.scrollWidth,
+        paneClientWidth: pane.clientWidth,
+        queryInput: rect(document.querySelector(".vlacku-page .query-input")),
+        similarLabel: rect(wrap.querySelector(".mode-bracket-label.is-similar")),
+        exactLabel: rect(wrap.querySelector(".mode-bracket-label.is-exact")),
+        buttons,
+      };
+    });
+
+    for (const [width, percent] of allCases) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      const m = await measureVlacku();
+      const contextLabel = `vlacku sound ${width}px at ${percent}%`;
+      assert.equal(m.buttons.length, 4, `${contextLabel}: four mode buttons`);
+      assertButtonsInViewport(contextLabel, m.innerWidth, m.buttons);
+      assert.ok(m.docScrollWidth <= m.innerWidth + 0.5,
+        `${contextLabel}: document scrollWidth ${m.docScrollWidth} fits ${m.innerWidth}`);
+      assert.ok(m.paneScrollWidth <= m.paneClientWidth + 0.5,
+        `${contextLabel}: spa-main scrollWidth ${m.paneScrollWidth} fits ${m.paneClientWidth}`);
+      assert.ok(m.queryInput.left >= -0.5 && m.queryInput.right <= m.innerWidth + 0.5,
+        `${contextLabel}: query input stays inside viewport`);
+
+      const [meaning, sound, word, rafsi] = m.buttons;
+      assertBracketCoversGroup(contextLabel, "similar", m.similarLabel, [meaning, sound]);
+      assertBracketCoversGroup(contextLabel, "exact", m.exactLabel, [word, rafsi]);
+
+      if (percent === 100 || width === 760) {
+        for (const btn of m.buttons) {
+          assert.ok(Math.abs(btn.box.top - meaning.box.top) <= 1,
+            `${contextLabel}: ${btn.text} stays on the single row`);
+        }
+      }
+      if ((percent === 150 && [320, 360, 393].includes(width)) || (percent === 200 && width === 393)) {
+        assert.ok(Math.abs(meaning.box.top - sound.box.top) <= 1,
+          `${contextLabel}: similar buttons share row 1`);
+        assert.ok(Math.abs(word.box.top - rafsi.box.top) <= 1,
+          `${contextLabel}: exact buttons share row 2`);
+        assert.ok(m.exactLabel.top >= Math.max(meaning.box.bottom, sound.box.bottom) - 0.5,
+          `${contextLabel}: exact group wraps below similar group`);
+      }
+      if (width === 320 && percent === 200) {
+        assert.ok(sound.box.top >= meaning.box.bottom - 0.5,
+          `${contextLabel}: sound wraps below meaning when similar alone exceeds width`);
+        assert.ok(Math.abs(word.box.top - rafsi.box.top) <= 1,
+          `${contextLabel}: exact buttons stay on one row`);
+      }
+    }
+
+    // Check every vlacku mode at all six issue widths/sizes and at 100%.
+    const group = page.getByRole("group", { name: "Dictionary search mode" });
+    for (const [width, percent] of [...issueVlackuCases, [320, 100]]) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      for (const modeName of ["meaning", "sound", "word", "rafsi"]) {
+        const button = group.getByRole("button", { name: modeName, exact: true });
+        await button.click();
+        await painted(page);
+        assert.equal(await button.getAttribute("aria-pressed"), "true",
+          `vlacku ${modeName} ${width}px at ${percent}%: selected`);
+        const m = await measureVlacku();
+        const contextLabel = `vlacku ${modeName} ${width}px at ${percent}%`;
+        assertButtonsInViewport(contextLabel, m.innerWidth, m.buttons);
+        assert.ok(m.docScrollWidth <= m.innerWidth + 0.5,
+          `${contextLabel}: no document horizontal scroll`);
+        assert.ok(m.paneScrollWidth <= m.paneClientWidth + 0.5,
+          `${contextLabel}: no pane horizontal scroll`);
+      }
+    }
+  });
+
+  await t.test("vlacku mode buttons keep accessible names and Tab order when wrapped", async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 760 } });
+    t.after(() => context.close());
+    const page = await openPath(context, "/vlacku?mode=sound", ".vlacku-mode-selector");
+    await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+    await painted(page);
+
+    const group = page.getByRole("group", { name: "Dictionary search mode" });
+    const names = ["meaning", "sound", "word", "rafsi"];
+    const buttons = names.map((name) => group.getByRole("button", { name, exact: true }));
+    await buttons[0].focus();
+    for (let i = 0; i < names.length; i++) {
+      if (i > 0) await page.keyboard.press("Tab");
+      await painted(page);
+      assert.equal(await buttons[i].evaluate((el) => el === document.activeElement), true,
+        `Tab step ${i} focuses ${names[i]}`);
+      const box = await buttons[i].boundingBox();
+      assert.ok(box && box.x >= -0.5 && box.x + box.width <= 320.5,
+        `focused ${names[i]} stays inside 320px viewport`);
+    }
+  });
+
+  await t.test("cukta search mode buttons, brackets, and query input fit across modes and sizes", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+    t.after(() => context.close());
+    const page = await openPath(context, "/cukta/search", ".cll-search-controls .mode-selector-wrap");
+
+    const measureCukta = () => page.evaluate(() => {
+      const rect = (el) => el.getBoundingClientRect().toJSON();
+      const wrap = document.querySelector(".cll-search-controls .mode-selector-wrap");
+      const main = document.querySelector(".cll-main");
+      const buttons = Array.from(wrap.querySelectorAll("button.dictionary-mode-toggle"), (btn) => ({
+        text: btn.textContent.trim(),
+        pressed: btn.getAttribute("aria-pressed"),
+        box: rect(btn),
+      }));
+      const labels = Array.from(wrap.querySelectorAll(".mode-bracket-label"), (el) => ({
+        text: el.textContent.trim().toLowerCase(),
+        box: rect(el),
+      }));
+      return {
+        innerWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth,
+        mainScrollWidth: main.scrollWidth,
+        mainClientWidth: main.clientWidth,
+        queryInput: rect(document.querySelector(".cll-search-form .query-input")),
+        labels,
+        buttons,
+      };
+    });
+
+    const cuktaCases = [
+      [320, 200], [320, 150], [320, 100],
+      [360, 200], [360, 150], [360, 100],
+      [393, 200], [393, 150], [393, 100],
+      [760, 200], [760, 150], [760, 100],
+      [1280, 100],
+    ];
+    const group = page.getByRole("group", { name: "CLL search mode" });
+    for (const [width, percent] of cuktaCases) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      for (const modeName of ["meaning", "word"]) {
+        const button = group.getByRole("button", { name: modeName, exact: true });
+        await button.click();
+        await painted(page);
+
+        const m = await measureCukta();
+        const contextLabel = `cukta ${modeName} ${width}px at ${percent}%`;
+        assert.equal(m.buttons.length, 2, `${contextLabel}: two mode buttons`);
+        assertButtonsInViewport(contextLabel, m.innerWidth, m.buttons);
+        assert.ok(m.docScrollWidth <= m.innerWidth + 0.5,
+          `${contextLabel}: document scrollWidth ${m.docScrollWidth} fits ${m.innerWidth}`);
+        assert.ok(m.mainScrollWidth <= m.mainClientWidth + 0.5,
+          `${contextLabel}: cll-main scrollWidth ${m.mainScrollWidth} fits ${m.mainClientWidth}`);
+        assert.ok(m.queryInput.left >= -0.5 && m.queryInput.right <= m.innerWidth + 0.5,
+          `${contextLabel}: query input stays inside viewport (${m.queryInput.right} <= ${m.innerWidth})`);
+
+        const [meaning, word] = m.buttons;
+        assertBracketCoversGroup(contextLabel, "similar", m.labels[0].box, [meaning]);
+        assertBracketCoversGroup(contextLabel, "contains", m.labels[1].box, [word]);
+
+        if (!(width === 320 && percent === 200)) {
+          assert.ok(Math.abs(meaning.box.top - word.box.top) <= 1,
+            `${contextLabel}: mode buttons stay on one row`);
+        }
+      }
+    }
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+    await painted(page);
+    const meaningBtn = group.getByRole("button", { name: "meaning", exact: true });
+    const wordBtn = group.getByRole("button", { name: "word", exact: true });
+    await meaningBtn.focus();
+    await painted(page);
+    assert.equal(await meaningBtn.evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.press("Tab");
+    await painted(page);
+    assert.equal(await wordBtn.evaluate((el) => el === document.activeElement), true);
+  });
+});
+
+test("vlacku controls stay settled across scrollbar boundaries and result lengths", { skip: !url, timeout: 120_000 }, async (t) => {
+  const browser = await launch(t);
+
+  const sampleFrames = (page, count = 30) => page.evaluate(async (frames) => {
+    const controls = document.querySelector(".vlacku-page .dictionary-form > .dictionary-controls");
+    const pane = document.querySelector(".spa-main");
+    const query = document.querySelector(".vlacku-page .dictionary-form .query-input");
+    const samples = [];
+    for (let i = 0; i < frames; i++) {
+      await new Promise(requestAnimationFrame);
+      samples.push({
+        controlsClass: controls.className,
+        paneClientWidth: pane.clientWidth,
+        gutter: pane.offsetWidth - pane.clientWidth,
+        queryTop: Math.round(query.getBoundingClientRect().top),
+        hasFilters: Boolean(controls.querySelector(".filters-button")),
+      });
+    }
+    return samples;
+  }, count);
+
+  const checkBoundary = async (targetWidth, height, fromWidths) => {
+    const context = await browser.newContext({ viewport: { width: 700, height: 900 } });
+    t.after(() => context.close());
+    const page = await openPath(context, "/vlacku/plise", ".dictionary-result-card, .result-card");
+    const settled = [];
+    for (const startWidth of fromWidths) {
+      await page.setViewportSize({ width: startWidth, height });
+      await painted(page);
+      await page.setViewportSize({ width: targetWidth, height });
+      await painted(page);
+      const frames = await sampleFrames(page, 30);
+      const first = frames[0];
+      for (let i = 1; i < frames.length; i++) {
+        assert.deepEqual(frames[i], first,
+          `${targetWidth}x${height} from ${startWidth}: frame ${i} drifted (${JSON.stringify(frames[i])} vs ${JSON.stringify(first)})`);
+      }
+      settled.push({ startWidth, first });
+    }
+    assert.deepEqual(settled[0].first, settled[1].first,
+      `${targetWidth}x${height}: settled layout differs by approach direction (${JSON.stringify(settled[0])} vs ${JSON.stringify(settled[1])})`);
+    if (headed && engine === "chromium") {
+      assert.ok(settled[0].first.gutter > 0, `${targetWidth}x${height}: classic scrollbar reserves gutter width`);
+    }
+  };
+
+  await t.test("vlacku 371x411 settles identically from 359 and 387 without moving the query input", async () => {
+    await checkBoundary(371, 411, [359, 387]);
+  });
+
+  await t.test("vlacku 725x418 settles identically from 713 and 741 without moving the query input", async () => {
+    await checkBoundary(725, 418, [713, 741]);
+  });
+
+  await t.test("vlacku reserves stable scrollbar gutter so 1280px content does not shift when results arrive", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+    t.after(() => context.close());
+
+    const snapshotVlacku = (page) => page.evaluate(() => {
+      const pane = document.querySelector(".spa-main");
+      const appPage = document.querySelector(".app-page");
+      const controls = document.querySelector(".vlacku-page .dictionary-form > .dictionary-controls");
+      const query = document.querySelector(".vlacku-page .dictionary-form .query-input");
+      const rect = (el) => el.getBoundingClientRect().toJSON();
+      return {
+        gutter: pane.offsetWidth - pane.clientWidth,
+        paneClientWidth: pane.clientWidth,
+        overflow: pane.scrollHeight > pane.clientHeight,
+        gutterMode: getComputedStyle(pane).scrollbarGutter,
+        paneColor: getComputedStyle(pane).backgroundColor,
+        pageColor: getComputedStyle(appPage).backgroundColor,
+        controls: rect(controls),
+        query: rect(query),
+      };
+    });
+
+    const shortPage = await openPath(context, "/vlacku/plise", ".dictionary-result-card, .result-card");
+    const shortBox = await snapshotVlacku(shortPage);
+    await shortPage.close();
+
+    const longPage = await openPath(context, "/vlacku?mode=word&q=%2Fa%2F", ".dictionary-result-card, .result-card");
+    const longBox = await snapshotVlacku(longPage);
+    await longPage.close();
+
+    assert.equal(shortBox.overflow, false, "short result does not overflow vertically at 1280x760");
+    assert.equal(longBox.overflow, true, "long result overflows vertically at 1280x760");
+    assert.equal(shortBox.paneClientWidth, longBox.paneClientWidth,
+      "pane clientWidth stays constant when results arrive");
+    assert.equal(shortBox.gutter, longBox.gutter,
+      "scrollbar gutter stays constant when results arrive");
+    assert.ok(Math.abs(shortBox.controls.left - longBox.controls.left) <= 0.5,
+      `controls left stays still (${shortBox.controls.left} vs ${longBox.controls.left})`);
+    assert.ok(Math.abs(shortBox.query.left - longBox.query.left) <= 0.5,
+      `query input left stays still (${shortBox.query.left} vs ${longBox.query.left})`);
+    assert.ok(Math.abs(shortBox.query.width - longBox.query.width) <= 0.5,
+      `query input width stays still (${shortBox.query.width} vs ${longBox.query.width})`);
+    assert.equal(shortBox.gutterMode, "stable", "vlacku scroll pane uses scrollbar-gutter: stable");
+    assert.equal(shortBox.paneColor, shortBox.pageColor, "vlacku scroll pane background matches page background");
+    if (headed && engine === "chromium") {
+      assert.ok(shortBox.gutter > 0, "classic scrollbar takes width even with a short result");
+    }
+
+    const mobileContext = await browser.newContext({
+      viewport: { width: 393, height: 760 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      const mobilePage = await openPath(mobileContext, "/vlacku/plise", ".dictionary-result-card, .result-card");
+      const mobileBox = await snapshotVlacku(mobilePage);
+      assert.equal(mobileBox.gutterMode, "stable", "mobile vlacku keeps scrollbar-gutter: stable");
+      assert.equal(mobileBox.gutter, 0, "overlay scrollbars on phones reserve no gutter width");
+      await mobilePage.close();
+    } finally {
+      await mobileContext.close();
+    }
+  });
+});

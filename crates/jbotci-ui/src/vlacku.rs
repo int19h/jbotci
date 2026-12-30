@@ -450,8 +450,11 @@ pub(super) fn render_vlacku_controls_probes(
 
 /// The search mode selector: two bracket groups of two buttons.
 ///
-/// Only the buttons under one bracket label share a width, so the label can
-/// centre over its pair; the label cells are the real group widths.
+/// Each bracket label shares a group box with its pair of buttons, so the
+/// selector can wrap between the two groups while keeping each label centered
+/// over its pair. Both buttons in a pair reserve the bold width of both labels,
+/// so they keep equal widths on one row and wrap inside the group only when the
+/// group alone is wider than the available space.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_vlacku_mode_selector(
@@ -463,15 +466,19 @@ pub(super) fn render_vlacku_mode_selector(
         div { class: "dictionary-mode-control",
             div { class: "mode-toggle-row",
                 div { class: "mode-selector-wrap vlacku-mode-selector", role: "group", aria_label: "Dictionary search mode",
-                    span { class: "mode-bracket-label is-similar", aria_hidden: "true", "similar" }
-                    span { class: "mode-bracket-label is-exact", aria_hidden: "true", "exact" }
-                    div { class: "mode-toggle-subgroup is-similar",
-                        { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Meaning, "meaning", false) }
-                        { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Sound, "sound", false) }
+                    div { class: "mode-bracket-group is-similar",
+                        span { class: "mode-bracket-label is-similar", aria_hidden: "true", "similar" }
+                        div { class: "mode-toggle-subgroup is-similar",
+                            { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Meaning, "meaning", "sound", false) }
+                            { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Sound, "sound", "meaning", false) }
+                        }
                     }
-                    div { class: "mode-toggle-subgroup is-exact",
-                        { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Word, "word", false) }
-                        { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Rafsi, "rafsi", false) }
+                    div { class: "mode-bracket-group is-exact",
+                        span { class: "mode-bracket-label is-exact", aria_hidden: "true", "exact" }
+                        div { class: "mode-toggle-subgroup is-exact",
+                            { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Word, "word", "rafsi", false) }
+                            { render_vlacku_mode_button(vlacku_draft_state, vlacku_committed_state, current, VlackuWebMode::Rafsi, "rafsi", "word", false) }
+                        }
                     }
                 }
             }
@@ -569,7 +576,7 @@ pub(super) fn render_vlacku_filters_button(
     }
 }
 
-#[requires(true)]
+#[requires(!label.is_empty() && !peer_label.is_empty())]
 #[ensures(true)]
 pub(super) fn render_vlacku_mode_button(
     mut vlacku_draft_state: Signal<VlackuDraftState>,
@@ -577,6 +584,7 @@ pub(super) fn render_vlacku_mode_button(
     current: VlackuWebMode,
     mode: VlackuWebMode,
     label: &'static str,
+    peer_label: &'static str,
     disabled: bool,
 ) -> Element {
     rsx! {
@@ -586,9 +594,11 @@ pub(super) fn render_vlacku_mode_button(
             disabled,
             title: vlacku_mode_title(mode, disabled),
             aria_pressed: pressed_attr(current == mode),
-            // The stylesheet reserves the bold width of this text in every
-            // button, so selecting a mode never changes the controls' width.
+            // The stylesheet reserves the bold width of both labels in the pair,
+            // so selecting a mode never changes width and a flex-wrapping pair
+            // keeps equal button widths on one row.
             "data-label": label,
+            "data-peer-label": peer_label,
             onclick: move |_| {
                 if !disabled {
                     let next = vlacku_draft_state.read().select_mode(mode);
