@@ -6861,6 +6861,25 @@ fn embedding_partial_success_uses_one_ready_sentence() {
 #[ensures(true)]
 fn embedding_partial_failure_keeps_the_advice_and_reason() {
     let error = "interrupted download";
+    #[cfg(not(target_arch = "wasm32"))]
+    let model = F2LLM_NATIVE_0_6B_MODEL_KEY;
+    #[cfg(target_arch = "wasm32")]
+    let model = F2LLM_330M_MODEL_KEY;
+    #[cfg(not(target_arch = "wasm32"))]
+    let key = format!("jbotci.embedding-setup-failure.{model}");
+    #[cfg(not(target_arch = "wasm32"))]
+    storage_set(&key, error);
+    let json = serde_json::json!({
+        "selectedModelKey": model,
+        "effectiveModelKey": model,
+        "status": "needs-update",
+        "detail": "old detail",
+        "lastSetupFailure": error,
+        "corpora": {
+            "vlacku-en": "verified-current",
+            "cukta-cll": "stale"
+        }
+    });
     let mut state = EmbeddingSettingsState {
         generation: 5,
         phase: EmbeddingSettingsPhase::ManualSetup,
@@ -6877,15 +6896,11 @@ fn embedding_partial_failure_keeps_the_advice_and_reason() {
     assert!(accept_embedding_final(
         &mut state,
         token,
-        &embedding_owner_status_json(
-            "needs-update",
-            "old detail",
-            "verified-current",
-            "stale",
-            true
-        ),
+        &json.to_string(),
         Some(error),
     ));
+    #[cfg(not(target_arch = "wasm32"))]
+    storage_set(&key, "");
     assert_eq!(state.detail, "Dictionary ready. Press Update for the CLL.");
     assert_eq!(state.last_setup_failure.as_deref(), Some(error));
     assert_eq!(
@@ -6910,7 +6925,7 @@ fn desktop_embedding_refresh_keeps_the_failure_for_the_same_model() {
     let model = F2LLM_NATIVE_160M_MODEL_KEY;
     let key = format!("jbotci.embedding-setup-failure.{model}");
     let reason = "Could not read remote catalog: HTTP 503.";
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "selectedModelKey": model,
         "effectiveModelKey": model,
         "status": "ready",
@@ -6937,14 +6952,18 @@ fn desktop_embedding_refresh_keeps_the_failure_for_the_same_model() {
         "Native embeddings are ready for semantic search."
     );
     assert_eq!(state.last_setup_failure.as_deref(), Some(reason));
-    let refresh = begin_embedding_run(&mut state, EmbeddingSettingsPhase::Refresh).unwrap();
+    json["status"] = serde_json::json!("needs-update");
+    json["corpora"]["cukta-cll"] = serde_json::json!("stale");
+    let failed_setup =
+        begin_embedding_run(&mut state, EmbeddingSettingsPhase::ManualSetup).unwrap();
     assert!(accept_embedding_final(
         &mut state,
-        refresh,
+        failed_setup,
         &json.to_string(),
-        None
+        Some(reason)
     ));
     assert_eq!(state.last_setup_failure, None);
+    assert_eq!(state.detail, "Dictionary ready. Press Update for the CLL.");
 }
 
 #[test]

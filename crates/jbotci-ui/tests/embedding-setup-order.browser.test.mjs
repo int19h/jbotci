@@ -443,6 +443,33 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     }
   });
 
+  await t.test("a good status reply with no failure clears an earlier Download error", async () => {
+    const { context, page } = await openSettings(browser);
+    try {
+      const before = await callCount(page);
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      const setup = await waitCall(page, { type: "setup", after: before, modelKey: MODEL_330 });
+      await release(page, setup.index, { error: "Could not read remote catalog: HTTP 503." });
+      const follow = await waitCall(page, {
+        type: "status",
+        after: setup.index + 1,
+        modelKey: MODEL_330,
+        setupActive: false,
+      });
+      const detail = "Using cached vector pack with local query embeddings.";
+      await release(page, follow.index, {
+        value: statusValue("ready", detail, "verified-current", "verified-current", {
+          lastSetupFailure: null,
+        }),
+      });
+      await page.getByText(detail, { exact: true }).waitFor();
+      assert.equal((await readSettings(page)).status, "ready");
+      assert.equal(await page.getByText(/^The last download failed:/).count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const order of ["before", "after"]) {
     await t.test(`an old poll cannot change the model ${order} the next Update starts`, async () => {
       const { context, page, errors } = await openSettings(browser);

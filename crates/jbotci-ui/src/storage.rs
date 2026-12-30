@@ -419,8 +419,17 @@ static NATIVE_STORAGE_ACCESS: jbotci_process_table::ProcessTable<Mutex<()>> =
 #[requires(!key.is_empty())]
 #[ensures(true)]
 pub(super) fn native_storage_get(key: &str) -> Option<String> {
-    let _access = NATIVE_STORAGE_ACCESS.lock().ok()?;
-    native_storage_values().ok()?.get(key).cloned()
+    native_storage_read(key).ok().flatten()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(!key.is_empty())]
+#[ensures(true)]
+pub(super) fn native_storage_read(key: &str) -> Result<Option<String>, String> {
+    let _access = NATIVE_STORAGE_ACCESS
+        .lock()
+        .map_err(|_| "failed to lock native settings access".to_owned())?;
+    Ok(native_storage_values()?.remove(key))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -3936,17 +3936,13 @@ pub(super) fn accept_embedding_final(
         decoded.webgpu_available = previous_webgpu;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(reason) = storage_get(&native_embedding_failure_key(&decoded.effective_model_key))
-        .filter(|reason| !reason.is_empty())
     {
-        decoded.last_setup_failure = Some(reason);
+        decoded.last_setup_failure =
+            native_storage_read(&native_embedding_failure_key(&decoded.effective_model_key))
+                .unwrap_or_else(|_| setup_error.map(str::to_owned))
+                .filter(|reason| !reason.is_empty());
     }
-    if decoded.last_setup_failure.is_none() {
-        decoded.last_setup_failure = setup_error
-            .filter(|reason| !reason.is_empty())
-            .map(str::to_owned);
-    }
-    if token.phase.is_setup() && decoded.last_setup_failure.is_none() {
+    if token.phase.is_setup() && setup_error.is_none() {
         if let Some(detail) = embedding_partial_ready_detail(&decoded.corpora) {
             decoded.detail = detail.to_owned();
         }
