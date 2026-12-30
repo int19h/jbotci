@@ -1467,7 +1467,7 @@ impl CllCmavoListCell {
         }
     }
 
-    /// The adjacent valsi parts of this cell.
+    /// The adjacent valsi or split word parts of this cell.
     ///
     /// The cell records that rule 12 applies. Empty valsi elements are
     /// discarded after that decision, so zero or one part can remain. Each
@@ -1475,7 +1475,8 @@ impl CllCmavoListCell {
     /// An ordinary cell returns none.
     #[requires(true)]
     #[ensures(match self.as_data() {
-        data!(CllCmavoListCell::Other { .. }) | data!(CllCmavoListCell::Word { .. }) => {
+        data!(CllCmavoListCell::Word {inlines,..}) => ret.is_none() || inlines.len()>1,
+        data!(CllCmavoListCell::Other { .. }) => {
             ret.is_none()
         }
         data!(CllCmavoListCell::Adjacent { inlines, .. }) => {
@@ -1485,6 +1486,9 @@ impl CllCmavoListCell {
     pub fn word_parts(&self) -> Option<Vec<crate::cmavo_table::CllCmavoWordPart<'_>>> {
         match self.as_data() {
             data!(CllCmavoListCell::Adjacent { inlines, .. }) => {
+                crate::cmavo_table::cmavo_word_parts(inlines)
+            }
+            data!(CllCmavoListCell::Word { inlines, .. }) if inlines.len() > 1 => {
                 crate::cmavo_table::cmavo_word_parts(inlines)
             }
             data!(CllCmavoListCell::Word { .. }) | data!(CllCmavoListCell::Other { .. }) => None,
@@ -1730,6 +1734,9 @@ pub enum CllLanguageSpanKind {
     /// finds the word. The tags use the same normalization as a dictionary
     /// link. A `jbophrase` span does not use this kind.
     MarkedValsi,
+    /// The words and gaps of one original dictionary label. Its language
+    /// applies to the gaps too. It adds no visible markup.
+    WordGroup,
 }
 
 impl CllLanguageSpanKind {
@@ -1738,7 +1745,7 @@ impl CllLanguageSpanKind {
     pub fn role(&self) -> Option<CllPhraseRole> {
         match self {
             Self::ForeignPhrase { role } | Self::Phrase { role } => *role,
-            Self::StatusMark { .. } | Self::JboPhrase | Self::MarkedValsi => None,
+            Self::StatusMark { .. } | Self::JboPhrase | Self::MarkedValsi | Self::WordGroup => None,
         }
     }
 
@@ -1771,7 +1778,9 @@ pub fn cll_lojban_context(
         None => {
             matches!(
                 kind,
-                CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi
+                CllLanguageSpanKind::JboPhrase
+                    | CllLanguageSpanKind::MarkedValsi
+                    | CllLanguageSpanKind::WordGroup
             ) || parent
         }
     }

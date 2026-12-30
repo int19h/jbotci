@@ -1111,7 +1111,7 @@ pub(super) fn render_cukta_mode_button(
             class: vlacku_mode_class(option_selected),
             r#type: "button",
             disabled: option_disabled,
-            title: if mode == CuktaWebMode::Meaning { "Find CLL passages with similar meaning" } else { "Find CLL passages containing this word" },
+            title: if mode == CuktaWebMode::Meaning { "Find CLL passages with similar meaning" } else { "Find a term or consecutive Lojban words in this order" },
             aria_pressed: pressed_attr(option_selected),
             onclick: move |_| {
                 if !option_disabled {
@@ -2997,6 +2997,15 @@ fn cll_inline_view(
             )
         }
         CllInline::LanguageSpan {
+            kind: jbotci_cll::CllLanguageSpanKind::WordGroup,
+            inlines,
+            ..
+        } => page_find_seq(cll_inline_children(
+            context,
+            inlines,
+            scope.in_link(CllLinkKind::Dictionary),
+        )),
+        CllInline::LanguageSpan {
             kind,
             language,
             inlines,
@@ -3152,6 +3161,13 @@ fn cll_interlinear_view(
         let row_views = rows
             .iter()
             .map(|row| {
+                let converted = row.display_row(context.orthography);
+                let context = if converted.is_some() {
+                    CllViewContext { orthography: GentufaOrthography::Latin, ..context }
+                } else {
+                    context
+                };
+                let row = converted.as_ref().unwrap_or(row);
                 let kind = row.kind.as_str();
                 let row_scope = CllLanguageScope::lojban_if(row.kind.is_lojban());
                 if aligned && row.kind.is_word_aligned() {

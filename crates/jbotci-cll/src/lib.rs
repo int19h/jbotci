@@ -32,6 +32,11 @@ mod xml_space;
 use xml_space::{is_all_xml_space, plain_text_projection, split_plain_space};
 
 mod import;
+#[allow(dead_code)]
+mod reading;
+#[cfg(test)]
+mod reading_tests;
+mod word_links;
 #[cfg(feature = "site_access_probe")]
 pub use import::embedded_site_access_count;
 #[cfg(test)]
@@ -89,10 +94,11 @@ mod search;
 use search::block_tagged_words;
 pub use search::search_chunk_kind_label;
 pub use search::{
-    CllSearchChunk, CllSearchChunkKind, CllSearchMatch, CuktaRequest, CuktaSearchMode,
-    CuktaSearchOutput, CuktaSearchWindow, CuktaTargetFilter, clamp_cukta_result_count,
-    cll_search_all_chunks, cll_search_section_chunks, collect_tagged_words, cukta_search,
-    cukta_word_search_matches, parse_word_search_terms, truncate_preview,
+    CllSearchChunk, CllSearchChunkKind, CllSearchMatch, CllWordQuery, CllWordTags, CuktaRequest,
+    CuktaSearchMode, CuktaSearchOutput, CuktaSearchWindow, CuktaTargetFilter,
+    clamp_cukta_result_count, cll_search_all_chunks, cll_search_section_chunks,
+    collect_tagged_words, cukta_search, cukta_word_search_matches, parse_word_search_terms,
+    truncate_preview,
 };
 use search::{build_search_chunks, example_plain_text};
 
@@ -1443,8 +1449,7 @@ impl CllBlockVisitor for BlockTextVisitor<'_> {
                 for line in lines {
                     match line {
                         CllInterlinearLine::Row { row } => {
-                            let row_context = context
-                                .with_scope(CllLanguageScope::lojban_if(row.kind.is_lojban()));
+                            let (row, row_context) = row.for_render(context);
                             for cell in &row.cells {
                                 self.push_inlines(cell, row_context);
                             }
@@ -2917,7 +2922,7 @@ mod tests {
             ),
             (
                 "9.6",
-                "be320c146a979d6bd6836d4f7d9b5d8edbf9bb67aa021e6d14378982e06594bd",
+                "34315b6bf6b1e10931d73a10ba444d84cf903338512cede9373dd62b9877a100",
             ),
             (
                 "section-EBNF",
@@ -3019,6 +3024,7 @@ mod tests {
         .expect("test XML should parse");
         let context = test_section_context();
         let mut parse_state = BlockParseState {
+            readings: &mut Default::default(),
             chapter_example_counter: 0,
             section_ids: std::collections::HashMap::new(),
         };
@@ -4696,19 +4702,8 @@ mod tests {
                 .iter()
                 .all(|item| item.chunk.kind == CllSearchChunkKind::Section)
         );
-        assert_eq!(
-            collect_tagged_words("lojbanh")
-                .into_iter()
-                .next()
-                .as_deref(),
-            Some("lojban'")
-        );
-        assert_eq!(
-            parse_word_search_terms("шой")
-                .into_iter()
-                .collect::<Vec<_>>(),
-            vec!["coi"]
-        );
+        assert!(collect_tagged_words("lojbanh").contains("lojban'"));
+        assert!(collect_tagged_words("coi").contains("шой"));
         assert_eq!(normalize_valsis_query("\u{ed86}\u{eda8}"), "coi");
 
         let bapli = cukta_word_search_matches(
@@ -5408,6 +5403,8 @@ mod tests {
             cell_count
         );
         assert!(counts.bracketed <= counts.linked);
+        // The ordinary columns include five split compounds in the
+        // vocative scales (coico'o, re'inai, two je'enai and mu'onai).
         // (rows, cells, linked, bracketed, plain, adjacent, mixed-language
         // word cells, preserved dictionary links, preserved rafsi links)
         assert_eq!(
@@ -5422,7 +5419,7 @@ mod tests {
                 preserved_dictionary,
                 preserved_rafsi
             ),
-            (997, 3282, 1130, 48, 2145, 3, 4, 130, 16)
+            (997, 3282, 1130, 48, 2145, 3, 4, 135, 16)
         );
         // The edition writes `pino'o`, `pirau` and `roinai` as adjacent
         // `valsi` parts, and each part has a dictionary entry.
@@ -5542,11 +5539,33 @@ mod tests {
             }
             match target_for(text) {
                 Some(target) => {
-                    assert_eq!(
-                        whole_cell_dictionary_link(cell),
-                        Some((target, text)),
-                        "{label}"
-                    );
+                    let analysis = jbotci_morphology::analyze_valsi(text);
+                    let words = &analysis.result.words;
+                    if words.len() > 1 {
+                        assert_eq!(cell.len(), words.len(), "{label}");
+                        let mut start = 0;
+                        for (index, (part, word)) in cell.iter().zip(words).enumerate() {
+                            let end = if index + 1 == words.len() {
+                                text.len()
+                            } else {
+                                word.span().byte_end
+                            };
+                            let shown = &text[start..end];
+                            let expected = target_for(shown).expect("the part has a headword");
+                            assert_eq!(
+                                whole_cell_dictionary_link(std::slice::from_ref(part)),
+                                Some((expected, shown)),
+                                "{label}"
+                            );
+                            start = end;
+                        }
+                    } else {
+                        assert_eq!(
+                            whole_cell_dictionary_link(cell),
+                            Some((target, text)),
+                            "{label}"
+                        );
+                    }
                     counts.linked += 1;
                 }
                 None => {
@@ -5895,6 +5914,155 @@ mod tests {
         );
         for expected in ["| ми | шуску |", "| .куот. | I'm John | .куот. |"] {
             assert!(markdown.contains(expected), "{expected}\n{markdown}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_links_keep_the_printed_cell() {
+        let site = embedded_cll_site().unwrap();
+        for (label, columns, index, text, ranges, routes) in [
+            (
+                "Example 14.30",
+                8,
+                2,
+                "na.a",
+                [0..2, 3..4],
+                ["/vlacku/na", "/vlacku/a"],
+            ),
+            (
+                "Example 13.70",
+                1,
+                0,
+                "pei.o'u",
+                [0..3, 4..7],
+                ["/vlacku/pei", "/vlacku/o'u"],
+            ),
+        ] {
+            let example = book_example(site, label);
+            let CllBlock::InterlinearGloss { lines, .. } = &example.blocks[0] else {
+                panic!("{label}")
+            };
+            let row = lines[0].as_row().unwrap();
+            assert_eq!(row.cells.len(), columns);
+            let cell = &row.cells[index];
+            assert_eq!(inline_plain_text(cell), text);
+            let [
+                CllInline::LanguageSpan {
+                    kind: CllLanguageSpanKind::WordGroup,
+                    inlines: cell,
+                    ..
+                },
+            ] = cell.as_slice()
+            else {
+                panic!("{cell:?}")
+            };
+            assert_eq!(cell.len(), 3);
+            assert!(matches!(&cell[1],CllInline::Text(gap) if gap=="."));
+            let html = render_example(
+                site,
+                example,
+                CllRenderTarget::Html(CllLinkRenderMode::Web),
+                LojbanOrthography::Latin,
+            );
+            for (i, range) in ranges.into_iter().enumerate() {
+                let CllInline::Link {
+                    kind: CllLinkKind::Dictionary,
+                    target,
+                    inlines,
+                } = &cell[2 * i]
+                else {
+                    panic!("{text}")
+                };
+                assert_eq!(inline_plain_text(inlines), &text[range]);
+                assert_eq!(format!("/vlacku/{target}"), routes[i]);
+                assert!(
+                    html.contains(&format!("href=\"..{}\"", routes[i])),
+                    "{html}"
+                );
+            }
+            if index == 2 {
+                assert_eq!(
+                    whole_cell_dictionary_link(&row.cells[1]),
+                    Some(("djan", ".djan."))
+                );
+            }
+        }
+        let section = &site.sections_by_id["section-quantified-descriptions"];
+        let CllBlock::CmavoList { rows, .. } = &section.blocks[1] else {
+            panic!("expected the quantifier table");
+        };
+        let data!(CllCmavoListCell::Word { inlines, .. }) = rows[0][0].as_data() else {
+            panic!("piro must stay in one word cell");
+        };
+        assert_eq!(cmavo_cell_plain_text(inlines), "piro");
+        assert_eq!(inlines.len(), 2);
+        assert_eq!(
+            whole_cell_dictionary_link(&inlines[..1]),
+            Some(("pi", "pi"))
+        );
+        assert_eq!(
+            whole_cell_dictionary_link(&inlines[1..]),
+            Some(("ro", "ro"))
+        );
+        let plain = book_example(site, "Example 3.16");
+        assert!(
+            matches!(&plain.blocks[0], CllBlock::Paragraph{inlines,..} if matches!(inlines.as_slice(),[CllInline::Text(text)] if text.starts_with("pujenaicajeba")))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_quote_keeps_its_body_and_converts_both_openers() {
+        let site = embedded_cll_site().unwrap();
+        for (label, expected) in [
+            (
+                "Example 6.85",
+                "| ми | шуску | зой | .куот. | I'm John | .куот. |",
+            ),
+            (
+                "Example 19.79",
+                "| ми | шуску | зой | фъ. | gy. | .фъ. | си | зо | .джан. |",
+            ),
+        ] {
+            let example = book_example(site, label);
+            let md = render_example(
+                site,
+                example,
+                CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                LojbanOrthography::Cyrillic,
+            );
+            assert!(md.contains(expected), "{md}");
+            let html = render_example(
+                site,
+                example,
+                CllRenderTarget::Html(CllLinkRenderMode::Plain),
+                LojbanOrthography::Cyrillic,
+            );
+            assert!(html.contains("<td>зой</td>"), "{html}");
+            if label == "Example 19.79" {
+                assert!(
+                    html.contains("<td>gy.</td><td>.фъ.</td><td>си</td><td>зо</td>"),
+                    "{html}"
+                );
+            } else {
+                assert!(html.contains("I'm\u{a0}John"), "{html}");
+            }
+            for target in [
+                CllRenderTarget::Markdown(CllMarkdownDialect::GitHub),
+                CllRenderTarget::Html(CllLinkRenderMode::Plain),
+            ] {
+                let shown = render_example(site, example, target, LojbanOrthography::Zbalermorna);
+                assert!(shown.contains("\u{ed95}\u{eda8}"), "{shown}");
+                if label == "Example 19.79" {
+                    assert!(
+                        shown.contains("gy.") && shown.contains("\u{ed95}\u{eda3}"),
+                        "{shown}"
+                    );
+                }
+            }
         }
     }
 

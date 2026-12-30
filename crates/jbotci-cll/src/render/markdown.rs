@@ -744,6 +744,17 @@ fn render_inlines_markdown_in(
                 output.push(marks.close);
             }
             CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::WordGroup,
+                inlines,
+                ..
+            } => {
+                // Escape punctuation in the context of the whole label.
+                let text = inline_plain_text(inlines);
+                let shown = context.in_link(CllLinkKind::Dictionary).display(&text);
+                block_start
+                    .push_literal(&mut output, &dialect_text_in_scope(&shown, dialect, scope));
+            }
+            CllInline::LanguageSpan {
                 kind,
                 language,
                 inlines,
@@ -1246,9 +1257,6 @@ fn render_interlinear_markdown(
     let scope = output.scope();
     let dialect = CllMarkdownDialect::GitHub;
     // A row is Lojban by its kind, and a note is not Lojban, as on the web.
-    let row_context = |row: &CllInterlinearRow| {
-        context.with_scope(CllLanguageScope::lojban_if(row.kind.is_lojban()))
-    };
     let note_context = context.with_scope(CllLanguageScope::OUTSIDE);
     let cell_text = |cell: &[CllInline], row_context: CllTextContext| {
         markdown_table_cell_text(
@@ -1260,6 +1268,7 @@ fn render_interlinear_markdown(
         for line in lines {
             match line {
                 CllInterlinearLine::Row { row } => {
+                    let (row, row_context) = row.for_render(context);
                     let body = scope.join(
                         row.cells
                             .iter()
@@ -1268,7 +1277,7 @@ fn render_interlinear_markdown(
                                     cell,
                                     dialect,
                                     InlinePosition::MidLine,
-                                    row_context(row),
+                                    row_context,
                                     &scope,
                                 )
                             })
@@ -1309,10 +1318,11 @@ fn render_interlinear_markdown(
                     while let Some(CllInterlinearLine::Row { row }) = lines.get(index)
                         && row.kind == kind
                     {
+                        let (row, row_context) = row.for_render(context);
                         rows.push(
                             row.cells
                                 .iter()
-                                .map(|cell| cell_text(cell, row_context(row)))
+                                .map(|cell| cell_text(cell, row_context))
                                 .collect::<Vec<_>>(),
                         );
                         index += 1;
@@ -1324,6 +1334,7 @@ fn render_interlinear_markdown(
             line => {
                 match line {
                     CllInterlinearLine::Row { row } => {
+                        let (row, row_context) = row.for_render(context);
                         let body = scope.join(
                             row.cells
                                 .iter()
@@ -1332,7 +1343,7 @@ fn render_interlinear_markdown(
                                         cell,
                                         dialect,
                                         InlinePosition::MidLine,
-                                        row_context(row),
+                                        row_context,
                                         &scope,
                                     )
                                 })
@@ -1400,8 +1411,7 @@ fn render_interlinear_discord(
     for line in lines {
         let (label, body) = match line {
             CllInterlinearLine::Row { row } => {
-                let row_context =
-                    context.with_scope(CllLanguageScope::lojban_if(row.kind.is_lojban()));
+                let (row, row_context) = row.for_render(context);
                 (
                     row.kind.as_str(),
                     scope.join(
