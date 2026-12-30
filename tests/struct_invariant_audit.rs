@@ -618,10 +618,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The writer, color flag, cancellation token, and current style describe any serialization position.",
     ),
     (
-        "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceRenderer",
-        "The source, scope, buffer, and previous word describe any renderer position.",
-    ),
-    (
         "crates/jbotci-tree/src/lib.rs:StopAfterFirstAtom",
         "The test counter accepts every usize and stops after the first atom.",
     ),
@@ -2228,6 +2224,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-phonetic/src/lib.rs:AlineSimilarityScratch",
         "ALINE scratch rows are resized before scoring and arbitrary cached buffer contents are valid",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:AttributedBoundary",
+        "The boundary pairs a validated BoundaryFacts value with a borrowed validated SourceSpan without cross-field constraints.",
     ),
     (
         "crates/jbotci-phonetic/src/lib.rs:IpaTokenizedText",
