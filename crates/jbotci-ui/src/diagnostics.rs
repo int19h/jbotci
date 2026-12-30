@@ -808,16 +808,19 @@ pub(super) fn diagnostic_text_part_href(
 ) -> Option<String> {
     part.link
         .as_ref()
-        .map(|link| diagnostic_text_link_href(base_path, link))
+        .and_then(|link| diagnostic_text_link_href(base_path, link))
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn diagnostic_text_link_href(base_path: &str, link: &DiagnosticTextLink) -> String {
+#[ensures(ret.as_ref().is_none_or(|href| !href.is_empty()))]
+pub(super) fn diagnostic_text_link_href(
+    base_path: &str,
+    link: &DiagnosticTextLink,
+) -> Option<String> {
     if let Some(word) = link.vlacku_word() {
-        diagnostic_vlacku_href(base_path, word)
+        Some(diagnostic_vlacku_href(base_path, word))
     } else if let Some((section_id, anchor)) = link.cll_section() {
-        diagnostic_cukta_section_href(base_path, section_id, anchor)
+        Some(diagnostic_cukta_section_href(base_path, section_id, anchor))
     } else if let Some(rule_name) = link.ebnf_rule() {
         diagnostic_ebnf_rule_href(base_path, rule_name)
     } else {
@@ -850,13 +853,14 @@ pub(super) fn diagnostic_cukta_section_href(
 }
 
 #[requires(!rule_name.is_empty())]
-#[ensures(!ret.is_empty())]
-pub(super) fn diagnostic_ebnf_rule_href(base_path: &str, rule_name: &str) -> String {
-    diagnostic_cukta_section_href(
+#[ensures(ret.as_ref().is_none_or(|href| !href.is_empty()))]
+pub(super) fn diagnostic_ebnf_rule_href(base_path: &str, rule_name: &str) -> Option<String> {
+    let location = jbotci_cll::ebnf_rule_location(rule_name)?;
+    Some(diagnostic_cukta_section_href(
         base_path,
-        "section-EBNF",
-        Some(jbotci_cll::ebnf_rule_anchor_id(rule_name).as_str()),
-    )
+        location.section_id,
+        Some(location.anchor_id),
+    ))
 }
 
 #[requires(true)]

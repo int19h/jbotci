@@ -1175,9 +1175,134 @@ fn diagnostic_link_for_role(role: DiagnosticTextRole, text: &str) -> Option<Diag
     }
 }
 
+/// One diagnostic text phrase and the EBNF rule name that it links to.
+#[invariant(!text.is_empty())]
+#[invariant(!rule_name.is_empty())]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiagnosticEbnfRuleMapping {
+    pub role: DiagnosticTextRole,
+    pub text: &'static str,
+    pub rule_name: &'static str,
+}
+
+const DIAGNOSTIC_WORD_CATEGORY_EBNF_RULES: &[(&str, &str)] = &[("SELBRI WORD", "selbri")];
+
+const DIAGNOSTIC_CONSTRUCT_EBNF_RULES: &[(&str, &str)] = &[
+    ("FIhO modal", "tense-modal"),
+    ("NA KU term", "term"),
+    ("VUhU operator", "mex-operator"),
+    ("abstraction", "tanru-unit"),
+    ("bridi", "bridi-tail"),
+    ("bridi description", "sumti-6"),
+    ("connected tag", "tag"),
+    ("converted operator", "mex-operator"),
+    ("converted sumti", "sumti-6"),
+    ("descriptor", "sumti-6"),
+    ("description", "sumti-tail"),
+    ("description tail", "sumti-tail"),
+    ("forethought bridi connection", "gek-sentence"),
+    ("forethought mex", "mex"),
+    ("forethought selbri connection", "selbri-6"),
+    ("forethought sumti connection", "sumti-4"),
+    ("free modifier", "free"),
+    ("fragment", "fragment"),
+    ("grouped tanru", "tanru-unit-2"),
+    ("lerfu string", "lerfu-string"),
+    ("linked arguments", "linkargs"),
+    ("mekso array", "operand-3"),
+    ("mex", "mex"),
+    ("modal conversion", "tanru-unit-2"),
+    ("modal tag", "simple-tense-modal"),
+    ("name", "sumti-6"),
+    ("negated selbri", "selbri-1"),
+    ("non-Lojban quote", "sumti-6"),
+    ("number sumti", "sumti-6"),
+    ("number", "number"),
+    ("operand", "operand"),
+    ("operand-to-operator", "mex-operator"),
+    ("operator", "operator"),
+    ("operator-to-selbri", "tanru-unit-2"),
+    ("ordinal selbri", "tanru-unit-2"),
+    ("parenthesized mex", "mex"),
+    ("place tag", "term"),
+    ("pro-sumti", "sumti-6"),
+    ("quantifier", "quantifier"),
+    ("qualified operand", "operand-3"),
+    ("quote", "sumti-6"),
+    ("relative clause", "relative-clause"),
+    ("relative clauses", "relative-clauses"),
+    ("reverse Polish mex", "rp-expression"),
+    ("selbri operand", "operand-3"),
+    ("selbri relative phrase", "tanru-unit"),
+    ("selbri-to-operator", "mex-operator"),
+    ("simple tense/modal", "simple-tense-modal"),
+    ("space tense", "space"),
+    ("subbridi", "subsentence"),
+    ("sumti", "sumti"),
+    ("sumti operand", "operand-3"),
+    ("sumti-to-selbri", "tanru-unit-2"),
+    ("tag", "tag"),
+    ("tail terms", "tail-terms"),
+    ("tanru", "selbri"),
+    ("tanru unit", "tanru-unit"),
+    ("term", "term"),
+    ("termset", "termset"),
+    ("terms", "terms"),
+    ("selbri", "selbri"),
+    ("statement", "statement"),
+    ("text group", "statement-3"),
+    ("text quote", "sumti-6"),
+    ("time tense", "time"),
+    ("word quote", "sumti-6"),
+    ("word-sequence quote", "sumti-6"),
+    ("metalinguistic comment", "free"),
+    ("parenthetical text", "free"),
+    ("reciprocal", "free"),
+    ("replacement phrase", "free"),
+    ("subscript", "free"),
+    ("utterance ordinal", "free"),
+    ("vocative phrase", "free"),
+    ("text", "text"),
+    ("parse_text", "text"),
+];
+
+/// Every diagnostic phrase that maps to an EBNF grammar rule link.
+#[requires(true)]
+#[ensures(true)]
+pub fn diagnostic_ebnf_rule_mappings() -> impl Iterator<Item = DiagnosticEbnfRuleMapping> {
+    DIAGNOSTIC_WORD_CATEGORY_EBNF_RULES
+        .iter()
+        .map(|&(text, rule_name)| {
+            new!(DiagnosticEbnfRuleMapping {
+                role: DiagnosticTextRole::WordCategory,
+                text,
+                rule_name,
+            })
+        })
+        .chain(
+            DIAGNOSTIC_CONSTRUCT_EBNF_RULES
+                .iter()
+                .map(|&(text, rule_name)| {
+                    new!(DiagnosticEbnfRuleMapping {
+                        role: DiagnosticTextRole::Construct,
+                        text,
+                        rule_name,
+                    })
+                }),
+        )
+}
+
 #[requires(!text.is_empty())]
 #[ensures(true)]
 fn diagnostic_word_category_link(text: &str) -> Option<DiagnosticTextLink> {
+    if let Some((_, rule_name)) = DIAGNOSTIC_WORD_CATEGORY_EBNF_RULES
+        .iter()
+        .find(|&&(category, _)| category == text)
+    {
+        return Some(new!(DiagnosticTextLink::EbnfRule {
+            rule_name: (*rule_name).to_owned(),
+        }));
+    }
     match text {
         "BRIVLA" => Some(new!(DiagnosticTextLink::CllSection {
             section_id: "section-morphology-brivla".to_owned(),
@@ -1190,9 +1315,6 @@ fn diagnostic_word_category_link(text: &str) -> Option<DiagnosticTextLink> {
         "LERFU" => Some(new!(DiagnosticTextLink::CllSection {
             section_id: "section-lerfu-liste".to_owned(),
             anchor: None,
-        })),
-        "SELBRI WORD" => Some(new!(DiagnosticTextLink::EbnfRule {
-            rule_name: "selbri".to_owned(),
         })),
         "PRO-SUMTI" => Some(new!(DiagnosticTextLink::CllSection {
             section_id: "section-anaphoric-cmavo-introduction".to_owned(),
@@ -1209,86 +1331,11 @@ fn diagnostic_word_category_link(text: &str) -> Option<DiagnosticTextLink> {
 #[requires(!text.is_empty())]
 #[ensures(true)]
 fn diagnostic_construct_link(text: &str) -> Option<DiagnosticTextLink> {
-    let rule_name = match text {
-        "FIhO modal" => "tense-modal",
-        "NA KU term" => "term",
-        "VUhU operator" => "mex-operator",
-        "abstraction" => "tanru-unit",
-        "bridi" => "bridi-tail",
-        "bridi description" => "sumti-6",
-        "connected tag" => "tag",
-        "converted operator" => "mex-operator",
-        "converted sumti" => "sumti-6",
-        "descriptor" => "sumti-6",
-        "description" => "sumti-tail",
-        "description tail" => "sumti-tail",
-        "forethought bridi connection" => "gek-sentence",
-        "forethought mex" => "mex",
-        "forethought selbri connection" => "selbri-6",
-        "forethought sumti connection" => "sumti-4",
-        "free modifier" => "free",
-        "fragment" => "fragment",
-        "grouped tanru" => "tanru-unit-2",
-        "lerfu string" => "lerfu-string",
-        "linked arguments" => "linkargs",
-        "mekso array" => "operand-3",
-        "mex" => "mex",
-        "modal conversion" => "tanru-unit-2",
-        "modal tag" => "simple-tense-modal",
-        "name" => "sumti-6",
-        "negated selbri" => "selbri-1",
-        "non-Lojban quote" => "sumti-6",
-        "number sumti" => "sumti-6",
-        "number" => "number",
-        "operand" => "operand",
-        "operand-to-operator" => "mex-operator",
-        "operator" => "operator",
-        "operator-to-selbri" => "tanru-unit-2",
-        "ordinal selbri" => "tanru-unit-2",
-        "parenthesized mex" => "mex",
-        "place tag" => "term",
-        "pro-sumti" => "sumti-6",
-        "quantifier" => "quantifier",
-        "qualified operand" => "operand-3",
-        "quote" => "sumti-6",
-        "relative clause" => "relative-clause",
-        "relative clauses" => "relative-clauses",
-        "reverse Polish mex" => "rp-expression",
-        "selbri operand" => "operand-3",
-        "selbri relative phrase" => "tanru-unit",
-        "selbri-to-operator" => "mex-operator",
-        "simple tense/modal" => "simple-tense-modal",
-        "space tense" => "space",
-        "subbridi" => "subsentence",
-        "sumti" => "sumti",
-        "sumti operand" => "operand-3",
-        "sumti-to-selbri" => "tanru-unit-2",
-        "tag" => "tag",
-        "tail terms" => "tail-terms",
-        "tanru" => "selbri",
-        "tanru unit" => "tanru-unit",
-        "term" => "term",
-        "termset" => "termset",
-        "terms" => "terms",
-        "selbri" => "selbri",
-        "statement" => "statement",
-        "text group" => "statement-3",
-        "text quote" => "sumti-6",
-        "time tense" => "time",
-        "word quote" => "sumti-6",
-        "word-sequence quote" => "sumti-6",
-        "metalinguistic comment"
-        | "parenthetical text"
-        | "reciprocal"
-        | "replacement phrase"
-        | "subscript"
-        | "utterance ordinal"
-        | "vocative phrase" => "free",
-        "text" | "parse_text" => "text",
-        _ => return None,
-    };
+    let (_, rule_name) = DIAGNOSTIC_CONSTRUCT_EBNF_RULES
+        .iter()
+        .find(|&&(construct, _)| construct == text)?;
     Some(new!(DiagnosticTextLink::EbnfRule {
-        rule_name: rule_name.to_owned(),
+        rule_name: (*rule_name).to_owned(),
     }))
 }
 
@@ -1765,5 +1812,32 @@ mod tests {
 
         assert!(!detail_called.get());
         assert!(recorder.finish().is_none());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn diagnostic_ebnf_rule_mappings_are_unique_and_match_segment_links() {
+        let mut seen = std::collections::BTreeSet::new();
+        for mapping in diagnostic_ebnf_rule_mappings() {
+            assert!(
+                seen.insert((mapping.role, mapping.text)),
+                "duplicate EBNF mapping for {:?} {:?}",
+                mapping.role,
+                mapping.text
+            );
+            let segment = DiagnosticTextSegment::new(mapping.role, mapping.text.to_owned());
+            assert_eq!(
+                segment
+                    .link
+                    .as_ref()
+                    .and_then(DiagnosticTextLink::ebnf_rule),
+                Some(mapping.rule_name),
+                "segment link mismatch for {:?} {:?}",
+                mapping.role,
+                mapping.text
+            );
+        }
+        assert!(!seen.is_empty());
     }
 }
