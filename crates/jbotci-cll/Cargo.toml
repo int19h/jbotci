@@ -15,6 +15,7 @@ expensive_contracts = []
 site_access_probe = []
 
 [dependencies]
+serde_json.workspace = true
 base16ct.workspace = true
 jbotci-budget.workspace = true
 jbotci-dictionary.workspace = true
@@ -34,9 +35,11 @@ jbotci-process-table.workspace = true
 
 [dev-dependencies]
 jbotci-syntax.workspace = true
-serde_json.workspace = true
 
 [build-dependencies]
+jbotci-morphology.workspace = true
+roxmltree.workspace = true
+serde_json.workspace = true
 bityzba = { workspace = true, features = ["contract_scanner"] }
 bzip2.workspace = true
 serde.workspace = true

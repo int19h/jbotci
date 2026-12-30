@@ -688,8 +688,8 @@ pub enum ToolCuktaMode {
     /// and the best-matching passages are returned. Best for finding where a
     /// concept is explained. Requires the embedding model.
     Meaning,
-    /// Keyword search: `query` is a literal term (e.g. a cmavo like `lo`) and
-    /// passages containing it are returned. Works without the embedding model.
+    /// Find a cited term or a sequence of Lojban words next to each other
+    /// in the given order. This search works without the embedding model.
     Word,
     /// Retrieve one numbered section by reference, e.g. `query: "5.7"`.
     Section,
@@ -748,7 +748,7 @@ impl ToolCuktaSearchResultKind {
 /// To fetch a specific section or example, set `mode` and put the reference in
 /// `query` — e.g. `{"mode": "section", "query": "5.2"}` or `{"mode": "example",
 /// "query": "6.8"}`. To search, use `mode: "meaning"` (natural language) or
-/// `"word"` (literal term), optionally narrowing the kinds of hits with
+/// `"word"` (term or ordered phrase), optionally narrowing the kinds of hits with
 /// `search_result_kinds` — e.g. `{"mode": "meaning", "query": "tanru",
 /// "search-result-kinds": ["section"]}`.
 #[invariant(true)]
@@ -759,7 +759,7 @@ pub struct ToolCuktaRequest {
     #[serde(default)]
     pub mode: ToolCuktaMode,
     /// The query, interpreted per `mode`: a natural-language description
-    /// (`meaning`), a literal term (`word`), or a section/example reference such
+    /// (`meaning`), a term or phrase (`word`), or a section/example reference such
     /// as `5.2` (`section`) or `6.8` (`example`). Ignored for `toc`; required
     /// otherwise.
     #[serde(default)]

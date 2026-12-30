@@ -41,11 +41,11 @@ pub enum CllCmavoWordCell<'a> {
     },
 }
 
-/// The inlines a single-word cmavo cell or gismu cell can hold.
+/// The inlines a cmavo or gismu cell can hold.
 ///
 /// The list is empty, one text node, one dictionary link, one Lojban span,
 /// or brackets around one link or one marked span. Each link and each span
-/// holds one text node. The check reads the list and does not allocate.
+/// holds one text node. A split compound keeps its dictionary parts together.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn word_cell_shape(inlines: &[CllInline]) -> bool {
@@ -83,6 +83,17 @@ pub(crate) fn word_cell_shape(inlines: &[CllInline]) -> bool {
             },
             CllInline::Text(close),
         ] => open == "[" && close == "]" && matches!(inlines.as_slice(), [CllInline::Text(_)]),
+        _ if inlines.len() > 1 => {
+            inlines.iter().all(|part| {
+                matches!(
+                    part,
+                    CllInline::Link {
+                        kind: CllLinkKind::Dictionary,
+                        ..
+                    }
+                )
+            }) && cmavo_word_parts(inlines).is_some()
+        }
         _ => false,
     }
 }

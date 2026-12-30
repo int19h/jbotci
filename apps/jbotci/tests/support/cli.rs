@@ -5779,6 +5779,28 @@ fn cukta_book_alias_exact_word_search_uses_tagged_content() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn cukta_word_phrase_respects_target_and_count() {
+    for (target, expected) in [
+        ("section", "### 1. 13.10."),
+        ("paragraph", "No matches found."),
+        ("example", "### 1. Example 13.70"),
+    ] {
+        let run = run_cli_capture(
+            &[
+                "jbotci", "cukta", "--valsi", "pei o'u", "--target", target, "-n", "1",
+            ],
+            false,
+        );
+        assert_eq!(run.status, CliStatus::Success);
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        assert!(run.stdout.contains(expected), "{target}: {}", run.stdout);
+        assert!(!run.stdout.contains("### 2."), "{}", run.stdout);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn cukta_exact_word_search_accepts_non_latin_query() {
     for query in ["шой", "\u{ed86}\u{eda8}"] {
         let run = run_cli_capture(&["jbotci", "cukta", "--valsi", query, "-n", "3"], false);
