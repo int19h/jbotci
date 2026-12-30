@@ -9390,6 +9390,125 @@ prefix "x": []
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn affricate_sound_search_ranks_release_place_neighbors_correctly() {
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { count: 30 });
+
+        let find_card = |result: &VlackuSearchOutput, word: &str| {
+            result
+                .cards
+                .iter()
+                .enumerate()
+                .find(|(_, card)| card.word == word)
+                .map(|(rank, card)| (rank, card.similarity.expect("sound similarity")))
+                .unwrap_or_else(|| panic!("missing `{word}` in top 30 sound results"))
+        };
+
+        let tsha = search(dictionary, &[VlackuRequest::sound("[tʃa]")], &options);
+        assert!(tsha.diagnostics.is_empty(), "{:?}", tsha.diagnostics);
+        let (ca_rank, ca_sim) = find_card(&tsha, "ca");
+        let (ka_rank, ka_sim) = find_card(&tsha, "ka");
+        let (xa_rank, xa_sim) = find_card(&tsha, "xa");
+        assert!(ca_rank < ka_rank && ca_rank < xa_rank);
+        assert_eq!(ca_sim, (45.0_f64 / 50.0) as f32);
+        assert_eq!(ka_sim, (39.0_f64 / 50.0) as f32);
+        assert_eq!(xa_sim, (39.0_f64 / 50.0) as f32);
+
+        let dzha = search(dictionary, &[VlackuRequest::sound("[dʒa]")], &options);
+        assert!(dzha.diagnostics.is_empty(), "{:?}", dzha.diagnostics);
+        let (ja_rank, ja_sim) = find_card(&dzha, "ja");
+        let (ga_rank, ga_sim) = find_card(&dzha, "ga");
+        assert!(ja_rank < ga_rank);
+        assert_eq!(ja_sim, (45.0_f64 / 50.0) as f32);
+        assert_eq!(ga_sim, (39.0_f64 / 50.0) as f32);
+
+        let tsa = search(dictionary, &[VlackuRequest::sound("[tsa]")], &options);
+        assert!(tsa.diagnostics.is_empty(), "{:?}", tsa.diagnostics);
+        let (ta_rank, ta_sim) = find_card(&tsa, "ta");
+        let (ca_rank, ca_sim) = find_card(&tsa, "ca");
+        let (ka_rank, ka_sim) = find_card(&tsa, "ka");
+        assert!(ta_rank < ca_rank && ca_rank < ka_rank);
+        assert_eq!(ta_sim, (45.0_f64 / 50.0) as f32);
+        assert_eq!(ca_sim, (41.0_f64 / 50.0) as f32);
+        assert_eq!(ka_sim, (35.0_f64 / 50.0) as f32);
+
+        let dza = search(dictionary, &[VlackuRequest::sound("[dza]")], &options);
+        assert!(dza.diagnostics.is_empty(), "{:?}", dza.diagnostics);
+        let (da_rank, da_sim) = find_card(&dza, "da");
+        let (za_rank, za_sim) = find_card(&dza, "za");
+        let (ja_rank, ja_sim) = find_card(&dza, "ja");
+        let da_dict = dictionary
+            .entries()
+            .iter()
+            .position(|entry| entry.word == "da")
+            .expect("dictionary entry for da");
+        let za_dict = dictionary
+            .entries()
+            .iter()
+            .position(|entry| entry.word == "za")
+            .expect("dictionary entry for za");
+        assert_eq!(da_sim, (45.0_f64 / 50.0) as f32);
+        assert_eq!(za_sim, (45.0_f64 / 50.0) as f32);
+        assert_eq!(da_rank < za_rank, da_dict < za_dict);
+        assert!(da_rank < ja_rank && za_rank < ja_rank);
+        assert_eq!(ja_sim, (41.0_f64 / 50.0) as f32);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn affricate_sound_search_matches_across_tie_bars_and_aspiration() {
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { count: 30 });
+
+        for equivalents in [
+            ["[tʃa]", "[t\u{0361}ʃa]", "[t\u{035C}ʃa]"],
+            ["[dʒa]", "[d\u{0361}ʒa]", "[d\u{035C}ʒa]"],
+            ["[tsa]", "[t\u{0361}sa]", "[t\u{035C}sa]"],
+            ["[dza]", "[d\u{0361}za]", "[d\u{035C}za]"],
+            ["[tʃʰa]", "[t\u{0361}ʃʰa]", "[t\u{035C}ʃʰa]"],
+            ["[dʒʰa]", "[d\u{0361}ʒʰa]", "[d\u{035C}ʒʰa]"],
+            ["[tsʰa]", "[t\u{0361}sʰa]", "[t\u{035C}sʰa]"],
+            ["[dzʰa]", "[d\u{0361}zʰa]", "[d\u{035C}zʰa]"],
+        ] {
+            let mut baseline = None;
+            for query in equivalents {
+                let result = search(dictionary, &[VlackuRequest::sound(query)], &options);
+                assert!(
+                    result.diagnostics.is_empty(),
+                    "{query}: {:?}",
+                    result.diagnostics
+                );
+                let ordered: Vec<_> = result
+                    .cards
+                    .iter()
+                    .map(|card| (card.entry_index, card.word.as_str(), card.similarity))
+                    .collect();
+                assert_eq!(ordered.len(), 30, "{query}");
+                match &baseline {
+                    None => {
+                        baseline = Some(
+                            ordered
+                                .iter()
+                                .map(|(i, w, s)| (*i, (*w).to_owned(), *s))
+                                .collect::<Vec<_>>(),
+                        )
+                    }
+                    Some(expected) => {
+                        let actual: Vec<_> = ordered
+                            .iter()
+                            .map(|(i, w, s)| (*i, (*w).to_owned(), *s))
+                            .collect();
+                        assert_eq!(&actual, expected, "{query}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn sound_score_retention_keeps_best_scores_with_dictionary_order_ties() {
         let dictionary = jbotci_dictionary_data::english();
         let entry = dictionary

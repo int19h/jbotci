@@ -3064,17 +3064,20 @@ mod tests {
             });
         // `ferme` and `ferma` led until the 2026-10-02 refresh added the
         // experimental gismu `fermi` (fermium), which clashes with both, so
-        // `farme` now wins with an unchanged score.
+        // `farme` now wins. Giving `d͡ʒ` its palato-alveolar release place
+        // (0.75 instead of the 0.5 fallback) ends the accidental uvular `ʁ`
+        // match in `ben::[ɡãd͡ʒɔn]`. That shifts all three scores by
+        // -(9 / 135) * (66 / 1000) = -0.0044 and keeps the same order.
         assert_eq!(
             (output.winner.as_deref(), top, first_r_bearing),
             (
                 Some("farme"),
                 vec![
-                    ("farme", 4_602_148_011_832_660_822),
-                    ("farmo", 4_602_095_587_273_222_188),
-                    ("serme", 4_602_047_027_878_463_513),
+                    ("farme", 4_602_068_748_479_219_102),
+                    ("farmo", 4_602_016_323_919_780_466),
+                    ("serme", 4_601_967_764_525_021_793),
                 ],
-                Some((1, "farme", 4_602_148_011_832_660_822)),
+                Some((1, "farme", 4_602_068_748_479_219_102)),
             )
         );
     }
@@ -3385,6 +3388,97 @@ mod tests {
             ["kalma", "salma"]
         );
         assert!(candidates[0].score > candidates[1].score);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn scoring_calma_against_affricate_ipa_uses_release_place() {
+        let dictionary = jbotci_dictionary_data::english();
+        let sources = [GimfihiSourceInput::from_fields(
+            "eng",
+            "[tʃalma]",
+            Some(500),
+        )];
+        let resolved = resolve_sources(None, &sources).expect("resolved affricate source");
+        assert_eq!(resolved[0].word, "calma");
+        assert_eq!(resolved[0].ipa.as_deref(), Some("tʃalma"));
+
+        let collision_index = CollisionIndex::from_dictionary(dictionary, CollisionScope::None);
+        let mut scratch = GismuScoreScratch::default();
+
+        let phonetic_scorer = prepare_gimfihi_phonetic_scorer(AlineParameters::default());
+        let phonetic_prepared =
+            prepare_scoring_sources(&resolved, GimfihiScorer::Phonetic, Some(&phonetic_scorer))
+                .expect("prepared phonetic source");
+        let phonetic_ranked = score_candidate_for_ranking_with_scratch(
+            dictionary,
+            &collision_index,
+            &phonetic_prepared,
+            "calma".to_owned(),
+            false,
+            Some(&phonetic_scorer),
+            &mut scratch,
+        );
+        let expected_raw = 130.0 / 135.0;
+        let expected_total = 65.0 / 135.0;
+        assert!(
+            (phonetic_ranked.score - expected_total).abs() < 1e-12,
+            "phonetic ranking score {} != {}",
+            phonetic_ranked.score,
+            expected_total
+        );
+        let phonetic_details = materialize_candidate_details(
+            dictionary,
+            &phonetic_prepared,
+            phonetic_ranked,
+            None,
+            Some(&phonetic_scorer),
+            &mut scratch,
+        );
+        assert!(
+            (phonetic_details.score - expected_total).abs() < 1e-12,
+            "phonetic detail score {} != {}",
+            phonetic_details.score,
+            expected_total
+        );
+        assert!(
+            (phonetic_details.source_scores[0].raw_score - expected_raw).abs() < 1e-12,
+            "phonetic detail raw {} != {}",
+            phonetic_details.source_scores[0].raw_score,
+            expected_raw
+        );
+        assert!(
+            (phonetic_details.source_scores[0].weighted_score - expected_total).abs() < 1e-12,
+            "phonetic detail weighted {} != {}",
+            phonetic_details.source_scores[0].weighted_score,
+            expected_total
+        );
+
+        let classic_prepared = prepare_scoring_sources(&resolved, GimfihiScorer::Classic, None)
+            .expect("prepared classic source");
+        let classic_ranked = score_candidate_for_ranking_with_scratch(
+            dictionary,
+            &collision_index,
+            &classic_prepared,
+            "calma".to_owned(),
+            false,
+            None,
+            &mut scratch,
+        );
+        assert!((classic_ranked.score - 0.5).abs() < 1e-12);
+        let classic_details = materialize_candidate_details(
+            dictionary,
+            &classic_prepared,
+            classic_ranked,
+            None,
+            None,
+            &mut scratch,
+        );
+        assert_eq!(classic_details.source_scores[0].word, "calma");
+        assert!((classic_details.source_scores[0].raw_score - 5.0).abs() < 1e-12);
+        assert!((classic_details.source_scores[0].weighted_score - 0.5).abs() < 1e-12);
+        assert!((classic_details.score - 0.5).abs() < 1e-12);
     }
 
     #[test]
