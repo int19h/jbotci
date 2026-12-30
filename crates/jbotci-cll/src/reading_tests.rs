@@ -245,3 +245,326 @@ fn phrase_window_counts_only_matching_examples() {
             .is_empty()
     );
 }
+
+use crate::visitor::{CllBlockVisitor, walk_block, walk_inline};
+const SCRIPTS: [LojbanOrthography; 3] = [
+    LojbanOrthography::Latin,
+    LojbanOrthography::Cyrillic,
+    LojbanOrthography::Zbalermorna,
+];
+
+#[invariant(true)]
+struct Copies<'a> {
+    chunks: &'a [CllSearchChunk],
+    section: &'a CllSearchChunk,
+    detail: Option<&'a CllSearchChunk>,
+    misses: usize,
+    checks: usize,
+}
+
+impl Copies<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn check(&mut self, kind: &str, script: LojbanOrthography, source: &str, text: &str) {
+        for c in std::iter::once(self.section).chain(self.detail) {
+            self.checks += 1;
+            if !c.tagged_words.contains(text) {
+                // A speaker, place or opaque body separates runs. The full line
+                // cannot be a contiguous query, even when copied verbatim.
+                if kind == "line"
+                    && (crate::xml_space::split_plain_space(source)
+                        .next()
+                        .is_some_and(|label| matches!(label, "A:" | "B:"))
+                        || crate::xml_space::split_plain_space(source)
+                            .any(|s| CllPlace::parse(s).is_some())
+                        || read(source, Mode::Line)
+                            .is_some_and(|r| r.pieces.iter().any(|p| matches!(p.key, Key::Opaque))))
+                {
+                    eprintln!("boundary {script:?} {source:?}");
+                    continue;
+                }
+                // Cyrillic display can lose a glide or hesitation distinction.
+                // A different lexical reading cannot stand for the original one.
+                if script == LojbanOrthography::Cyrillic
+                    && matches!(kind, "term" | "line")
+                    && c.tagged_words.contains(source)
+                    && keys(source) != keys(text)
+                {
+                    eprintln!("different reading {source:?} {text:?}");
+                    continue;
+                }
+                self.misses += 1;
+                eprintln!("MISS {kind} {script:?} {} {text:?}", c.anchor_id);
+            }
+        }
+    }
+}
+
+#[contract_trait]
+impl CllBlockVisitor for Copies<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_block(&mut self, block: &CllBlock) {
+        match block {
+            CllBlock::Paragraph { text, inlines, .. } => {
+                self.detail = self.chunks.iter().find(|c| {
+                    c.kind == CllSearchChunkKind::Paragraph
+                        && c.section_id == self.section.section_id
+                        && c.text == *text
+                });
+                self.visit_inline_run(inlines);
+                self.detail = None;
+            }
+            CllBlock::CmavoList { rows, .. } => {
+                for cell in rows.iter().flatten() {
+                    for word in cell.valsi_words() {
+                        for script in SCRIPTS {
+                            self.check(
+                                "table",
+                                script,
+                                word,
+                                &crate::orthography::display_cmavo_word(script, word),
+                            );
+                        }
+                    }
+                }
+                walk_block(self, block)
+            }
+            CllBlock::Media { .. } => {}
+            _ => walk_block(self, block),
+        }
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_inline(&mut self, inline: &CllInline) {
+        // Prose jbophrase alone marks layout. Descend to any explicit citations.
+        let kind = match inline {
+            CllInline::LanguageSpan {
+                kind:
+                    CllLanguageSpanKind::Phrase {
+                        role: Some(CllPhraseRole::CitedForm),
+                    },
+                ..
+            } => "cited",
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase { role: None },
+                language: Some(lang),
+                ..
+            } if lang.is_lojban() => "phrase",
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::MarkedValsi | CllLanguageSpanKind::WordGroup,
+                ..
+            }
+            | CllInline::Link {
+                kind: CllLinkKind::Dictionary,
+                ..
+            } => "term",
+            CllInline::Link {
+                kind: CllLinkKind::Rafsi,
+                ..
+            } => "rafsi",
+            _ => return walk_inline(self, inline),
+        };
+        for script in SCRIPTS {
+            let shown = unjoined_inline_text(
+                std::slice::from_ref(inline),
+                CllTextContext::new(script),
+                QuoteDepth::OUTSIDE,
+                &unlimited_text_scope(),
+            );
+            self.check(
+                kind,
+                script,
+                &inline_plain_text(std::slice::from_ref(inline)),
+                &shown,
+            );
+            if kind == "rafsi" {
+                self.check("bare", script, &shown, shown.trim_matches('-'));
+            }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn copied_book_sources() {
+    let site = embedded_cll_site().unwrap();
+    let chunks = &site.search_chunks;
+    let mut total = 0;
+    let mut misses = 0;
+    for section in chunks
+        .iter()
+        .filter(|c| c.kind == CllSearchChunkKind::Section)
+    {
+        let mut copies = Copies {
+            chunks,
+            section,
+            detail: None,
+            misses: 0,
+            checks: 0,
+        };
+        copies.visit_blocks(&site.sections_by_id[&section.section_id].blocks);
+        for chunk in chunks
+            .iter()
+            .filter(|c| c.kind == CllSearchChunkKind::Example && c.section_id == section.section_id)
+        {
+            let ex = &site.examples_by_id[&chunk.anchor_id];
+            copies.detail = Some(chunk);
+            let mut rows = ex
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    CllBlock::InterlinearGloss { lines, .. } => Some(lines),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(CllInterlinearLine::as_row)
+                .filter(|row| row.kind.is_lojban());
+            for line in ex.lines.iter().filter(|l| l.kind.is_lojban()) {
+                let source = reader_text(&line.text);
+                let row = rows.next();
+                for script in SCRIPTS {
+                    let shown = if let Some(row) = row {
+                        let (row, context) = row.for_render(CllTextContext::new(script));
+                        row.cells
+                            .iter()
+                            .map(|cell| {
+                                unjoined_inline_text(
+                                    cell,
+                                    context,
+                                    QuoteDepth::OUTSIDE,
+                                    &unlimited_text_scope(),
+                                )
+                                .to_string()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    } else {
+                        jbotci_orthography::display_lojban_text(script, &source).into_owned()
+                    };
+                    copies.check("line", script, &source, &shown);
+                }
+            }
+        }
+        total += copies.checks;
+        misses += copies.misses;
+    }
+    eprintln!("checked {total}, missed {misses}");
+    assert!(total > 0);
+    assert_eq!(misses, 0);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn copied_citations_and_pairs() {
+    let site = embedded_cll_site().unwrap();
+    for (id, phrase) in [
+        ("section-tcita", "mi morsi ba'o le nu mi jmive"),
+        ("section-changes-tenses", "mi morsi ba'o le nu mi jmive"),
+        ("section-oddball-orthographies", "do .io .ui"),
+        ("section-quantified-descriptions", "ci bakni"),
+        ("section-pro-sumti", "su'o da"),
+        ("section-eliding-ke-kehe", "se gleki"),
+    ] {
+        let mut hits = 0;
+        for c in site.search_chunks.iter().filter(|c| {
+            c.section_id == id
+                && (c.kind == CllSearchChunkKind::Section
+                    || (c.kind == CllSearchChunkKind::Paragraph
+                        && c.text.contains(phrase)
+                        && (phrase != "se gleki" || c.text.contains("more enjoyable"))))
+        }) {
+            assert!(c.tagged_words.contains(phrase), "{id} {phrase}");
+            for pair in phrase
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+            {
+                assert!(c.tagged_words.contains(&pair.join(" ")));
+            }
+            hits += 1;
+        }
+        assert_eq!(
+            hits,
+            if id == "section-oddball-orthographies" {
+                1
+            } else {
+                2
+            }
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn printed_brackets_and_breaks() {
+    let site = embedded_cll_site().unwrap();
+    for (num, text, expected) in [
+        ("14.55", "zarci vau", true),
+        ("14.56", "zarci vau", true),
+        ("14.56", "vau vau", true),
+        ("17.26", "a bu boi", true),
+        ("17.26", "boi dunda", true),
+        ("17.27", "ro boi prenu", true),
+        ("7.39", "zarci mi", false),
+        ("12.34", "sonci gi'e", false),
+        ("19.49", "gy gy", false),
+        ("22.4", "bra", false),
+        ("22.4", "ra'oi cu", false),
+    ] {
+        let c = site
+            .search_chunks
+            .iter()
+            .find(|c| c.label == format!("Example {num}"))
+            .unwrap();
+        assert_eq!(c.tagged_words.contains(text), expected, "{num} {text}");
+        assert!(!c.tagged_words.contains("[") && !c.tagged_words.contains("]"));
+    }
+    assert_eq!(
+        serde_json::to_string(&site.examples_by_id["c22e2d4"].blocks)
+            .unwrap()
+            .matches(r#""target":"bra""#)
+            .count(),
+        2
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn copied_rafsi() {
+    let site = embedded_cll_site().unwrap();
+    for (word, other) in [("-nar-", "nal"), ("-nal-", "nar"), ("-ger-", "zda")] {
+        let c = site
+            .search_chunks
+            .iter()
+            .find(|c| c.kind == CllSearchChunkKind::Paragraph && c.text.contains(word))
+            .unwrap();
+        for script in SCRIPTS {
+            let shown = jbotci_orthography::display_lojban_text(script, word);
+            assert!(c.tagged_words.contains(&shown), "{shown}");
+            assert!(c.tagged_words.contains(shown.trim_matches('-')));
+        }
+        assert!(!c.tagged_words.contains(&word[2..4]));
+        assert!(
+            !c.tagged_words
+                .contains(&format!("{} {other}", word.trim_matches('-')))
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn copied_literals_reject_wrapped_keys() {
+    for (kind, text) in [("Book", " mi"), ("Rule", "/KU#/"), ("Rafsi", "-nar-")] {
+        let tags = serde_json::json!({"runs":[],"literals":[{(kind):text}]});
+        assert!(
+            serde_json::from_value::<CllWordTags>(tags).is_err(),
+            "{kind}"
+        );
+    }
+}

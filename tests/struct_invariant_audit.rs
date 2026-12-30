@@ -10,6 +10,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-cll/src/reading_tests.rs:Copies",
+        "The test visitor can check any chunk against any source and accumulates independent observations during traversal.",
+    ),
+    (
         "crates/jbotci-cll/src/word_links.rs:WordLinks",
         "Every table is usable because a missing entry triggers a direct read.",
     ),

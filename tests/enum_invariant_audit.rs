@@ -10,18 +10,6 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
-        "crates/jbotci-cll/src/search.rs:Literal::Book",
-        "The word key checks that the cited spelling is nonempty.",
-    ),
-    (
-        "crates/jbotci-cll/src/search.rs:Literal::Rule",
-        "The word key holds a nonempty grammar identifier.",
-    ),
-    (
-        "crates/jbotci-cll/src/search.rs:Literal::Rafsi",
-        "The word key holds the nonempty form after the edge hyphens are removed.",
-    ),
-    (
         "crates/jbotci-cll/src/reading.rs:Mode::Fragment",
         "A fragment selects a reading mode and carries no data.",
     ),

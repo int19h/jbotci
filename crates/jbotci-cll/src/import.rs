@@ -2229,7 +2229,10 @@ fn example_words(node: Node<'_, '_>, readings: &search::ImportReadings) -> CllWo
                 continue;
             }
             if child.is_element() && excluded_from_reading(child) {
-                if !is_skipped_text_child(child) {
+                if !is_skipped_text_child(child)
+                    && !(child.attribute("role") == Some("example-label")
+                        && bracket_label(child.text().unwrap_or_default()))
+                {
                     flush(&mut text);
                 }
                 continue;
@@ -2262,6 +2265,12 @@ fn example_words(node: Node<'_, '_>, readings: &search::ImportReadings) -> CllWo
     }
     flush(&mut text);
     tags
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn bracket_label(text: &str) -> bool {
+    matches!(text, "[" | "]")
 }
 
 #[requires(node.is_element())]
@@ -12189,5 +12198,27 @@ mod tests {
             crate::cll_link_href(site, CllLinkKind::Section, "BAI"),
             "section/section-index#BAI"
         );
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn copied_phrase_has_one_literal() {
+        let site = embedded_cll_site().unwrap();
+        let (blocks, _) = probe_blocks("<para><valsi>se</valsi> <valsi>gleki</valsi></para>");
+        assert!(!super::super::block_tagged_words(site, &blocks[0]).contains("se gleki"));
+        for gap in [" ", "\u{a0}"] {
+            let (blocks, _) = probe_blocks(&format!(
+                r#"<para><phrase xml:lang="jbo">se{gap}gleki</phrase></para>"#
+            ));
+            let tags = super::super::block_tagged_words(site, &blocks[0]);
+            assert!(tags.contains("se gleki"));
+            let json = serde_json::to_value(tags).unwrap();
+            assert_eq!(json["literals"].as_array().unwrap().len(), 1);
+            let printed = serde_json::to_value(&blocks[0]).unwrap();
+            let body = &printed["paragraph"]["inlines"][0]["language-span"]["inlines"];
+            assert_eq!(body[0]["link"]["target"], "se");
+            assert_eq!(body[1]["text"], gap);
+            assert_eq!(body[2]["link"]["target"], "gleki");
+        }
     }
 }

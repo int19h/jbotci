@@ -483,9 +483,9 @@ struct WordRun {
     words: Vec<WordKey>,
 }
 
-#[invariant(::Book(_) => true)]
-#[invariant(::Rule(_) => true)]
-#[invariant(::Rafsi(_) => true)]
+#[invariant(::Book(key) => key.text.trim_matches(|ch|crate::xml_space::is_plain_space(ch)) == key.text)]
+#[invariant(::Rule(key) => key.text.trim_matches(|ch|crate::xml_space::is_plain_space(ch) || matches!(ch,'/'|'#')) == key.text)]
+#[invariant(::Rafsi(key) => key.text.trim_matches(|ch|crate::xml_space::is_plain_space(ch) || ch=='-') == key.text)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Literal {
     Book(WordKey),
@@ -560,10 +560,12 @@ impl CllWordTags {
     #[requires(true)]
     #[ensures(true)]
     fn matches(&self, query: &CllWordQuery) -> bool {
-        self.literals.iter().any(|literal| match literal.as_ref() {
-            Literal::Book(key) => key.text == query.book,
-            Literal::Rule(key) => key.text.eq_ignore_ascii_case(&query.original),
-            Literal::Rafsi(key) => key.text == query.book.trim_matches('-'),
+        self.literals.iter().any(|literal| match literal.as_data() {
+            data!(Literal::Book(key)) => key.text == query.book,
+            data!(Literal::Rule(key)) => key.text.eq_ignore_ascii_case(&query.original),
+            data!(Literal::Rafsi(key)) => {
+                key.text == query.book.trim_matches('-') || query.rafsi.as_ref() == Some(&key.text)
+            }
         }) || query.run.as_ref().is_some_and(|needle| {
             self.runs.iter().any(|run| {
                 run.words
@@ -586,6 +588,7 @@ impl CllWordTags {
 pub struct CllWordQuery {
     original: String,
     book: String,
+    rafsi: Option<String>,
     run: Option<WordRun>,
 }
 
@@ -597,6 +600,10 @@ pub fn parse_word_search_terms(query: &str) -> CllWordQuery {
     new!(CllWordQuery {
         original: text.to_owned(),
         book: book_spelling(text),
+        rafsi: (!text.is_ascii())
+            .then(|| jbotci_morphology::normalize_lojban_input_text(text.trim_matches('-')))
+            .flatten()
+            .map(|form| book_spelling(&form)),
         run
     })
 }
@@ -605,7 +612,7 @@ pub fn parse_word_search_terms(query: &str) -> CllWordQuery {
 #[ensures(true)]
 pub fn collect_tagged_words(text: &str) -> CllWordTags {
     let mut tags = CllWordTags::default();
-    tags.literal(book_spelling(text), Literal::Book);
+    tags.literal(book_spelling(text), |key| new!(Literal::Book(key)));
     if let Some(reading) = reading::read(text, Mode::Fragment) {
         tags.add(text, &reading);
     }
@@ -626,7 +633,7 @@ impl ImportReadings {
         if let Some(reading) = reading::lookup(&self.table, text, Mode::Line) {
             tags.add(text, &reading);
         } else {
-            tags.literal(book_spelling(text), Literal::Book);
+            tags.literal(book_spelling(text), |key| new!(Literal::Book(key)));
         }
     }
 }

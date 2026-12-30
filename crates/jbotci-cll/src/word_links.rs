@@ -1,7 +1,7 @@
 //! Search and decorate each occurrence before discarding its source ranges.
 use super::*;
 use crate::reading::{Mode, Reading, Table, lookup};
-use crate::search::{Literal, book_spelling};
+use crate::search::{Literal, LiteralData, book_spelling};
 use crate::visitor::{CllBlockVisitor, walk_block_mut, walk_inline_mut};
 
 #[invariant(true)]
@@ -111,7 +111,7 @@ impl CllBlockVisitor for WordLinks<'_> {
                 && let Some(words) = self.words.as_deref_mut()
             {
                 for term in terms {
-                    words.literal(book_spelling(term), Literal::Book);
+                    words.literal(book_spelling(term), |key| new!(Literal::Book(key)));
                 }
                 if let Some(r) = reading.as_deref() {
                     words.add(&source, r);
@@ -191,7 +191,26 @@ impl CllBlockVisitor for WordLinks<'_> {
         let mut i = 0;
         while i < inlines.len() {
             let inline = &mut inlines[i];
-            if let CllInline::Link {
+            // Layout links inside one citation are destinations, not new sources.
+            if let CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase { role },
+                language,
+                inlines: body,
+            } = inline
+                && (*role == Some(CllPhraseRole::CitedForm)
+                    || (role.is_none() && language.as_ref().is_some_and(CllLanguage::is_lojban)))
+            {
+                let text = inline_plain_text(body);
+                let reading = lookup(self.table, &text, Mode::Fragment);
+                self.citation(&text, reading.as_deref());
+                if !self.example || reading.is_some() {
+                    RowLinks {
+                        reading: reading.as_deref(),
+                        offset: 0,
+                    }
+                    .decorate(body);
+                }
+            } else if let CllInline::Link {
                 kind: CllLinkKind::Dictionary,
                 inlines: body,
                 ..
@@ -230,7 +249,7 @@ impl CllBlockVisitor for WordLinks<'_> {
                         book_spelling(&inline_plain_text(inlines))
                             .trim_matches('-')
                             .to_owned(),
-                        Literal::Rafsi,
+                        |key| new!(Literal::Rafsi(key)),
                     );
                 }
             } else if !matches!(inline, CllInline::Link { .. }) {
@@ -249,7 +268,7 @@ impl CllBlockVisitor for WordLinks<'_> {
             match block {
                 CllBlock::Ebnf { entries, .. } => {
                     for entry in entries {
-                        words.literal(entry.rule_name.clone(), Literal::Rule);
+                        words.literal(entry.rule_name.clone(), |key| new!(Literal::Rule(key)));
                         for token in &entry.rhs {
                             let symbol = match token {
                                 CllEbnfToken::Terminal { body, .. }
@@ -259,7 +278,7 @@ impl CllBlockVisitor for WordLinks<'_> {
                                 }
                                 _ => continue,
                             };
-                            words.literal(symbol.to_owned(), Literal::Rule);
+                            words.literal(symbol.to_owned(), |key| new!(Literal::Rule(key)));
                         }
                     }
                 }
@@ -360,7 +379,7 @@ impl WordLinks<'_> {
         if !self.example
             && let Some(words) = self.words.as_deref_mut()
         {
-            words.literal(book_spelling(text), Literal::Book);
+            words.literal(book_spelling(text), |key| new!(Literal::Book(key)));
             if let Some(r) = reading {
                 words.add(text, r);
             }
@@ -415,22 +434,24 @@ impl WordLinks<'_> {
                 offsets.push((cell.as_mut_slice(), offset));
                 continue;
             }
-            for (i, group) in cell.split_mut(boundary).enumerate() {
-                if i != 0 {
-                    self.project(&source, &mut offsets);
-                    source.clear();
-                }
-                if group.is_empty() {
+            for inline in cell {
+                if boundary(inline) {
+                    if !crate::import::bracket_label(&cell_text(std::slice::from_ref(inline))) {
+                        self.project(&source, &mut offsets);
+                        source.clear();
+                    }
                     continue;
                 }
-                if !source.is_empty() {
+                let text = cell_text(std::slice::from_ref(inline));
+                if text.is_empty() {
+                    continue;
+                }
+                if !source.is_empty() && !source.ends_with(' ') && !text.starts_with(' ') {
                     source.push(' ');
                 }
                 let offset = source.len();
-                for inline in group.iter() {
-                    source.push_str(&cell_text(std::slice::from_ref(inline)));
-                }
-                offsets.push((group, offset));
+                source.push_str(&text);
+                offsets.push((std::slice::from_mut(inline), offset));
             }
         }
         self.project(&source, &mut offsets);
@@ -447,7 +468,7 @@ impl WordLinks<'_> {
             if let Some(r) = reading.as_deref() {
                 words.add(source, r);
             } else {
-                words.literal(book_spelling(source), Literal::Book);
+                words.literal(book_spelling(source), |key| new!(Literal::Book(key)));
             }
         }
         for (cell, offset) in cells.drain(..) {
