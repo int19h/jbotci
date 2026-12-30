@@ -282,6 +282,7 @@ pub struct MeksoDocument {
 #[invariant(::Vector { elements, words } => !elements.is_empty() && nest(*words, elements))]
 #[invariant(::Postfix { left, right, operator, words } => nest(*words, [&**left, &**right, &**operator]))]
 #[invariant(::NamedGroup { introducer, body, words } => nest(*words, [&**introducer, &**body]))]
+#[invariant(::NamedInfix { left, operator, right, words } => left.words().is_some() && operator.words().is_some() && right.words().is_some() && nest(*words, [&**left, &**operator, &**right]))]
 #[invariant(::Space => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeksoExpr {
@@ -380,6 +381,17 @@ pub enum MeksoExpr {
         body: Box<MeksoExpr>,
         words: WordSpan,
     },
+    /// One infix operation whose operator keeps its words: a name, a letter
+    /// function, a compound operator or a fallback such as `ju'u`. The
+    /// operator subtree is complete. Each of the three children stands for
+    /// words of its own, and they stand in source order inside `words`,
+    /// which may also hold absorbed delimiters.
+    NamedInfix {
+        left: Box<MeksoExpr>,
+        operator: Box<MeksoExpr>,
+        right: Box<MeksoExpr>,
+        words: WordSpan,
+    },
 }
 
 impl MeksoExpr {
@@ -428,7 +440,8 @@ impl MeksoExpr {
                 | data!(MeksoExpr::Call { words, .. })
                 | data!(MeksoExpr::Vector { words, .. })
                 | data!(MeksoExpr::Postfix { words, .. })
-                | data!(MeksoExpr::NamedGroup { words, .. }) => Some(*words),
+                | data!(MeksoExpr::NamedGroup { words, .. })
+                | data!(MeksoExpr::NamedInfix { words, .. }) => Some(*words),
             };
         }
     }
@@ -514,7 +527,8 @@ fn set_words(mut data: MeksoExprData, span: WordSpan) -> MeksoExprData {
         | data!(MeksoExpr::Call { words, .. })
         | data!(MeksoExpr::Vector { words, .. })
         | data!(MeksoExpr::Postfix { words, .. })
-        | data!(MeksoExpr::NamedGroup { words, .. }) => *words = span,
+        | data!(MeksoExpr::NamedGroup { words, .. })
+        | data!(MeksoExpr::NamedInfix { words, .. }) => *words = span,
         data!(MeksoExpr::Space) => {}
     }
     data
