@@ -8,6 +8,7 @@ pub(crate) fn run_cukta<WOut: Write, WErr: Write>(
     stderr: &mut WErr,
     tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
+    show_embedding_setup_hint: bool,
 ) -> Result<CliStatus> {
     let render_limits = tool_render_limits(limits);
     validate_cukta_input(&input)?;
@@ -31,7 +32,9 @@ pub(crate) fn run_cukta<WOut: Write, WErr: Write>(
             ) {
                 Ok(output) => output,
                 Err(error) => {
-                    writeln!(stderr, "{error}")?;
+                    let message =
+                        super::semantic_search_error_message(&error, show_embedding_setup_hint);
+                    writeln!(stderr, "{message}")?;
                     return Ok(CliStatus::InvalidInput);
                 }
             };
@@ -93,7 +96,7 @@ fn run_semantic_cukta(
         &index_root,
         DEFAULT_MODEL_KEY,
     )
-    .map_err(|error| anyhow!(error.to_string()))
+    .map_err(anyhow::Error::new)
 }
 
 #[requires(true)]

@@ -410,17 +410,35 @@ pub(super) fn native_settings_storage() -> &'static Mutex<std::collections::BTre
     &*NATIVE_SETTINGS_STORAGE
 }
 
+// The embedding setup thread and the UI can save settings at the same time.
+#[cfg(not(target_arch = "wasm32"))]
+static NATIVE_STORAGE_ACCESS: jbotci_process_table::ProcessTable<Mutex<()>> =
+    jbotci_process_table::ProcessTable::new(|| Mutex::new(()));
+
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(!key.is_empty())]
 #[ensures(true)]
 pub(super) fn native_storage_get(key: &str) -> Option<String> {
-    native_storage_values().ok()?.get(key).cloned()
+    native_storage_read(key).ok().flatten()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(!key.is_empty())]
+#[ensures(true)]
+pub(super) fn native_storage_read(key: &str) -> Result<Option<String>, String> {
+    let _access = NATIVE_STORAGE_ACCESS
+        .lock()
+        .map_err(|_| "failed to lock native settings access".to_owned())?;
+    Ok(native_storage_values()?.remove(key))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(!key.is_empty())]
 #[ensures(true)]
 pub(super) fn native_storage_set(key: &str, value: &str) -> Result<(), String> {
+    let _access = NATIVE_STORAGE_ACCESS
+        .lock()
+        .map_err(|_| "failed to lock native settings access".to_owned())?;
     let mut values = native_storage_values()?;
     values.insert(key.to_owned(), value.to_owned());
     write_native_storage_values(&values)

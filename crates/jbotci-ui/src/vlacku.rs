@@ -2211,24 +2211,28 @@ pub(super) fn vlacku_page_view(
     freeze_page_find_view(page_find_seq(children))
 }
 
-/// A semantic search message. The setup message links its first words to
-/// the settings page, so it has two leaves.
+/// Link the recovery action and keep the whole notice available to Page Find.
 #[requires(!class_name.is_empty())]
 #[ensures(true)]
 pub(super) fn semantic_search_message_view(
     class_name: &'static str,
     message: &str,
 ) -> PageFindNode {
-    let content = if message == SEMANTIC_SEARCH_SETUP_MESSAGE {
+    let link = match message {
+        SEMANTIC_SEARCH_SETUP_MESSAGE => Some(SEMANTIC_SEARCH_SETUP_LINK_LABEL),
+        SEMANTIC_SEARCH_UPDATE_MESSAGE | SEMANTIC_SEARCH_DURING_SETUP_MESSAGE => Some("Settings"),
+        _ => None,
+    };
+    let content = if let Some((label, (before, after))) =
+        link.and_then(|label| message.split_once(label).map(|parts| (label, parts)))
+    {
         page_find_seq(vec![
-            page_find_wrap(
-                page_find_text(SEMANTIC_SEARCH_SETUP_LINK_LABEL),
-                |children| {
-                    let settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
-                    rsx! { Link { to: settings_route, {children} } }
-                },
-            ),
-            page_find_text(SEMANTIC_SEARCH_SETUP_LINK_SUFFIX),
+            page_find_text(before),
+            page_find_wrap(page_find_text(label), |children| {
+                let settings_route = JbotciRoute::from_web_route(WebRoute::Settings, false);
+                rsx! { Link { to: settings_route, {children} } }
+            }),
+            page_find_text(after),
         ])
     } else {
         page_find_text(message)
