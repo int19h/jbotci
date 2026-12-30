@@ -4,16 +4,19 @@ use jbotci_process_table::ProcessTable;
 #[cfg(feature = "aline_work_counter")]
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::fmt::{self, Write};
 
 use bityzba::{data, invariant, new, requires};
 #[allow(unused_imports)]
 use bityzba::{ensures, expensive_ensures, expensive_invariant};
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
-    LeadingPauseContext, LeadingPauseVowelMode, MorphologyError, MorphologyOptions, Phonemes, Word,
-    WordKind, WordLike, WordLikeData, pronunciation_syllables,
-    segment_words_with_modifiers_with_options_and_source_id, word_needs_leading_pause_in_context,
+    LeadingPauseContext, LeadingPauseVowelMode, MorphologyError, MorphologyOptions, Phonemes,
+    Verbatim, Word, WordLike, WordLikeData, has_period_separator_between, pronunciation_syllables,
+    segment_words_with_modifiers_with_options_and_source_id, word_is_cy_cmavo,
+    word_needs_leading_pause_in_context,
 };
+use jbotci_source::SourceSpan;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
@@ -1395,6 +1398,15 @@ pub struct IpaTokenizedText {
     pub token_sequence: IpaTokenSequence,
 }
 
+/// Canonical IPA and scoring targets for the same parsed Lojban text.
+#[invariant(!tokenized.ipa.is_empty())]
+#[invariant(tokenized.token_sequence.segment_count() == targets.target_count())]
+#[derive(Debug, Clone, PartialEq)]
+pub struct LojbanPronunciation {
+    pub tokenized: IpaTokenizedText,
+    pub targets: PronunciationTargetSequence,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 #[invariant(true)]
 pub struct AlineSimilarityScratch {
@@ -1529,23 +1541,89 @@ struct AlineFeatures {
     long_value: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(::Word { .. } => true)]
-#[invariant(::Text(_) => true)]
+#[invariant(::Verbatim(_) => true)]
 enum IpaSurfaceChunk<'word> {
     Word {
         word: &'word Word,
         leading_pause_context: LeadingPauseContext,
     },
-    Text(&'word str),
+    Verbatim(&'word Verbatim),
 }
 
-#[invariant(!body.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct IpaRenderedWord {
-    body: String,
-    leading_pause_required: bool,
-    trailing_pause_required: bool,
+#[invariant(true)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundaryWordKind {
+    Cmevla,
+    Brivla,
+    Cy,
+    Other,
+}
+
+#[invariant(::Word => *kind != BoundaryWordKind::Cmevla || *leading_pause)]
+#[invariant(::Verbatim => true)]
+#[derive(Clone, Copy)]
+enum BoundaryFacts {
+    Word {
+        kind: BoundaryWordKind,
+        leading_pause: bool,
+        final_stress: bool,
+    },
+    Verbatim,
+}
+
+#[invariant(true)]
+struct AttributedBoundary<'a> {
+    facts: BoundaryFacts,
+    span: &'a SourceSpan,
+}
+
+#[invariant(::Parsed(syllables) => !syllables.is_empty())]
+#[invariant(::CommaDivided(syllables) => !syllables.is_empty())]
+enum WordSyllables<'a> {
+    Parsed(Vec<String>),
+    CommaDivided(Vec<&'a str>),
+}
+
+impl WordSyllables<'_> {
+    #[requires(true)]
+    #[ensures(ret > 0)]
+    fn len(&self) -> usize {
+        match self.as_data() {
+            data!(WordSyllables::Parsed(syllables)) => syllables.len(),
+            data!(WordSyllables::CommaDivided(syllables)) => syllables.len(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &str> {
+        let (parsed, comma_divided) = match self.as_data() {
+            data!(WordSyllables::Parsed(syllables)) => (syllables.as_slice(), &[][..]),
+            data!(WordSyllables::CommaDivided(syllables)) => (&[][..], syllables.as_slice()),
+        };
+        parsed
+            .iter()
+            .map(String::as_str)
+            .chain(comma_divided.iter().copied())
+    }
+}
+
+#[invariant(::Syllabified => stress_index.is_none_or(|index| index < syllables.len()))]
+#[invariant(::UnsyllabifiedCmevla(text) => !text.is_empty())]
+enum WordPronunciation<'a> {
+    Syllabified {
+        syllables: WordSyllables<'a>,
+        stress_index: Option<usize>,
+    },
+    UnsyllabifiedCmevla(&'a str),
+}
+
+#[invariant(::Word(_) => true)]
+#[invariant(::Verbatim(text) => !text.text.is_empty())]
+enum IpaPronunciation<'a> {
+    Word(WordPronunciation<'a>),
+    Verbatim(&'a Verbatim),
 }
 
 const ALINE_SKIP_SCORE: f64 = -10.0;
@@ -1803,12 +1881,55 @@ pub fn lojban_text_to_tokenized_ipa(
     raw_text: &str,
     cancellation: &CancellationToken,
 ) -> Result<IpaTokenizedText, PhoneticError> {
-    let ipa = lojban_text_to_ipa(raw_text, cancellation)?;
+    tokenize_rendered_ipa(lojban_text_to_ipa(raw_text, cancellation)?)
+}
+
+#[requires(!ipa.is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|text| !text.ipa.is_empty()) || ret.is_err())]
+fn tokenize_rendered_ipa(ipa: String) -> Result<IpaTokenizedText, PhoneticError> {
     let token_sequence = tokenize_ipa_text(&ipa)?;
     Ok(IpaTokenizedText {
         ipa,
         token_sequence,
     })
+}
+
+/// Segment once and produce both pronunciation forms in the same walk.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|result| {
+    result.tokenized.token_sequence.segment_count() == result.targets.target_count()
+        && result.tokenized.token_sequence.self_similarity().is_finite()
+        && result.tokenized.token_sequence.self_similarity() > 0.0
+        && result.targets.self_similarity().is_finite()
+        && result.targets.self_similarity() > 0.0
+}) || ret.is_err())]
+pub fn lojban_text_to_pronunciation(
+    raw_text: &str,
+    cancellation: &CancellationToken,
+) -> Result<LojbanPronunciation, PhoneticError> {
+    let words = segment_lojban_text(raw_text, cancellation)?;
+    let limit = unlimited_ipa_limit();
+    let scope = jbotci_budget::TextScope::new(limit);
+    let mut rendered = scope.buffer();
+    let mut targets = Vec::new();
+    let pronounced = walk_ipa(&words, raw_text, |chunk, pause_before| {
+        append_ipa(&mut rendered, &chunk, pause_before)
+            .map_err(|_| PhoneticError::OutputLimit { limit })?;
+        append_pronunciation_targets(&mut targets, &chunk, pause_before)
+    })?;
+    if !pronounced {
+        return Err(PhoneticError::NoPronounceableWords {
+            input: raw_text.to_owned(),
+        });
+    }
+    let ipa = scope
+        .finish(rendered.into_piece())
+        .map_err(|_| PhoneticError::OutputLimit { limit })?;
+    let tokenized = tokenize_rendered_ipa(ipa)?;
+    Ok(new!(LojbanPronunciation {
+        tokenized,
+        targets: make_target_sequence(targets)
+    }))
 }
 
 /// Convert Lojban text directly to pronunciation targets. This deliberately
@@ -1823,17 +1944,15 @@ pub fn lojban_text_to_pronunciation_targets(
     cancellation: &CancellationToken,
 ) -> Result<PronunciationTargetSequence, PhoneticError> {
     let words = segment_lojban_text(raw_text, cancellation)?;
-    let chunks = words
-        .iter()
-        .flat_map(flatten_word_like_ipa)
-        .collect::<Vec<_>>();
-    if chunks.is_empty() {
-        return Err(PhoneticError::NoPronounceableWords {
+    let mut targets = Vec::new();
+    let pronounced = walk_ipa(&words, raw_text, |chunk, pause_before| {
+        append_pronunciation_targets(&mut targets, &chunk, pause_before)
+    })?;
+    if !pronounced {
+        Err(PhoneticError::NoPronounceableWords {
             input: raw_text.to_owned(),
-        });
-    }
-    let targets = pronunciation_targets_for_surface_chunks(&chunks, raw_text)?;
-    if targets.is_empty() {
+        })
+    } else if targets.is_empty() {
         Err(PhoneticError::EmptyQuery)
     } else {
         Ok(make_target_sequence(targets))
@@ -1868,16 +1987,7 @@ fn phonetic_error_from_morphology(error: MorphologyError) -> PhoneticError {
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub fn ipa_morphology_text(words: &[WordLike], source: &str) -> Result<String, PhoneticError> {
-    let chunks = words
-        .iter()
-        .flat_map(flatten_word_like_ipa)
-        .collect::<Vec<_>>();
-    if chunks.is_empty() {
-        return Err(PhoneticError::NoPronounceableWords {
-            input: source.to_owned(),
-        });
-    }
-    render_ipa_surface_chunks(&chunks, source)
+    ipa_morphology_text_with_limit(words, source, unlimited_ipa_limit())
 }
 
 #[requires(true)]
@@ -2701,28 +2811,6 @@ fn all_short_vowel_symbols() -> &'static [&'static str] {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-fn flatten_word_like_ipa(word_like: &WordLike) -> Vec<IpaSurfaceChunk<'_>> {
-    let mut chunks = Vec::new();
-    append_word_like_ipa(word_like, LeadingPauseContext::IndependentWord, &mut chunks);
-    chunks
-}
-
-#[requires(true)]
-#[ensures(chunks.len() > old(chunks.len()))]
-fn append_word_like_ipa<'word>(
-    word_like: &'word WordLike,
-    leading_pause_context: LeadingPauseContext,
-    chunks: &mut Vec<IpaSurfaceChunk<'word>>,
-) {
-    visit_word_like_ipa(word_like, leading_pause_context, &mut |chunk| {
-        chunks.push(chunk);
-        Ok(())
-    })
-    .expect("pushing an IPA chunk cannot fail");
-}
-
-#[requires(true)]
 #[ensures(true)]
 fn visit_word_like_ipa<'word>(
     word_like: &'word WordLike,
@@ -2750,7 +2838,7 @@ fn visit_word_like_ipa<'word>(
         }) => {
             visit(word_ipa_chunk(zoi))?;
             visit(word_ipa_chunk(opening_delimiter))?;
-            visit(IpaSurfaceChunk::Text(&quoted_text.text))?;
+            visit(IpaSurfaceChunk::Verbatim(quoted_text))?;
             visit(word_ipa_chunk(closing_delimiter))?;
         }
         data!(WordLike::QuotedWords {
@@ -2778,7 +2866,7 @@ fn visit_word_like_ipa<'word>(
             quoted_text
         }) => {
             visit(word_ipa_chunk(marker))?;
-            visit(IpaSurfaceChunk::Text(&quoted_text.text))?;
+            visit(IpaSurfaceChunk::Verbatim(quoted_text))?;
         }
         data!(WordLike::LerfuWord { base, bu }) => {
             visit_word_like_ipa(base, LeadingPauseContext::BuLetterBase, visit)?;
@@ -2802,85 +2890,202 @@ fn word_ipa_chunk(word: &Word) -> IpaSurfaceChunk<'_> {
     }
 }
 
-#[requires(!chunks.is_empty())]
-#[ensures(true)]
-fn pronunciation_targets_for_surface_chunks(
-    chunks: &[IpaSurfaceChunk<'_>],
+#[requires(true)]
+#[ensures(ret == left.is_some_and(|left| {
+    written_period
+        || matches!(left.as_data(), data!(BoundaryFacts::Verbatim) | data!(BoundaryFacts::Word { kind: BoundaryWordKind::Cmevla, .. }))
+        || matches!(right.as_data(), data!(BoundaryFacts::Verbatim) | data!(BoundaryFacts::Word { leading_pause: true, .. }))
+        || (matches!(left.as_data(), data!(BoundaryFacts::Word { final_stress: true, .. }))
+            && matches!(right.as_data(), data!(BoundaryFacts::Word { kind: BoundaryWordKind::Brivla, .. })))
+        || (matches!(left.as_data(), data!(BoundaryFacts::Word { kind: BoundaryWordKind::Cy, .. }))
+            && !matches!(right.as_data(), data!(BoundaryFacts::Word { kind: BoundaryWordKind::Cy, .. })))
+}))]
+fn pause_before(left: Option<BoundaryFacts>, right: BoundaryFacts, written_period: bool) -> bool {
+    let Some(left) = left else {
+        return false;
+    };
+    let (
+        data!(BoundaryFacts::Word {
+            kind: left_kind,
+            final_stress,
+            ..
+        }),
+        data!(BoundaryFacts::Word {
+            kind: right_kind,
+            leading_pause,
+            ..
+        }),
+    ) = (left.as_data(), right.as_data())
+    else {
+        return true;
+    };
+    written_period
+        || *left_kind == BoundaryWordKind::Cmevla
+        || *leading_pause
+        || (*final_stress && *right_kind == BoundaryWordKind::Brivla)
+        || (*left_kind == BoundaryWordKind::Cy && *right_kind != BoundaryWordKind::Cy)
+}
+
+/// Visit the audible chunks in spoken order, with a single decision for each gap.
+#[requires(true)]
+#[ensures(!matches!(ret, Ok(true)) || !words.is_empty())]
+fn walk_ipa(
+    words: &[WordLike],
     source: &str,
-) -> Result<Vec<PronunciationTargetId>, PhoneticError> {
-    let mut targets = Vec::new();
-    let mut previous_word_trailing_pause = None;
-    for chunk in chunks {
-        match chunk {
-            IpaSurfaceChunk::Word {
-                word,
-                leading_pause_context,
-            } => {
-                let leading_pause_required = explicit_leading_pause_count(source, word) > 0
-                    || required_leading_pause_count(word, *leading_pause_context) > 0;
-                if previous_word_trailing_pause.is_some_and(|required| required)
-                    || (previous_word_trailing_pause.is_some() && leading_pause_required)
-                {
-                    targets.push(concrete_pronunciation_target("ʔ"));
-                }
-                append_word_pronunciation_targets(word, &mut targets)?;
-                previous_word_trailing_pause = Some(
-                    explicit_trailing_pause_count(source, word) > 0
-                        || word.kind() == WordKind::Cmevla,
-                );
-            }
-            IpaSurfaceChunk::Text(text) => {
-                if !text.is_empty() {
-                    let concrete = tokenize_ipa_text(text)?;
-                    targets.extend(
-                        concrete
-                            .segments()
-                            .iter()
-                            .copied()
-                            .map(PronunciationTargetId::concrete),
+    mut visit: impl FnMut(IpaPronunciation<'_>, bool) -> Result<(), PhoneticError>,
+) -> Result<bool, PhoneticError> {
+    let mut previous: Option<AttributedBoundary<'_>> = None;
+    for word in words {
+        visit_word_like_ipa(word, LeadingPauseContext::IndependentWord, &mut |chunk| {
+            let phonemes;
+            let (chunk, current) = match chunk {
+                IpaSurfaceChunk::Word {
+                    word,
+                    leading_pause_context,
+                } => {
+                    phonemes = word.phonemes_ref().map_or_else(
+                        || std::borrow::Cow::Owned(word.phonemes()),
+                        std::borrow::Cow::Borrowed,
                     );
+                    let pronunciation = word_pronunciation(word, &phonemes)?;
+                    let current = AttributedBoundary {
+                        facts: word_boundary_facts(word, leading_pause_context, &pronunciation),
+                        span: word.span(),
+                    };
+                    (new!(IpaPronunciation::Word(pronunciation)), current)
                 }
-                previous_word_trailing_pause = None;
-            }
-        }
+                IpaSurfaceChunk::Verbatim(text) if !text.text.is_empty() => {
+                    let current = AttributedBoundary {
+                        facts: new!(BoundaryFacts::Verbatim),
+                        span: &text.span,
+                    };
+                    (new!(IpaPronunciation::Verbatim(text)), current)
+                }
+                IpaSurfaceChunk::Verbatim(_) => return Ok(()),
+            };
+            let period = previous
+                .as_ref()
+                .is_some_and(|left| has_period_separator_between(source, left.span, current.span));
+            let pause = pause_before(
+                previous.as_ref().map(|left| left.facts),
+                current.facts,
+                period,
+            );
+            visit(chunk, pause)?;
+            previous = Some(current);
+            Ok(())
+        })?;
     }
-    Ok(targets)
+    Ok(previous.is_some())
 }
 
 #[requires(true)]
-#[ensures(ret.is_ok() -> !output.is_empty())]
-fn append_word_pronunciation_targets(
+#[ensures(matches!(ret.as_data(), data!(BoundaryFacts::Word { .. })))]
+fn word_boundary_facts(
     word: &Word,
-    output: &mut Vec<PronunciationTargetId>,
-) -> Result<(), PhoneticError> {
-    let phonemes = word.phonemes();
-    if word.kind() == WordKind::Cmevla {
-        let text = phonemes.as_str();
-        if text.contains(',') {
-            for syllable in text.split(',').filter(|syllable| !syllable.is_empty()) {
-                append_phoneme_targets(syllable, output)?;
-            }
-        } else if text.chars().any(is_explicit_stress_char) {
-            append_phoneme_targets(text, output)?;
-        } else {
-            match pronunciation_syllables(&phonemes) {
-                Ok(syllables) => {
-                    for syllable in &syllables {
-                        append_phoneme_targets(syllable, output)?;
-                    }
-                }
-                Err(_) => append_phoneme_targets(text, output)?,
-            }
-        }
-        return Ok(());
-    }
+    context: LeadingPauseContext,
+    pronunciation: &WordPronunciation<'_>,
+) -> BoundaryFacts {
+    let kind = if word.is_cmevla() {
+        BoundaryWordKind::Cmevla
+    } else if word.is_brivla() {
+        BoundaryWordKind::Brivla
+    } else if word_is_cy_cmavo(word) {
+        BoundaryWordKind::Cy
+    } else {
+        BoundaryWordKind::Other
+    };
+    let final_stress = matches!(
+        pronunciation.as_data(),
+        data!(WordPronunciation::Syllabified { syllables, stress_index })
+            if *stress_index == Some(syllables.len() - 1)
+    );
+    new!(BoundaryFacts::Word {
+        kind,
+        leading_pause: word_needs_leading_pause_in_context(
+            word,
+            LeadingPauseVowelMode::FoldedVowels,
+            context
+        ),
+        final_stress,
+    })
+}
 
-    let syllables =
-        pronunciation_syllables(&phonemes).map_err(|error| PhoneticError::Syllabification {
-            message: error.to_string(),
-        })?;
-    for syllable in &syllables {
-        append_phoneme_targets(syllable, output)?;
+#[requires(!phonemes.as_str().is_empty())]
+#[ensures(true)]
+fn word_pronunciation<'a>(
+    word: &Word,
+    phonemes: &'a Phonemes,
+) -> Result<WordPronunciation<'a>, PhoneticError> {
+    let text = phonemes.as_str();
+    let syllables = if word.is_cmevla() && text.contains(',') {
+        let syllables = text
+            .split(',')
+            .filter(|syllable| !syllable.is_empty())
+            .collect::<Vec<_>>();
+        new!(WordSyllables::CommaDivided(syllables))
+    } else if word.is_cmevla() && text.chars().any(is_explicit_stress_char) {
+        return Ok(new!(WordPronunciation::UnsyllabifiedCmevla(text)));
+    } else {
+        match pronunciation_syllables(phonemes) {
+            Ok(syllables) => new!(WordSyllables::Parsed(syllables)),
+            Err(_) if word.is_cmevla() => {
+                return Ok(new!(WordPronunciation::UnsyllabifiedCmevla(text)));
+            }
+            Err(message) => return Err(PhoneticError::Syllabification { message }),
+        }
+    };
+    let stress_index = syllables
+        .iter()
+        .position(|syllable| syllable.chars().any(is_explicit_stress_char))
+        .or_else(|| {
+            syllables
+                .iter()
+                .rev()
+                .enumerate()
+                .filter_map(|(offset, syllable)| {
+                    syllable_has_full_vowel(syllable).then_some(offset)
+                })
+                .nth(1)
+                .map(|offset| syllables.len() - 1 - offset)
+        });
+    Ok(new!(WordPronunciation::Syllabified {
+        syllables,
+        stress_index
+    }))
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() -> output.len() > old(output.len()))]
+fn append_pronunciation_targets(
+    output: &mut Vec<PronunciationTargetId>,
+    chunk: &IpaPronunciation<'_>,
+    pause_before: bool,
+) -> Result<(), PhoneticError> {
+    if pause_before {
+        output.push(concrete_pronunciation_target("ʔ"));
+    }
+    match chunk.as_data() {
+        data!(IpaPronunciation::Word(word)) => match word.as_data() {
+            data!(WordPronunciation::Syllabified { syllables, .. }) => {
+                for syllable in syllables.iter() {
+                    append_phoneme_targets(syllable, output)?;
+                }
+            }
+            data!(WordPronunciation::UnsyllabifiedCmevla(text)) => {
+                append_phoneme_targets(text, output)?;
+            }
+        },
+        data!(IpaPronunciation::Verbatim(text)) => {
+            let concrete = tokenize_ipa_text(&text.text)?;
+            output.extend(
+                concrete
+                    .segments()
+                    .iter()
+                    .copied()
+                    .map(PronunciationTargetId::concrete),
+            );
+        }
     }
     Ok(())
 }
@@ -2899,7 +3104,7 @@ fn append_phoneme_targets(
     let mut rendered = String::with_capacity(text.len());
     for value in text.chars() {
         if value != ',' {
-            push_ipa_phoneme(&mut rendered, value);
+            push_ipa_phoneme(&mut rendered, value).expect("writing to a String succeeds");
         }
     }
 
@@ -2932,211 +3137,64 @@ fn concrete_pronunciation_target(symbol: &str) -> PronunciationTargetId {
     PronunciationTargetId::concrete(IpaSegmentId::from_static_index(index as u16))
 }
 
-#[invariant(true)]
-struct IpaSurfaceRenderer<'source, 'scope> {
-    source: &'source str,
-    scope: &'scope jbotci_budget::TextScope,
-    rendered: jbotci_budget::TextBuffer,
-    previous_word: Option<IpaRenderedWord>,
-}
-
-impl<'source, 'scope> IpaSurfaceRenderer<'source, 'scope> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn new(source: &'source str, scope: &'scope jbotci_budget::TextScope) -> Self {
-        Self {
-            source,
-            scope,
-            rendered: scope.buffer(),
-            previous_word: None,
-        }
+#[requires(true)]
+#[ensures(ret.is_ok() -> !output.is_empty())]
+fn append_ipa(
+    output: &mut jbotci_budget::TextBuffer,
+    chunk: &IpaPronunciation<'_>,
+    pause_before: bool,
+) -> fmt::Result {
+    if !output.is_empty() {
+        output.write_char(' ')?;
     }
 
-    #[requires(true)]
-    #[ensures(true)]
-    fn push(&mut self, chunk: IpaSurfaceChunk<'source>) -> Result<(), PhoneticError> {
-        if self.scope.is_exceeded() {
-            return Err(PhoneticError::OutputLimit {
-                limit: self.scope.limit(),
-            });
-        }
-        match chunk {
-            IpaSurfaceChunk::Word {
-                word,
-                leading_pause_context,
-            } => {
-                let word = render_word_ipa(word, self.source, leading_pause_context, self.scope)?;
-                let pause_before = self
-                    .previous_word
-                    .as_ref()
-                    .is_some_and(|previous| previous.trailing_pause_required)
-                    || (self.previous_word.is_some() && word.leading_pause_required);
-                let body = if pause_before {
-                    ipa_body_with_leading_pause(&word.body, self.scope)
-                } else {
-                    self.scope.copy(&word.body)
-                };
-                if !self.rendered.is_empty() {
-                    self.rendered.push(' ');
-                }
-                self.rendered.push_str(&body);
-                self.previous_word = Some(word);
+    match chunk.as_data() {
+        data!(IpaPronunciation::Verbatim(text)) => {
+            if pause_before {
+                output.write_char('ʔ')?;
             }
-            IpaSurfaceChunk::Text(text) => {
-                if !text.is_empty() {
-                    if !self.rendered.is_empty() {
-                        self.rendered.push(' ');
+            output.write_str(&text.text)?;
+        }
+        data!(IpaPronunciation::Word(word)) => match word.as_data() {
+            data!(WordPronunciation::Syllabified {
+                syllables,
+                stress_index
+            }) => {
+                for (index, syllable) in syllables.iter().enumerate() {
+                    if index > 0 {
+                        output.write_char('.')?;
                     }
-                    self.rendered.push_str(text);
+                    if *stress_index == Some(index) {
+                        output.write_char('ˈ')?;
+                    }
+                    if index == 0 && pause_before {
+                        output.write_char('ʔ')?;
+                    }
+                    for value in syllable.chars() {
+                        push_ipa_phoneme(output, value)?;
+                    }
                 }
-                self.previous_word = None;
             }
-        }
-        Ok(())
-    }
-
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
-    fn finish(self) -> Result<String, PhoneticError> {
-        self.scope
-            .finish(self.rendered.into_piece())
-            .map_err(|_| PhoneticError::OutputLimit {
-                limit: self.scope.limit(),
-            })
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
-fn render_ipa_surface_chunks_in_scope(
-    chunks: &[IpaSurfaceChunk<'_>],
-    source: &str,
-    scope: &jbotci_budget::TextScope,
-) -> Result<String, PhoneticError> {
-    let mut renderer = IpaSurfaceRenderer::new(source, scope);
-    for chunk in chunks {
-        renderer.push(*chunk)?;
-    }
-    renderer.finish()
-}
-
-#[requires(true)]
-#[ensures(scope.is_exceeded() || (ret.as_ref().is_ok_and(|rendered| !rendered.body.is_empty()) || ret.is_err()))]
-fn render_word_ipa(
-    word: &Word,
-    source: &str,
-    leading_pause_context: LeadingPauseContext,
-    scope: &jbotci_budget::TextScope,
-) -> Result<IpaRenderedWord, PhoneticError> {
-    let phonemes = word.phonemes();
-    let body = if word.kind() == WordKind::Cmevla {
-        render_cmevla_ipa_body(&phonemes, scope)
-    } else {
-        render_syllabified_ipa_body(
-            &pronunciation_syllables(&phonemes).map_err(|error| {
-                PhoneticError::Syllabification {
-                    message: error.to_string(),
+            data!(WordPronunciation::UnsyllabifiedCmevla(text)) => {
+                let mut values = text.chars();
+                let first = values.next().expect("a name has phonemes");
+                if is_explicit_stress_char(first) {
+                    output.write_char('ˈ')?;
                 }
-            })?,
-            scope,
-        )
-    };
-    if scope.is_exceeded() {
-        return Err(PhoneticError::OutputLimit {
-            limit: scope.limit(),
-        });
+                if pause_before {
+                    output.write_char('ʔ')?;
+                }
+                push_ipa_phoneme(output, first)?;
+                for value in values {
+                    if is_explicit_stress_char(value) {
+                        output.write_char('ˈ')?;
+                    }
+                    push_ipa_phoneme(output, value)?;
+                }
+            }
+        },
     }
-    Ok(new!(IpaRenderedWord {
-        body,
-        leading_pause_required: explicit_leading_pause_count(source, word) > 0
-            || required_leading_pause_count(word, leading_pause_context) > 0,
-        trailing_pause_required: explicit_trailing_pause_count(source, word) > 0
-            || word.kind() == WordKind::Cmevla,
-    }))
-}
-
-#[requires(scope.is_exceeded() || !body.is_empty())]
-#[ensures(scope.is_exceeded() || (!ret.is_empty()))]
-fn ipa_body_with_leading_pause(body: &str, scope: &jbotci_budget::TextScope) -> String {
-    body.strip_prefix('ˈ')
-        .map(|rest| scope.format(format_args!("ˈʔ{rest}")))
-        .unwrap_or_else(|| scope.format(format_args!("ʔ{body}")))
-}
-
-#[requires(!phonemes.as_str().is_empty())]
-#[ensures(scope.is_exceeded() || (!ret.is_empty()))]
-fn render_cmevla_ipa_body(phonemes: &Phonemes, scope: &jbotci_budget::TextScope) -> String {
-    let text = phonemes.as_str();
-    if text.contains(',') {
-        let syllables = text
-            .split(',')
-            .filter(|syllable| !syllable.is_empty())
-            .collect::<Vec<_>>();
-        if !syllables.is_empty() {
-            return render_syllabified_ipa_body(&syllables, scope);
-        }
-    }
-    if text.chars().any(is_explicit_stress_char) {
-        return render_unsyllabified_cmevla_ipa(text, scope);
-    }
-    match pronunciation_syllables(phonemes) {
-        Ok(syllables) => render_syllabified_ipa_body(&syllables, scope),
-        Err(_) => render_unsyllabified_cmevla_ipa(text, scope),
-    }
-}
-
-#[requires(true)]
-#[ensures(scope.is_exceeded() || (!ret.is_empty() || syllables.is_empty()))]
-fn render_syllabified_ipa_body(
-    syllables: &[impl AsRef<str>],
-    scope: &jbotci_budget::TextScope,
-) -> String {
-    let stress_index = explicit_stress_syllable_index(syllables)
-        .or_else(|| conventional_stress_syllable_index(syllables));
-
-    let mut rendered = scope.buffer();
-    for (index, syllable) in syllables.iter().enumerate() {
-        if index > 0 {
-            rendered.push('.');
-        }
-        if stress_index == Some(index) {
-            rendered.push('ˈ');
-        }
-        rendered.push_str(&render_ipa_syllable(syllable.as_ref(), scope));
-    }
-    rendered.into_piece()
-}
-
-#[requires(!text.is_empty())]
-#[ensures(scope.is_exceeded() || (!ret.is_empty()))]
-fn render_unsyllabified_cmevla_ipa(text: &str, scope: &jbotci_budget::TextScope) -> String {
-    let mut rendered = scope.buffer();
-    for value in text.chars() {
-        if is_explicit_stress_char(value) {
-            rendered.push('ˈ');
-        }
-        push_ipa_phoneme(&mut rendered, value);
-    }
-    rendered.into_piece()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn explicit_stress_syllable_index(syllables: &[impl AsRef<str>]) -> Option<usize> {
-    syllables
-        .iter()
-        .position(|syllable| syllable.as_ref().chars().any(is_explicit_stress_char))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn conventional_stress_syllable_index(syllables: &[impl AsRef<str>]) -> Option<usize> {
-    syllables
-        .iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(index, syllable)| syllable_has_full_vowel(syllable.as_ref()).then_some(index))
-        .nth(1)
+    Ok(())
 }
 
 #[requires(true)]
@@ -3158,32 +3216,22 @@ fn is_explicit_stress_char(value: char) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn render_ipa_syllable(syllable: &str, scope: &jbotci_budget::TextScope) -> String {
-    let mut rendered = scope.buffer();
-    for value in syllable.chars() {
-        push_ipa_phoneme(&mut rendered, value);
-    }
-    rendered.into_piece()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn push_ipa_phoneme(output: &mut impl std::fmt::Write, value: char) {
-    let _ = match value {
-        'a' | 'á' | 'à' => output.write_char('a'),
-        'e' | 'é' | 'è' => output.write_char('e'),
-        'i' | 'í' | 'ì' => output.write_char('i'),
-        'o' | 'ó' | 'ò' => output.write_char('o'),
-        'u' | 'ú' | 'ù' => output.write_char('u'),
-        'y' | 'ý' | 'ỳ' => output.write_char('ə'),
-        'ĭ' => output.write_char('j'),
-        'ŭ' => output.write_char('w'),
-        '\'' => output.write_char('h'),
-        '.' => output.write_char('ʔ'),
-        'c' => output.write_char('ʃ'),
-        'j' => output.write_char('ʒ'),
-        other => output.write_char(other),
-    };
+fn push_ipa_phoneme(output: &mut impl Write, value: char) -> fmt::Result {
+    output.write_char(match value {
+        'a' | 'á' | 'à' => 'a',
+        'e' | 'é' | 'è' => 'e',
+        'i' | 'í' | 'ì' => 'i',
+        'o' | 'ó' | 'ò' => 'o',
+        'u' | 'ú' | 'ù' => 'u',
+        'y' | 'ý' | 'ỳ' => 'ə',
+        'ĭ' => 'j',
+        'ŭ' => 'w',
+        '\'' => 'h',
+        '.' => 'ʔ',
+        'c' => 'ʃ',
+        'j' => 'ʒ',
+        other => other,
+    })
 }
 
 #[requires(true)]
@@ -3198,41 +3246,6 @@ fn strip_vowel_diacritic(value: char) -> char {
         'ý' | 'ỳ' => 'y',
         other => other,
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn explicit_leading_pause_count(source: &str, word: &Word) -> usize {
-    source
-        .as_bytes()
-        .get(..word.span().byte_start.min(source.len()))
-        .unwrap_or_default()
-        .iter()
-        .rev()
-        .take_while(|value| **value == b'.')
-        .count()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn explicit_trailing_pause_count(source: &str, word: &Word) -> usize {
-    source
-        .as_bytes()
-        .get(word.span().byte_end.min(source.len())..)
-        .unwrap_or_default()
-        .iter()
-        .take_while(|value| **value == b'.')
-        .count()
-}
-
-#[requires(true)]
-#[ensures(ret <= 1)]
-fn required_leading_pause_count(word: &Word, context: LeadingPauseContext) -> usize {
-    usize::from(word_needs_leading_pause_in_context(
-        word,
-        LeadingPauseVowelMode::FoldedVowels,
-        context,
-    ))
 }
 
 #[cfg(test)]
@@ -3413,26 +3426,31 @@ mod tests {
             jbotci_morphology::segment_words_with_modifiers("lo'ai y bu le'u sa'ai mi le'ai")
                 .expect("one replacement quote");
         assert_eq!(words.len(), 1);
-        let chunks = flatten_word_like_ipa(&words[0]);
         let mut identities = Vec::new();
-        for chunk in chunks {
-            let IpaSurfaceChunk::Word {
-                word,
-                leading_pause_context,
-            } = chunk
-            else {
-                panic!("raw Lojban words")
-            };
-            identities.push(word.cmavo().expect("raw cmavo"));
-            assert_eq!(
-                leading_pause_context,
-                if word.is_cmavo(Cmavo::Y) {
-                    LeadingPauseContext::BuLetterBase
-                } else {
-                    LeadingPauseContext::IndependentWord
-                }
-            );
-        }
+        visit_word_like_ipa(
+            &words[0],
+            LeadingPauseContext::IndependentWord,
+            &mut |chunk| {
+                let IpaSurfaceChunk::Word {
+                    word,
+                    leading_pause_context,
+                } = chunk
+                else {
+                    panic!("raw Lojban words")
+                };
+                identities.push(word.cmavo().expect("raw cmavo"));
+                assert_eq!(
+                    leading_pause_context,
+                    if word.is_cmavo(Cmavo::Y) {
+                        LeadingPauseContext::BuLetterBase
+                    } else {
+                        LeadingPauseContext::IndependentWord
+                    }
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(
             identities,
             [
@@ -4349,16 +4367,11 @@ mod tests {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
-fn render_ipa_surface_chunks(
-    chunks: &[IpaSurfaceChunk<'_>],
-    source: &str,
-) -> Result<String, PhoneticError> {
-    let scope = jbotci_budget::TextScope::new(
-        jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
-    );
-    render_ipa_surface_chunks_in_scope(chunks, source, &scope)
+#[ensures(ret.get() == usize::MAX)]
+fn unlimited_ipa_limit() -> jbotci_budget::ByteLimit {
+    jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit")
 }
+
 #[requires(true)]
 #[ensures(true)]
 fn no_pronounceable_words_with_limit(
@@ -4386,23 +4399,220 @@ pub fn ipa_morphology_text_with_limit(
     limit: jbotci_budget::ByteLimit,
 ) -> Result<String, PhoneticError> {
     let scope = jbotci_budget::TextScope::new(limit);
-    let mut renderer = IpaSurfaceRenderer::new(source, &scope);
-    let mut chunks = 0usize;
-    for word in words {
-        visit_word_like_ipa(word, LeadingPauseContext::IndependentWord, &mut |chunk| {
-            chunks += 1;
-            renderer.push(chunk)
-        })?;
-    }
-    if chunks == 0 {
+    let mut rendered = scope.buffer();
+    let pronounced = walk_ipa(words, source, |chunk, pause_before| {
+        append_ipa(&mut rendered, &chunk, pause_before)
+            .map_err(|_| PhoneticError::OutputLimit { limit })
+    })?;
+    if !pronounced {
         return Err(no_pronounceable_words_with_limit(source, limit));
     }
-    renderer.finish()
+    scope
+        .finish(rendered.into_piece())
+        .map_err(|_| PhoneticError::OutputLimit { limit })
 }
 
 #[cfg(test)]
 mod bounded_ipa_tests {
     use super::*;
+
+    #[requires(!source.is_empty() && !expected.is_empty())]
+    #[ensures(true)]
+    fn assert_display(source: &str, expected: &str) {
+        let words = segment_lojban_text(source, &CancellationToken::never()).unwrap();
+        let limit = jbotci_budget::ByteLimit::new(expected.len()).unwrap();
+        assert_eq!(
+            ipa_morphology_text(&words, source).unwrap(),
+            expected,
+            "{source}"
+        );
+        assert_eq!(
+            ipa_morphology_text_with_limit(&words, source, limit).unwrap(),
+            expected,
+            "{source} at {} bytes",
+            limit.get(),
+        );
+    }
+
+    #[requires(!source.is_empty() && bytes > 0)]
+    #[ensures(true)]
+    fn assert_display_limit_error(source: &str, bytes: usize) {
+        let words = segment_lojban_text(source, &CancellationToken::never()).unwrap();
+        let limit = jbotci_budget::ByteLimit::new(bytes).unwrap();
+        assert_eq!(
+            ipa_morphology_text_with_limit(&words, source, limit),
+            Err(PhoneticError::OutputLimit { limit }),
+            "{source} at {bytes} bytes",
+        );
+    }
+
+    #[requires(!source.is_empty() && !expected.is_empty())]
+    #[ensures(true)]
+    fn assert_sound(source: &str, expected: &str, lojban_r: bool) {
+        let segments = tokenize_ipa_text(expected).unwrap();
+        let expected = segments.segments().iter().map(|&segment| {
+            if lojban_r && ipa_segment_symbol(segment) == Some("r") {
+                lojban_r_pronunciation_target()
+            } else {
+                PronunciationTargetId::concrete(segment)
+            }
+        });
+        let actual = lojban_text_to_pronunciation_targets(source, &CancellationToken::never())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(actual.targets(), expected.collect::<Vec<_>>(), "{source}");
+        let cancellation = CancellationToken::never();
+        let combined = lojban_text_to_pronunciation(source, &cancellation).unwrap();
+        assert_eq!(combined.targets, actual, "{source}");
+        assert_eq!(
+            combined.tokenized,
+            lojban_text_to_tokenized_ipa(source, &cancellation).unwrap(),
+            "{source}",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn last_syllable_stress_pauses_before_a_brivla() {
+        for (source, expected) in [
+            ("E'u bridi", "ˈe.hu ˈbri.di"),
+            ("e'u bridi", "ˈe.hu ˈbri.di"),
+            ("nO mi", "ˈno mi"),
+            ("e'U.bridi", "e.ˈhu ˈʔbri.di"),
+            ("e'U bridi", "e.ˈhu ˈʔbri.di"),
+            ("e'ú bridi", "e.ˈhu ˈʔbri.di"),
+            ("lo re nO. bliprenu", "lo re ˈno ʔbli.ˈpre.nu"),
+            ("lo re nO bliprenu", "lo re ˈno ʔbli.ˈpre.nu"),
+            ("nO. spageti", "ˈno ʔspa.ˈge.ti"),
+            ("nO spageti", "ˈno ʔspa.ˈge.ti"),
+        ] {
+            assert_display(source, expected);
+            assert_sound(source, expected, true);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cy_pauses_before_other_words_in_each_context() {
+        for (source, expected) in [
+            ("mi ybu y'y", "mi ʔə bu ʔə.hə"),
+            ("mi lo'u y le'u", "mi ˈlo.hu ə ˈle.hu"),
+            ("by'y klama", "bə.hə ˈkla.ma"),
+            ("by. klama", "bə ˈʔkla.ma"),
+            ("by klama", "bə ˈʔkla.ma"),
+            ("b,y klama", "bə ˈʔkla.ma"),
+            ("by cy. klama", "bə ʃə ˈʔkla.ma"),
+            ("by cy klama", "bə ʃə ˈʔkla.ma"),
+            ("bycy klama", "bə ʃə ˈʔkla.ma"),
+            ("by. cy", "bə ʔʃə"),
+            ("by . cy", "bə ʔʃə"),
+            ("mi BY. klama", "mi ˈbə ˈʔkla.ma"),
+            ("mi BY klama", "mi ˈbə ˈʔkla.ma"),
+            ("by. bu", "bə ʔbu"),
+            ("by bu", "bə ʔbu"),
+            ("lo'u by. klama le'u", "ˈlo.hu bə ˈʔkla.ma ˈle.hu"),
+            ("lo'u by klama le'u", "ˈlo.hu bə ˈʔkla.ma ˈle.hu"),
+        ] {
+            assert_display(source, expected);
+            assert_sound(source, expected, true);
+        }
+        assert_display_limit_error("by klama", 13);
+        assert_display_limit_error("b,y klama", 13);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn written_pauses_belong_to_boundaries_between_surviving_words() {
+        for (source, expected) in [
+            ("mi do. si klama", "mi ˈkla.ma"),
+            ("mi zoi gy. hi .gy si klama", "mi ˈkla.ma"),
+            ("mi .alis. klama", "mi ˈʔa.lis ˈʔkla.ma"),
+            ("mi .ui", "mi ʔwi"),
+            (".mei,in.", "ˈmej.in"),
+            (".meiin.", "ˈme.jin"),
+            ("mi.klama", "mi ˈʔkla.ma"),
+            ("mi . klama", "mi ˈʔkla.ma"),
+            ("mi .. . klama", "mi ˈʔkla.ma"),
+            ("mi ӏ klama", "mi ˈʔkla.ma"),
+            ("mi do si . klama", "mi ˈʔkla.ma"),
+            ("mi 3.4", "mi ʃi pi vo"),
+            ("3.4", "ʃi pi vo"),
+            ("lo'ai 3.4 le'ai", "ˈlo.haj ʃi pi vo ˈle.haj"),
+            ("zo 3.4", "zo ʃi ʔvo"),
+            ("zo y 3.4", "zo ʃi ʔvo"),
+            ("zo 3 .4", "zo ʃi ʔvo"),
+            ("ma'oi 3.4", "ˈma.hoj ʃi ʔvo"),
+            ("mi zei 3.4", "mi zej ʃi ʔvo"),
+            ("lo'u 3.4 le'u", "ˈlo.hu ʃi ʔvo ˈle.hu"),
+            ("lo'u 3.4", "ˈlo.hu ʃi ʔvo"),
+            ("zoi 1.1", "zoj pa ʔpa"),
+            ("zoi 1. hello .1.2", "zoj pa ʔhello ʔpa ʔre"),
+            ("zo 3.4 si klama", "zo ʃi ˈʔkla.ma"),
+            ("zo 3.4.5", "zo ʃi ʔvo pi mu"),
+        ] {
+            assert_display(source, expected);
+            assert_sound(source, expected, true);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn pauses_surround_the_unchanged_bytes_of_foreign_quotes() {
+        for (source, expected) in [
+            ("zoi gy gy", "zoj gə gə"),
+            ("zoi ly.ly", "zoj lə ʔlə"),
+            ("zoi gy. ra .gy", "zoj gə ʔra ʔgə"),
+            ("zoi gy. ˈra .gy", "zoj gə ʔˈra ʔgə"),
+            ("zoi gy. a.b .gy", "zoj gə ʔa.b ʔgə"),
+        ] {
+            assert_display(source, expected);
+            assert_sound(source, expected, false);
+        }
+        let ids = [16, 73, 32, 39, 74, 55, 17, 83, 55, 39, 74];
+        for source in ["zoi gy. ra .gy", "zoi gy. ˈra .gy"] {
+            let targets =
+                lojban_text_to_pronunciation_targets(source, &CancellationToken::never()).unwrap();
+            assert_eq!(
+                targets.targets(),
+                ids.map(PronunciationTargetId::from_static_index),
+                "{source}"
+            );
+            assert!(
+                targets
+                    .targets()
+                    .iter()
+                    .all(|target| target.realization_count() == 1),
+                "{source}"
+            );
+        }
+        assert_display_limit_error("zoi gy. ra .gy", 17);
+        for (source, expected, unsupported) in [
+            (
+                "mi zoi gy. Steve .gy klama",
+                "mi zoj gə ʔSteve ʔgə ˈʔkla.ma",
+                "Steve",
+            ),
+            ("zoi gy raw_payload gy", "zoj gə ʔraw_payload ʔgə", "_"),
+            ("la'oi Steve klama", "ˈla.hoj ʔSteve ˈʔkla.ma", "Steve"),
+        ] {
+            assert_display(source, expected);
+            let cancellation = CancellationToken::never();
+            let target_error = lojban_text_to_pronunciation_targets(source, &cancellation)
+                .expect_err("unsupported foreign IPA");
+            assert!(
+                matches!(&target_error, PhoneticError::UnsupportedSegment { near } if near.starts_with(unsupported)),
+                "{source}: {target_error}"
+            );
+            assert_eq!(
+                lojban_text_to_pronunciation(source, &cancellation).unwrap_err(),
+                target_error,
+                "{source}",
+            );
+        }
+    }
 
     #[test]
     #[requires(true)]

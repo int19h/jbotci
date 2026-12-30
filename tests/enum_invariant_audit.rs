@@ -2970,8 +2970,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "ALINE normalizer is a closed selector over the three normative denominator modes",
     ),
     (
-        "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceChunk::Text",
-        "IPA text chunks preserve source-derived quote text and may be empty before filtering",
+        "crates/jbotci-phonetic/src/lib.rs:BoundaryFacts::Verbatim",
+        "The unit variant carries no payload state.",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:IpaPronunciation::Word",
+        "The wrapped WordPronunciation type checks its own syllable, stress, and non-empty invariants.",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceChunk::Verbatim",
+        "The chunk borrows a morphology Verbatim value, which can be empty for an empty quote before filtering.",
     ),
     (
         "crates/jbotci-phonetic/src/lib.rs:IpaSurfaceChunk::Word",
