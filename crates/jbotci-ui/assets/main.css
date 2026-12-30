@@ -1250,6 +1250,8 @@ body::-webkit-scrollbar-thumb:hover,
   min-width: 0;
 }
 
+/* Overlay the colored copy onto the exact same box as the native textarea;
+   a shared controller mirrors both scroll offsets at browser precision. */
 .gentufa-dialect-formula-wrap {
   position: relative;
   height: var(--gentufa-dialect-field-height);
@@ -1273,6 +1275,7 @@ body::-webkit-scrollbar-thumb:hover,
   color: transparent;
   caret-color: var(--app-text);
   background: transparent;
+  cursor: text;
 }
 
 .gentufa-dialect-formula-input,
@@ -1284,27 +1287,40 @@ body::-webkit-scrollbar-thumb:hover,
   position: absolute;
   inset: 0;
   min-height: 0;
-  height: 2rem;
+  height: var(--gentufa-dialect-field-height);
   margin: 0;
   padding: 0.38rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  box-sizing: border-box;
   white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 8;
   overflow: hidden;
+  scrollbar-width: none;
   pointer-events: none;
   color: var(--app-text);
-  border: 1px solid transparent;
 }
 
 .gentufa-dialect-formula-input.settings-dialect-definition {
+  display: block;
+  width: 100%;
   min-height: var(--gentufa-dialect-field-height);
   height: var(--gentufa-dialect-field-height);
   max-height: var(--gentufa-dialect-field-height);
+  margin: 0;
   padding: 0.38rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-sizing: border-box;
+  cursor: text;
   resize: none;
   font-size: 0.88rem;
   line-height: 1.2;
-  white-space: nowrap;
+  white-space: pre;
   overflow-wrap: normal;
-  overflow: hidden;
+  tab-size: 8;
+  overflow: auto;
   scrollbar-width: none;
 }
 
@@ -1316,11 +1332,15 @@ body::-webkit-scrollbar-thumb:hover,
   min-height: 0;
   height: var(--gentufa-dialect-field-height);
   padding: 0.38rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
   font-size: 0.88rem;
   line-height: 1.2;
   white-space: pre;
   overflow-wrap: normal;
-  transform: translateY(0.08rem);
+  tab-size: 8;
+  overflow: hidden;
+  scrollbar-width: none;
 }
 
 /* Anchor the picker to .gentufa-dialect-control so it opens under the Dialect
@@ -3259,9 +3279,19 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .settings-dialect-definition {
+  display: block;
+  width: 100%;
+  min-width: 0;
   min-height: 9rem;
   height: 100%;
+  margin: 0;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
   resize: vertical;
+  box-sizing: border-box;
   font-family: var(--lojban-font);
   font-size: 0.95rem;
   font-weight: 400;
@@ -3275,6 +3305,7 @@ body::-webkit-scrollbar-thumb:hover,
   z-index: 1;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  tab-size: 8;
 }
 
 .settings-dialect-definition::placeholder {
@@ -3288,12 +3319,15 @@ body::-webkit-scrollbar-thumb:hover,
   padding: 0.45rem 0.55rem;
   border: 1px solid transparent;
   border-radius: 6px;
-  min-height: 9rem;
+  min-height: 0;
   height: 100%;
   box-sizing: border-box;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  overflow: hidden;
+  tab-size: 8;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-color: transparent transparent;
   font-family: var(--lojban-font);
   font-size: 0.95rem;
   font-weight: 400;
