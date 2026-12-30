@@ -265,6 +265,40 @@ struct Copies<'a> {
 impl Copies<'_> {
     #[requires(true)]
     #[ensures(true)]
+    fn displayed(&mut self, kind: &str, render: impl Fn(CllTextContext) -> String) {
+        let latin = render(CllTextContext::new(LojbanOrthography::Latin));
+        for script in SCRIPTS {
+            let shown = render(CllTextContext::new(script));
+            self.check(kind, script, &latin, &shown);
+            if kind == "rafsi" {
+                self.check(
+                    "bare",
+                    script,
+                    latin.trim_matches('-'),
+                    shown.trim_matches('-'),
+                );
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn body(&mut self, body: &[CllInline], lojban: bool) {
+        if lojban {
+            self.displayed("line", |ctx| {
+                inline_text_in_scope(
+                    body,
+                    ctx.with_scope(CllLanguageScope::lojban_if(true)),
+                    &unlimited_text_scope(),
+                )
+            });
+        } else {
+            self.visit_inline_run(body);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn check(&mut self, kind: &str, script: LojbanOrthography, source: &str, text: &str) {
         for c in std::iter::once(self.section).chain(self.detail) {
             self.checks += 1;
@@ -286,7 +320,7 @@ impl Copies<'_> {
                 // Cyrillic display can lose a glide or hesitation distinction.
                 // A different lexical reading cannot stand for the original one.
                 if script == LojbanOrthography::Cyrillic
-                    && matches!(kind, "term" | "line")
+                    && matches!(kind, "term" | "line" | "table")
                     && c.tagged_words.contains(source)
                     && keys(source) != keys(text)
                 {
@@ -306,7 +340,7 @@ impl CllBlockVisitor for Copies<'_> {
     #[ensures(true)]
     fn visit_block(&mut self, block: &CllBlock) {
         match block {
-            CllBlock::Paragraph { text, inlines, .. } => {
+            CllBlock::Paragraph { text, inlines, .. } if self.detail.is_none() => {
                 self.detail = self.chunks.iter().find(|c| {
                     c.kind == CllSearchChunkKind::Paragraph
                         && c.section_id == self.section.section_id
@@ -315,20 +349,79 @@ impl CllBlockVisitor for Copies<'_> {
                 self.visit_inline_run(inlines);
                 self.detail = None;
             }
-            CllBlock::CmavoList { rows, .. } => {
-                for cell in rows.iter().flatten() {
-                    for word in cell.valsi_words() {
-                        for script in SCRIPTS {
-                            self.check(
-                                "table",
-                                script,
-                                word,
-                                &crate::orthography::display_cmavo_word(script, word),
-                            );
+            CllBlock::InterlinearGloss { lines, .. } => {
+                for line in lines {
+                    match line {
+                        CllInterlinearLine::Row { row } if row.kind.is_lojban() => {
+                            self.displayed("line", |ctx| {
+                                let (row, ctx) = row.for_render(ctx);
+                                row.cells
+                                    .iter()
+                                    .map(|cell| {
+                                        inline_text_in_scope(cell, ctx, &unlimited_text_scope())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
                         }
+                        CllInterlinearLine::Row { row } => {
+                            for cell in &row.cells {
+                                self.visit_inline_run(cell);
+                            }
+                        }
+                        CllInterlinearLine::Note { note } => self.visit_inline_run(&note.inlines),
                     }
                 }
-                walk_block(self, block)
+            }
+            CllBlock::Lojbanization { lines, .. } => {
+                for line in lines {
+                    self.body(&line.body, line.kind.is_lojban());
+                    if let Some(comment) = &line.comment {
+                        self.visit_inline_run(&comment.inlines);
+                    }
+                }
+            }
+            CllBlock::LujvoMaking { parts, .. } => {
+                for part in parts {
+                    if part.kind != CllLujvoPartKind::Rafsi {
+                        self.body(&part.body, part.kind == CllLujvoPartKind::Jbo);
+                    }
+                    if let Some(comment) = &part.comment {
+                        self.visit_inline_run(&comment.inlines);
+                    }
+                }
+            }
+            CllBlock::CmavoList {
+                titles,
+                headers,
+                rows,
+                ..
+            } => {
+                for line in titles.iter().chain(headers) {
+                    self.visit_inline_run(line);
+                }
+                for cell in rows.iter().flatten() {
+                    if cell.word_inlines().is_none() {
+                        self.visit_inline_run(cell.inlines());
+                    } else if !cell.valsi_words().is_empty()
+                        || cell.inlines().iter().any(|i| {
+                            matches!(
+                                i,
+                                CllInline::Link {
+                                    kind: CllLinkKind::Dictionary,
+                                    ..
+                                } | CllInline::LanguageSpan {
+                                    kind: CllLanguageSpanKind::MarkedValsi,
+                                    ..
+                                }
+                            )
+                        })
+                    {
+                        self.displayed("table", |ctx| {
+                            cmavo_list_cell_text_in_scope(cell, ctx, &unlimited_text_scope())
+                        });
+                    }
+                }
             }
             CllBlock::Media { .. } => {}
             _ => walk_block(self, block),
@@ -338,6 +431,13 @@ impl CllBlockVisitor for Copies<'_> {
     #[ensures(true)]
     fn visit_inline(&mut self, inline: &CllInline) {
         // Prose jbophrase alone marks layout. Descend to any explicit citations.
+        if self
+            .detail
+            .is_some_and(|c| c.kind == CllSearchChunkKind::Example)
+        {
+            // The gloss and translation of an example supply no citations.
+            return;
+        }
         let kind = match inline {
             CllInline::LanguageSpan {
                 kind:
@@ -365,23 +465,9 @@ impl CllBlockVisitor for Copies<'_> {
             } => "rafsi",
             _ => return walk_inline(self, inline),
         };
-        for script in SCRIPTS {
-            let shown = unjoined_inline_text(
-                std::slice::from_ref(inline),
-                CllTextContext::new(script),
-                QuoteDepth::OUTSIDE,
-                &unlimited_text_scope(),
-            );
-            self.check(
-                kind,
-                script,
-                &inline_plain_text(std::slice::from_ref(inline)),
-                &shown,
-            );
-            if kind == "rafsi" {
-                self.check("bare", script, &shown, shown.trim_matches('-'));
-            }
-        }
+        self.displayed(kind, |ctx| {
+            inline_text_in_scope(std::slice::from_ref(inline), ctx, &unlimited_text_scope())
+        });
     }
 }
 
@@ -411,40 +497,28 @@ fn copied_book_sources() {
         {
             let ex = &site.examples_by_id[&chunk.anchor_id];
             copies.detail = Some(chunk);
-            let mut rows = ex
-                .blocks
-                .iter()
-                .filter_map(|block| match block {
-                    CllBlock::InterlinearGloss { lines, .. } => Some(lines),
-                    _ => None,
-                })
-                .flatten()
-                .filter_map(CllInterlinearLine::as_row)
-                .filter(|row| row.kind.is_lojban());
-            for line in ex.lines.iter().filter(|l| l.kind.is_lojban()) {
-                let source = reader_text(&line.text);
-                let row = rows.next();
-                for script in SCRIPTS {
-                    let shown = if let Some(row) = row {
-                        let (row, context) = row.for_render(CllTextContext::new(script));
-                        row.cells
-                            .iter()
-                            .map(|cell| {
-                                unjoined_inline_text(
-                                    cell,
-                                    context,
-                                    QuoteDepth::OUTSIDE,
-                                    &unlimited_text_scope(),
-                                )
-                                .to_string()
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    } else {
-                        jbotci_orthography::display_lojban_text(script, &source).into_owned()
-                    };
-                    copies.check("line", script, &source, &shown);
+            if let [CllBlock::Paragraph { inlines, .. }] = ex.blocks.as_slice() {
+                match inlines.as_slice() {
+                    [CllInline::Text(shown)] => {
+                        // This Latin-only display combines pronunciations and English
+                        // with the Lojban. Use the line boundaries to select its text.
+                        for line in ex.lojban.lines() {
+                            let printed = shown.matches(line).next().expect("printed Lojban line");
+                            copies.check("line", LojbanOrthography::Latin, printed, printed);
+                        }
+                    }
+                    [
+                        CllInline::LanguageSpan {
+                            kind: CllLanguageSpanKind::JboPhrase,
+                            ..
+                        },
+                    ] => copies.displayed("line", |ctx| {
+                        inline_text_in_scope(inlines, ctx, &unlimited_text_scope())
+                    }),
+                    _ => assert!(ex.lojban.is_empty(), "unhandled paragraph {}", ex.label),
                 }
+            } else {
+                copies.visit_blocks(&ex.blocks);
             }
         }
         total += copies.checks;
