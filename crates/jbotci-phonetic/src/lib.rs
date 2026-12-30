@@ -1398,6 +1398,15 @@ pub struct IpaTokenizedText {
     pub token_sequence: IpaTokenSequence,
 }
 
+/// Canonical IPA and scoring targets for the same parsed Lojban text.
+#[invariant(!tokenized.ipa.is_empty())]
+#[invariant(tokenized.token_sequence.segment_count() == targets.target_count())]
+#[derive(Debug, Clone, PartialEq)]
+pub struct LojbanPronunciation {
+    pub tokenized: IpaTokenizedText,
+    pub targets: PronunciationTargetSequence,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 #[invariant(true)]
 pub struct AlineSimilarityScratch {
@@ -1872,12 +1881,55 @@ pub fn lojban_text_to_tokenized_ipa(
     raw_text: &str,
     cancellation: &CancellationToken,
 ) -> Result<IpaTokenizedText, PhoneticError> {
-    let ipa = lojban_text_to_ipa(raw_text, cancellation)?;
+    tokenize_rendered_ipa(lojban_text_to_ipa(raw_text, cancellation)?)
+}
+
+#[requires(!ipa.is_empty())]
+#[ensures(ret.as_ref().is_ok_and(|text| !text.ipa.is_empty()) || ret.is_err())]
+fn tokenize_rendered_ipa(ipa: String) -> Result<IpaTokenizedText, PhoneticError> {
     let token_sequence = tokenize_ipa_text(&ipa)?;
     Ok(IpaTokenizedText {
         ipa,
         token_sequence,
     })
+}
+
+/// Segment once and produce both pronunciation forms in the same walk.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|result| {
+    result.tokenized.token_sequence.segment_count() == result.targets.target_count()
+        && result.tokenized.token_sequence.self_similarity().is_finite()
+        && result.tokenized.token_sequence.self_similarity() > 0.0
+        && result.targets.self_similarity().is_finite()
+        && result.targets.self_similarity() > 0.0
+}) || ret.is_err())]
+pub fn lojban_text_to_pronunciation(
+    raw_text: &str,
+    cancellation: &CancellationToken,
+) -> Result<LojbanPronunciation, PhoneticError> {
+    let words = segment_lojban_text(raw_text, cancellation)?;
+    let limit = unlimited_ipa_limit();
+    let scope = jbotci_budget::TextScope::new(limit);
+    let mut rendered = scope.buffer();
+    let mut targets = Vec::new();
+    let pronounced = walk_ipa(&words, raw_text, |chunk, pause_before| {
+        append_ipa(&mut rendered, &chunk, pause_before)
+            .map_err(|_| PhoneticError::OutputLimit { limit })?;
+        append_pronunciation_targets(&mut targets, &chunk, pause_before)
+    })?;
+    if !pronounced {
+        return Err(PhoneticError::NoPronounceableWords {
+            input: raw_text.to_owned(),
+        });
+    }
+    let ipa = scope
+        .finish(rendered.into_piece())
+        .map_err(|_| PhoneticError::OutputLimit { limit })?;
+    let tokenized = tokenize_rendered_ipa(ipa)?;
+    Ok(new!(LojbanPronunciation {
+        tokenized,
+        targets: make_target_sequence(targets)
+    }))
 }
 
 /// Convert Lojban text directly to pronunciation targets. This deliberately
@@ -4408,6 +4460,14 @@ mod bounded_ipa_tests {
         let actual = lojban_text_to_pronunciation_targets(source, &CancellationToken::never())
             .unwrap_or_else(|error| panic!("{source}: {error}"));
         assert_eq!(actual.targets(), expected.collect::<Vec<_>>(), "{source}");
+        let cancellation = CancellationToken::never();
+        let combined = lojban_text_to_pronunciation(source, &cancellation).unwrap();
+        assert_eq!(combined.targets, actual, "{source}");
+        assert_eq!(
+            combined.tokenized,
+            lojban_text_to_tokenized_ipa(source, &cancellation).unwrap(),
+            "{source}",
+        );
     }
 
     #[test]
@@ -4526,12 +4586,17 @@ mod bounded_ipa_tests {
             ("la'oi Steve klama", "ˈla.hoj ʔSteve ˈʔkla.ma", "Steve"),
         ] {
             assert_display(source, expected);
+            let cancellation = CancellationToken::never();
+            let target_error = lojban_text_to_pronunciation_targets(source, &cancellation)
+                .expect_err("unsupported foreign IPA");
             assert!(
-                matches!(
-                    lojban_text_to_pronunciation_targets(source, &CancellationToken::never()),
-                    Err(PhoneticError::UnsupportedSegment { near }) if near.starts_with(unsupported)
-                ),
-                "{source}"
+                matches!(&target_error, PhoneticError::UnsupportedSegment { near } if near.starts_with(unsupported)),
+                "{source}: {target_error}"
+            );
+            assert_eq!(
+                lojban_text_to_pronunciation(source, &cancellation).unwrap_err(),
+                target_error,
+                "{source}",
             );
         }
     }
