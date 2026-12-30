@@ -1018,6 +1018,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "a test record of any exit status and any stderr text, and the caller checks both",
     ),
     (
+        "apps/jbotci/tests/support/cli.rs:BinaryCliRun",
+        "The test record holds any child exit status and raw stdout and stderr bytes for assertions.",
+    ),
+    (
+        "apps/jbotci/tests/support/cli.rs:BrokenPipeWriter",
+        "The unit test writer holds no state and returns BrokenPipe on every write.",
+    ),
+    (
         "apps/jbotci/tests/support/cli.rs:CapturedCliRun",
         "test helper records CLI process output after run_cli returns a status",
     ),

@@ -1338,6 +1338,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLI gimfihi scorer is a closed selector mapped directly to the typed scoring mode",
     ),
     (
+        "apps/jbotci/src/lib.rs:IndentationSupport::AnyWidth",
+        "The unit variant is a closed indentation-support mode with no payload.",
+    ),
+    (
+        "apps/jbotci/src/lib.rs:IndentationSupport::CompactOnly",
+        "The unit variant is a closed indentation-support mode with no payload.",
+    ),
+    (
+        "apps/jbotci/src/lib.rs:IndentationSupport::None",
+        "The unit variant is a closed indentation-support mode with no payload.",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:BoundPoll::Pending",
         "the pending look carries the subscription taken before the lock opens",
     ),
