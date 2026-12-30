@@ -130,6 +130,7 @@ self.onmessage = async (event) => {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
       retryWithWasm: false,
+      ...(error?.modelFiles ? { modelFiles: error.modelFiles } : {}),
       ...(error?.fatal === true ? { fatal: true } : {}),
     });
   }
@@ -408,10 +409,9 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
       remoteBaseUrl,
       corpus: corpusSummary(corpus),
     });
-    await requestPersistentStorage();
     await checkQuota(forceWasm);
     await updateStatus("loading-model", `Downloading or opening ${spec.label}.`);
-    await ensureModel(forceWasm);
+    const loaded = await installModel(forceWasm);
     logInfo("query model ready", { runtime: activeQueryRuntime() });
     await checkQuota(forceWasm);
     await updateStatus("checking", "Looking for a vector pack.");
@@ -423,7 +423,7 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
         );
       }
       logWarn("remote vector pack unavailable; falling back to browser-local indexing", remoteAttempt);
-      await buildLocalPack(corpus);
+      await buildLocalPack(corpus, loaded);
     }
     const pack = await getModelMeta("pack");
     logInfo("setup finished", {
@@ -433,7 +433,7 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
   } catch (error) {
     const reason = errorMessage(error);
     try {
-      await putModelMeta("lastSetupFailure", { reason });
+      await putModelMeta("lastSetupFailure", { reason, modelFiles: error.modelFiles ?? null });
     } catch (storageError) {
       logWarn("could not save the setup failure", errorMessage(storageError));
     }
@@ -441,13 +441,13 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
   } finally {
     setupInProgress = false;
   }
-  return status(corpusIdentity);
+  return status(corpusIdentity, false, { state: "ready" });
 }
 
-async function status(corpusIdentityJson = null, setupActive = false) {
+async function status(corpusIdentityJson = null, setupActive = false, verifiedFiles = null) {
   const spec = activeModelSpec();
   const meta = activeStatusMeta(await getModelMeta("status"));
-  const pack = activeModelPack(await getModelMeta("pack"));
+  const { pack, stored: storedModelRuntime } = await installationMetadata();
   // A missing identity must not throw. Removal uses that call when it keeps the pack.
   const corpusIdentity = pack === null || corpusIdentityJson == null
     ? null
@@ -455,7 +455,8 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   const compatibilityIssue = pack === null
     ? null
     : packCompatibilityIssue(pack, corpusIdentity);
-  const storedModelRuntime = activeStoredModelRuntime(modelRuntime || await getModelMeta("modelRuntime"));
+  const modelFiles = verifiedFiles ?? (setupActive || setupInProgress
+    ? null : await checkModelFiles(spec, pack, storedModelRuntime));
   const indexBytes = await packIndexBytes(pack);
   const states = {};
   for (const id of ["vlacku-en", "cukta-cll"]) states[id] = (await corpusState(pack, corpusIdentity, id)).kind;
@@ -464,9 +465,11 @@ async function status(corpusIdentityJson = null, setupActive = false) {
   const lastSetupFailure = await getModelMeta("lastSetupFailure");
   return {
     status: display.status,
+    modelFiles,
     corpora: states,
     detail: display.detail,
     lastSetupFailure: lastSetupFailure?.reason ?? null,
+    lastSetupModelFiles: lastSetupFailure?.modelFiles ?? null,
     modelBytes: modelBytesForRuntime(storedModelRuntime || spec.preferredRuntime),
     indexBytes,
     modelKey: spec.modelKey,
@@ -569,16 +572,9 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
   const kindFilters = parseStringArray(kindFiltersJson)
     .map(normalizeWordTypeFilter)
     .filter((value) => value.length > 0);
-  const pack = activeModelPack(await getModelMeta("pack"));
+  const { pack, stored } = await installationMetadata();
   if (!pack) {
-    return {
-      hits: [],
-      message: "Download model and embeddings to use semantic search",
-      error: {
-        code: "embedding-pack-absent",
-        message: "Download model and embeddings to use semantic search",
-      },
-    };
+    return modelSearchError(await checkModelFiles(activeModelSpec(), null, null));
   }
   const corpusIdentity = normalizeCorpusIdentity(corpusIdentityJson);
   const state = await corpusState(pack, corpusIdentity, corpusId);
@@ -592,32 +588,73 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
       message: "The cached embedding pack does not include word-type metadata. Remove and download embeddings again.",
     };
   }
-  const storedRuntime = activeStoredModelRuntime(modelRuntime || await getModelMeta("modelRuntime"));
-  if (storedRuntime && !packCompatibleWithRuntime(pack, queryRuntimeFromModelRuntime(storedRuntime))) {
-    return searchPackCompatibilityError(runtimeCompatibilityIssue(pack, queryRuntimeFromModelRuntime(storedRuntime)));
+  if (modelRuntime && identityIssue(pack, stored, modelRuntime.modelIdentity)) {
+    modelLoadPromise = null;
+    modelRuntime = null;
   }
-  await ensureModel(forceWasm);
+  let loaded;
+  try {
+    loaded = await ensureModel(forceWasm, { pack, stored });
+  } catch (error) {
+    if (!error?.modelFiles) throw error;
+    return modelSearchError(error.modelFiles);
+  }
+  // Another request can share the load. Check this request's pack too.
+  const issue = identityIssue(pack, stored, modelRuntime.modelIdentity);
+  if (issue) return modelSearchError({ state: "outdated", issue });
   const runtime = activeQueryRuntime();
-  const modelIssue = modelIdentityCompatibilityIssue(pack.modelIdentity, modelRuntime.modelIdentity);
-  if (modelIssue !== null) return searchPackCompatibilityError(modelIssue);
-  if (!packCompatibleWithRuntime(pack, runtime)) {
-    return searchPackCompatibilityError(runtimeCompatibilityIssue(pack, runtime));
-  }
-  const queryEmbedding = await embedTexts([queryInput]);
+  const queryEmbedding = await embedTexts(loaded, [queryInput]);
   requireVector(queryEmbedding[0], activeModelSpec().dimensions, "query");
   if (isCustomWebGpuRuntime(runtime)) {
-    const loadedRuntime = await ensureModel(forceWasm);
-    const scores = await loadedRuntime.scoreF16Vectors(corpus, queryEmbedding[0], validatedVectorStore(corpus));
+    const scores = await loaded.scoreF16Vectors(corpus, queryEmbedding[0], validatedVectorStore(corpus));
     return rankSearchResults((count, allowed) => rankHitsFromScores(scores, corpus.items, count, kindFilters, allowed), limit, eligibility);
   }
   const vectors = await readCorpusVectors(corpus);
   return rankSearchResults((count, allowed) => rankHits(vectors, queryEmbedding[0], corpus.items, corpus.dimensions, count, kindFilters, allowed), limit, eligibility);
 }
 
-async function ensureModel(forceWasm = false) {
+function modelSearchError(files) {
+  if (files.state === "outdated" || files.state === "damaged") {
+    const reply = searchPackCompatibilityError(files.issue ?? { field: "modelFiles" });
+    reply.error.reason = files.state;
+    return reply;
+  }
+  const [code, message] = files.state === "unavailable" || files.state === "quota"
+    ? ["embedding-model-storage-unavailable", "This browser cannot store model files. See Settings."]
+    : files.state === "check-error"
+      ? ["embedding-model-check-failed", `Could not check model files. ${files.cause}`]
+      : ["embedding-pack-absent", "Download model and embeddings to use semantic search"];
+  return { hits: [], message, error: { code, message, reason: files.state } };
+}
+
+function identityIssue(pack, stored, identity) {
+  return modelIdentityCompatibilityIssue(pack.modelIdentity, identity)
+    ?? (stored?.modelIdentity ? modelIdentityCompatibilityIssue(stored.modelIdentity, identity) : null);
+}
+
+async function installModel(forceWasm) {
+  const spec = activeModelSpec();
+  const cache = await storageOperation(() => caches.open(MODEL_CACHE_NAME));
+  const plan = await describeModel(spec, activeRuntimeMode);
+  const read = installer(cache);
+  if (modelLoadPromise && !modelRuntime) {
+    // A failed read-only open must not cancel the user's repair.
+    await modelLoadPromise.catch(() => {});
+  }
+  if (modelRuntime && !modelIdentityCompatibilityIssue(modelRuntime.modelIdentity, plan.modelIdentity)) {
+    await readAllFiles(plan, read);
+    await putModelMeta("modelRuntime", modelRuntime);
+    return modelLoadPromise;
+  }
+  modelLoadPromise = null;
+  modelRuntime = null;
+  return ensureModel(forceWasm, { plan, read, install: true });
+}
+
+async function ensureModel(forceWasm, options) {
   if (modelLoadPromise === null) {
     // Clear this attempt only. A reset may already have stored the next attempt.
-    const attempt = loadTokenizerAndModel(forceWasm).catch((error) => {
+    const attempt = loadTokenizerAndModel(forceWasm, options, () => modelLoadPromise === attempt).catch((error) => {
       if (modelLoadPromise === attempt) {
         modelLoadPromise = null;
         modelRuntime = null;
@@ -629,15 +666,44 @@ async function ensureModel(forceWasm = false) {
   return modelLoadPromise;
 }
 
-async function loadTokenizerAndModel(forceWasm = false) {
+async function loadTokenizerAndModel(forceWasm, options, isCurrent) {
   const spec = activeModelSpec();
-  if (activeRuntimeMode === "wasm") {
-    return loadOnnxWasmRuntime(spec);
+  const mode = activeRuntimeMode;
+  const { install, pack, stored } = options;
+  const plan = options.plan ?? await describeModel(spec, mode);
+  if (!install) requireInstalledIdentity(pack, stored, plan);
+  const read = install ? options.read : readStoredFile;
+  const runtime = mode === "wasm" ? spec.wasmRuntime : spec.customRuntime;
+  const loaded = mode === "wasm"
+    ? await loadOnnxWasmRuntime(spec, plan, read)
+    : await loadCustomRuntime(spec, forceWasm, plan, read, install);
+  const record = {
+    modelKey: spec.modelKey,
+    modelIdentity: plan.modelIdentity,
+    runtime: runtime.runtime,
+    version: runtime.version,
+    dtype: runtime.dtype,
+    device: runtime.device,
+  };
+  try {
+    if (!isCurrent()) throw new Error("The active model changed during loading.");
+    if (install) {
+      await updateStatus(
+        "loading-model",
+        `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
+        progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
+      );
+      await putModelMeta("modelRuntime", record);
+    }
+  } catch (error) {
+    await releaseUnpublishedHandle(mode === "wasm" ? loaded.session : loaded);
+    throw error;
   }
-  return loadCustomRuntime(spec, forceWasm);
+  modelRuntime = record;
+  return loaded;
 }
 
-async function loadCustomRuntime(spec, forceWasm = false) {
+async function loadCustomRuntime(spec, forceWasm, plan, read, install) {
   if (forceWasm) {
     throw new Error(`${spec.label} does not provide a CPU/WASM fallback runtime.`);
   }
@@ -648,62 +714,37 @@ async function loadCustomRuntime(spec, forceWasm = false) {
   if (!await hasUsableWebGpu()) {
     throw new Error(`${spec.label} ${runtime.dtype}/webgpu requires WebGPU, but no WebGPU adapter is available.`);
   }
-  await updateStatus(
-    "loading-model",
-    `Opening ${spec.label} ${runtime.dtype} with ${runtime.device}.`,
-    indeterminateProgress("model", `${spec.label} ${runtime.dtype}/${runtime.device}`),
-  );
   const appModule = await f2llmRuntimeModule();
-  const source = modelArtifactSource(spec, cachedFetchArrayBufferForSpec(spec));
-  const loaded = await appModule.jbotciF2LlmWebGpuRuntimeLoad({
+  const source = modelArtifactSource(plan, read);
+  const config = {
     baseUrl: runtime.artifactBaseUrl,
     expectedModelKey: spec.modelKey,
     expectedRuntime: runtime.runtime,
     expectedVersion: runtime.version,
     maxSequenceLength: spec.maxSequenceLength,
     dimensions: spec.dimensions,
-  }, source.fetchArrayBuffer, async (progress) => {
-      await updateStatus(
+  };
+  try {
+    return await appModule.jbotciF2LlmWebGpuRuntimeLoad(config, source.fetchArrayBuffer, async (progress) => {
+      if (install) await updateStatus(
         progress.status || "downloading-model",
         progress.detail || `Downloading ${spec.label} WebGPU artifact.`,
         progress.progress || null,
       );
-  });
-  let runtimeRecord;
-  try {
-    runtimeRecord = {
-      modelKey: spec.modelKey,
-      modelIdentity: source.identity(),
-      runtime: runtime.runtime,
-      version: runtime.version,
-      dtype: runtime.dtype,
-      device: runtime.device,
-    };
-    await putModelMeta("modelRuntime", runtimeRecord);
+    });
   } catch (error) {
-    await releaseUnpublishedHandle(loaded);
-    throw error;
+    // Rust converts callback errors to text. Keep the original error for this load.
+    throw source.failure ?? error;
   }
-  modelRuntime = runtimeRecord;
-  return loaded;
 }
 
-async function loadOnnxWasmRuntime(spec) {
-  if (!spec.wasmRuntime) {
-    throw new Error(`${spec.label} does not provide a CPU/WASM fallback runtime.`);
-  }
-  const runtime = spec.wasmRuntime;
-  await updateStatus(
-    "loading-model",
-    `Opening ${spec.label} ${runtime.dtype} with ${runtime.device}.`,
-    indeterminateProgress("model", `${spec.label} ${runtime.dtype}/${runtime.device}`),
-  );
+async function loadOnnxWasmRuntime(spec, plan, read) {
   const [appModule, ort] = await Promise.all([
     f2llmRuntimeModule(),
     ortModule(),
   ]);
-  const { tokenizer, modelIdentity } = await loadF2LlmTokenizer(spec, appModule);
-  const onnxBytes = await loadOnnxModelBytes(spec, modelIdentity);
+  const tokenizer = await loadF2LlmTokenizer(spec, appModule, plan, read);
+  const onnxBytes = await read(plan.onnx);
   let session;
   try {
     session = await ort.InferenceSession.create(new Uint8Array(onnxBytes), {
@@ -713,34 +754,13 @@ async function loadOnnxWasmRuntime(spec) {
   } catch (error) {
     throw fatalModuleStartup(error);
   }
-  const loaded = new F2LlmOnnxWasmRuntime({
+  return new F2LlmOnnxWasmRuntime({
     ort,
     session,
     tokenizer,
     dimensions: spec.dimensions,
     maxSequenceLength: spec.maxSequenceLength,
   });
-  const runtimeRecord = {
-    modelKey: spec.modelKey,
-    modelIdentity,
-    runtime: runtime.runtime,
-    version: runtime.version,
-    dtype: runtime.dtype,
-    device: runtime.device,
-  };
-  try {
-    await updateStatus(
-      "loading-model",
-      `${spec.label} ${runtime.dtype}/${runtime.device} is ready.`,
-      progressValue("model", `${spec.label} ${runtime.dtype}/${runtime.device}`, 1, 1),
-    );
-    await putModelMeta("modelRuntime", runtimeRecord);
-  } catch (error) {
-    await releaseUnpublishedHandle(session);
-    throw error;
-  }
-  modelRuntime = runtimeRecord;
-  return loaded;
 }
 
 async function f2llmRuntimeModule() {
@@ -945,34 +965,30 @@ async function readModelArtifactIdentity(bytes, spec) {
   }) };
 }
 
-// Capture the same manifest bytes that the Rust loader reads, without a second fetch.
-// Later chunk fetches use the digests from those bytes. A mismatch is not stored.
-function modelArtifactSource(spec, fetchBinary) {
-  let identity = null;
-  let digests = new Map();
-  return {
-    fetchArrayBuffer: async (url, label) => {
-      const normalized = new URL(url, globalThis.location.href).href;
-      const bytes = await fetchBinary(url, label, digests.get(normalized) ?? null);
-      if (isModelManifestUrl(url)) {
-        const parsed = await readModelArtifactIdentity(bytes, spec);
-        identity = parsed.modelIdentity;
-        digests = artifactDigestsByUrl(parsed.manifest, normalized);
+function modelArtifactSource(plan, read) {
+  const source = {
+    failure: null,
+    async fetchArrayBuffer(url) {
+      try {
+        const normalized = new URL(url, globalThis.location.href).href;
+        if (normalized === plan.manifestUrl) return plan.bytes;
+        const file = plan.files.get(normalized);
+        if (!file) throw modelFileError("check-error", `Unknown model path: ${url}`);
+        return await read(file);
+      } catch (error) {
+        source.failure = error;
+        throw error;
       }
-      return bytes;
-    },
-    identity: () => {
-      if (identity === null) throw new Error("the model loader did not read its identity manifest");
-      return identity;
     },
   };
+  return source;
 }
 
-async function loadOnnxModelBytes(spec, identity, fetchManifest = fetchArrayBufferFresh, fetchModel = cachedFetchArrayBuffer) {
+async function describeOnnx(spec, identity) {
   const runtime = spec.wasmRuntime;
   const modelUrl = new URL(runtime.onnxUrl, globalThis.location.href).href;
   const manifestUrl = new URL("manifest.json", modelUrl).href;
-  const manifest = parseJsonBytes(await fetchManifest(manifestUrl, "ONNX manifest"), "ONNX manifest");
+  const manifest = parseJsonBytes(await fetchArrayBufferFresh(manifestUrl, "ONNX manifest"), "ONNX manifest");
   for (const [field, actual, expected] of [
     ["schema_version", manifest.schema_version, 1],
     ["model_key", manifest.model_key, spec.modelKey],
@@ -987,9 +1003,7 @@ async function loadOnnxModelBytes(spec, identity, fetchManifest = fetchArrayBuff
   if (typeof manifest.model_url !== "string" || new URL(manifest.model_url, manifestUrl).href !== modelUrl) {
     throw new Error("ONNX manifest model_url mismatch");
   }
-  const bytes = await fetchModel(spec, modelUrl, `${spec.label} ONNX model`, requireSha256(manifest.model_sha256, "ONNX digest"));
-  if (bytes.byteLength !== manifest.model_byte_length) throw new Error("ONNX model byte length mismatch");
-  return bytes;
+  return modelFile(modelUrl, manifest.model_byte_length, manifest.model_sha256);
 }
 
 function modelIdentityCompatibilityIssue(actual, expected = null) {
@@ -1010,22 +1024,13 @@ function manifestModelIdentity(manifest) {
   return { modelRevision: manifest.model_revision, modelSha256: manifest.q4_onnx_sha256 };
 }
 
-async function loadF2LlmTokenizer(spec, appModule) {
-  const fetchModel = cachedFetchArrayBufferForSpec(spec);
-  const manifestUrl = `${spec.customRuntime.artifactBaseUrl}/manifest.json`;
-  const manifestBytes = await fetchModel(manifestUrl, `${spec.label} WebGPU manifest`);
-  const { manifest, modelIdentity } = await readModelArtifactIdentity(manifestBytes, spec);
-  const tokenizerSpec = manifest.tokenizer;
-  const bytes = await fetchModel(
-    new URL(tokenizerSpec.url, manifestUrl).href,
-    `${spec.label} tokenizer`,
-    requireSha256(tokenizerSpec.canonical_json_sha256, "tokenizer digest"),
-  );
+async function loadF2LlmTokenizer(spec, appModule, plan, read) {
+  const bytes = await read(plan.tokenizer);
   const tokenizer = parseJsonBytes(bytes, `${spec.label} tokenizer`);
   if (tokenizer.schema_version !== 1) {
     throw new Error(`unsupported F2LLM tokenizer schema version: ${tokenizer.schema_version}`);
   }
-  return { tokenizer: appModule.jbotciF2LlmTokenizerLoad(bytes), modelIdentity };
+  return appModule.jbotciF2LlmTokenizerLoad(bytes);
 }
 
 function selectOnnxOutputName(outputs) {
@@ -1206,9 +1211,8 @@ function normalizeRemoteItems(items, corpusId) {
   });
 }
 
-async function embedTexts(texts, progressContext = null) {
+async function embedTexts(loaded, texts, progressContext = null) {
   const spec = activeModelSpec();
-  const loaded = await ensureModel();
   if (typeof loaded?.embedTexts !== "function") {
     throw new Error(`${spec.label} runtime does not provide embedTexts`);
   }
@@ -1263,7 +1267,7 @@ async function persistLocalCorpus(context, record) {
   return stored;
 }
 
-async function buildLocalPack(corpus) {
+async function buildLocalPack(corpus, loaded) {
   const spec = activeModelSpec();
   if (corpus.modelKey !== spec.modelKey) {
     throw new Error(`unsupported browser corpus model key: ${corpus.modelKey || "missing"}`);
@@ -1304,6 +1308,7 @@ async function buildLocalPack(corpus) {
     : null;
   const corpora = {};
   corpora["vlacku-en"] = await buildLocalCorpus(
+    loaded,
     "vlacku-en",
     corpus.dictionary,
     corpus.dictionaryHash,
@@ -1312,6 +1317,7 @@ async function buildLocalPack(corpus) {
     partialBuild?.corpora?.["vlacku-en"] || null,
   );
   corpora["cukta-cll"] = await buildLocalCorpus(
+    loaded,
     "cukta-cll",
     corpus.cll,
     corpus.cllHash,
@@ -1329,7 +1335,7 @@ async function buildLocalPack(corpus) {
   vectorCache.clear();
 }
 
-async function buildLocalCorpus(corpusId, docs, inputHash, buildContext, reusableCorpus, partialCorpus) {
+async function buildLocalCorpus(loaded, corpusId, docs, inputHash, buildContext, reusableCorpus, partialCorpus) {
   const spec = activeModelSpec();
   const elementType = buildContext.elementType;
   const chunkRows = localVectorChunkRows(spec);
@@ -1399,6 +1405,7 @@ async function buildLocalCorpus(corpusId, docs, inputHash, buildContext, reusabl
     );
     if (pendingDocs.length > 0) {
       await embedLocalRows(
+        loaded,
         pendingDocs,
         pendingRows,
         vectors,
@@ -1465,9 +1472,8 @@ async function buildLocalCorpus(corpusId, docs, inputHash, buildContext, reusabl
   });
 }
 
-async function embedLocalRows(docs, rows, vectors, elementType, progressContext) {
+async function embedLocalRows(loaded, docs, rows, vectors, elementType, progressContext) {
   const spec = activeModelSpec();
-  const loaded = await ensureModel();
   if (typeof loaded?.embedTexts !== "function") {
     throw new Error(`${spec.label} runtime does not provide embedTexts`);
   }
@@ -2144,7 +2150,7 @@ function packCompatibilityIssue(pack, corpusIdentity, selectedCorpusId = null) {
   if (corpusIssue !== null) {
     return corpusIssue;
   }
-  const identityIssue = modelIdentityCompatibilityIssue(pack.modelIdentity, modelRuntime?.modelIdentity);
+  const identityIssue = modelIdentityCompatibilityIssue(pack.modelIdentity);
   if (identityIssue !== null) return identityIssue;
   const spec = activeModelSpec();
   for (const [field, actual, expected] of [
@@ -2173,7 +2179,7 @@ function packCompatibilityIssue(pack, corpusIdentity, selectedCorpusId = null) {
     }
   }
   const runtime = expectedQueryRuntime();
-  if (!packCompatibleWithRuntime(pack, runtime)) {
+  if (!packCompatibleWithRuntime(pack, runtime, null)) {
     return runtimeCompatibilityIssue(pack, runtime);
   }
   return null;
@@ -2276,9 +2282,9 @@ function modelBytesForRuntime(runtime) {
   return spec.modelSizeEstimates[runtime?.dtype] || 0;
 }
 
-function packCompatibleWithRuntime(pack, runtime) {
+function packCompatibleWithRuntime(pack, runtime, identity = modelRuntime?.modelIdentity) {
   if (!pack || pack.modelKey !== activeModelSpec().modelKey
-      || modelIdentityCompatibilityIssue(pack.modelIdentity, modelRuntime?.modelIdentity) !== null) {
+      || modelIdentityCompatibilityIssue(pack.modelIdentity, identity) !== null) {
     return false;
   }
   const runtimes = pack.compatibleQueryRuntimes || (pack.runtime ? [pack.runtime] : []);
@@ -2321,76 +2327,126 @@ async function fetchRemoteJson(url, label, allowNotFound = false) {
   }
 }
 
-function artifactDigestsByUrl(manifest, manifestUrl) {
-  const digests = new Map();
-  const add = (path, value) => {
-    if (typeof path !== "string" || path.length === 0 || typeof value !== "string") return;
-    digests.set(new URL(path, manifestUrl).href, value);
-  };
-  add(manifest?.tokenizer?.url, manifest?.tokenizer?.canonical_json_sha256);
-  for (const tensor of Object.values(manifest?.tensors || {})) {
-    for (const part of ["data", "qweight", "scales", "zero_points"]) {
-      for (const chunk of tensor?.[part]?.chunks || []) add(chunk?.url, chunk?.sha256);
+function modelFileError(state, cause, issue) {
+  const message = errorMessage(cause);
+  return Object.assign(new Error(message, { cause }), { modelFiles: { state, cause: message, issue } });
+}
+
+function modelFile(url, length, digest) {
+  if (!Number.isSafeInteger(length) || length <= 0) throw new Error(`Invalid byte length for ${url}`);
+  return { url, length, digest: requireSha256(digest, url) };
+}
+
+async function describeModel(spec, mode) {
+  try {
+    const manifestUrl = new URL(`${spec.customRuntime.artifactBaseUrl}/manifest.json`, globalThis.location.href).href;
+    const bytes = await fetchArrayBufferFresh(manifestUrl, "WebGPU manifest");
+    const { manifest, modelIdentity } = await readModelArtifactIdentity(bytes, spec);
+    const files = new Map();
+    const add = (entry, digest) => {
+      const path = entry.url;
+      // Apply the same path rules as ArtifactPath before setup can fetch this file.
+      if (typeof path !== "string" || !path.trim() || /[\\:?#%\p{Cc}]/u.test(path)
+          || path.split("/").some(part => !part || part === "." || part === "..")) {
+        throw new Error(`Invalid model path: ${path}`);
+      }
+      const url = new URL(path, manifestUrl).href;
+      const file = modelFile(url, entry.byte_length, digest);
+      const prior = files.get(url);
+      if (url === manifestUrl || (prior && (prior.length !== file.length || prior.digest !== file.digest))) {
+        throw new Error(`Conflicting model path: ${path}`);
+      }
+      files.set(url, file);
+      return file;
+    };
+    const tokenizer = add(manifest.tokenizer, modelIdentity.tokenizerSha256);
+    let onnx;
+    if (mode === "wasm") {
+      onnx = await describeOnnx(spec, modelIdentity);
+      files.set(onnx.url, onnx);
+    } else {
+      const tensors = Object.values(manifest.tensors ?? {});
+      if (!tensors.length) throw new Error("Missing model tensors");
+      for (const tensor of tensors) {
+        const parts = tensor.kind === "f32" ? ["data"]
+          : ["q4_onnx_gather", "q4_onnx_matmul"].includes(tensor.kind) ? ["qweight", "scales", "zero_points"] : null;
+        if (!parts) throw new Error(`Unknown tensor kind: ${tensor.kind}`);
+        for (const part of parts) {
+          const chunks = tensor[part]?.chunks;
+          if (!Array.isArray(chunks) || !chunks.length) throw new Error(`Missing ${part} chunks`);
+          let offset = 0;
+          for (const chunk of chunks) {
+            if (chunk.byte_offset !== offset || offset % 4 !== 0) throw new Error(`Invalid ${part} offset`);
+            offset += add(chunk, chunk.sha256).length;
+          }
+          if (offset !== tensor[part].byte_length) throw new Error(`Invalid ${part} length`);
+        }
+      }
     }
+    return { manifestUrl, bytes, modelIdentity, files, tokenizer, onnx };
+  } catch (error) {
+    throw modelFileError("check-error", error);
   }
-  return digests;
 }
 
-function cachedFetchArrayBufferForSpec(spec) {
-  return (url, label = "model artifact", expectedSha256 = null) =>
-    cachedFetchArrayBuffer(spec, url, label, expectedSha256);
+function requireInstalledIdentity(pack, stored, plan) {
+  const issue = identityIssue(pack, stored, plan.modelIdentity);
+  if (issue) throw modelFileError("outdated", "Model identity changed", issue);
 }
 
-async function cachedFetchArrayBuffer(spec, url, label, expectedSha256 = null) {
-  if (expectedSha256 !== null) requireSha256(expectedSha256, "model digest");
-  const normalizedUrl = new URL(url, globalThis.location.href).href;
-  logInfo("fetching cached model artifact", {
-    modelKey: spec.modelKey,
-    label,
-    url: normalizedUrl,
-  });
-  if (isModelManifestUrl(normalizedUrl)) {
-    const bytes = await fetchArrayBufferFresh(normalizedUrl, label);
-    if (expectedSha256 !== null) await verifySha256(bytes, expectedSha256, label);
-    return bytes;
+async function storageOperation(operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    throw modelFileError(error?.name === "QuotaExceededError" ? "quota" : "unavailable", error);
   }
-  if (typeof caches === "undefined") {
-    const bytes = await fetchArrayBufferFresh(normalizedUrl, label);
-    if (expectedSha256 !== null) await verifySha256(bytes, expectedSha256, label);
-    return bytes;
+}
+
+async function checkModelFiles(spec, pack, stored) {
+  try {
+    if (!pack) {
+      await storageOperation(() => caches.has(MODEL_CACHE_NAME));
+      return { state: "missing" };
+    }
+    const plan = await describeModel(spec, activeRuntimeMode);
+    requireInstalledIdentity(pack, stored, plan);
+    await readAllFiles(plan, readStoredFile);
+    return { state: "ready" };
+  } catch (error) {
+    if (!error?.modelFiles) throw error;
+    return error.modelFiles;
   }
-  const cache = await caches.open(MODEL_CACHE_NAME);
-  const request = new Request(normalizedUrl, { method: "GET" });
-  const cached = await cache.match(request);
-  if (cached) {
-    logInfo("using cached model artifact", {
-      modelKey: spec.modelKey,
-      label,
-      url: normalizedUrl,
-      contentLength: cached.headers.get("content-length"),
-    });
-    const bytes = await cached.arrayBuffer();
-    if (expectedSha256 === null || await sha256Hex(bytes) === expectedSha256) return bytes;
-    await cache.delete(request);
-  }
-  const response = await fetch(new Request(normalizedUrl, { cache: "reload" }));
-  if (!response.ok) {
-    throw new Error(`failed to fetch ${label} from ${normalizedUrl}: ${response.status}`);
-  }
-  const bytes = await response.arrayBuffer();
-  if (expectedSha256 !== null) await verifySha256(bytes, expectedSha256, label);
-  await cache.put(request, new Response(bytes, { headers: response.headers }));
-  logInfo("stored model artifact in cache", {
-    modelKey: spec.modelKey,
-    label,
-    url: normalizedUrl,
-    contentLength: response.headers.get("content-length"),
-  });
+}
+
+async function readAllFiles(plan, read) {
+  for (const file of plan.files.values()) await read(file);
+}
+
+async function verifyFile(file, bytes) {
+  if (bytes.byteLength !== file.length) throw modelFileError("damaged", `Byte length mismatch for ${file.url}`);
+  if (await sha256Hex(bytes) !== file.digest) throw modelFileError("damaged", `SHA-256 mismatch for ${file.url}`);
   return bytes;
 }
 
-function isModelManifestUrl(url) {
-  return new URL(url, globalThis.location.href).pathname.endsWith("/manifest.json");
+async function readStoredFile(file) {
+  const request = new Request(file.url, { method: "GET" });
+  const response = await storageOperation(() => caches.match(request, { cacheName: MODEL_CACHE_NAME }));
+  if (!response) throw modelFileError("missing", `Missing model file: ${file.url}`);
+  return verifyFile(file, await storageOperation(() => response.arrayBuffer()));
+}
+
+function installer(cache) {
+  return async file => {
+    try {
+      return await readStoredFile(file);
+    } catch (error) {
+      if (!["missing", "damaged"].includes(error.modelFiles?.state)) throw error;
+    }
+    const bytes = await verifyFile(file, await fetchArrayBufferFresh(file.url, "model file"));
+    const request = new Request(file.url, { method: "GET" });
+    await storageOperation(() => cache.put(request, new Response(bytes)));
+    return bytes;
+  };
 }
 
 async function fetchArrayBufferFresh(url, label = "binary") {
@@ -2902,12 +2958,6 @@ function validatedVectorStore(corpus, readBinary = getBinary) {
   };
 }
 
-async function requestPersistentStorage() {
-  if (navigator.storage?.persist) {
-    await navigator.storage.persist().catch(() => false);
-  }
-}
-
 async function checkQuota(forceWasm = false) {
   if (!navigator.storage?.estimate) {
     return;
@@ -3007,10 +3057,21 @@ function transaction(db, stores, mode, body) {
   });
 }
 
-async function getMeta(key) {
+// A concurrent update must not pair the new pack with the old runtime record.
+async function installationMetadata() {
   const db = await openDb();
+  const tx = db.transaction(META_STORE, "readonly");
+  const key = activeModelSpec().modelKey;
+  const [pack, stored] = await Promise.all([
+    getModelMeta("pack", key, tx),
+    getModelMeta("modelRuntime", key, tx),
+  ]);
+  return { pack: activeModelPack(pack), stored: activeStoredModelRuntime(stored) };
+}
+
+async function getMeta(key, tx = null) {
+  tx ??= (await openDb()).transaction(META_STORE, "readonly");
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(META_STORE, "readonly");
     const request = tx.objectStore(META_STORE).get(key);
     request.onsuccess = () => resolve(request.result ?? null);
     request.onerror = () => reject(request.error || new Error(`failed to read ${key}`));
@@ -3021,15 +3082,15 @@ function modelMetaKey(kind, modelKey = activeModelSpec().modelKey) {
   return `${kind}:${modelKey}`;
 }
 
-async function getModelMeta(kind, modelKey = activeModelSpec().modelKey) {
-  const scoped = await getMeta(modelMetaKey(kind, modelKey));
+async function getModelMeta(kind, modelKey = activeModelSpec().modelKey, tx = null) {
+  const scoped = await getMeta(modelMetaKey(kind, modelKey), tx);
   if (scoped !== null) {
     return scoped;
   }
   if (modelKey !== requireModelCatalog().wasmFallbackModelKey) {
     return null;
   }
-  const legacy = await getMeta(kind);
+  const legacy = await getMeta(kind, tx);
   if (kind === "status") {
     return activeStatusMeta(legacy);
   }
@@ -3177,8 +3238,7 @@ export {
   installRemoteCorpus, commitCorpus, collectContentGarbage, referencedContentKeys, contentBlobKey,
   proveStoredCorpus, corpusState, VerifiedCorpus, StaleCorpus, AbsentCorpus, DownloadingCorpus,
   localVectorPackId,
-  cachedFetchArrayBuffer,
-  loadOnnxModelBytes,
+  describeModel, describeOnnx, installer,
   loadF2LlmTokenizer,
   readModelArtifactIdentity,
   modelArtifactSource,
