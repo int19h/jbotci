@@ -543,6 +543,29 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn embedded_sound_index_includes_the_pause_after_cy() {
+        let entry = sound_entry_for_word("by zei sance").expect("sound entry for by zei sance");
+        let ids = [1, 74, 55, 16, 68, 32, 15, 83, 14, 30, 68];
+        assert_eq!(entry.ipa, "bə ʔzej ˈsan.ʃe");
+        assert_eq!(
+            entry.token_sequence.segments,
+            ids.map(jbotci_phonetic::IpaSegmentId::from_static_index),
+        );
+        assert_eq!(
+            entry.pronunciation_targets.targets,
+            ids.map(jbotci_phonetic::PronunciationTargetId::from_static_index),
+        );
+        assert_eq!(entry.token_sequence.self_similarity, 305.0);
+        assert_eq!(entry.pronunciation_targets.self_similarity, 305.0);
+
+        let rhotic = sound_entry_for_word("ry zei sance").expect("sound entry for ry zei sance");
+        assert_eq!(rhotic.token_sequence.segments[0].get(), 17);
+        assert_eq!(rhotic.pronunciation_targets.targets[0].get(), 151);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn embedded_sound_index_keeps_display_r_separate_from_scoring_target() {
         let prami = sound_entry_for_word("prami").expect("sound entry for prami");
         assert_eq!(

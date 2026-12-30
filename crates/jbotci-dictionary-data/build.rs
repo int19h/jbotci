@@ -26,7 +26,7 @@ use jbotci_jvozba::{LujvoDecompositionOrigin, decompose_lujvo_like};
 use jbotci_morphology::possible_short_rafsi_forms;
 use jbotci_phonetic::{
     IpaSegmentId, IpaTokenSequenceView, PronunciationTargetId, PronunciationTargetSequenceView,
-    lojban_text_to_pronunciation_targets, lojban_text_to_tokenized_ipa,
+    lojban_text_to_pronunciation,
 };
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
@@ -491,18 +491,19 @@ fn build_sound_index(dictionary: &ImportedDictionary) -> Vec<GeneratedSoundEntry
         .par_iter()
         .enumerate()
         .map(|(index, entry)| {
-            let tokenized =
-                lojban_text_to_tokenized_ipa(&entry.word, &CancellationToken::never()).ok()?;
             let pronunciation =
-                lojban_text_to_pronunciation_targets(&entry.word, &CancellationToken::never())
-                    .ok()?;
+                lojban_text_to_pronunciation(&entry.word, &CancellationToken::never())
+                    .ok()?
+                    .into_data();
+            let tokenized = pronunciation.tokenized;
+            let targets = pronunciation.targets;
             Some(GeneratedSoundEntry {
                 entry_index: EntryIndex(index),
                 ipa: tokenized.ipa,
                 segments: tokenized.token_sequence.segments().to_vec(),
                 self_similarity: tokenized.token_sequence.self_similarity(),
-                pronunciation_targets: pronunciation.targets().to_vec(),
-                pronunciation_self_similarity: pronunciation.self_similarity(),
+                pronunciation_targets: targets.targets().to_vec(),
+                pronunciation_self_similarity: targets.self_similarity(),
             })
         })
         .collect::<Vec<_>>()

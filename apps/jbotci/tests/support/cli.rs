@@ -3601,10 +3601,8 @@ fn vlasei_json_outputs_compact_morphology() {
 #[requires(true)]
 #[ensures(true)]
 fn vlasei_ipa_outputs_pronunciation_surface() {
-    let cli = Cli::try_parse_from([
-        "jbotci", "vlasei", "--format", "ipa", "mi", "klama", "le", "zarci",
-    ])
-    .expect("vlasei IPA");
+    let cli = Cli::try_parse_from(["jbotci", "vlasei", "--format", "ipa", "by", "klama"])
+        .expect("vlasei IPA");
     let mut output = Vec::new();
     let mut error = Vec::new();
     run_cli(cli, &mut output, &mut error, false).expect("vlasei IPA run");
@@ -3612,7 +3610,7 @@ fn vlasei_ipa_outputs_pronunciation_surface() {
     assert!(error.is_empty());
     assert_eq!(
         String::from_utf8(output).expect("stdout utf8"),
-        "mi ˈkla.ma le ˈzar.ʃi\n"
+        "bə ˈʔkla.ma\n"
     );
 }
 
@@ -8274,17 +8272,23 @@ fn views_of_parsed_words_leave_out_a_skipped_hesitation() {
         "{svg_texts:?}"
     );
 
-    let vlasei = |options: &[&str]| {
+    let vlasei = |source: &str, options: &[&str]| {
         let mut args = vec!["jbotci", "vlasei"];
         args.extend_from_slice(options);
-        args.push("zo .y. valsi");
+        args.push(source);
         orthography_stdout(&args)
     };
     assert_eq!(
-        vlasei(&["--orthography", "cyrillic"]),
+        vlasei("zo .y. valsi", &["--orthography", "cyrillic"]),
         "(зо ва\u{301}лси)\n"
     );
-    assert_eq!(vlasei(&["--format", "ipa"]), "zo ˈval.si\n");
+    for (source, ipa) in [
+        ("zo y valsi", "zo ˈval.si\n"),
+        ("zo y . y valsi", "zo ˈval.si\n"),
+        ("zo .y. valsi", "zo ˈʔval.si\n"),
+    ] {
+        assert_eq!(vlasei(source, &["--format", "ipa"]), ipa, "{source}");
+    }
 }
 
 /// The font family and the text content of each `<text>` element.
