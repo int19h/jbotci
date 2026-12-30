@@ -2222,6 +2222,18 @@ pub(super) fn vlacku_page_view(
     freeze_page_find_view(page_find_seq(children))
 }
 
+#[requires(true)]
+#[ensures(ret.is_none_or(|label| !label.is_empty() && message.contains(label)))]
+pub(super) fn semantic_notice_link(message: &str) -> Option<&'static str> {
+    match message {
+        SEMANTIC_SEARCH_SETUP_MESSAGE => Some(SEMANTIC_SEARCH_SETUP_LINK_LABEL),
+        SEMANTIC_SEARCH_UPDATE_MESSAGE
+        | SEMANTIC_SEARCH_DURING_SETUP_MESSAGE
+        | SEMANTIC_SEARCH_STORAGE_MESSAGE => Some("Settings"),
+        _ => None,
+    }
+}
+
 /// Link the recovery action and keep the whole notice available to Page Find.
 #[requires(!class_name.is_empty())]
 #[ensures(true)]
@@ -2229,11 +2241,7 @@ pub(super) fn semantic_search_message_view(
     class_name: &'static str,
     message: &str,
 ) -> PageFindNode {
-    let link = match message {
-        SEMANTIC_SEARCH_SETUP_MESSAGE => Some(SEMANTIC_SEARCH_SETUP_LINK_LABEL),
-        SEMANTIC_SEARCH_UPDATE_MESSAGE | SEMANTIC_SEARCH_DURING_SETUP_MESSAGE => Some("Settings"),
-        _ => None,
-    };
+    let link = semantic_notice_link(message);
     let content = if let Some((label, (before, after))) =
         link.and_then(|label| message.split_once(label).map(|parts| (label, parts)))
     {

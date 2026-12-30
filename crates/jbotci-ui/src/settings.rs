@@ -787,13 +787,13 @@ pub(super) fn embedding_settings_view(
                 settings_action_button_view(
                     "Download",
                     "settings-action-button",
-                    locked,
+                    locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Download)),
                 ),
                 settings_action_button_view(
                     "Update",
                     "settings-action-button",
-                    locked,
+                    locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Update)),
                 ),
                 settings_action_button_view(
@@ -961,6 +961,8 @@ pub(super) fn select_embedding_model(
         state.status = "unknown".to_owned();
         state.detail = "Checking embedding storage.".to_owned();
         state.last_setup_failure = None;
+        state.last_setup_model_files = None;
+        state.model_files = None;
         state.model_size = "unknown".to_owned();
         state.index_size = "unknown".to_owned();
         state.progress_kind = None;
@@ -993,6 +995,8 @@ pub(super) fn start_embedding_setup(
     let Some(token) = embedding_settings.with_mut(|state| {
         let token = begin_embedding_run(state, EmbeddingSettingsPhase::ManualSetup)?;
         state.last_setup_failure = None;
+        state.last_setup_model_files = None;
+        state.model_files = None;
         state.detail = detail.to_owned();
         state.progress_kind = Some("setup".to_owned());
         state.progress_label = Some("Embedding setup".to_owned());

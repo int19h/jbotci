@@ -487,17 +487,7 @@ impl ListOwner {
     #[requires(true)]
     #[ensures(true)]
     fn search_error(self, req: &ListRequest, failed: bool, message: Option<&str>) -> bool {
-        if req.expand
-            && (failed
-                || matches!(
-                    message,
-                    Some(
-                        SEMANTIC_SEARCH_SETUP_MESSAGE
-                            | SEMANTIC_SEARCH_UPDATE_MESSAGE
-                            | SEMANTIC_SEARCH_DURING_SETUP_MESSAGE
-                    )
-                ))
-        {
+        if req.expand && (failed || message.and_then(semantic_notice_link).is_some()) {
             self.error(req.clone(), message.unwrap_or("Search failed.").to_owned());
             return true;
         }
@@ -930,12 +920,7 @@ pub(super) fn gimfihi_expanded_candidates(
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn load_more_error_view(error: &str) -> PageFindNode {
-    if matches!(
-        error,
-        SEMANTIC_SEARCH_SETUP_MESSAGE
-            | SEMANTIC_SEARCH_UPDATE_MESSAGE
-            | SEMANTIC_SEARCH_DURING_SETUP_MESSAGE
-    ) {
+    if semantic_notice_link(error).is_some() {
         let notice = semantic_search_message_view("dictionary-empty", error);
         return page_find_wrap(notice, |children| {
             rsx! { div { role: "alert", class: "load-more-error", {children} } }
