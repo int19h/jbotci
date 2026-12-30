@@ -7898,7 +7898,7 @@ fn native_semantic_search_distinguishes_stale_indexes_from_other_failures() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn dialect_editors_render_shared_scroll_grid_and_trailing_newline_sizer() {
+fn dialect_editors_render_native_scroll_overlay_and_trailing_newline_sizer() {
     let mut dom = VirtualDom::new(|| {
         let dialect = use_signal(|| "(jboponei)\n".to_owned());
         let picker_open = use_signal(|| false);
@@ -7908,7 +7908,7 @@ fn dialect_editors_render_shared_scroll_grid_and_trailing_newline_sizer() {
     let html = dioxus::ssr::render(&dom);
     assert!(
         html.contains(
-            "<div class=\"gentufa-dialect-formula-wrap\"><div class=\"gentufa-dialect-formula-grid\"><pre"
+            "<div class=\"gentufa-dialect-formula-wrap\" data-dialect-editor=\"true\"><pre"
         ),
         "{html}"
     );
@@ -7917,5 +7917,40 @@ fn dialect_editors_render_shared_scroll_grid_and_trailing_newline_sizer() {
         html.contains("<span class=\"dialect-token-space\"> </span></pre>"),
         "{html}"
     );
+    assert!(!html.contains("gentufa-dialect-formula-grid"), "{html}");
     assert!(!html.contains("translateX("), "{html}");
+
+    let mut settings_dom = VirtualDom::new(|| {
+        let view = settings_dialect_definition_view(
+            "settings-dialect-definition-wrap",
+            page_find_excluded(PageFindExclusion::Control, || {
+                rsx! {
+                    pre { class: "settings-dialect-definition-highlight", aria_hidden: "true",
+                        { render_dialect_highlight("(cbm)\n") }
+                    }
+                    textarea {
+                        class: "settings-text-input settings-dialect-definition",
+                        value: "(cbm)\n",
+                    }
+                }
+            }),
+        );
+        render_page_find_node(&view, &PageFindPaint::default())
+    });
+    settings_dom.rebuild_in_place();
+    let settings_html = dioxus::ssr::render(&settings_dom);
+    assert!(
+        settings_html.contains(
+            "<div class=\"settings-dialect-definition-wrap\" data-dialect-editor=\"true\"><pre"
+        ),
+        "{settings_html}"
+    );
+    assert!(
+        settings_html.contains("<span class=\"dialect-token-space\"> </span></pre>"),
+        "{settings_html}"
+    );
+    assert!(
+        !settings_html.contains("settings-dialect-definition-grid"),
+        "{settings_html}"
+    );
 }

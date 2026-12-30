@@ -1599,6 +1599,111 @@ pub(super) fn render_orthography_switch(
     }
 }
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+const DIALECT_EDITOR_SCROLL_CONTROLLER: &str = r#"(() => {
+    if (jbotciShell.__jbotciDialectEditorSync) {
+        jbotciShell.__jbotciDialectEditorSync();
+        return;
+    }
+    const root = jbotciShell instanceof Document ? jbotciShell.documentElement : jbotciShell;
+    const syncWrap = (wrap) => {
+        if (!wrap || !wrap.isConnected) { return; }
+        const ta = wrap.querySelector('textarea');
+        const pre = wrap.querySelector('pre');
+        if (!ta || !pre) { return; }
+        // Match the textarea's explicit vertical resize height when the user
+        // drags the corner handle in Settings (including shorter than the row).
+        if (ta.style.height) {
+            const h = ta.getBoundingClientRect().height;
+            if (h > 0) {
+                pre.style.height = `${h}px`;
+                pre.style.bottom = 'auto';
+            }
+        } else if (pre.style.height || pre.style.bottom) {
+            pre.style.height = '';
+            pre.style.bottom = '';
+        }
+        pre.scrollLeft = ta.scrollLeft;
+        pre.scrollTop = ta.scrollTop;
+    };
+    const observed = new WeakSet();
+    const resizeObserver = typeof ResizeObserver === 'function'
+        ? new ResizeObserver((entries) => {
+            for (const entry of entries) {
+                const wrap = entry.target.closest('[data-dialect-editor]');
+                if (wrap) { syncWrap(wrap); }
+            }
+        })
+        : null;
+    const attach = (wrap) => {
+        if (!wrap || !wrap.isConnected) { return; }
+        const ta = wrap.querySelector('textarea');
+        const pre = wrap.querySelector('pre');
+        if (resizeObserver) {
+            if (ta && !observed.has(ta)) { observed.add(ta); resizeObserver.observe(ta); }
+            if (pre && !observed.has(pre)) { observed.add(pre); resizeObserver.observe(pre); }
+        }
+        syncWrap(wrap);
+    };
+    const syncAll = () => {
+        jbotciShell.querySelectorAll('[data-dialect-editor]').forEach(attach);
+    };
+    // scroll does not bubble, so capture it on jbotciShell for every dialect editor.
+    jbotciShell.addEventListener('scroll', (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLTextAreaElement)) { return; }
+        const wrap = target.closest('[data-dialect-editor]');
+        if (wrap) { syncWrap(wrap); }
+    }, true);
+    // Re-apply offsets after content or DOM mutations so a copy that grew or
+    // shrank after input, paste, picker change, or dialect switch never stays clamped.
+    const mutationObserver = new MutationObserver((records) => {
+        const dirty = new Set();
+        let scan = false;
+        for (const record of records) {
+            const target = record.target instanceof Element
+                ? record.target
+                : record.target?.parentElement;
+            const wrap = target?.closest?.('[data-dialect-editor]');
+            if (wrap) {
+                dirty.add(wrap);
+            } else if (record.type === 'childList' && record.addedNodes.length > 0) {
+                scan = true;
+            }
+        }
+        if (scan) {
+            syncAll();
+        } else {
+            dirty.forEach(attach);
+        }
+    });
+    if (root) {
+        mutationObserver.observe(root, { childList: true, characterData: true, subtree: true });
+    }
+    window.addEventListener('resize', syncAll);
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(syncAll);
+    }
+    jbotciShell.__jbotciDialectEditorSync = syncAll;
+    syncAll();
+})();"#;
+
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn install_dialect_editor_scroll_controller() {
+    spawn(async move {
+        let _ = eval_in_app_shell(DIALECT_EDITOR_SCROLL_CONTROLLER).await;
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn install_dialect_editor_scroll_controller() {
+    // Hosts without a DOM have no dialect editor scrollport to sync.
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_dialect_control(
@@ -1606,6 +1711,7 @@ pub(super) fn render_dialect_control(
     dialect_settings: DialectSettings,
     mut picker_open: Signal<bool>,
 ) -> Element {
+    install_dialect_editor_scroll_controller();
     let formula_text = dialect.read().clone();
     let picker_is_open = *picker_open.read();
     let picker_names = gentufa_picker_dialect_names(&dialect_settings);
@@ -1625,24 +1731,24 @@ pub(super) fn render_dialect_control(
                 "Dialect:"
             }
             div { class: "gentufa-dialect-input-shell",
-                div { class: "gentufa-dialect-formula-wrap",
-                    div { class: "gentufa-dialect-formula-grid",
-                        pre {
-                            class: "settings-dialect-definition-highlight gentufa-dialect-formula-highlight",
-                            aria_hidden: "true",
-                            { render_dialect_highlight(&formula_text) }
-                        }
-                        textarea {
-                            class: "settings-text-input settings-dialect-definition gentufa-dialect-formula-input",
-                            rows: "1",
-                            value: "{formula_text}",
-                            placeholder: "baseline (CLL + xorlo + LTR-magic)",
-                            spellcheck: "false",
-                            aria_label: "Dialect formula",
-                            oninput: move |event| {
-                                dialect.set(event.value());
-                            },
-                        }
+                div {
+                    class: "gentufa-dialect-formula-wrap",
+                    "data-dialect-editor": "true",
+                    pre {
+                        class: "settings-dialect-definition-highlight gentufa-dialect-formula-highlight",
+                        aria_hidden: "true",
+                        { render_dialect_highlight(&formula_text) }
+                    }
+                    textarea {
+                        class: "settings-text-input settings-dialect-definition gentufa-dialect-formula-input",
+                        rows: "1",
+                        value: "{formula_text}",
+                        placeholder: "baseline (CLL + xorlo + LTR-magic)",
+                        spellcheck: "false",
+                        aria_label: "Dialect formula",
+                        oninput: move |event| {
+                            dialect.set(event.value());
+                        },
                     }
                 }
                 if picker_is_open {
@@ -1711,8 +1817,8 @@ pub(super) fn gentufa_picker_dialect_names(settings: &DialectSettings) -> Vec<St
 #[ensures(true)]
 pub(super) fn render_dialect_highlight(text: &str) -> Element {
     let tokens = dialect_highlight_tokens(text);
-    // Keep a trailing empty line in the shared grid cell so a line break at
-    // the end expands the copy to match the textarea line height.
+    // Keep a trailing empty line in the highlight copy so a line break at
+    // the end expands pre.scrollHeight to match textarea.scrollHeight.
     let trailing_newline = text.ends_with('\n');
     rsx! {
         for token in tokens.iter() {

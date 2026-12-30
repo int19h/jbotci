@@ -660,13 +660,16 @@ pub(super) fn settings_dialect_definition_view(
     wrap_class: &'static str,
     editor: PageFindNode,
 ) -> PageFindNode {
+    install_dialect_editor_scroll_controller();
     page_find_wrap(
         page_find_seq(vec![
             settings_field_label_view("Definition"),
             page_find_wrap(editor, move |children| {
                 rsx! {
-                    div { class: wrap_class,
-                        div { class: "settings-dialect-definition-grid", {children} }
+                    div {
+                        class: wrap_class,
+                        "data-dialect-editor": "true",
+                        {children}
                     }
                 }
             }),

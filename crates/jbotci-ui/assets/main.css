@@ -1249,33 +1249,11 @@ body::-webkit-scrollbar-thumb:hover,
   min-width: 0;
 }
 
-/* One scroll box wraps a single-cell grid holding the colored copy and the
-   textarea so both layers scroll together on both axes at every zoom level. */
+/* Overlay the colored copy onto the exact same box as the native textarea;
+   a shared controller mirrors both scroll offsets at browser precision. */
 .gentufa-dialect-formula-wrap {
   position: relative;
   height: var(--gentufa-dialect-field-height);
-  padding: 0;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  box-sizing: border-box;
-  overflow: auto;
-  scrollbar-width: none;
-  scroll-padding: 0.38rem 0.5rem;
-}
-
-.gentufa-dialect-formula-wrap::-webkit-scrollbar {
-  display: none;
-}
-
-.gentufa-dialect-formula-wrap:focus-within {
-  box-shadow: 0 0 0 3px var(--app-focus);
-}
-
-.gentufa-dialect-formula-grid {
-  display: grid;
-  min-width: 100%;
-  min-height: 100%;
-  width: max-content;
 }
 
 .settings-text-input,
@@ -1291,18 +1269,12 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-formula-input {
-  min-height: 0;
+  min-height: 2rem;
   padding: 0.38rem 0.5rem;
-  border: 0;
-  border-radius: 0;
   color: transparent;
   caret-color: var(--app-text);
   background: transparent;
   cursor: text;
-}
-
-.app-page .gentufa-dialect-formula-input:focus-visible {
-  box-shadow: none;
 }
 
 .gentufa-dialect-formula-input,
@@ -1311,27 +1283,34 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-formula-highlight {
+  position: absolute;
+  inset: 0;
   min-height: 0;
+  height: var(--gentufa-dialect-field-height);
   margin: 0;
   padding: 0.38rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  box-sizing: border-box;
   white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 8;
+  overflow: hidden;
+  scrollbar-width: none;
   pointer-events: none;
   color: var(--app-text);
-  border: 0;
-  border-radius: 0;
 }
 
 .gentufa-dialect-formula-input.settings-dialect-definition {
-  grid-area: 1 / 1;
   display: block;
-  width: 0;
-  min-width: 100%;
-  min-height: 0;
-  height: 100%;
-  max-height: none;
+  width: 100%;
+  min-height: var(--gentufa-dialect-field-height);
+  height: var(--gentufa-dialect-field-height);
+  max-height: var(--gentufa-dialect-field-height);
+  margin: 0;
   padding: 0.38rem 0.5rem;
-  border: 0;
-  border-radius: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
   box-sizing: border-box;
   cursor: text;
   resize: none;
@@ -1340,7 +1319,7 @@ body::-webkit-scrollbar-thumb:hover,
   white-space: pre;
   overflow-wrap: normal;
   tab-size: 8;
-  overflow: hidden;
+  overflow: auto;
   scrollbar-width: none;
 }
 
@@ -1349,18 +1328,18 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-formula-highlight.settings-dialect-definition-highlight {
-  grid-area: 1 / 1;
-  min-width: 0;
   min-height: 0;
-  height: auto;
+  height: var(--gentufa-dialect-field-height);
   padding: 0.38rem 0.5rem;
-  border: 0;
-  border-radius: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
   font-size: 0.88rem;
   line-height: 1.2;
   white-space: pre;
   overflow-wrap: normal;
   tab-size: 8;
+  overflow: hidden;
+  scrollbar-width: none;
 }
 
 /* Anchor the picker to .gentufa-dialect-control so it opens under the Dialect
@@ -3294,44 +3273,23 @@ body::-webkit-scrollbar-thumb:hover,
 .settings-dialect-definition-wrap {
   position: relative;
   min-width: 0;
-  min-height: 9rem;
+  min-height: 0;
   height: 100%;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--surface-elevated);
-  box-sizing: border-box;
-  overflow-y: auto;
-  overflow-x: hidden;
-  resize: vertical;
-  scroll-padding: 0.45rem 0.55rem;
-}
-
-.settings-dialect-definition-wrap:focus-within {
-  box-shadow: 0 0 0 3px var(--app-focus);
-}
-
-.settings-dialect-definition-grid {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: grid;
-  min-height: 100%;
 }
 
 .settings-dialect-definition {
-  grid-area: 1 / 1;
   display: block;
   width: 100%;
   min-width: 0;
-  min-height: 0;
+  min-height: 9rem;
   height: 100%;
   margin: 0;
   padding: 0.45rem 0.55rem;
-  border: 0;
-  border-radius: 0;
-  resize: none;
-  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  resize: vertical;
   box-sizing: border-box;
   font-family: var(--lojban-font);
   font-size: 0.95rem;
@@ -3349,26 +3307,26 @@ body::-webkit-scrollbar-thumb:hover,
   tab-size: 8;
 }
 
-.app-page .settings-dialect-definition:focus-visible {
-  box-shadow: none;
-}
-
 .settings-dialect-definition::placeholder {
   color: var(--app-muted);
 }
 
 .settings-dialect-definition-highlight {
-  grid-area: 1 / 1;
-  min-width: 0;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   margin: 0;
   padding: 0.45rem 0.55rem;
-  border: 0;
-  border-radius: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  min-height: 0;
+  height: 100%;
   box-sizing: border-box;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 8;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-color: transparent transparent;
   font-family: var(--lojban-font);
   font-size: 0.95rem;
   font-weight: 400;
