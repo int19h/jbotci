@@ -657,6 +657,33 @@ fn vlacku_find_indexes_card_text_without_controls() {
     }
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completed_dictionary_notices_survive_normalization() {
+    let mut lost = Vec::new();
+    for query in [
+        "q=%2Fzzzzzzzzz%2F+",
+        "q=fa%27onai+",
+        "q=%2F%5Elojbangirzu%24%2F+&minVotes=20",
+        "mode=rafsi&q=zzzzzzzzz+",
+        "mode=sound&q=zzzzzzzzz+",
+        "q=%2Fzzzzzzzzz%2F&wordType=brivla",
+        "q=%2Fzzzzzzzzz%2F&wordType=gismu&wordType=gismu",
+        "q=%2Fzzzzzzzzz%2F&count=2049",
+    ] {
+        let state = jbotci_web_core::parse_vlacku_web_route("/vlacku", query);
+        let result = jbotci_web_core::build_vlacku_web_result(&state);
+        let control = vlacku_view_leaf_texts(&result, GentufaOrthography::Latin);
+        assert!(!control.is_empty(), "{query}");
+        let shown = submitted_dictionary_texts(state, &result, GentufaOrthography::Latin);
+        if shown != control {
+            lost.push(query);
+        }
+    }
+    assert!(lost.is_empty(), "lost dictionary text for {lost:?}");
+}
+
 /// The leaf texts of the dictionary page for `result`, in page order.
 #[requires(true)]
 #[ensures(true)]
@@ -664,12 +691,22 @@ fn vlacku_view_leaf_texts(
     result: &VlackuWebResult,
     orthography: GentufaOrthography,
 ) -> Vec<String> {
-    let result = result.clone();
+    submitted_dictionary_texts(result.state.clone(), result, orthography)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn submitted_dictionary_texts(
+    state: VlackuWebState,
+    result: &VlackuWebResult,
+    orthography: GentufaOrthography,
+) -> Vec<String> {
+    let mut page = vlacku_test_result_state(result);
+    page.state = Some(state.clone());
     page_find_view_leaf_texts(move || {
-        let state = result.state.clone();
         vlacku_page_view(
             &state,
-            &vlacku_test_result_state(&result),
+            &page,
             use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
             use_signal(VlackuWebState::default),
             vlacku_test_signals(false),

@@ -2131,19 +2131,13 @@ pub(super) fn vlacku_page_view(
     orthography: GentufaOrthography,
     load_more: LoadMore,
 ) -> PageFindView {
-    // A committed state with no reply yet keeps the cards already on screen:
-    // an expansion and a changed query both replace the list only when the
-    // reply or its error arrives. The page state names the new query as
-    // soon as it starts loading, while the shown result still belongs to
-    // the old one, so staleness reads the shown result, not the page
-    // state (M2).
-    let stale = result_state.loading || result_state.result.state != *committed_state;
-    let result = if !stale {
-        result_state.result.clone()
-    } else if !result_state.result.cards.is_empty() {
-        result_state.result.clone()
-    } else {
+    // The search normalizes the input. Only the owner knows whether
+    // these cards belong to a previous submission.
+    let waiting = load_more.waiting_for_replacement();
+    let result = if waiting && result_state.result.cards.is_empty() {
         vlacku_loading_result(committed_state, "Loading dictionary results.")
+    } else {
+        result_state.result.clone()
     };
     let mut children = Vec::new();
     if let Some(info) = result.dictionary_info.clone() {
@@ -2151,7 +2145,7 @@ pub(super) fn vlacku_page_view(
             render_dictionary_info(&info)
         }));
     }
-    if !stale && result.hidden_by_vote_filter {
+    if !waiting && result.hidden_by_vote_filter {
         children.push(page_find_wrap(
             page_find_seq(vec![
                 page_find_text(vote_filter_empty_text(result.state.min_votes)),
@@ -2167,10 +2161,10 @@ pub(super) fn vlacku_page_view(
             ]),
             |children| rsx! { p { class: "dictionary-empty", {children} } },
         ));
-    } else if !stale && let Some(message) = &result.message {
+    } else if !waiting && let Some(message) = &result.message {
         children.push(semantic_search_message_view("dictionary-empty", message));
     }
-    if !stale {
+    if !waiting {
         children.extend(result.errors.iter().map(|error| {
             page_find_wrap(page_find_text(error.as_str()), |children| {
                 rsx! { div { class: "spa-error dictionary-error", {children} } }

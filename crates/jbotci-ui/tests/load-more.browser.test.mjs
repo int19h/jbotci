@@ -129,7 +129,7 @@ const INSTALL_EMBEDDING = () => {
   window.__emb = state;
   Worker.prototype.postMessage = function interceptEmbeddingWorker(msg, ...rest) {
     const payload = msg && msg.payload;
-    if (!payload || !payload.modelCatalog || !["search", "status", "remove"].includes(msg.type)) {
+    if (!payload || !payload.modelCatalog || !["search", "status", "remove", "setup"].includes(msg.type)) {
       return post.call(this, msg, ...rest);
     }
     state.calls.push({
@@ -315,6 +315,8 @@ async function recorderViolations(page) {
 // Put the button on screen before the recorder starts, as the spec's
 // setup requires, so the click itself needs no scroll.
 async function showButton(page) {
+  // A late font can resize the old rows even without a click.
+  await page.evaluate(() => document.fonts.ready.then(() => true));
   await page.locator("button.load-more-link").evaluate((button) => {
     button.scrollIntoView({ block: "center" });
   });
@@ -822,6 +824,7 @@ test(`${engine}: the book by words does not jump from a scrolled position`, { sk
     await cards.nth(9).waitFor(WAIT);
     await hold(page);
     // The position the spec trials used.
+    await page.evaluate(() => document.fonts.ready.then(() => true));
     await page.locator(BOOK_PANE).evaluate((pane) => (pane.scrollTop = 1189));
     await page.waitForTimeout(250);
     // WebKit reports the position within a pixel of the one that was set.
@@ -1148,6 +1151,7 @@ const candidates = ".gimfihi-results-table tbody tr";
 const meanings = [
   ["/vlacku?mode=smuni&q=test&count=10", dictionary],
   ["/cukta/search?q=first&count=10", book],
+  ["/vlacku?mode=smuni&q=test%20&count=10", dictionary],
 ];
 const hits = (count, offset = 0) => ({
   value: { hits: hitList(count).map(hit => ({ ...hit, id: hit.id + offset })), message: null },
@@ -1437,4 +1441,81 @@ for (const [path, selector] of meanings) {
       assert.equal(new URL(page.url()).searchParams.get("count"), swap ? "10" : null);
     });
   }
+}
+
+async function afterDictionaryReply(page, action) {
+  const before = await page.evaluate(() => window.__compute.delivered);
+  await action();
+  await page.waitForFunction(n => window.__compute.delivered > n, before);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+scenario("padded word, whitespace and padded hit", async browser => {
+  const { page } = await open(browser, "/vlacku/klama");
+  await page.locator(dictionary).first().waitFor();
+  const input = page.locator("input.query-input");
+  const type = text => afterDictionaryReply(page, () => input.fill(text));
+  await type("/zzzzzzzzz/");
+  assert.equal(await page.locator(".dictionary-empty").textContent(), "No matches found.");
+  await type("/zzzzzzzzz/ ");
+  const padded = await page.locator(".dictionary-empty").allTextContents();
+  await type("   ");
+  const info = await page.locator(".dictionary-info-report").count();
+  await type("klama ");
+  assert.equal(await input.inputValue(), "klama ");
+  assert.equal(await page.locator(dictionary + " h2").first().textContent(), "klama");
+  assert.deepEqual({ padded, info }, { padded: ["No matches found."], info: 1 });
+});
+
+scenario("padded vote advice offers Show all entries", async browser => {
+  const { page } = await open(browser, "/vlacku?q=%2F%5Elojbangirzu%24%2F&minVotes=20");
+  const action = page.getByRole("button", { name: "Show all entries" });
+  await action.waitFor();
+  const advice = await page.locator(".dictionary-empty").innerText();
+  await afterDictionaryReply(page, () => page.locator("input.query-input").fill("/^lojbangirzu$/ "));
+  assert.equal(await action.count(), 1);
+  assert.equal(await page.locator(".dictionary-empty").innerText(), advice);
+  await action.click();
+  await page.locator(dictionary).first().waitFor();
+});
+
+for (const [kind, message, term] of [
+  ["missing", "Download model and embeddings to use semantic search", "embeddings"],
+  ["outdated", "Semantic search data is out of date. Open Settings and press Update.", "Update"],
+  ["setup", "This search started during setup. See Settings for progress. Search again when the data is ready.", "progress"],
+  ["offline", "offline", "offline"],
+]) {
+  scenario("padded replacement shows " + kind, async browser => {
+    const page = await initialMeaning(browser, ...meanings[0]);
+    const waitForCall = async type => {
+      await page.waitForFunction(type => window.__emb.calls.some(c => c.type === type && window.__emb.held.has(c.id)), type);
+      return page.evaluate(type => window.__emb.calls.findIndex(c => c.type === type && window.__emb.held.has(c.id)), type);
+    };
+    if (kind === "setup") {
+      await page.locator('a[href$="/settings"]').first().click();
+      await releaseSearch(page, await waitForCall("status"), { value: {
+        status: "not-installed", detail: "initial status", webGpuAvailable: true,
+        corpora: { "vlacku-en": "absent", "cukta-cll": "absent" },
+      } });
+      await page.getByRole("button", { name: "Download", exact: true }).click();
+      await waitForCall("setup");
+      await page.goBack();
+      await releaseSearch(page, await waitForCall("search"), hits(11));
+      await page.locator("button.load-more-link").waitFor();
+    }
+    await page.locator("input.query-input").fill("klama ");
+    const index = await waitForCall("search");
+    await page.waitForTimeout(1100);
+    assert.equal(await page.locator(dictionary).count(), 10);
+    assert.equal(await page.locator(".load-more-link").count(), 0);
+    const code = kind === "outdated" ? "embedding-index-needs-update" : "embedding-pack-absent";
+    const reply = kind === "offline" ? { error: "offline" } : { value: { hits: [], error: { code, message: "old" } } };
+    await afterDictionaryReply(page, () => releaseSearch(page, index, reply));
+    assert.equal(await page.locator(dictionary).count(), 0);
+    const notice = page.locator(".dictionary-empty");
+    assert.deepEqual(await notice.allTextContents(), [message]);
+    assert.equal(await notice.locator('a[href$="/settings"]').count(), kind === "offline" ? 0 : 1);
+    await page.locator(".page-find-input").fill(term);
+    await notice.locator("mark.page-find-hit").first().waitFor();
+  });
 }

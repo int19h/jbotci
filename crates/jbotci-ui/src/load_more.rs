@@ -797,6 +797,14 @@ pub(super) struct LoadMore {
 }
 
 impl LoadMore {
+    /// The owner supplies a guard for every displayed list, even at the
+    /// last page and while an expansion waits or shows an error.
+    #[requires(true)]
+    #[ensures(ret == self.guard.is_none())]
+    pub(super) fn waiting_for_replacement(&self) -> bool {
+        self.guard.is_none()
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn select(&self, word: &str) {
