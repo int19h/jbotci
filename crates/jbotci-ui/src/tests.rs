@@ -7236,6 +7236,334 @@ fn desktop_embedding_refresh_keeps_the_failure_for_the_same_model() {
     assert_eq!(state.detail, "Dictionary ready. Press Update for the CLL.");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn desktop_catalog_503_keeps_availability_and_shows_retry_guidance() {
+    use jbotci_embeddings::{EmbeddingError, SetupProgressPhase};
+
+    let model = F2LLM_NATIVE_80M_MODEL_KEY;
+    let error = EmbeddingError::Http {
+        message: "failed to fetch `http://127.0.0.1:8080/catalog.json`: http status: 503"
+            .to_owned(),
+    };
+    let cause = error.to_string();
+    let mut in_index_download = false;
+    for phase in [
+        SetupProgressPhase::ResolvingPaths,
+        SetupProgressPhase::ValidatingModel,
+        SetupProgressPhase::ValidatingIndex,
+        SetupProgressPhase::DownloadingIndex,
+        SetupProgressPhase::Error,
+    ] {
+        update_native_index_download_phase(&mut in_index_download, phase);
+    }
+    assert!(in_index_download);
+
+    let key = format!("jbotci.embedding-setup-failure.{model}");
+    let saved = native_embedding_record_setup_failure(model, &cause, in_index_download);
+    let availability = "Native embeddings are ready for semantic search.";
+    let status_json = serde_json::json!({
+        "selectedModelKey": model,
+        "effectiveModelKey": model,
+        "status": "ready",
+        "detail": availability,
+        "corpora": {
+            "vlacku-en": "verified-current",
+            "cukta-cll": "verified-current"
+        }
+    });
+    let mut state = EmbeddingSettingsState::default();
+    let setup = begin_embedding_run(&mut state, EmbeddingSettingsPhase::ManualSetup).unwrap();
+    assert!(accept_embedding_final(
+        &mut state,
+        setup,
+        &status_json.to_string(),
+        Some(&saved),
+    ));
+    let (html, _) = super::page_find_view_tests::settings_view_case(
+        "",
+        DialectSettings::default(),
+        super::page_find_view_tests::default_dialect_editor(),
+        state.clone(),
+    );
+    let mut refreshed = EmbeddingSettingsState::default();
+    let refresh = begin_embedding_run(&mut refreshed, EmbeddingSettingsPhase::Refresh).unwrap();
+    assert!(accept_embedding_final(
+        &mut refreshed,
+        refresh,
+        &status_json.to_string(),
+        None,
+    ));
+
+    let mut fallback_download = false;
+    for phase in [
+        SetupProgressPhase::ResolvingPaths,
+        SetupProgressPhase::DownloadingIndex,
+        SetupProgressPhase::Indexing,
+        SetupProgressPhase::ValidatingModel,
+        SetupProgressPhase::Error,
+    ] {
+        update_native_index_download_phase(&mut fallback_download, phase);
+    }
+    assert!(!fallback_download);
+
+    let mut download_validation = false;
+    for phase in [
+        SetupProgressPhase::DownloadingIndex,
+        SetupProgressPhase::ValidatingIndex,
+        SetupProgressPhase::Error,
+    ] {
+        update_native_index_download_phase(&mut download_validation, phase);
+    }
+    assert!(download_validation);
+
+    let other_cause = EmbeddingError::UnsupportedModel {
+        model_key: "unknown-model".to_owned(),
+    }
+    .to_string();
+    let non_download = native_embedding_record_setup_failure(model, &other_cause, false);
+    storage_set(&key, "");
+
+    assert_eq!(state.detail, availability);
+    let failure = state
+        .last_setup_failure
+        .as_deref()
+        .expect("saved failure is present");
+    assert_eq!(failure.matches(&cause).count(), 1, "{failure}");
+    assert_eq!(
+        failure.matches("Press Update to try again.").count(),
+        1,
+        "{failure}"
+    );
+    assert_eq!(refreshed.detail, availability);
+    assert_eq!(refreshed.last_setup_failure.as_deref(), Some(failure));
+    assert!(html.contains(availability), "{html}");
+    assert_eq!(
+        html.matches("The last download failed:").count(),
+        1,
+        "{html}"
+    );
+    assert_eq!(html.matches(&cause).count(), 1, "{html}");
+    assert_eq!(
+        html.matches("Press Update to try again.").count(),
+        1,
+        "{html}"
+    );
+    assert_eq!(non_download, other_cause);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn desktop_settings_remote_miss_and_outdated_manifests_omit_local_advice() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let model = F2LLM_NATIVE_80M_MODEL_KEY;
+    let spec = jbotci_embeddings::model_spec(model).expect("80M native model spec");
+    let dictionary = jbotci_dictionary_data::english();
+    let cll_site = jbotci_cll::embedded_cll_site().expect("embedded CLL site");
+    let cll_chunks = jbotci_cll::cll_search_all_chunks(cll_site);
+
+    let make_manifest = |vector_space: &str, model_sha256: &str, window_scheme: &str| {
+        serde_json::json!({
+            "vector_space": vector_space,
+            "model_sha256": model_sha256,
+            "vector_parameters": {
+                "window_size": 2048,
+                "window_scheme": window_scheme,
+                "pooling": "token_weighted_mean_normalized_windows"
+            },
+            "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+            "model_key": spec.model_key,
+            "model_revision": spec.model_revision,
+            "pack_id": "test-pack-id",
+            "input_format_version": spec.input_format_version,
+            "built_by": { "runtime": "fixture", "version": "test" },
+            "dimensions": spec.dimensions,
+            "element_type": "f32le",
+            "normalized": true,
+            "distance": "dot",
+            "compatible_query_runtimes": [],
+            "corpora": []
+        })
+        .to_string()
+        .into_bytes()
+    };
+
+    let catalog_with_model = serde_json::json!({
+        "schema_version": jbotci_embeddings::INDEX_SCHEMA_VERSION,
+        "models": [{
+            "model_key": spec.model_key,
+            "latest_pack_id": "test-pack-id",
+            "manifest_url": "manifest.json"
+        }]
+    })
+    .to_string()
+    .into_bytes();
+
+    let cases: [(&str, Vec<u8>, Option<Vec<u8>>, String); 4] = [
+        (
+            "catalog-without-model",
+            br#"{"schema_version":1,"models":[]}"#.to_vec(),
+            None,
+            format!("no compatible embedding vector pack found for `{model}` in remote catalog"),
+        ),
+        (
+            "manifest-vector-space",
+            catalog_with_model.clone(),
+            Some(make_manifest(
+                "jbotci-native-f2llm-q4-k-m-windowed-2048-v2",
+                &spec.native_sha256,
+                "nfc-content-windows-with-eos-single-sequence-v3",
+            )),
+            format!(
+                "native vector space `jbotci-native-f2llm-q4-k-m-windowed-2048-v2` differs from `{}`",
+                jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY
+            ),
+        ),
+        (
+            "manifest-model-hash",
+            catalog_with_model.clone(),
+            Some(make_manifest(
+                jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY,
+                &"0".repeat(64),
+                "nfc-content-windows-with-eos-single-sequence-v3",
+            )),
+            "embedding pack GGUF SHA-256 mismatch".to_owned(),
+        ),
+        (
+            "manifest-preprocessing",
+            catalog_with_model,
+            Some(make_manifest(
+                jbotci_embeddings::F2LLM_NATIVE_VECTOR_SPACE_KEY,
+                &spec.native_sha256,
+                "nfc-content-windows-with-eos-single-sequence-v2",
+            )),
+            "embedding pack preprocessing, window, or pooling differs".to_owned(),
+        ),
+    ];
+
+    let key = format!("jbotci.embedding-setup-failure.{model}");
+    let availability = "Native embeddings are ready for semantic search.";
+    let status_json = serde_json::json!({
+        "selectedModelKey": model,
+        "effectiveModelKey": model,
+        "status": "ready",
+        "detail": availability,
+        "corpora": {
+            "vlacku-en": "verified-current",
+            "cukta-cll": "verified-current"
+        }
+    });
+
+    for (index_case, (label, catalog_body, manifest_body, expected_cause)) in
+        cases.into_iter().enumerate()
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback server");
+        let address = listener.local_addr().expect("loopback address");
+        let expected_requests = if manifest_body.is_some() { 2 } else { 1 };
+        let worker = std::thread::spawn(move || {
+            for step in 0..expected_requests {
+                let (mut stream, _) = listener.accept().expect("accept request");
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .expect("read timeout");
+                stream
+                    .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                    .expect("write timeout");
+                let mut buf = [0_u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = if step == 0 {
+                    &catalog_body
+                } else {
+                    manifest_body.as_ref().expect("manifest body")
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).expect("write header");
+                stream.write_all(body).expect("write body");
+            }
+        });
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let index_root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!(
+                "jbotci-ui-remote-advice-{}-{index_case}-{unique}",
+                std::process::id()
+            ));
+        std::fs::create_dir_all(&index_root).expect("create temp index dir");
+
+        let mut in_index_download = false;
+        let mut progress = |update: jbotci_embeddings::SetupProgress| {
+            update_native_index_download_phase(&mut in_index_download, update.phase);
+        };
+        let error = jbotci_embeddings::download_precomputed_embedding_pack_with_progress(
+            dictionary,
+            cll_chunks,
+            &index_root,
+            &spec,
+            &format!("http://{address}"),
+            &mut progress,
+        )
+        .expect_err("remote failure");
+        worker.join().expect("server thread finishes");
+        let _ = std::fs::remove_dir_all(&index_root);
+
+        assert!(in_index_download, "{label}");
+        let cause = error.to_string();
+        let saved = native_embedding_record_setup_failure(model, &cause, in_index_download);
+        let mut state = EmbeddingSettingsState::default();
+        let setup = begin_embedding_run(&mut state, EmbeddingSettingsPhase::ManualSetup).unwrap();
+        assert!(accept_embedding_final(
+            &mut state,
+            setup,
+            &status_json.to_string(),
+            Some(&saved),
+        ));
+        let (html, _) = super::page_find_view_tests::settings_view_case(
+            "",
+            DialectSettings::default(),
+            super::page_find_view_tests::default_dialect_editor(),
+            state.clone(),
+        );
+        storage_set(&key, "");
+
+        let expected_saved = format!("{expected_cause}. Press Update to try again.");
+        let expected_paragraph = format!("The last download failed: {expected_saved}");
+        assert_eq!(state.detail, availability, "{label}");
+        assert_eq!(
+            state.last_setup_failure.as_deref(),
+            Some(expected_saved.as_str()),
+            "{label}"
+        );
+        assert!(html.contains(availability), "{label}: {html}");
+        assert!(html.contains(&expected_paragraph), "{label}: {html}");
+        for forbidden in [
+            "jbotci setup --embedding",
+            "Rebuild with --force",
+            "--force",
+            "--adopt-legacy-pack",
+            "--reuse-index-dir",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "{label} Settings HTML contains `{forbidden}`: {html}"
+            );
+        }
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

@@ -3040,8 +3040,6 @@ pub(super) fn native_embedding_status_json_result(model_key: String) -> Result<S
 #[requires(!model_key.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) fn native_embedding_setup_json_result(model_key: String) -> Result<String, String> {
-    let failure_key = native_embedding_failure_key(&model_key);
-    storage_set(&failure_key, "");
     let options = jbotci_embeddings::SetupOptions {
         model_key,
         force: false,
@@ -3049,8 +3047,21 @@ pub(super) fn native_embedding_setup_json_result(model_key: String) -> Result<St
         model_dir: None,
         ..jbotci_embeddings::SetupOptions::default()
     };
+    native_embedding_setup_with_options(options)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[requires(!options.model_key.is_empty())]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+pub(super) fn native_embedding_setup_with_options(
+    options: jbotci_embeddings::SetupOptions,
+) -> Result<String, String> {
+    let failure_key = native_embedding_failure_key(&options.model_key);
+    storage_set(&failure_key, "");
     clear_native_embedding_setup_progress();
-    let mut progress = |progress| {
+    let mut in_index_download = false;
+    let mut progress = |progress: jbotci_embeddings::SetupProgress| {
+        update_native_index_download_phase(&mut in_index_download, progress.phase);
         set_native_embedding_setup_progress(progress);
     };
     let setup_result =
@@ -3058,8 +3069,11 @@ pub(super) fn native_embedding_setup_json_result(model_key: String) -> Result<St
     clear_native_embedding_setup_progress();
     if let Err(error) = setup_result {
         let reason = error.to_string();
-        storage_set(&failure_key, &reason);
-        return Err(reason);
+        return Err(native_embedding_record_setup_failure(
+            &options.model_key,
+            &reason,
+            in_index_download,
+        ));
     }
     native_clear_embedding_search_service()?;
     native_embedding_status_json_result(options.model_key)
@@ -3666,6 +3680,44 @@ pub(super) fn save_embedding_model_key(model_key: &str) {
 #[ensures(!ret.is_empty())]
 fn native_embedding_failure_key(model_key: &str) -> String {
     format!("jbotci.embedding-setup-failure.{model_key}")
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "desktop", test)))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn update_native_index_download_phase(
+    in_index_download: &mut bool,
+    phase: jbotci_embeddings::SetupProgressPhase,
+) {
+    match phase {
+        jbotci_embeddings::SetupProgressPhase::DownloadingIndex => *in_index_download = true,
+        jbotci_embeddings::SetupProgressPhase::ValidatingIndex
+        | jbotci_embeddings::SetupProgressPhase::Error => {}
+        _ => *in_index_download = false,
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "desktop", test)))]
+#[requires(!model_key.is_empty())]
+#[requires(!reason.is_empty())]
+#[ensures(!ret.is_empty())]
+pub(super) fn native_embedding_record_setup_failure(
+    model_key: &str,
+    reason: &str,
+    failed_index_download: bool,
+) -> String {
+    let saved = if failed_index_download {
+        let trimmed = reason.trim_end();
+        if trimmed.ends_with('.') {
+            format!("{trimmed} Press Update to try again.")
+        } else {
+            format!("{trimmed}. Press Update to try again.")
+        }
+    } else {
+        reason.to_owned()
+    };
+    storage_set(&native_embedding_failure_key(model_key), &saved);
+    saved
 }
 
 #[requires(true)]
