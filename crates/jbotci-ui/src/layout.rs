@@ -1631,7 +1631,7 @@ fn GentufaDialectFormulaInput(mut dialect: Signal<String>) -> Element {
     let mut scroll_left = use_signal(|| 0.0_f64);
     let highlight_style = dialect_highlight_scroll_style(*scroll_left.read());
     rsx! {
-        label { class: "gentufa-dialect-formula-wrap",
+        div { class: "gentufa-dialect-formula-wrap",
             div { class: "gentufa-dialect-formula-viewport",
                 pre {
                     class: "settings-dialect-definition-highlight gentufa-dialect-formula-highlight",
@@ -1642,24 +1642,24 @@ fn GentufaDialectFormulaInput(mut dialect: Signal<String>) -> Element {
                         { render_dialect_highlight(&formula_text) }
                     }
                 }
-                textarea {
-                    class: "settings-text-input settings-dialect-definition gentufa-dialect-formula-input",
-                    rows: "1",
-                    value: "{formula_text}",
-                    placeholder: "baseline (CLL + xorlo + LTR-magic)",
-                    spellcheck: "false",
-                    aria_label: "Dialect formula",
-                    onscroll: move |event| {
-                        event.stop_propagation();
-                        let next = normalize_horizontal_scroll_offset(event.data().scroll_left());
-                        if *scroll_left.peek() != next {
-                            scroll_left.set(next);
-                        }
-                    },
-                    oninput: move |event| {
-                        dialect.set(event.value());
-                    },
-                }
+            }
+            textarea {
+                class: "settings-text-input settings-dialect-definition gentufa-dialect-formula-input",
+                rows: "1",
+                value: "{formula_text}",
+                placeholder: "baseline (CLL + xorlo + LTR-magic)",
+                spellcheck: "false",
+                aria_label: "Dialect formula",
+                onscroll: move |event| {
+                    event.stop_propagation();
+                    let next = normalize_horizontal_scroll_offset(event.data().scroll_left());
+                    if *scroll_left.peek() != next {
+                        scroll_left.set(next);
+                    }
+                },
+                oninput: move |event| {
+                    dialect.set(event.value());
+                },
             }
         }
     }

@@ -1249,18 +1249,16 @@ body::-webkit-scrollbar-thumb:hover,
   min-width: 0;
 }
 
-/* Hold the border and horizontal padding on the wrapper label so scrolling
-   text and its colored copy stay clipped inside the field padding while
-   padding clicks focus the textarea. */
+/* Hold the drawn border on the wrapper and put a matching transparent inline
+   border on the textarea so every point inside the field hits the textarea
+   while the textarea scrollport and highlight viewport clip inside the inset. */
 .gentufa-dialect-formula-wrap {
-  display: block;
   position: relative;
   height: var(--gentufa-dialect-field-height);
-  padding: 0 0.5rem;
+  padding: 0;
   border: 1px solid var(--border-color);
   border-radius: 6px;
   box-sizing: border-box;
-  cursor: text;
 }
 
 .gentufa-dialect-formula-wrap:focus-within {
@@ -1268,10 +1266,10 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .gentufa-dialect-formula-viewport {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 0 0.5rem;
   overflow: hidden;
+  pointer-events: none;
 }
 
 .settings-text-input,
@@ -1289,11 +1287,14 @@ body::-webkit-scrollbar-thumb:hover,
 .gentufa-dialect-formula-input {
   min-height: 0;
   padding: 0.38rem 0;
-  border: 0;
-  border-radius: 0;
+  border-width: 0 0.5rem;
+  border-style: solid;
+  border-color: transparent;
+  border-radius: 5px;
   color: transparent;
   caret-color: var(--app-text);
   background: transparent;
+  cursor: text;
 }
 
 .app-page .gentufa-dialect-formula-input:focus-visible {
@@ -1326,12 +1327,17 @@ body::-webkit-scrollbar-thumb:hover,
 
 .gentufa-dialect-formula-input.settings-dialect-definition {
   display: block;
+  width: 100%;
   min-height: 0;
   height: 100%;
   max-height: 100%;
   padding: 0.38rem 0;
-  border: 0;
-  border-radius: 0;
+  border-width: 0 0.5rem;
+  border-style: solid;
+  border-color: transparent;
+  border-radius: 5px;
+  box-sizing: border-box;
+  cursor: text;
   resize: none;
   font-size: 0.88rem;
   line-height: 1.2;

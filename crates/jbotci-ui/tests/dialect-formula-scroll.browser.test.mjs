@@ -369,10 +369,178 @@ test("dialect formula colored copy follows horizontal scroll across widths and i
     }
   });
 
-  await t.test("padding clicks focus the field and text click, double-click, drag, and accessible name work", async () => {
+  await t.test("inset hit-testing, selection, cursor, and accessible name", async (insetTests) => {
     const { context, page } = await openGentufa(browser, 393, "(jboponei cbm)");
-    try {
-      const ta = page.locator(".gentufa-dialect-formula-input");
+    insetTests.after(() => context.close());
+
+    const ta = page.locator(".gentufa-dialect-formula-input");
+    const geometry = await page.evaluate(() => {
+      const wrap = document.querySelector(".gentufa-dialect-formula-wrap");
+      const taEl = document.querySelector(".gentufa-dialect-formula-input");
+      const pre = document.querySelector(".gentufa-dialect-formula-highlight");
+      const wrapRect = wrap.getBoundingClientRect();
+      const taRect = taEl.getBoundingClientRect();
+      const csWrap = getComputedStyle(wrap);
+      const csTa = getComputedStyle(taEl);
+      const taBorderLeft = parseFloat(csTa.borderLeftWidth);
+      const taBorderRight = parseFloat(csTa.borderRightWidth);
+      const textOriginLeft = taRect.left + taBorderLeft + parseFloat(csTa.paddingLeft);
+      const textOriginRight = taRect.right - taBorderRight - parseFloat(csTa.paddingRight);
+      const outerInnerLeft = parseFloat(csWrap.borderLeftWidth) > 0
+        ? wrapRect.left + parseFloat(csWrap.borderLeftWidth)
+        : taRect.left + taBorderLeft;
+      const outerInnerRight = parseFloat(csWrap.borderRightWidth) > 0
+        ? wrapRect.right - parseFloat(csWrap.borderRightWidth)
+        : taRect.right - taBorderRight;
+      const leftPadX = taBorderLeft > 1
+        ? taRect.left + taBorderLeft / 2
+        : (outerInnerLeft + textOriginLeft) / 2;
+      const rightPadX = taBorderRight > 1
+        ? taRect.right - taBorderRight / 2
+        : (textOriginRight + outerInnerRight) / 2;
+      const midY = wrapRect.top + wrapRect.height / 2;
+      const hitLeft = document.elementFromPoint(leftPadX, midY);
+      const hitRight = document.elementFromPoint(rightPadX, midY);
+      const spans = Array.from(pre.querySelectorAll("span"));
+      const tokenSpan = spans.find((span) => span.textContent === "jboponei");
+      const cbmSpan = spans.find((span) => span.textContent === "cbm");
+      const tokenNode = tokenSpan.firstChild;
+      const midRange = document.createRange();
+      midRange.setStart(tokenNode, 4);
+      midRange.setEnd(tokenNode, 5);
+      const startRange = document.createRange();
+      startRange.setStart(tokenNode, 0);
+      startRange.setEnd(tokenNode, 1);
+      const endRange = document.createRange();
+      endRange.setStart(tokenNode, 7);
+      endRange.setEnd(tokenNode, 8);
+      const dragIntoJboRange = document.createRange();
+      dragIntoJboRange.setStart(tokenNode, 5);
+      dragIntoJboRange.setEnd(tokenNode, 6);
+      const dragIntoCbmRange = document.createRange();
+      dragIntoCbmRange.setStart(cbmSpan.firstChild, 0);
+      dragIntoCbmRange.setEnd(cbmSpan.firstChild, 1);
+      return {
+        cursor: csTa.cursor,
+        leftHitsTextarea: hitLeft === taEl,
+        rightHitsTextarea: hitRight === taEl,
+        leftPadX,
+        rightPadX,
+        midY,
+        midCharRect: midRange.getBoundingClientRect().toJSON(),
+        wordStartRect: startRange.getBoundingClientRect().toJSON(),
+        wordEndRect: endRange.getBoundingClientRect().toJSON(),
+        dragIntoJboX: dragIntoJboRange.getBoundingClientRect().right,
+        dragIntoCbmX: dragIntoCbmRange.getBoundingClientRect().left,
+      };
+    });
+
+    const readSelection = () => page.evaluate(() => {
+      const taEl = document.querySelector(".gentufa-dialect-formula-input");
+      const sel = window.getSelection();
+      const selected = taEl.value.slice(taEl.selectionStart, taEl.selectionEnd);
+      const rawWinSel = sel ? sel.toString() : "";
+      const outsideSel = document.activeElement === taEl && rawWinSel === selected ? "" : rawWinSel;
+      return {
+        focused: document.activeElement === taEl,
+        start: taEl.selectionStart,
+        end: taEl.selectionEnd,
+        selected,
+        outsideSel,
+      };
+    });
+    const blurField = () => page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      window.getSelection()?.removeAllRanges();
+    });
+
+    await insetTests.test("unfocused single-click on left inset focuses textarea at start", async () => {
+      await blurField();
+      await page.mouse.click(geometry.leftPadX, geometry.midY);
+      await painted(page);
+      const row = await readSelection();
+      assert.equal(row.focused, true, "unfocused left inset click focuses textarea");
+      assert.equal(row.start, 0, "selectionStart == 0");
+      assert.equal(row.end, 0, "selectionEnd == 0");
+      assert.equal(geometry.leftHitsTextarea, true, "left inset hits the textarea directly");
+    });
+
+    await insetTests.test("focused caret or selection single-click on left inset moves caret to start", async () => {
+      await ta.evaluate((el) => { el.focus(); el.setSelectionRange(5, 5); });
+      await page.mouse.click(geometry.leftPadX, geometry.midY);
+      await painted(page);
+      const fromCaret = await readSelection();
+      assert.equal(fromCaret.focused, true, "caret=5 left inset click keeps focus");
+      assert.equal(fromCaret.start, 0, "caret=5 selectionStart == 0");
+      assert.equal(fromCaret.end, 0, "caret=5 selectionEnd == 0");
+
+      await ta.evaluate((el) => { el.focus(); el.setSelectionRange(1, 9); });
+      await page.mouse.click(geometry.leftPadX, geometry.midY);
+      await painted(page);
+      const fromSelection = await readSelection();
+      assert.equal(fromSelection.focused, true, "selected text left inset click keeps focus");
+      assert.equal(fromSelection.start, 0, "selected text selectionStart == 0");
+      assert.equal(fromSelection.end, 0, "selected text selectionEnd == 0");
+    });
+
+    await insetTests.test("focused caret single-click on right inset moves caret to end", async () => {
+      await ta.evaluate((el) => { el.focus(); el.setSelectionRange(2, 2); });
+      await page.mouse.click(geometry.rightPadX, geometry.midY);
+      await painted(page);
+      const row = await readSelection();
+      assert.equal(row.focused, true, "caret=2 right inset click keeps focus");
+      assert.equal(row.start, 14, "selectionStart == 14");
+      assert.equal(row.end, 14, "selectionEnd == 14");
+      assert.equal(geometry.rightHitsTextarea, true, "right inset hits the textarea directly");
+    });
+
+    await insetTests.test("unfocused double-click on left and right insets selects adjacent token", async () => {
+      await blurField();
+      await page.mouse.dblclick(geometry.leftPadX, geometry.midY);
+      await painted(page);
+      const left = await readSelection();
+      assert.equal(left.focused, true, "left inset double-click focuses textarea");
+      assert.ok(left.end > left.start, `left inset double-click selects adjacent token (${left.start}..${left.end})`);
+      assert.equal(left.outsideSel, "", `left inset double-click leaves no outside selection (${JSON.stringify(left.outsideSel)})`);
+
+      await blurField();
+      await page.mouse.dblclick(geometry.rightPadX, geometry.midY);
+      await painted(page);
+      const right = await readSelection();
+      assert.equal(right.focused, true, "right inset double-click focuses textarea");
+      assert.ok(right.end > right.start, `right inset double-click selects adjacent token (${right.start}..${right.end})`);
+      assert.equal(right.outsideSel, "", `right inset double-click leaves no outside selection (${JSON.stringify(right.outsideSel)})`);
+    });
+
+    await insetTests.test("unfocused drag from left and right insets selects prefix and suffix", async () => {
+      await blurField();
+      await page.mouse.move(geometry.leftPadX, geometry.midY);
+      await page.mouse.down();
+      await page.mouse.move(geometry.dragIntoJboX, geometry.midY, { steps: 6 });
+      await page.mouse.up();
+      await painted(page);
+      const left = await readSelection();
+      assert.equal(left.focused, true, "left inset drag focuses textarea");
+      assert.equal(left.start, 0, "left inset drag selects formula prefix from 0");
+      assert.ok(left.end - left.start >= 4, `left inset drag selects >= 4 chars (got ${JSON.stringify(left.selected)})`);
+      assert.equal(left.outsideSel, "", `left inset drag leaves no outside selection (${JSON.stringify(left.outsideSel)})`);
+
+      await blurField();
+      await page.mouse.move(geometry.rightPadX, geometry.midY);
+      await page.mouse.down();
+      await page.mouse.move(geometry.dragIntoCbmX, geometry.midY, { steps: 6 });
+      await page.mouse.up();
+      await painted(page);
+      const right = await readSelection();
+      assert.equal(right.focused, true, "right inset drag focuses textarea");
+      assert.equal(right.end, 14, "right inset drag selects formula suffix to 14");
+      assert.ok(right.end - right.start >= 4, `right inset drag selects >= 4 chars (got ${JSON.stringify(right.selected)})`);
+      assert.equal(right.outsideSel, "", `right inset drag leaves no outside selection (${JSON.stringify(right.outsideSel)})`);
+    });
+
+    await insetTests.test("click, double-click, and drag inside word, cursor, and accessible role", async () => {
       const byRole = page.getByRole("textbox", { name: "Dialect formula", exact: true });
       assert.equal(await byRole.count(), 1, "textbox keeps exact accessible name 'Dialect formula'");
       assert.equal(
@@ -381,73 +549,10 @@ test("dialect formula colored copy follows horizontal scroll across widths and i
         "accessible textbox resolves to the dialect formula textarea",
       );
 
-      const geometry = await page.evaluate(() => {
-        const wrap = document.querySelector(".gentufa-dialect-formula-wrap");
-        const taEl = document.querySelector(".gentufa-dialect-formula-input");
-        const pre = document.querySelector(".gentufa-dialect-formula-highlight");
-        const wrapRect = wrap.getBoundingClientRect();
-        const taRect = taEl.getBoundingClientRect();
-        const csWrap = getComputedStyle(wrap);
-        const tokenSpan = Array.from(pre.querySelectorAll("span")).find((span) => span.textContent === "jboponei");
-        const tokenNode = tokenSpan.firstChild;
-        const midRange = document.createRange();
-        midRange.setStart(tokenNode, 4);
-        midRange.setEnd(tokenNode, 5);
-        const startRange = document.createRange();
-        startRange.setStart(tokenNode, 0);
-        startRange.setEnd(tokenNode, 1);
-        const endRange = document.createRange();
-        endRange.setStart(tokenNode, 7);
-        endRange.setEnd(tokenNode, 8);
-        return {
-          cursor: csWrap.cursor,
-          leftPadX: (wrapRect.left + parseFloat(csWrap.borderLeftWidth) + taRect.left) / 2,
-          rightPadX: (taRect.right + wrapRect.right - parseFloat(csWrap.borderRightWidth)) / 2,
-          midY: wrapRect.top + wrapRect.height / 2,
-          midCharRect: midRange.getBoundingClientRect().toJSON(),
-          wordStartRect: startRange.getBoundingClientRect().toJSON(),
-          wordEndRect: endRange.getBoundingClientRect().toJSON(),
-        };
-      });
-
-      const isFocused = () => ta.evaluate((el) => el === document.activeElement);
-      const blurField = () => page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-      });
-
-      // Left padding click when unfocused, then again when focused.
-      await blurField();
-      assert.equal(await isFocused(), false, "field starts unfocused before left padding click");
-      await page.mouse.click(geometry.leftPadX, geometry.midY);
-      await painted(page);
-      assert.equal(await isFocused(), true, "left padding click focuses the field");
-      await page.mouse.click(geometry.leftPadX, geometry.midY);
-      await painted(page);
-      assert.equal(await isFocused(), true, "left padding click keeps focus in the field");
-
-      // Right padding click when unfocused, then again when focused.
-      await blurField();
-      assert.equal(await isFocused(), false, "field starts unfocused before right padding click");
-      await page.mouse.click(geometry.rightPadX, geometry.midY);
-      await painted(page);
-      assert.equal(await isFocused(), true, "right padding click focuses the field");
-      await page.mouse.click(geometry.rightPadX, geometry.midY);
-      await painted(page);
-      assert.equal(await isFocused(), true, "right padding click keeps focus in the field");
-
-      assert.equal(geometry.cursor, "text", "wrapper shows text cursor over padding");
-
-      // Click inside the text places the caret at the clicked position inside "jboponei".
       const clickX = geometry.midCharRect.left + geometry.midCharRect.width / 2;
       await page.mouse.click(clickX, geometry.midY);
       await painted(page);
-      const afterTextClick = await ta.evaluate((el) => ({
-        focused: el === document.activeElement,
-        start: el.selectionStart,
-        end: el.selectionEnd,
-      }));
+      const afterTextClick = await readSelection();
       assert.equal(afterTextClick.focused, true, "click inside text keeps focus");
       assert.equal(afterTextClick.start, afterTextClick.end, "single click leaves a collapsed caret");
       assert.ok(
@@ -455,25 +560,27 @@ test("dialect formula colored copy follows horizontal scroll across widths and i
         `click inside 'jboponei' placed caret inside word (got ${afterTextClick.start})`,
       );
 
-      // Double-click selects the word "jboponei".
       await page.mouse.dblclick(clickX, geometry.midY);
       await painted(page);
-      const afterDoubleClick = await ta.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
-      assert.equal(afterDoubleClick, "jboponei", `double-click selects word (got ${JSON.stringify(afterDoubleClick)})`);
+      const afterDoubleClick = await readSelection();
+      assert.equal(
+        afterDoubleClick.selected,
+        "jboponei",
+        `double-click selects word (got ${JSON.stringify(afterDoubleClick.selected)})`,
+      );
 
-      // Drag across "jboponei" selects multiple characters.
       await page.mouse.move(geometry.wordStartRect.left + 1, geometry.midY);
       await page.mouse.down();
       await page.mouse.move(geometry.wordEndRect.right - 1, geometry.midY, { steps: 6 });
       await page.mouse.up();
       await painted(page);
-      const afterDragSelect = await ta.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+      const afterDragSelect = await readSelection();
       assert.ok(
-        afterDragSelect.length >= 4 && "jboponei".includes(afterDragSelect),
-        `drag inside text selects characters (got ${JSON.stringify(afterDragSelect)})`,
+        afterDragSelect.selected.length >= 4 && "jboponei".includes(afterDragSelect.selected),
+        `drag inside text selects characters (got ${JSON.stringify(afterDragSelect.selected)})`,
       );
-    } finally {
-      await context.close();
-    }
+
+      assert.equal(geometry.cursor, "text", "textarea shows text cursor over the inset");
+    });
   });
 });

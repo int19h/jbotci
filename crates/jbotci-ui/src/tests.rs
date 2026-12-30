@@ -7932,13 +7932,14 @@ fn gentufa_dialect_control_renders_clipped_highlight_viewport_at_zero_offset() {
     dom.rebuild_in_place();
     let html = dioxus::ssr::render(&dom);
     assert!(
-        html.contains("<label class=\"gentufa-dialect-formula-wrap\""),
+        html.contains("<div class=\"gentufa-dialect-formula-wrap\""),
         "{html}"
     );
     assert!(
-        html.contains("class=\"gentufa-dialect-formula-viewport\""),
+        html.contains("<div class=\"gentufa-dialect-formula-viewport\"><pre"),
         "{html}"
     );
+    assert!(html.contains("</pre></div><textarea"), "{html}");
     assert!(
         html.contains("class=\"gentufa-dialect-formula-highlight-content\""),
         "{html}"
