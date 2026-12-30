@@ -3917,6 +3917,8 @@ body::-webkit-scrollbar-thumb:hover,
 
 .gimfihi-page .gimfihi-source-table-wrap,
 .gimfihi-page .gimfihi-results-table-wrap {
+  /* Grown rows keep their geometry; no scroll anchoring on the table. */
+  overflow-anchor: none;
   overflow-x: auto;
   border: 1px solid var(--app-border);
   border-radius: 6px;
@@ -5439,6 +5441,13 @@ body::-webkit-scrollbar-thumb:hover,
   display: flex;
   justify-content: center;
   width: 100%;
+  /* The button moves below the added cards on expansion; the browser must
+     not anchor the scroll position on it. */
+  overflow-anchor: none;
+}
+
+.load-more-error {
+  margin-top: 0.6rem;
 }
 
 .dictionary-page .load-more-link {

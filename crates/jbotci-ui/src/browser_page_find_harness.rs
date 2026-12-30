@@ -294,12 +294,12 @@ fn use_host_route_page_signals() -> RoutePageSignals {
         jvozba_pane: use_signal(VlackuJvozbaPaneState::default),
         jvozba_available: use_signal(|| false),
         jvozba_drag: use_signal(|| None),
-        pending_vlacku_scroll_restore: use_signal(|| None),
         gimfihi_draft_state: use_signal(GimfihiWebState::default),
         gimfihi_committed_state: use_signal(GimfihiWebState::default),
         gimfihi_result: use_signal(GimfihiAsyncResultState::default),
         gimfihi_source_word_memory: use_signal(BTreeMap::new),
         gimfihi_show_row_errors: use_signal(|| false),
+        load_more: use_callback(|()| LoadMore::test_control()),
     }
 }
 

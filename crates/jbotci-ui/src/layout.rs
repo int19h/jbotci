@@ -2579,45 +2579,6 @@ pub(super) fn gimfihi_cached_result_for_state(
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn gimfihi_result_state_with_highlight(
-    base_path: &str,
-    state: &GimfihiWebState,
-    current: &GimfihiAsyncResultState,
-) -> Option<GimfihiAsyncResultState> {
-    let normalized = normalize_gimfihi_state(state);
-    let output = current.result.output.as_ref()?;
-    let highlight = normalized.highlight.as_deref()?;
-    if output.winner.as_deref() != Some(highlight)
-        && !output
-            .candidates
-            .iter()
-            .any(|candidate| candidate.word == highlight)
-    {
-        return None;
-    }
-    let highlighted_output = gimfihi_output_with_highlight(output, Some(highlight));
-    let result = GimfihiWebResult {
-        state: normalized.clone(),
-        output: Some(highlighted_output.clone()),
-        preset_options: gimfihi_preset_options_for_state(&normalized),
-        language_suggestions: gimfihi_language_suggestions(),
-        errors: current.result.errors.clone(),
-    };
-    Some(GimfihiAsyncResultState {
-        state: Some(state.clone()),
-        result,
-        meta: Some(build_gimfihi_page_meta_from_output(
-            base_path,
-            &normalized,
-            &highlighted_output,
-        )),
-        loading: false,
-        error: None,
-    })
-}
-
-#[requires(true)]
 #[ensures(ret.candidates.len() == output.candidates.len())]
 pub(super) fn gimfihi_output_with_highlight(
     output: &GimfihiOutput,
@@ -2728,16 +2689,12 @@ pub(super) struct CuktaComputePage {
 
 /// Build the request for the CLL page of `state`.
 ///
-/// Only a meaning search reads `semantic`, so an effect that calls this
-/// function runs again for a new value only if its page shows that value. A
-/// run without need cancels a request and ends the worker that holds the
-/// imported book (#1498).
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn cukta_compute_request(
     base_path: &str,
     state: &CuktaWebState,
-    semantic: Signal<CuktaSemanticResultState>,
+    semantic: &CuktaSemanticResultState,
 ) -> CuktaComputePage {
     let search_state = match &state.view {
         CuktaWebView::Search(search) if search.mode == CuktaWebMode::Meaning => search,
@@ -2751,7 +2708,7 @@ pub(super) fn cukta_compute_request(
             });
         }
     };
-    let semantic = semantic.read();
+
     let loading = !search_state.query.trim().is_empty()
         && (semantic.state.as_ref() != Some(search_state) || semantic.loading);
     let message = if !loading && semantic.state.as_ref() == Some(search_state) {

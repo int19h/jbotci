@@ -477,15 +477,12 @@ fn gimfihi_view_case(
     orthography: GentufaOrthography,
 ) -> (String, usize) {
     render_page_find_view_case(query, move || {
-        let committed_signal = use_signal(GimfihiWebState::default);
-        let result_signal = use_signal(GimfihiAsyncResultState::default);
         gimfihi_results_view(
             &committed,
             &result_state,
-            committed_signal,
-            result_signal,
             "",
             orthography,
+            LoadMore::test_control(),
         )
     })
 }
@@ -677,9 +674,9 @@ fn vlacku_view_leaf_texts(
             use_signal(VlackuWebState::default),
             vlacku_test_signals(false),
             use_signal(|| None),
-            use_signal(|| None),
             "",
             orthography,
+            LoadMore::test_control(),
         )
     })
 }
@@ -1131,6 +1128,7 @@ pub(crate) fn cukta_test_page_texts(
             use_signal(|| None),
             "",
             orthography,
+            LoadMore::test_control(),
         )
     })
 }
@@ -1152,6 +1150,7 @@ pub(crate) fn cukta_test_page_html(
             use_signal(|| None),
             base_path,
             orthography,
+            LoadMore::test_control(),
         )
     })
     .0
@@ -1169,6 +1168,7 @@ fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
             use_signal(|| None),
             "",
             GentufaOrthography::Latin,
+            LoadMore::test_control(),
         )
     });
     assert_marks_follow_index(&html, count);
