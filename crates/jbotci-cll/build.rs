@@ -11,8 +11,13 @@ use bityzba::{ensures, invariant, requires};
 
 // The vendored identity records are parsed by the same code the crate's tests
 // use, so a test cannot pass against a laxer parse than the build performed.
+#[path = "src/reading.rs"]
+mod reading;
 #[path = "src/vendor_metadata.rs"]
 mod vendor_metadata;
+#[allow(dead_code)]
+#[path = "src/xml_space.rs"]
+mod xml_space;
 use bzip2::Compression;
 use bzip2::write::BzEncoder;
 use serde::Deserialize;
@@ -99,6 +104,9 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
     // and appendices never need one synthesized for them. An appendix's `NN`
     // is upstream's stable file id, not a running count: colojban 1.3.5 moved
     // `a02` into chapter 21 and kept `a03`, so the ids may have gaps.
+    println!("cargo:rerun-if-changed=src/reading.rs");
+    println!("cargo:rerun-if-changed=src/xml_space.rs");
+    let mut readings = reading::Table::new();
     for (chapter_index, path) in chapters.into_iter().enumerate() {
         let file_name = path
             .file_name()
@@ -122,6 +130,15 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("cargo:rerun-if-changed={}", path.display());
         let source = fs::read(&path)?;
+        let xml = reading::sanitize_xml_entities(std::str::from_utf8(&source)?);
+        let document = roxmltree::Document::parse(&xml)?;
+        reading::candidates(&document, |mode, text| {
+            readings
+                .entry(mode)
+                .or_default()
+                .entry(text)
+                .or_insert_with_key(|input| reading::read(input, mode));
+        });
         let compressed = compress_bzip2(&source)?;
         let compressed_file_name = format!("{file_name}.bz2");
         let compressed_path = out_dir.join(&compressed_file_name);
@@ -138,6 +155,10 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
     generated.push_str("];\n\n");
     generated.push_str(&edition);
 
+    fs::write(
+        out_dir.join("readings.json.bz2"),
+        compress_bzip2(&serde_json::to_vec(&readings)?)?,
+    )?;
     fs::write(out_dir.join("embedded_cll.rs"), generated)?;
     Ok(())
 }

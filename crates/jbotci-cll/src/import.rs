@@ -234,22 +234,7 @@ pub(crate) fn decode_chapter_xml(compressed: &[u8]) -> Result<String, CllError> 
     String::from_utf8(bytes).map_err(|error| CllError::Load(error.to_string()))
 }
 
-// roxmltree does not load a DTD for the named entities in these chapters.
-const CLL_XML_ENTITIES: [(&str, &str); 3] = [
-    ("&ndash;", "\u{2013}"),
-    ("&hellip;", "\u{2026}"),
-    ("&InvisibleTimes;", "\u{2062}"),
-];
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn sanitize_xml_entities(xml: &str) -> String {
-    let [(entity, replacement), remaining @ ..] = CLL_XML_ENTITIES;
-    remaining.into_iter().fold(
-        xml.replace(entity, replacement),
-        |text, (entity, replacement)| text.replace(entity, replacement),
-    )
-}
+pub(crate) use crate::reading::sanitize_xml_entities;
 
 #[requires(true)]
 #[ensures(ret.row == position.row && ret.col >= position.col)]
@@ -260,7 +245,7 @@ fn original_xml_position(xml: &str, position: TextPos) -> TextPos {
     // Each entity replacement occupies one column in the parsed text.
     let mut column = position.col;
     for _ in 1..position.col {
-        if let Some((entity, rest)) = CLL_XML_ENTITIES
+        if let Some((entity, rest)) = crate::reading::CLL_XML_ENTITIES
             .iter()
             .find_map(|(entity, _)| line.strip_prefix(entity).map(|rest| (entity, rest)))
         {

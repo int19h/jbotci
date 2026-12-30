@@ -10,6 +10,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-cll/src/reading.rs:Projection",
+        "The walker borrows its input and output buffer. Each visit checks its own source range.",
+    ),
+    (
         "crates/jbotci-morphology/src/lujvo.rs:RealizationWork",
         "A test record of two independent counts, and any pair of counts can occur.",
     ),

@@ -10,6 +10,26 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-cll/src/reading.rs:Mode::Fragment",
+        "A fragment selects a reading mode and carries no data.",
+    ),
+    (
+        "crates/jbotci-cll/src/reading.rs:Mode::Line",
+        "A continuous line selects a reading mode and carries no data.",
+    ),
+    (
+        "crates/jbotci-cll/src/reading.rs:Key::Source",
+        "The enclosing piece supplies the range for this spelling.",
+    ),
+    (
+        "crates/jbotci-cll/src/reading.rs:Key::Other",
+        "WordKey checks the explicit spelling.",
+    ),
+    (
+        "crates/jbotci-cll/src/reading.rs:Key::Opaque",
+        "The marker has no spelling and the enclosing piece checks its range.",
+    ),
+    (
         "crates/jbotci-cll/src/render/markdown.rs:BlockStartLiteral::Measured",
         "Any length of literal text can come before the first markup.",
     ),

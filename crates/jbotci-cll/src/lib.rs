@@ -32,6 +32,10 @@ mod xml_space;
 use xml_space::{is_all_xml_space, plain_text_projection, split_plain_space};
 
 mod import;
+#[allow(dead_code)]
+mod reading;
+#[cfg(test)]
+mod reading_tests;
 #[cfg(feature = "site_access_probe")]
 pub use import::embedded_site_access_count;
 #[cfg(test)]
