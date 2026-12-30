@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { BOOK_PANE, panePosition, paneTrace, savePanePosition, settleScroll, tracePaneScroll } from "./pane-scroll-browser.mjs";
 
 const appUrl = process.env.JBOTCI_TEST_URL;
 const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
@@ -181,8 +182,10 @@ class CuktaPage {
 }
 
 async function withCukta(browser, body, options = {}) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
+  const viewport = options.viewport ?? { width: 1280, height: 900 };
+  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
   await context.addInitScript(WATCH_WORKERS, options);
+  await context.addInitScript(tracePaneScroll);
   await context.route(/\/worker-client\.js$/, (route) =>
     route.fulfill({ contentType: "text/javascript", body: COUNTING_WORKER_CLIENT }));
   const page = await context.newPage();
@@ -390,4 +393,42 @@ test(`${engine}: a CLL page asks the compute worker once`, { skip: !appUrl }, as
       assert.deepEqual(await checkSameWorkers("to the next section"), ["cukta-page"]);
     });
   });
+});
+
+
+test(`${engine}: meaning search restores after the final cards`, { skip: !appUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  await withCukta(browser, async (cukta) => {
+    const { page } = cukta;
+    const path = "/cukta/search?q=first&count=10";
+    const reply = hits(...Array.from({ length: 10 }, (_, id) => id));
+    const showWaitingControls = async () => {
+      await page.waitForFunction(() => window.__watch.held.size > 0, null, WAIT);
+      await page.evaluate(() => {
+        const [id, answer] = window.__watch.held.entries().next().value;
+        window.__watch.held.delete(id);
+        answer();
+      });
+      await page.getByRole("searchbox", { name: "CLL search query" }).waitFor(WAIT);
+      await page.evaluate(() => window.__watch.answerWebGpu());
+      await cukta.waitForSearch("first");
+      assert.equal(await cukta.cards().count(), 0);
+    };
+    await cukta.open(path);
+    await showWaitingControls();
+    await cukta.answerSearch("first", reply);
+    await cukta.cards().nth(9).waitFor(WAIT);
+    const key = await savePanePosition(page, BOOK_PANE, 600);
+
+    await page.reload();
+    await showWaitingControls();
+    await settleScroll(page);
+    const early = await paneTrace(page);
+    await cukta.answerSearch("first", reply);
+    await cukta.cards().nth(9).waitFor(WAIT);
+    await settleScroll(page);
+    assert.equal(await panePosition(page, BOOK_PANE), 600);
+    assert.ok(!early.some((event) => event.kind === "write" || event.kind === "read" && event.key === key), early);
+  }, { holdPending: true, viewport: { width: 1280, height: 800 } });
 });

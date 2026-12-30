@@ -9,13 +9,6 @@ pub(super) fn current_query() -> String {
         .unwrap_or_default()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(ret.is_empty())]
-pub(super) fn current_query() -> String {
-    String::new()
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn load_settings() -> UserSettings {

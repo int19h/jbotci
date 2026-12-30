@@ -414,7 +414,7 @@ pub(super) fn render_cukta_page(
                                     onclick: move |_| {
                                         push_route_with_cukta_scroll_intent(
                                             pending_cukta_scroll,
-                                            Some(cukta_top_pending_scroll()),
+                                            Some(cukta_pending_scroll_for_route_link("", &cukta_index_route)),
                                             cukta_index_route.clone(),
                                         );
                                     },
@@ -427,7 +427,7 @@ pub(super) fn render_cukta_page(
                                     onclick: move |_| {
                                         push_route_with_cukta_scroll_intent(
                                             pending_cukta_scroll,
-                                            Some(cukta_top_pending_scroll()),
+                                            Some(cukta_pending_scroll_for_route_link("", &cukta_search_route)),
                                             cukta_search_route.clone(),
                                         );
                                     },
@@ -1490,7 +1490,7 @@ pub(super) fn cll_spa_inline_href(
     }
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn cukta_anchor_from_href(href: &str) -> Option<String> {
@@ -1503,24 +1503,12 @@ pub(super) fn cukta_anchor_from_href(href: &str) -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn scroll_to_cukta_href(href: &str) {
-    let Some(anchor) = cukta_anchor_from_href(href) else {
-        return;
-    };
-    super::browser_dom::spawn_after_timeout(30, move || {
-        if let Some(document) = web_sys::window().and_then(|window| window.document()) {
-            if let Some(element) = document.get_element_by_id(&anchor) {
-                scroll_to_cukta_anchor_element(&element);
-            }
-        }
-    });
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn scroll_to_cukta_href(href: &str) {
-    let _ = href;
+pub(super) fn cukta_anchor_in_pane(
+    pane: &web_sys::HtmlElement,
+    anchor: &str,
+) -> Option<web_sys::Element> {
+    let target = pane.owner_document()?.get_element_by_id(anchor)?;
+    pane.contains(Some(&target)).then_some(target)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2147,6 +2135,26 @@ pub(super) fn cukta_section_view(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|route| matches!(
+    &route.web_route, WebRoute::Cukta(CuktaWebState { view: CuktaWebView::Index }),
+)))]
+#[ensures(ret.as_ref().is_none_or(|route| route.hash.as_deref() == href.strip_prefix('#')))]
+fn cukta_index_anchor_route(href: &str) -> Option<JbotciRoute> {
+    let id = href.strip_prefix('#')?;
+    if id.is_empty() || id.starts_with('#') {
+        return None;
+    }
+    Some(new!(JbotciRoute {
+        web_route: WebRoute::Cukta(CuktaWebState {
+            view: CuktaWebView::Index
+        }),
+        gentufa_text_explicit: false,
+        hash: Some(id.to_owned()),
+    }))
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn cukta_index_view(
@@ -2177,8 +2185,38 @@ fn cukta_index_view(
                     let terms = match href {
                         Some(href) => {
                             let href = href.clone();
+                            #[cfg(target_arch = "wasm32")]
+                            let action = cukta_index_anchor_route(&href)
+                                .map(|route| cukta_pending_scroll_for_route_link(context.base_path, &route));
+                            #[cfg(target_arch = "wasm32")]
+                            let pending = context.pending_cukta_scroll;
                             page_find_wrap(terms, move |children| {
-                                rsx! { a { class: "cll-index-see-target", href: "{href}", {children} } }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                return rsx! {
+                                    a { class: "cll-index-see-target", href: "{href}", {children} }
+                                };
+                                #[cfg(target_arch = "wasm32")]
+                                {
+                                    let action = action.clone();
+                                    rsx! {
+                                        a {
+                                            class: "cll-index-see-target",
+                                            href: "{href}",
+                                            onclick: move |event: MouseEvent| {
+                                                if event.modifiers().is_empty()
+                                                    && event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary)
+                                                    && let Some(scroll) = &action
+                                                {
+                                                    event.prevent_default();
+                                                    push_route_with_cukta_scroll_intent(
+                                                        pending, Some(scroll.clone()), scroll.destination.clone(),
+                                                    );
+                                                }
+                                            },
+                                            {children}
+                                        }
+                                    }
+                                }
                             })
                         }
                         None => page_find_wrap(terms, |children| rsx! { span { {children} } }),
