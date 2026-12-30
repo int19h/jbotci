@@ -248,9 +248,8 @@ impl Default for ToolGentufaFormat {
 /// Parse Lojban text into a syntax (grammar) tree. This runs the full grammar
 /// parser, so it is the authoritative way to see how a sentence is structured
 /// and where each word fits. For word-level (morphology) analysis only, use
-/// `vlasei` instead. Recoverable syntax failures return the partial tree in
-/// `tree`, `brackets`, `plain`, `mekso/gfm`, `mekso/mathml`, `raw`, and `json` formats
-/// alongside diagnostics.
+/// `vlasei` instead. Recoverable syntax failures return the partial result in
+/// the requested format alongside diagnostics, without definitions.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -268,19 +267,19 @@ pub struct ToolGentufaRequest {
     /// camxes-exp does. Omit for standard Lojban.
     #[serde(default)]
     pub dialect: Option<String>,
-    /// Prepend full dictionary definitions to the human-readable `tree`,
-    /// `brackets`, `plain`, `mekso/gfm`, `mekso/mathml`, and `raw` formats. Definitions ground the parse and are on
-    /// by default; set this to `false` to save tokens. The flag is suppressed
-    /// for `json`, `svg`, and `png` so those formats remain pure documents.
+    /// Prepend full dictionary definitions to `tree`, `brackets`, `plain`,
+    /// `mekso/gfm`, and `mekso/mathml` output. Definitions are on by default.
+    /// Set this to `false` to save tokens. The flag is suppressed for `raw`,
+    /// `json`, `svg`, and `png`, and recovery parses omit definitions.
     #[serde(default = "tool_show_defs_default")]
     pub show_defs: bool,
-    /// Annotate each node with its source byte span. Off by default.
+    /// Annotate each node with its source byte span in `tree` output. Off by
+    /// default. Ignored for other formats.
     #[serde(default)]
     pub show_spans: bool,
-    /// Show place-structure cross-references in the `tree` output, e.g. `k⟨1⟩`
-    /// marking which sumti fills place 1 of selbri `k`. On by default for `tree`
-    /// (usually what you want when inspecting a parse); only the `tree` format
-    /// supports it.
+    /// Show place-structure cross-references in `tree` output, e.g. `k⟨1⟩`
+    /// marking which sumti fills place 1 of selbri `k`. On by default for
+    /// `tree`, and ignored for other formats.
     #[serde(default)]
     #[schemars(
         schema_with = "tool_show_refs_schema",
@@ -302,12 +301,15 @@ pub struct ToolGentufaRequest {
     /// ignored for other formats.
     #[serde(default = "tool_show_compounds_default")]
     pub show_compounds: bool,
-    /// Break compound words (lujvo) into their component rafsi in the output.
-    /// Off by default.
+    /// Break compound words (lujvo) into their component rafsi in `tree`,
+    /// `brackets`, `plain`, `mekso/gfm`, and `mekso/mathml` output. Off by
+    /// default. Ignored for `raw`, `json`, `svg`, and `png`.
     #[serde(default)]
     pub decompose_lujvo: bool,
-    /// Spaces per indent level for `tree`/`json`/`mekso/mathml`, from 0 through 8. Omit for the
-    /// standard width.
+    /// Spaces per indent level, from 0 through 8, for `tree`, `json`, and
+    /// `mekso/mathml`. For `raw`, `0` selects compact output and widths 1
+    /// through 8 are ignored. Ignored for `brackets`, `plain`, `mekso/gfm`,
+    /// `svg`, and `png`. Omit for the standard width.
     #[serde(default)]
     #[schemars(schema_with = "tool_indent_schema")]
     pub indent: Option<Indentation>,
@@ -329,35 +331,24 @@ struct ToolGentufaCommandFormat {
 
 impl ToolGentufaFormat {
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets | Self::Plain | Self::MeksoGfm | Self::MeksoMathml | Self::Raw))]
-    fn supports_definitions(self) -> bool {
-        matches!(
-            self,
-            Self::Tree
-                | Self::Brackets
-                | Self::Plain
-                | Self::MeksoGfm
-                | Self::MeksoMathml
-                | Self::Raw
-        )
-    }
-
-    #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Svg | Self::Png))]
-    fn is_image(self) -> bool {
-        matches!(self, Self::Svg | Self::Png)
-    }
-
-    /// `json` and `raw` are Latin data; every other format renders Lojban
-    /// words in the requested orthography.
-    #[requires(true)]
-    #[ensures(ret == !matches!(self, Self::Json | Self::Raw))]
-    fn supports_orthography(self) -> bool {
-        !matches!(self, Self::Json | Self::Raw)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.output_type.is_some() == ret.format.supports_image_options())]
+    #[ensures(match self {
+        Self::Brackets => ret.format == GentufaFormat::Brackets && ret.output_type.is_none(),
+        Self::Plain => ret.format == GentufaFormat::Plain && ret.output_type.is_none(),
+        Self::MeksoGfm => ret.format == GentufaFormat::MeksoGfm && ret.output_type.is_none(),
+        Self::MeksoMathml => ret.format == GentufaFormat::MeksoMathml && ret.output_type.is_none(),
+        Self::Tree => ret.format == GentufaFormat::Tree && ret.output_type.is_none(),
+        Self::Raw => ret.format == GentufaFormat::Raw && ret.output_type.is_none(),
+        Self::Json => ret.format == GentufaFormat::Json && ret.output_type.is_none(),
+        Self::Svg => {
+            ret.format == GentufaFormat::Blocks
+                && ret.output_type == Some(GentufaImageOutputType::Svg)
+        }
+        Self::Png => {
+            ret.format == GentufaFormat::Blocks
+                && ret.output_type == Some(GentufaImageOutputType::Png)
+        }
+    })]
     fn command_format(self) -> ToolGentufaCommandFormat {
         match self {
             Self::Brackets => new!(ToolGentufaCommandFormat {
@@ -415,25 +406,57 @@ impl ToolGentufaFormat {
 
 impl From<ToolGentufaRequest> for Command {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(match &ret {
+        Command::Gentufa(input) => {
+            input.format == old(request.format.command_format().format)
+                && input.output_type == old(request.format.command_format().output_type)
+                && (input.output_type.is_some() == input.format.supports_image_options())
+                && input.show_spans == (old(request.show_spans) && input.format.supports_spans())
+                && input.show_refs
+                    == (input.format.supports_refs() && old(request.show_refs).unwrap_or(true))
+                && input.show_defs == (old(request.show_defs) && input.format.supports_defs())
+                && input.decompose_lujvo
+                    == (old(request.decompose_lujvo) && input.format.supports_decompose_lujvo())
+                && input.orthography
+                    == if input.format.supports_orthography() {
+                        old(request.orthography)
+                    } else {
+                        Orthography::Latin
+                    }
+                && input.indent
+                    == input
+                        .format
+                        .indentation_support()
+                        .normalize_for_tool(old(request.indent))
+                && input.show_elided == (old(request.show_elided) && input.format.supports_elided())
+                && input.show_glosses
+                    == (old(request.show_glosses) && input.format.supports_image_options())
+                && input.show_compounds
+                    == (!input.format.supports_image_options() || old(request.show_compounds))
+        }
+        _ => false,
+    })]
     fn from(request: ToolGentufaRequest) -> Self {
-        let show_refs = request
-            .show_refs
-            .unwrap_or(matches!(request.format, ToolGentufaFormat::Tree));
-        let show_defs = request.show_defs && request.format.supports_definitions();
-        // Format-specific display controls are masked rather than rejected so
-        // every format the schema advertises stays valid for MCP and Discord
-        // callers (the CLI itself rejects them outside their format). Compounds
-        // default on, so the request value is honored only where it can apply.
-        let show_glosses = request.show_glosses && request.format.is_image();
-        let show_compounds = !request.format.is_image() || request.show_compounds;
-        let show_elided = request.show_elided && request.format != ToolGentufaFormat::Raw;
-        let orthography = if request.format.supports_orthography() {
+        let command_format = request.format.command_format();
+        let format = command_format.format;
+        // Format-specific controls are normalized through the shared
+        // `GentufaFormat` predicates rather than rejected so every schema
+        // combination stays valid for MCP and Discord callers.
+        let show_spans = request.show_spans && format.supports_spans();
+        let show_refs = format.supports_refs() && request.show_refs.unwrap_or(true);
+        let show_defs = request.show_defs && format.supports_defs();
+        let decompose_lujvo = request.decompose_lujvo && format.supports_decompose_lujvo();
+        let orthography = if format.supports_orthography() {
             request.orthography
         } else {
             Orthography::Latin
         };
-        let command_format = request.format.command_format();
+        let indent = format
+            .indentation_support()
+            .normalize_for_tool(request.indent);
+        let show_elided = request.show_elided && format.supports_elided();
+        let show_glosses = request.show_glosses && format.supports_image_options();
+        let show_compounds = !format.supports_image_options() || request.show_compounds;
         Self::Gentufa(GentufaInput {
             file: None,
             ascii: false,
@@ -443,20 +466,20 @@ impl From<ToolGentufaRequest> for Command {
             trace_phase: None,
             trace_limit: None,
             trace_list: false,
-            format: command_format.format,
+            format,
             trace: None,
             dialect: request.dialect,
             show_defs,
-            indent: request.indent,
+            indent,
             mark_stress: None,
             mark_glides: None,
             orthography,
-            show_spans: request.show_spans,
+            show_spans,
             show_refs,
             show_elided,
             show_glosses,
             show_compounds,
-            decompose_lujvo: request.decompose_lujvo,
+            decompose_lujvo,
             output_type: command_format.output_type,
             output_file: None,
             text: vec![request.text],
@@ -516,13 +539,17 @@ pub struct ToolVlaseiRequest {
     /// `(cbm ce-ki-tau)`. Omit for standard Lojban.
     #[serde(default)]
     pub dialect: Option<String>,
-    /// Annotate each word with its source byte span. Off by default.
+    /// Annotate each word with its source byte span in `tree` output. Off by
+    /// default. Ignored for other formats.
     #[serde(default)]
     pub show_spans: bool,
-    /// Break compound words (lujvo) into their component rafsi. Off by default.
+    /// Break compound words (lujvo) into their component rafsi in `tree` and
+    /// `brackets` output. Off by default. Ignored for `ipa`, `raw`, and `json`.
     #[serde(default)]
     pub decompose_lujvo: bool,
-    /// Spaces per indent level for `tree`/`json`, from 0 through 8. Omit for the standard width.
+    /// Spaces per indent level, from 0 through 8, for `tree` and `json`. For
+    /// `raw`, `0` selects compact output and widths 1 through 8 are ignored.
+    /// Ignored for `brackets` and `ipa`. Omit for the standard width.
     #[serde(default)]
     #[schemars(schema_with = "tool_indent_schema")]
     pub indent: Option<Indentation>,
@@ -537,13 +564,13 @@ pub struct ToolVlaseiRequest {
 
 impl ToolVlaseiFormat {
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets))]
-    fn supports_orthography(self) -> bool {
-        matches!(self, Self::Tree | Self::Brackets)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == match self {
+        Self::Brackets => VlaseiFormat::Brackets,
+        Self::Tree => VlaseiFormat::Tree,
+        Self::Ipa => VlaseiFormat::Ipa,
+        Self::Raw => VlaseiFormat::Raw,
+        Self::Json => VlaseiFormat::Json,
+    })]
     fn command_format(self) -> VlaseiFormat {
         match self {
             Self::Brackets => VlaseiFormat::Brackets,
@@ -566,8 +593,28 @@ impl ToolVlaseiFormat {
 
 impl From<ToolVlaseiRequest> for Command {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(match &ret {
+        Command::Vlasei(input) => {
+            input.format == old(request.format.command_format())
+                && input.show_spans == (old(request.show_spans) && input.format.supports_spans())
+                && input.decompose_lujvo
+                    == (old(request.decompose_lujvo) && input.format.supports_decompose_lujvo())
+                && input.orthography
+                    == if input.format.supports_orthography() {
+                        old(request.orthography)
+                    } else {
+                        Orthography::Latin
+                    }
+                && input.indent
+                    == input
+                        .format
+                        .indentation_support()
+                        .normalize_for_tool(old(request.indent))
+        }
+        _ => false,
+    })]
     fn from(request: ToolVlaseiRequest) -> Self {
+        let format = request.format.command_format();
         Self::Vlasei(VlaseiInput {
             file: None,
             ascii: false,
@@ -576,20 +623,23 @@ impl From<ToolVlaseiRequest> for Command {
             trace_phase: None,
             trace_limit: None,
             trace_list: false,
-            format: request.format.command_format(),
+            format,
             trace: None,
             dialect: request.dialect,
-            indent: request.indent,
+            indent: format
+                .indentation_support()
+                .normalize_for_tool(request.indent),
             mark_stress: None,
             mark_glides: None,
-            // Masked, not rejected, so every advertised format stays valid.
-            orthography: if request.format.supports_orthography() {
+            // Normalized through the shared `VlaseiFormat` predicates so every
+            // advertised format stays valid.
+            orthography: if format.supports_orthography() {
                 request.orthography
             } else {
                 Orthography::Latin
             },
-            show_spans: request.show_spans,
-            decompose_lujvo: request.decompose_lujvo,
+            show_spans: request.show_spans && format.supports_spans(),
+            decompose_lujvo: request.decompose_lujvo && format.supports_decompose_lujvo(),
             text: vec![request.text],
         })
     }
@@ -868,8 +918,8 @@ pub struct ToolVlackuRequest {
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub count: Option<usize>,
-    /// Restrict to these word classes (e.g. `gismu`, `cmavo`, `lujvo`,
-    /// `fu'ivla`, `cmevla`, `experimental`). Empty means all classes.
+    /// Restrict results to these word classes: `gismu`, `lujvo`, `cmavo`,
+    /// `cmevla`, `fu'ivla`, or `brivla`. An empty list returns all classes.
     #[serde(default)]
     pub word_types: Vec<String>,
     /// Only return entries whose net community vote count is at least this.
@@ -1836,6 +1886,12 @@ mod tests {
                 schema["properties"]["indent"]["maximum"],
                 Indentation::MAX_SPACES
             );
+            let indent_desc = schema["properties"]["indent"]["description"]
+                .as_str()
+                .expect("indent description");
+            assert!(indent_desc.contains("raw"), "{indent_desc}");
+            assert!(indent_desc.contains("`0`"), "{indent_desc}");
+            assert!(indent_desc.contains("ignored"), "{indent_desc}");
         }
         for spaces in 0..=Indentation::MAX_SPACES {
             let value = serde_json::json!({"text": "mi klama", "indent": spaces});
@@ -2042,6 +2098,27 @@ mod tests {
             .expect("show-defs description");
         assert!(description.contains("by default"), "{description}");
         assert!(description.contains("suppressed"), "{description}");
+        assert!(description.contains("`raw`"), "{description}");
+        assert!(description.contains("recovery"), "{description}");
+        for property in ["show-spans", "show-refs", "decompose-lujvo"] {
+            let desc = schema["properties"][property]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{property} description"));
+            assert!(
+                desc.to_ascii_lowercase().contains("ignored"),
+                "{property}: {desc}"
+            );
+        }
+        let vlasei_schema = tool_request_schema::<ToolVlaseiRequest>();
+        for property in ["show-spans", "decompose-lujvo"] {
+            let desc = vlasei_schema["properties"][property]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{property} description"));
+            assert!(
+                desc.to_ascii_lowercase().contains("ignored"),
+                "{property}: {desc}"
+            );
+        }
     }
 
     #[test]
@@ -2170,6 +2247,7 @@ mod tests {
     #[ensures(true)]
     fn gentufa_machine_formats_suppress_definitions() {
         for format in [
+            ToolGentufaFormat::Raw,
             ToolGentufaFormat::Json,
             ToolGentufaFormat::Svg,
             ToolGentufaFormat::Png,
@@ -2182,6 +2260,11 @@ mod tests {
             assert_eq!(grounded.status, ToolStatus::Success, "{format:?}");
             assert_eq!(grounded.stdout, ungrounded.stdout, "{format:?}");
             match format {
+                ToolGentufaFormat::Raw => {
+                    let raw = grounded.stdout_text().expect("UTF-8 raw");
+                    assert!(!raw.contains("1. mi |"), "{raw}");
+                    assert!(raw.starts_with("TextSyntax {"), "{raw}");
+                }
                 ToolGentufaFormat::Json => {
                     let _: serde_json::Value = serde_json::from_slice(&grounded.stdout)
                         .expect("single pure JSON document");
@@ -2198,8 +2281,7 @@ mod tests {
                 | ToolGentufaFormat::Brackets
                 | ToolGentufaFormat::Plain
                 | ToolGentufaFormat::MeksoGfm
-                | ToolGentufaFormat::MeksoMathml
-                | ToolGentufaFormat::Raw => {
+                | ToolGentufaFormat::MeksoMathml => {
                     unreachable!("human format excluded from loop")
                 }
             }
@@ -2378,7 +2460,6 @@ mod tests {
             ToolGentufaFormat::Plain,
             ToolGentufaFormat::MeksoGfm,
             ToolGentufaFormat::MeksoMathml,
-            ToolGentufaFormat::Raw,
         ] {
             let grounded = run_tool_gentufa(gentufa_request(format, true))
                 .expect("grounded human gentufa output");
@@ -2407,6 +2488,521 @@ mod tests {
             );
             assert!(definitions.contains(second), "{format:?}: {definitions:?}");
             assert!(definitions.ends_with('\n'), "{format:?}");
+        }
+    }
+
+    #[requires(schema.is_object())]
+    #[ensures(ret.is_object())]
+    fn fill_missing_published_defaults(base: Value, schema: &Value) -> Value {
+        let mut object = base
+            .as_object()
+            .expect("base request is a JSON object")
+            .clone();
+        let properties = schema["properties"]
+            .as_object()
+            .expect("schema has properties");
+        for (name, property_schema) in properties {
+            if !object.contains_key(name)
+                && let Some(default_value) = property_schema.get("default")
+            {
+                object.insert(name.clone(), default_value.clone());
+            }
+        }
+        Value::Object(object)
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tools_accept_minimal_and_published_default_filled_requests_across_all_formats() {
+        let gentufa_schema = tool_request_schema::<ToolGentufaRequest>();
+        let gentufa_formats = gentufa_schema["properties"]["format"]["oneOf"]
+            .as_array()
+            .expect("gentufa schema formats");
+        assert_eq!(gentufa_formats.len(), 9);
+        for variant in gentufa_formats {
+            let format = variant["const"].as_str().expect("format name");
+            let minimal_json = serde_json::json!({ "text": "mi klama", "format": format });
+            let filled_json =
+                fill_missing_published_defaults(minimal_json.clone(), &gentufa_schema);
+
+            let minimal_req: ToolGentufaRequest =
+                serde_json::from_value(minimal_json).expect("minimal gentufa request");
+            let filled_req: ToolGentufaRequest =
+                serde_json::from_value(filled_json).expect("default-filled gentufa request");
+
+            let minimal_out = run_tool_gentufa(minimal_req).expect("minimal gentufa runs");
+            let filled_out = run_tool_gentufa(filled_req).expect("default-filled gentufa runs");
+
+            assert_eq!(minimal_out.status, ToolStatus::Success, "{format}");
+            assert_eq!(filled_out, minimal_out, "{format}");
+        }
+
+        // Raw gentufa with defaults equals explicit `"show-defs": false`.
+        let raw_default = run_tool_gentufa(
+            serde_json::from_value(serde_json::json!({ "text": "mi klama", "format": "raw" }))
+                .expect("raw default request"),
+        )
+        .expect("raw default runs");
+        let raw_no_defs = run_tool_gentufa(
+            serde_json::from_value(serde_json::json!({
+                "text": "mi klama",
+                "format": "raw",
+                "show-defs": false
+            }))
+            .expect("raw show-defs=false request"),
+        )
+        .expect("raw show-defs=false runs");
+        assert_eq!(raw_default, raw_no_defs);
+
+        // Tree refs omitted equals true, and false disables them.
+        let tree_omitted = run_tool_gentufa(
+            serde_json::from_value(serde_json::json!({
+                "text": "mi klama",
+                "format": "tree",
+                "show-defs": false
+            }))
+            .expect("tree omitted refs"),
+        )
+        .expect("tree omitted refs runs");
+        let tree_true = run_tool_gentufa(
+            serde_json::from_value(serde_json::json!({
+                "text": "mi klama",
+                "format": "tree",
+                "show-defs": false,
+                "show-refs": true
+            }))
+            .expect("tree show-refs=true"),
+        )
+        .expect("tree show-refs=true runs");
+        let tree_false = run_tool_gentufa(
+            serde_json::from_value(serde_json::json!({
+                "text": "mi klama",
+                "format": "tree",
+                "show-defs": false,
+                "show-refs": false
+            }))
+            .expect("tree show-refs=false"),
+        )
+        .expect("tree show-refs=false runs");
+        assert_eq!(tree_omitted, tree_true);
+        assert_ne!(tree_false.stdout, tree_true.stdout);
+        assert!(tree_true.stdout_text().expect("UTF-8").contains('⟨'));
+        assert!(!tree_false.stdout_text().expect("UTF-8").contains('⟨'));
+
+        let vlasei_schema = tool_request_schema::<ToolVlaseiRequest>();
+        let vlasei_formats = vlasei_schema["properties"]["format"]["oneOf"]
+            .as_array()
+            .expect("vlasei schema formats");
+        assert_eq!(vlasei_formats.len(), 5);
+        for variant in vlasei_formats {
+            let format = variant["const"].as_str().expect("format name");
+            let minimal_json = serde_json::json!({ "text": "mi klama", "format": format });
+            let filled_json = fill_missing_published_defaults(minimal_json.clone(), &vlasei_schema);
+
+            let minimal_req: ToolVlaseiRequest =
+                serde_json::from_value(minimal_json).expect("minimal vlasei request");
+            let filled_req: ToolVlaseiRequest =
+                serde_json::from_value(filled_json).expect("default-filled vlasei request");
+
+            let minimal_out = run_tool_vlasei(minimal_req).expect("minimal vlasei runs");
+            let filled_out = run_tool_vlasei(filled_req).expect("default-filled vlasei runs");
+
+            assert_eq!(minimal_out.status, ToolStatus::Success, "{format}");
+            assert_eq!(filled_out, minimal_out, "{format}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tools_convert_all_option_combinations_and_preserve_raw_zero_indent() {
+        let indents = [
+            None,
+            Some(Indentation::try_from(0).unwrap()),
+            Some(Indentation::try_from(3).unwrap()),
+            Some(Indentation::try_from(8).unwrap()),
+        ];
+
+        for format in [
+            ToolGentufaFormat::Tree,
+            ToolGentufaFormat::Brackets,
+            ToolGentufaFormat::Plain,
+            ToolGentufaFormat::MeksoGfm,
+            ToolGentufaFormat::MeksoMathml,
+            ToolGentufaFormat::Raw,
+            ToolGentufaFormat::Json,
+            ToolGentufaFormat::Svg,
+            ToolGentufaFormat::Png,
+        ] {
+            let expected_cmd_format = format.command_format();
+            let cli_fmt = expected_cmd_format.format;
+            // Base request with defaults, each boolean flipped separately, and all flipped together.
+            let mut variants = Vec::new();
+            let default_req = gentufa_request(format, true);
+            variants.push(default_req.clone());
+            variants.push(ToolGentufaRequest {
+                show_defs: false,
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                show_spans: true,
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                show_refs: Some(true),
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                show_refs: Some(false),
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                show_elided: true,
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                show_glosses: true,
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                show_compounds: false,
+                ..default_req.clone()
+            });
+            variants.push(ToolGentufaRequest {
+                decompose_lujvo: true,
+                ..default_req.clone()
+            });
+            // All booleans flipped together, plus Cyrillic orthography.
+            variants.push(ToolGentufaRequest {
+                show_defs: false,
+                show_spans: true,
+                show_refs: Some(false),
+                show_elided: true,
+                show_glosses: true,
+                show_compounds: false,
+                decompose_lujvo: true,
+                orthography: Orthography::Cyrillic,
+                ..default_req.clone()
+            });
+            // All booleans enabled, plus Cyrillic orthography.
+            variants.push(ToolGentufaRequest {
+                show_defs: true,
+                show_spans: true,
+                show_refs: Some(true),
+                show_elided: true,
+                show_glosses: true,
+                show_compounds: false,
+                decompose_lujvo: true,
+                orthography: Orthography::Cyrillic,
+                ..default_req
+            });
+
+            for base in variants {
+                for indent in indents {
+                    let req = ToolGentufaRequest {
+                        indent,
+                        ..base.clone()
+                    };
+                    let Command::Gentufa(input) = Command::from(req.clone()) else {
+                        panic!("expected gentufa command");
+                    };
+                    let expect_spans = matches!(format, ToolGentufaFormat::Tree);
+                    let expect_refs = matches!(format, ToolGentufaFormat::Tree);
+                    let expect_defs = matches!(
+                        format,
+                        ToolGentufaFormat::Tree
+                            | ToolGentufaFormat::Brackets
+                            | ToolGentufaFormat::Plain
+                            | ToolGentufaFormat::MeksoGfm
+                            | ToolGentufaFormat::MeksoMathml
+                    );
+                    let expect_decompose = expect_defs;
+                    let expect_orthography =
+                        !matches!(format, ToolGentufaFormat::Raw | ToolGentufaFormat::Json);
+                    let expect_indent = match format {
+                        ToolGentufaFormat::Tree
+                        | ToolGentufaFormat::Json
+                        | ToolGentufaFormat::MeksoMathml => req.indent,
+                        ToolGentufaFormat::Raw => req.indent.filter(|value| value.spaces() == 0),
+                        ToolGentufaFormat::Brackets
+                        | ToolGentufaFormat::Plain
+                        | ToolGentufaFormat::MeksoGfm
+                        | ToolGentufaFormat::Svg
+                        | ToolGentufaFormat::Png => None,
+                    };
+                    let expect_elided = format != ToolGentufaFormat::Raw;
+                    let expect_image =
+                        matches!(format, ToolGentufaFormat::Svg | ToolGentufaFormat::Png);
+                    assert_eq!(input.format, cli_fmt, "{format:?}");
+                    assert_eq!(
+                        input.output_type, expected_cmd_format.output_type,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.show_spans,
+                        req.show_spans && expect_spans,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.show_refs,
+                        expect_refs && req.show_refs.unwrap_or(true),
+                        "{format:?}"
+                    );
+                    assert_eq!(input.show_defs, req.show_defs && expect_defs, "{format:?}");
+                    assert_eq!(
+                        input.decompose_lujvo,
+                        req.decompose_lujvo && expect_decompose,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.orthography,
+                        if expect_orthography {
+                            req.orthography
+                        } else {
+                            Orthography::Latin
+                        },
+                        "{format:?}"
+                    );
+                    assert_eq!(input.indent, expect_indent, "{format:?}");
+                    assert_eq!(
+                        input.show_elided,
+                        req.show_elided && expect_elided,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.show_glosses,
+                        req.show_glosses && expect_image,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.show_compounds,
+                        !expect_image || req.show_compounds,
+                        "{format:?}"
+                    );
+                    validate_gentufa_options(&input, GlyphStyle::Unicode)
+                        .unwrap_or_else(|err| panic!("CLI validation failed for {req:?}: {err}"));
+                }
+            }
+        }
+
+        // Raw gentufa indent 3 and 8 equal omission, while 0 stays compact.
+        let raw_none = run_tool_gentufa(ToolGentufaRequest {
+            indent: None,
+            ..gentufa_request(ToolGentufaFormat::Raw, false)
+        })
+        .expect("raw gentufa indent=None");
+        let raw_zero = run_tool_gentufa(ToolGentufaRequest {
+            indent: Some(Indentation::try_from(0).unwrap()),
+            ..gentufa_request(ToolGentufaFormat::Raw, false)
+        })
+        .expect("raw gentufa indent=0");
+        let raw_three = run_tool_gentufa(ToolGentufaRequest {
+            indent: Some(Indentation::try_from(3).unwrap()),
+            ..gentufa_request(ToolGentufaFormat::Raw, false)
+        })
+        .expect("raw gentufa indent=3");
+        let raw_eight = run_tool_gentufa(ToolGentufaRequest {
+            indent: Some(Indentation::try_from(8).unwrap()),
+            ..gentufa_request(ToolGentufaFormat::Raw, false)
+        })
+        .expect("raw gentufa indent=8");
+        assert_eq!(raw_three, raw_none);
+        assert_eq!(raw_eight, raw_none);
+        assert_ne!(raw_zero.stdout, raw_none.stdout);
+        assert_eq!(
+            raw_zero.stdout_text().expect("UTF-8").lines().count(),
+            1,
+            "raw indent 0 stays compact"
+        );
+
+        for format in [
+            ToolVlaseiFormat::Tree,
+            ToolVlaseiFormat::Brackets,
+            ToolVlaseiFormat::Ipa,
+            ToolVlaseiFormat::Raw,
+            ToolVlaseiFormat::Json,
+        ] {
+            let cli_fmt = format.command_format();
+            let base = ToolVlaseiRequest {
+                text: "mi klama".to_owned(),
+                format,
+                dialect: None,
+                show_spans: false,
+                decompose_lujvo: false,
+                indent: None,
+                orthography: Orthography::Latin,
+            };
+            let variants = [
+                base.clone(),
+                ToolVlaseiRequest {
+                    show_spans: true,
+                    ..base.clone()
+                },
+                ToolVlaseiRequest {
+                    decompose_lujvo: true,
+                    ..base.clone()
+                },
+                ToolVlaseiRequest {
+                    show_spans: true,
+                    decompose_lujvo: true,
+                    orthography: Orthography::Cyrillic,
+                    ..base
+                },
+            ];
+            for variant in variants {
+                for indent in indents {
+                    let req = ToolVlaseiRequest {
+                        indent,
+                        ..variant.clone()
+                    };
+                    let Command::Vlasei(input) = Command::from(req.clone()) else {
+                        panic!("expected vlasei command");
+                    };
+                    let expect_spans = matches!(format, ToolVlaseiFormat::Tree);
+                    let expect_decompose =
+                        matches!(format, ToolVlaseiFormat::Tree | ToolVlaseiFormat::Brackets);
+                    let expect_orthography = expect_decompose;
+                    let expect_indent = match format {
+                        ToolVlaseiFormat::Tree | ToolVlaseiFormat::Json => req.indent,
+                        ToolVlaseiFormat::Raw => req.indent.filter(|value| value.spaces() == 0),
+                        ToolVlaseiFormat::Brackets | ToolVlaseiFormat::Ipa => None,
+                    };
+                    assert_eq!(input.format, cli_fmt, "{format:?}");
+                    assert_eq!(
+                        input.show_spans,
+                        req.show_spans && expect_spans,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.decompose_lujvo,
+                        req.decompose_lujvo && expect_decompose,
+                        "{format:?}"
+                    );
+                    assert_eq!(
+                        input.orthography,
+                        if expect_orthography {
+                            req.orthography
+                        } else {
+                            Orthography::Latin
+                        },
+                        "{format:?}"
+                    );
+                    assert_eq!(input.indent, expect_indent, "{format:?}");
+                    validate_vlasei_options(&input, GlyphStyle::Unicode)
+                        .unwrap_or_else(|err| panic!("CLI validation failed for {req:?}: {err}"));
+                }
+            }
+        }
+
+        // Raw vlasei indent 3 and 8 equal omission, while 0 stays compact.
+        let vlasei_raw = |indent| {
+            run_tool_vlasei(ToolVlaseiRequest {
+                text: "mi klama".to_owned(),
+                format: ToolVlaseiFormat::Raw,
+                dialect: None,
+                show_spans: false,
+                decompose_lujvo: false,
+                indent,
+                orthography: Orthography::Latin,
+            })
+            .expect("raw vlasei runs")
+        };
+        let v_none = vlasei_raw(None);
+        let v_zero = vlasei_raw(Some(Indentation::try_from(0).unwrap()));
+        let v_three = vlasei_raw(Some(Indentation::try_from(3).unwrap()));
+        let v_eight = vlasei_raw(Some(Indentation::try_from(8).unwrap()));
+        assert_eq!(v_three, v_none);
+        assert_eq!(v_eight, v_none);
+        assert_ne!(v_zero.stdout, v_none.stdout);
+        assert_eq!(v_zero.stdout_text().expect("UTF-8").lines().count(), 1);
+
+        // Width 9 fails deserialization for both tools.
+        assert!(
+            serde_json::from_value::<ToolGentufaRequest>(
+                serde_json::json!({ "text": "mi klama", "indent": 9 })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ToolVlaseiRequest>(
+                serde_json::json!({ "text": "mi klama", "indent": 9 })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlacku_tool_word_types_schema_matches_accepted_classes() {
+        let schema = tool_request_schema::<ToolVlackuRequest>();
+        let word_types_schema = &schema["properties"]["word-types"];
+        assert_eq!(word_types_schema["type"], "array");
+        assert_eq!(word_types_schema["items"]["type"], "string");
+        assert_eq!(word_types_schema["default"], serde_json::json!([]));
+        let description = word_types_schema["description"]
+            .as_str()
+            .expect("word-types description");
+        let classes = ["gismu", "lujvo", "cmavo", "cmevla", "fu'ivla", "brivla"];
+        for class in classes {
+            assert!(
+                description.contains(class),
+                "missing {class}: {description}"
+            );
+        }
+        assert!(
+            !description.contains("experimental"),
+            "schema must not advertise rejected experimental class: {description}"
+        );
+
+        let cmavo = run_tool_vlacku(
+            serde_json::from_value(serde_json::json!({
+                "query": "mi",
+                "word-types": ["cmavo"]
+            }))
+            .expect("cmavo request"),
+        )
+        .expect("cmavo lookup succeeds");
+        assert_eq!(cmavo.status, ToolStatus::Success);
+
+        for other in ["gismu", "lujvo", "cmevla", "fu'ivla", "brivla"] {
+            let output = run_tool_vlacku(
+                serde_json::from_value(serde_json::json!({
+                    "query": "mi",
+                    "word-types": [other]
+                }))
+                .expect("word-type request"),
+            )
+            .unwrap_or_else(|err| panic!("{other} lookup failed: {err}"));
+            assert_eq!(output.status, ToolStatus::ValidMissing, "{other}");
+            assert_eq!(
+                output.stdout_text().expect("UTF-8"),
+                "No matches found.\n",
+                "{other}"
+            );
+        }
+
+        let normalized = run_tool_vlacku(
+            serde_json::from_value(serde_json::json!({
+                "query": "mi",
+                "word-types": [" CMAVO,cmavo "]
+            }))
+            .expect("comma/whitespace word-type request"),
+        )
+        .expect("normalized lookup succeeds");
+        assert_eq!(normalized, cmavo);
+
+        for rejected in ["experimental", "experimental-cmavo"] {
+            let req: ToolVlackuRequest = serde_json::from_value(serde_json::json!({
+                "query": "mi",
+                "word-types": [rejected]
+            }))
+            .expect("rejected word-type deserializes");
+            assert!(
+                run_tool_vlacku(req).is_err(),
+                "{rejected} must remain an error"
+            );
         }
     }
 }

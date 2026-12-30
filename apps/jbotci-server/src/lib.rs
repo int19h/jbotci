@@ -4175,6 +4175,21 @@ mod tests {
         assert_boolean_default_property(gentufa_schema, "show-elided", false);
         assert_boolean_default_property(gentufa_schema, "show-glosses", false);
         assert_boolean_default_property(gentufa_schema, "show-compounds", true);
+        let gentufa_defs_desc = gentufa_schema["properties"]["show-defs"]["description"]
+            .as_str()
+            .expect("show-defs description");
+        assert!(gentufa_defs_desc.contains("`raw`"), "{gentufa_defs_desc}");
+        assert!(
+            gentufa_defs_desc.contains("recovery"),
+            "{gentufa_defs_desc}"
+        );
+        let gentufa_refs_desc = gentufa_schema["properties"]["show-refs"]["description"]
+            .as_str()
+            .expect("show-refs description");
+        assert!(
+            gentufa_refs_desc.contains("ignored for other formats"),
+            "{gentufa_refs_desc}"
+        );
         let gentufa_schema_text = serde_json::to_string(&gentufa_schema).expect("schema JSON");
         for stale_name in [
             "lojban",
@@ -4222,6 +4237,19 @@ mod tests {
             &["word", "rafsi", "lujvo", "sound", "meaning"],
         );
         assert!(vlacku_schema["properties"]["query"].is_object());
+        let vlacku_word_types_desc = vlacku_schema["properties"]["word-types"]["description"]
+            .as_str()
+            .expect("vlacku word-types description");
+        for class in ["gismu", "lujvo", "cmavo", "cmevla", "fu'ivla", "brivla"] {
+            assert!(
+                vlacku_word_types_desc.contains(class),
+                "missing `{class}` in {vlacku_word_types_desc}"
+            );
+        }
+        assert!(
+            !vlacku_word_types_desc.contains("experimental"),
+            "{vlacku_word_types_desc}"
+        );
         let vlacku_schema_text = serde_json::to_string(&vlacku_schema).expect("schema JSON");
         for stale_name in [
             "exactLojbanWord",
@@ -4472,6 +4500,36 @@ mod tests {
             bare.contains("mekso/gfm") && bare.contains("mekso/mathml"),
             "{bare}"
         );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_gentufa_brackets_accepts_default_show_refs_true_without_error() {
+        let app = router(test_config(test_static_dir()));
+        let response = post_json(
+            app,
+            "/mcp",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "brackets-refs",
+                "method": "tools/call",
+                "params": {
+                    "name": "gentufa",
+                    "arguments": {
+                        "text": "mi klama",
+                        "format": "brackets",
+                        "show-refs": true,
+                        "show-defs": false
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = response_json(response).await;
+        assert_ne!(json["result"]["isError"], true, "{json}");
+        assert_eq!(json["result"]["content"][0]["text"], "(mi kláma)\n");
     }
 
     #[tokio::test]

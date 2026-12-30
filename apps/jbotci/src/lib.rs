@@ -410,6 +410,46 @@ impl CliProgressPolicy {
     }
 }
 
+#[invariant(::None => true)]
+#[invariant(::CompactOnly => true)]
+#[invariant(::AnyWidth => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndentationSupport {
+    None,
+    CompactOnly,
+    AnyWidth,
+}
+
+impl IndentationSupport {
+    #[requires(true)]
+    #[ensures(match self {
+        Self::None => ret.is_none(),
+        Self::CompactOnly => ret == indent.filter(|value| value.spaces() == 0),
+        Self::AnyWidth => ret == indent,
+    })]
+    pub(crate) fn normalize_for_tool(self, indent: Option<Indentation>) -> Option<Indentation> {
+        match self {
+            Self::None => None,
+            Self::CompactOnly => indent.filter(|value| value.spaces() == 0),
+            Self::AnyWidth => indent,
+        }
+    }
+
+    #[requires(!unsupported_message.is_empty())]
+    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+    pub(crate) fn validate_cli(
+        self,
+        indent: Option<Indentation>,
+        unsupported_message: &str,
+    ) -> Result<()> {
+        match self {
+            Self::None => validate_no_indent(indent, unsupported_message),
+            Self::CompactOnly => validate_raw_indent(indent),
+            Self::AnyWidth => Ok(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GentufaFormat {
     Brackets,
@@ -430,6 +470,143 @@ pub enum GentufaFormat {
 }
 
 impl GentufaFormat {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub(crate) fn cli_name(self) -> &'static str {
+        match self {
+            Self::Brackets => "brackets",
+            Self::Plain => "plain",
+            Self::MeksoGfm => "mekso/gfm",
+            Self::MeksoMathml => "mekso/mathml",
+            Self::Blocks => "blocks",
+            Self::Tree => "tree",
+            Self::Raw => "raw",
+            Self::Json => "json",
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Tree))]
+    pub(crate) fn supports_spans(self) -> bool {
+        match self {
+            Self::Tree => true,
+            Self::Brackets
+            | Self::Plain
+            | Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks
+            | Self::Raw
+            | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Tree))]
+    pub(crate) fn supports_refs(self) -> bool {
+        match self {
+            Self::Tree => true,
+            Self::Brackets
+            | Self::Plain
+            | Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks
+            | Self::Raw
+            | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(
+        self,
+        Self::Tree | Self::Brackets | Self::Plain | Self::MeksoGfm | Self::MeksoMathml
+    ))]
+    pub(crate) fn supports_defs(self) -> bool {
+        match self {
+            Self::Tree | Self::Brackets | Self::Plain | Self::MeksoGfm | Self::MeksoMathml => true,
+            Self::Blocks | Self::Raw | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(
+        self,
+        Self::Tree | Self::Brackets | Self::Plain | Self::MeksoGfm | Self::MeksoMathml
+    ))]
+    pub(crate) fn supports_decompose_lujvo(self) -> bool {
+        match self {
+            Self::Tree | Self::Brackets | Self::Plain | Self::MeksoGfm | Self::MeksoMathml => true,
+            Self::Blocks | Self::Raw | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(
+        self,
+        Self::Tree
+            | Self::Brackets
+            | Self::Plain
+            | Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks
+    ))]
+    pub(crate) fn supports_orthography(self) -> bool {
+        match self {
+            Self::Tree
+            | Self::Brackets
+            | Self::Plain
+            | Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks => true,
+            Self::Raw | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == match self {
+        Self::Tree | Self::Json | Self::MeksoMathml => IndentationSupport::AnyWidth,
+        Self::Raw => IndentationSupport::CompactOnly,
+        Self::Brackets | Self::Plain | Self::MeksoGfm | Self::Blocks => IndentationSupport::None,
+    })]
+    pub(crate) fn indentation_support(self) -> IndentationSupport {
+        match self {
+            Self::Tree | Self::Json | Self::MeksoMathml => IndentationSupport::AnyWidth,
+            Self::Raw => IndentationSupport::CompactOnly,
+            Self::Brackets | Self::Plain | Self::MeksoGfm | Self::Blocks => {
+                IndentationSupport::None
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == !matches!(self, Self::Raw))]
+    pub(crate) fn supports_elided(self) -> bool {
+        match self {
+            Self::Raw => false,
+            Self::Brackets
+            | Self::Plain
+            | Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Blocks
+            | Self::Tree
+            | Self::Json => true,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Blocks))]
+    pub(crate) fn supports_image_options(self) -> bool {
+        match self {
+            Self::Blocks => true,
+            Self::Brackets
+            | Self::Plain
+            | Self::MeksoGfm
+            | Self::MeksoMathml
+            | Self::Tree
+            | Self::Raw
+            | Self::Json => false,
+        }
+    }
+
     #[requires(true)]
     #[ensures(ret == match self {
         Self::Brackets => Some(TextLayout::Groups),
@@ -469,6 +646,49 @@ pub enum VlaseiFormat {
     Raw,
     #[value(alias = "djeisone")]
     Json,
+}
+
+impl VlaseiFormat {
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Tree))]
+    pub(crate) fn supports_spans(self) -> bool {
+        match self {
+            Self::Tree => true,
+            Self::Brackets | Self::Ipa | Self::Raw | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets))]
+    pub(crate) fn supports_decompose_lujvo(self) -> bool {
+        match self {
+            Self::Tree | Self::Brackets => true,
+            Self::Ipa | Self::Raw | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Tree | Self::Brackets))]
+    pub(crate) fn supports_orthography(self) -> bool {
+        match self {
+            Self::Tree | Self::Brackets => true,
+            Self::Ipa | Self::Raw | Self::Json => false,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == match self {
+        Self::Tree | Self::Json => IndentationSupport::AnyWidth,
+        Self::Raw => IndentationSupport::CompactOnly,
+        Self::Brackets | Self::Ipa => IndentationSupport::None,
+    })]
+    pub(crate) fn indentation_support(self) -> IndentationSupport {
+        match self {
+            Self::Tree | Self::Json => IndentationSupport::AnyWidth,
+            Self::Raw => IndentationSupport::CompactOnly,
+            Self::Brackets | Self::Ipa => IndentationSupport::None,
+        }
+    }
 }
 
 #[invariant(true)]
@@ -978,6 +1198,9 @@ pub struct GentufaInput {
     pub trace: Option<CliParsedTraceSpec>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
     pub dialect: Option<String>,
+    /// Prepend dictionary definitions for `--format tree`, `brackets`,
+    /// `plain`, `mekso/gfm`, or `mekso/mathml`. Recovery parses omit
+    /// definitions.
     #[arg(long = "show-defs")]
     pub show_defs: bool,
     #[arg(
@@ -2004,7 +2227,7 @@ fn validate_orthography(
 fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()> {
     validate_orthography(
         input.orthography,
-        matches!(input.format, VlaseiFormat::Tree | VlaseiFormat::Brackets),
+        input.format.supports_orthography(),
         "`--format tree` or `--format brackets`",
         glyphs,
         input.mark_glides,
@@ -2015,77 +2238,43 @@ fn validate_vlasei_options(input: &VlaseiInput, glyphs: GlyphStyle) -> Result<()
     validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
     // `--show-refs` is intentionally absent from vlasei: morphology has no
     // place-structure references, so the flag is only defined for `gentufa`.
+    input.format.indentation_support().validate_cli(
+        input.indent,
+        "`--indent` is only supported with raw, JSON, and tree output",
+    )?;
     match input.format {
-        VlaseiFormat::Raw => {
-            validate_raw_indent(input.indent)?;
-            if glyphs == GlyphStyle::Unicode {
-                validate_no_phoneme_projection(input.mark_stress, input.mark_glides, "raw")?;
-            }
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
-            )?;
+        VlaseiFormat::Raw if glyphs == GlyphStyle::Unicode => {
+            validate_no_phoneme_projection(input.mark_stress, input.mark_glides, "raw")?;
         }
-        VlaseiFormat::Json => {
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
-            )?;
-        }
-        VlaseiFormat::Tree => {}
         VlaseiFormat::Ipa => {
-            validate_no_indent(
-                input.indent,
-                "`--indent` is only supported with raw, JSON, and tree output",
-            )?;
             validate_no_phoneme_projection(input.mark_stress, input.mark_glides, "IPA")?;
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
-            )?;
         }
-        VlaseiFormat::Brackets => {
-            validate_no_indent(
-                input.indent,
-                "`--indent` is only supported with raw, JSON, and tree output",
-            )?;
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-        }
+        VlaseiFormat::Raw | VlaseiFormat::Json | VlaseiFormat::Tree | VlaseiFormat::Brackets => {}
+    }
+    if !input.format.supports_spans() {
+        validate_not_present(
+            input.show_spans,
+            "`--show-spans` is only supported with `--format tree`",
+        )?;
+    }
+    if !input.format.supports_decompose_lujvo() {
+        validate_not_present(
+            input.decompose_lujvo,
+            "`--decompose-lujvo` is only supported with `--format tree` or `--format brackets`",
+        )?;
     }
     Ok(())
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(ret.is_ok() -> (!input.show_defs || input.format.supports_defs()))]
 fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<()> {
     // JSON and raw output are Latin data, so only the display formats take
     // another orthography.
     validate_orthography(
         input.orthography,
-        matches!(
-            input.format,
-            GentufaFormat::Tree
-                | GentufaFormat::Brackets
-                | GentufaFormat::Plain
-                | GentufaFormat::MeksoGfm
-                | GentufaFormat::MeksoMathml
-                | GentufaFormat::Blocks
-        ),
+        input.format.supports_orthography(),
         "`--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, `--format mekso/mathml`, or `--format blocks`",
         glyphs,
         input.mark_glides,
@@ -2097,7 +2286,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
         ));
     }
     validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
-    if input.format != GentufaFormat::Blocks {
+    if !input.format.supports_image_options() {
         validate_not_present(
             input.output_type.is_some(),
             "`--output-type` is only supported with `--format blocks`",
@@ -2112,94 +2301,51 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             "`--no-compounds` is only supported with `--format blocks`",
         )?;
     }
-    match input.format {
-        GentufaFormat::Raw => {
-            validate_raw_indent(input.indent)?;
-            if glyphs == GlyphStyle::Unicode {
-                validate_no_phoneme_projection(input.mark_stress, input.mark_glides, "raw")?;
-            }
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.show_refs,
-                "`--show-refs` is only supported with `--format tree`",
-            )?;
-            // Raw dumps the parsed model, in which elided terminators do not
-            // exist (the other renderers synthesize them), so the flag could
-            // never take effect.
-            validate_not_present(
-                input.show_elided,
-                "`--show-elided` is not supported with `--format raw`",
-            )?;
-            validate_not_present(
-                input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
-            )?;
+    input.format.indentation_support().validate_cli(
+        input.indent,
+        "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
+    )?;
+    if input.format == GentufaFormat::Raw && glyphs == GlyphStyle::Unicode {
+        validate_no_phoneme_projection(input.mark_stress, input.mark_glides, "raw")?;
+    }
+    if !input.format.supports_defs() && input.show_defs {
+        if input.format == GentufaFormat::Blocks {
+            bail!("`--show-defs` is not supported with `--format blocks`");
         }
-        GentufaFormat::Json => {
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.show_refs,
-                "`--show-refs` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
-            )?;
-        }
-        GentufaFormat::Blocks => {
-            validate_no_indent(
-                input.indent,
-                "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
-            )?;
-            validate_not_present(
-                input.show_defs,
-                "`--show-defs` is not supported with `--format blocks`",
-            )?;
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.show_refs,
-                "`--show-refs` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
-            )?;
-            let _ = resolve_gentufa_blocks_output_type(input)?;
-        }
-        GentufaFormat::Tree => {}
-        GentufaFormat::Brackets | GentufaFormat::Plain | GentufaFormat::MeksoGfm => {
-            validate_no_indent(
-                input.indent,
-                "`--indent` is only supported with raw, JSON, tree, and mekso/mathml output",
-            )?;
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.show_refs,
-                "`--show-refs` is only supported with `--format tree`",
-            )?;
-        }
-        GentufaFormat::MeksoMathml => {
-            validate_not_present(
-                input.show_spans,
-                "`--show-spans` is only supported with `--format tree`",
-            )?;
-            validate_not_present(
-                input.show_refs,
-                "`--show-refs` is only supported with `--format tree`",
-            )?;
-        }
+        bail!(
+            "--show-defs requires a text format and cannot be used with --format {}",
+            input.format.cli_name()
+        );
+    }
+    if !input.format.supports_spans() {
+        validate_not_present(
+            input.show_spans,
+            "`--show-spans` is only supported with `--format tree`",
+        )?;
+    }
+    if !input.format.supports_refs() {
+        validate_not_present(
+            input.show_refs,
+            "`--show-refs` is only supported with `--format tree`",
+        )?;
+    }
+    if !input.format.supports_elided() {
+        // Raw dumps the parsed model, in which elided terminators do not
+        // exist (the other renderers synthesize them), so the flag could
+        // never take effect.
+        validate_not_present(
+            input.show_elided,
+            "`--show-elided` is not supported with `--format raw`",
+        )?;
+    }
+    if !input.format.supports_decompose_lujvo() {
+        validate_not_present(
+            input.decompose_lujvo,
+            "`--decompose-lujvo` is only supported with `--format tree`, `--format brackets`, `--format plain`, `--format mekso/gfm`, or `--format mekso/mathml`",
+        )?;
+    }
+    if input.format.supports_image_options() {
+        let _ = resolve_gentufa_blocks_output_type(input)?;
     }
     Ok(())
 }

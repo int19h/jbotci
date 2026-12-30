@@ -5026,27 +5026,163 @@ fn gentufa_show_defs_prepends_dictionary_cards() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn gentufa_show_defs_works_for_non_bracket_formats() {
-    for format in ["raw", "tree", "json"] {
-        let output = run_success_stdout(&[
-            "jbotci",
-            "gentufa",
-            "--show-defs",
-            "--format",
-            format,
-            "--color=never",
-            "mi",
-            "klama",
-        ]);
-        assert!(
-            output.starts_with("1. mi | by: officialdata | cmavo: KOhA3"),
-            "{format}"
-        );
-        assert!(
-            output.contains("\n2. klama | by: officialdata | gismu"),
-            "{format}"
-        );
-        assert!(output.contains("\n\n"), "{format}");
+fn gentufa_show_defs_rejects_non_text_formats_before_parsing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (format, expected_error) in [
+        (
+            "json",
+            "--show-defs requires a text format and cannot be used with --format json",
+        ),
+        (
+            "raw",
+            "--show-defs requires a text format and cannot be used with --format raw",
+        ),
+        (
+            "blocks",
+            "`--show-defs` is not supported with `--format blocks`",
+        ),
+    ] {
+        for text in ["mi klama", "mi klama be"] {
+            for prefill in [false, true] {
+                let path = dir.path().join(format!(
+                    "defs-reject-{format}-{}-{prefill}.out",
+                    if text == "mi klama" { "ok" } else { "rec" }
+                ));
+                if prefill {
+                    fs::write(&path, b"KEEP").expect("write KEEP");
+                }
+                let path_arg = path.to_string_lossy().into_owned();
+                let cli = Cli::try_parse_from([
+                    "jbotci",
+                    "gentufa",
+                    "--format",
+                    format,
+                    "--show-defs",
+                    "-o",
+                    path_arg.as_str(),
+                    "--color=never",
+                    text,
+                ])
+                .expect("args parse");
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                let error = run_cli(cli, &mut stdout, &mut stderr, false)
+                    .expect_err("non-text format must reject --show-defs");
+                assert_eq!(error.to_string(), expected_error, "{format} {text}");
+                assert!(stdout.is_empty(), "{format} {text}");
+                assert!(stderr.is_empty(), "{format} {text}");
+                if prefill {
+                    assert_eq!(fs::read(&path).expect("KEEP preserved"), b"KEEP");
+                } else {
+                    assert!(!path.exists(), "fresh file must stay absent");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_show_defs_control_prepends_cards_on_success_and_omits_on_recovery_for_text_formats() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for format in ["tree", "brackets", "plain", "mekso/gfm", "mekso/mathml"] {
+        for (text, expected_status) in [
+            ("mi klama", CliStatus::Success),
+            ("mi klama be", CliStatus::Failure),
+        ] {
+            let plain_run = run_cli_capture(
+                &[
+                    "jbotci",
+                    "gentufa",
+                    "--format",
+                    format,
+                    "--color=never",
+                    text,
+                ],
+                false,
+            );
+            assert_eq!(plain_run.status, expected_status, "{format} {text}");
+
+            for prefill in [false, true] {
+                let path = dir.path().join(format!(
+                    "defs-ok-{}-{}-{prefill}.out",
+                    format.replace('/', "_"),
+                    if expected_status == CliStatus::Success {
+                        "ok"
+                    } else {
+                        "rec"
+                    }
+                ));
+                if prefill {
+                    fs::write(&path, b"KEEP").expect("write KEEP");
+                }
+                let path_arg = path.to_string_lossy().into_owned();
+                let cli = Cli::try_parse_from([
+                    "jbotci",
+                    "gentufa",
+                    "--format",
+                    format,
+                    "--show-defs",
+                    "-o",
+                    path_arg.as_str(),
+                    "--color=never",
+                    text,
+                ])
+                .expect("args parse");
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                let status = run_cli(cli, &mut stdout, &mut stderr, false)
+                    .expect("text format with --show-defs runs");
+                assert_eq!(status, expected_status, "{format} {text}");
+                assert!(stdout.is_empty(), "{format} {text}");
+                assert_eq!(
+                    String::from_utf8(stderr).expect("stderr UTF-8"),
+                    plain_run.stderr,
+                    "{format} {text}"
+                );
+                let written = fs::read_to_string(&path).expect("read output file");
+                if expected_status == CliStatus::Success {
+                    let prefix = written
+                        .strip_suffix(&plain_run.stdout)
+                        .unwrap_or_else(|| panic!("{format}: expected cards before body"));
+                    if format == "mekso/gfm" {
+                        assert!(
+                            prefix.starts_with("1\\. mi \\| by: officialdata \\| cmavo: KOhA3"),
+                            "{format}: {prefix}"
+                        );
+                    } else {
+                        assert!(
+                            prefix.starts_with("1. mi | by: officialdata | cmavo: KOhA3"),
+                            "{format}: {prefix}"
+                        );
+                    }
+                    assert!(prefix.contains("klama"), "{format}: {prefix}");
+                } else {
+                    assert_eq!(written, plain_run.stdout, "{format}: recovery omits defs");
+                }
+            }
+        }
+    }
+
+    // Verify help lists the five text formats and states recovery omits definitions.
+    let error = Cli::try_parse_from(["jbotci", "gentufa", "--help"]).expect_err("help");
+    assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+    let help = error
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for token in [
+        "--show-defs",
+        "tree",
+        "brackets",
+        "plain",
+        "mekso/gfm",
+        "mekso/mathml",
+        "Recovery parses omit definitions",
+    ] {
+        assert!(help.contains(token), "missing `{token}` in help: {help}");
     }
 }
 
