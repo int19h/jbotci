@@ -14,6 +14,10 @@ use crate::cmavo_table::{
     bracketed_dictionary_word, cmavo_or_gismu_cell_inlines, cmavo_valsi_part_inline,
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
+pub(crate) use crate::ebnf_index::{
+    attr_value, child_element, collect_section_ids, is_display_none_element, is_skipped_text_child,
+    xml_id,
+};
 use crate::quote::QuoteDepth;
 use crate::visitor::{CllBlockVisitor, walk_inline_mut, walk_through_phrase_spans};
 use crate::xml_space::{
@@ -1091,63 +1095,6 @@ fn index_entries_in(containers: &[Node<'_, '_>], section_id: &str) -> Vec<Pendin
             })
         })
         .collect()
-}
-
-/// The id a section without an `xml:id` gets: its container's id (the
-/// chapter's for a top-level section, the parent's for a subsection) and its
-/// position, so it is unique within the container and stable across imports.
-#[requires(!container_id.is_empty())]
-#[ensures(ret.starts_with(container_id))]
-fn positional_section_id(container_id: &str, index: NonZeroUsize) -> String {
-    format!("{container_id}-s{index}")
-}
-
-/// Resolve a section's explicit ID or its position within its container.
-/// The chapter-wide map applies this rule to both pages and link targets.
-#[requires(section_node.is_element())]
-#[requires(!container_id.is_empty())]
-#[ensures(!ret.is_empty())]
-fn section_id_for(
-    section_node: Node<'_, '_>,
-    container_id: &str,
-    section_index: NonZeroUsize,
-) -> String {
-    xml_id(section_node).unwrap_or_else(|| positional_section_id(container_id, section_index))
-}
-
-/// Resolve identities before parsing content because grammar links can target
-/// a sibling page that the importer has not reached yet. This chapter-local
-/// map uses node IDs from one immutable XML document for both page ownership
-/// and link destinations, including generated IDs for unnamed sections.
-#[requires(container.is_element())]
-#[requires(!container_id.is_empty())]
-#[ensures(section_ids.len() >= old(section_ids.len()))]
-#[bityzba::expensive_ensures(container.children()
-    .filter(|node| node.has_tag_name("section"))
-    .all(|node| section_ids.get(&node.id()).is_some_and(|id| !id.is_empty())))]
-fn collect_section_ids(
-    container: Node<'_, '_>,
-    container_id: &str,
-    section_ids: &mut HashMap<roxmltree::NodeId, String>,
-) {
-    let mut pending = vec![container];
-    while let Some(parent) = pending.pop() {
-        for (position, section) in parent
-            .children()
-            .filter(|node| node.has_tag_name("section"))
-            .enumerate()
-        {
-            let index = NonZeroUsize::new(position + 1).expect("sections are counted from one");
-            let parent_id = if parent == container {
-                container_id
-            } else {
-                &section_ids[&parent.id()]
-            };
-            let section_id = section_id_for(section, parent_id, index);
-            section_ids.insert(section.id(), section_id);
-            pending.push(section);
-        }
-    }
 }
 
 #[requires(true)]
@@ -3517,13 +3464,6 @@ pub(crate) fn is_block_element(node: Node<'_, '_>) -> bool {
 
 #[requires(node.is_element())]
 #[ensures(true)]
-fn is_display_none_element(node: Node<'_, '_>) -> bool {
-    attr_value(node, "role")
-        .is_some_and(|role| trim_xml_space(role).eq_ignore_ascii_case("display-none"))
-}
-
-#[requires(node.is_element())]
-#[ensures(true)]
 fn non_title_child_nodes<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
     node.children()
         .filter(|child| {
@@ -4402,13 +4342,6 @@ pub(crate) fn cmavo_or_gismu_cell_text(cell: Node<'_, '_>) -> String {
     normalized_plain_text(&text)
 }
 
-/// True for an index term, an anchor, or a display-none element.
-#[requires(node.is_element())]
-#[ensures((node.has_tag_name("indexterm") || node.has_tag_name("anchor")) -> ret)]
-fn is_skipped_text_child(node: Node<'_, '_>) -> bool {
-    node.has_tag_name("indexterm") || node.has_tag_name("anchor") || is_display_none_element(node)
-}
-
 /// Append the cell text into `text`.
 ///
 /// Child elements add their text with no extra string of their own. Index
@@ -5168,40 +5101,8 @@ fn index_term(node: Node<'_, '_>) -> Option<CllIndexTerm> {
 
 #[requires(node.is_element())]
 #[ensures(true)]
-pub(crate) fn child_element<'a, 'input>(
-    node: Node<'a, 'input>,
-    name: &str,
-) -> Option<Node<'a, 'input>> {
-    node.children()
-        .find(|child| child.is_element() && child.has_tag_name(name))
-}
-
-#[requires(node.is_element())]
-#[ensures(true)]
-pub(crate) fn xml_id(node: Node<'_, '_>) -> Option<String> {
-    node.attribute(("http://www.w3.org/XML/1998/namespace", "id"))
-        .or_else(|| node.attribute("xml:id"))
-        .or_else(|| node.attribute("id"))
-        .map(str::to_owned)
-}
-
-#[requires(node.is_element())]
-#[ensures(true)]
 pub(crate) fn attr_string(node: Node<'_, '_>, name: &str) -> Option<String> {
     attr_value(node, name).map(str::to_owned)
-}
-
-/// The borrowed form of [`attr_string`], for callers that only inspect the
-/// value or build something other than a plain copy of it.
-#[requires(!name.is_empty())]
-#[ensures(true)]
-pub(crate) fn attr_value<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    node.attribute(name).or_else(|| {
-        let local_name = name.rsplit(':').next().unwrap_or(name);
-        node.attributes()
-            .find(|attribute| attribute.name() == local_name)
-            .map(|attribute| attribute.value())
-    })
 }
 
 /// The typed designation of a paragraph-bearing element, from its DocBook

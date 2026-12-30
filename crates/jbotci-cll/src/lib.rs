@@ -56,11 +56,16 @@ use import::{
 };
 pub use import::{cll_edition, embedded_cll_site, load_embedded_cll_site};
 
+mod ebnf_index;
+
 mod ebnf;
 #[cfg(test)]
 use ebnf::ebnf_symbol_href;
 use ebnf::parse_ebnf_block;
-pub use ebnf::{CllEbnfEntry, CllEbnfToken, ebnf_rule_anchor_id, wrap_ebnf_choice_lines};
+pub use ebnf::{
+    CllEbnfEntry, CllEbnfRuleLocation, CllEbnfToken, ebnf_rule_anchor_id, ebnf_rule_location,
+    wrap_ebnf_choice_lines,
+};
 
 mod status;
 pub use status::{CllRuleStatus, CllStatusBody, CllStatusCondition, CllStatusDate};

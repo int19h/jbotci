@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
-use crate::xml_space::{is_all_xml_space, is_xml_space, trim_xml_space};
+pub use crate::ebnf_index::ebnf_rule_anchor_id;
+use crate::ebnf_index::{collect_ebnf_rule_sections, extract_ebnf_rule_name, is_ebnf_section};
+use crate::xml_space::{is_all_xml_space, is_xml_space};
 #[allow(unused_imports)]
-use bityzba::{data, expensive_ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,34 @@ use super::{
     block_anchor_id_for, child_element, cll_import_metadata, normalized_plain_text, section_href,
     visible_text, visible_text_raw, xml_id,
 };
+
+include!(concat!(env!("OUT_DIR"), "/embedded_cll_ebnf_rules.rs"));
+
+/// The section and HTML anchor of one EBNF rule in the vendored book.
+#[invariant(!section_id.is_empty())]
+#[invariant(anchor_id.starts_with("ebnf-rule-"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CllEbnfRuleLocation {
+    pub section_id: &'static str,
+    pub anchor_id: &'static str,
+}
+
+/// Returns the section ID and anchor ID of `rule_name` in the vendored book,
+/// or `None` if the book does not define that rule.
+///
+/// Reads only the build-time table and never imports the embedded book.
+#[requires(true)]
+#[ensures(ret.is_none_or(|location| !location.section_id.is_empty() && location.anchor_id.starts_with("ebnf-rule-")))]
+pub fn ebnf_rule_location(rule_name: &str) -> Option<CllEbnfRuleLocation> {
+    let index = EMBEDDED_CLL_EBNF_RULES
+        .binary_search_by_key(&rule_name, |&(name, _, _)| name)
+        .ok()?;
+    let (_, section_id, anchor_id) = EMBEDDED_CLL_EBNF_RULES[index];
+    Some(new!(CllEbnfRuleLocation {
+        section_id,
+        anchor_id,
+    }))
+}
 
 #[invariant(!id.is_empty())]
 #[invariant(!label.is_empty())]
@@ -59,10 +89,9 @@ pub enum CllEbnfToken {
 pub(super) fn ebnf_section_ancestor<'a, 'input>(
     node: Node<'a, 'input>,
 ) -> Option<Node<'a, 'input>> {
-    node.ancestors().find(|ancestor| {
-        ancestor.has_tag_name("section")
-            && attr_value(*ancestor, "id") == Some(cll_import_metadata().ebnf_section_id.as_str())
-    })
+    let ebnf_section_id = cll_import_metadata().ebnf_section_id.as_str();
+    node.ancestors()
+        .find(|ancestor| is_ebnf_section(*ancestor, ebnf_section_id))
 }
 
 #[requires(node.is_element())]
@@ -85,27 +114,16 @@ pub(super) fn parse_ebnf_block(
     // Rules can span several lists and subsection pages. Resolve their targets
     // across the enclosing grammar, while keeping local links on this page.
     let grammar = ebnf_section_ancestor(node).expect("grammar lists have a grammar ancestor");
-    let defined_rules = grammar
-        .descendants()
-        .filter(|entry| entry.has_tag_name("varlistentry"))
-        .filter_map(|entry| {
-            let term = child_element(entry, "term")?;
-            let rule = extract_ebnf_rule_name(&visible_text(term));
-            if rule.is_empty() {
-                return None;
-            }
-            let section_id = entry
-                .ancestors()
-                .find(|ancestor| ancestor.has_tag_name("section"))
-                .map(|section| section_ids[&section.id()].as_str())
-                .expect("grammar rules belong to a resolved section");
+    let defined_rules = collect_ebnf_rule_sections(grammar, section_ids)
+        .into_iter()
+        .map(|(rule, section_id)| {
             let page = if section_id == context.section_id {
                 String::new()
             } else {
-                section_href(section_id)
+                section_href(&section_id)
             };
             let href = format!("{page}#{}", ebnf_rule_anchor_id(&rule));
-            Some((rule, href))
+            (rule, href)
         })
         .collect::<BTreeMap<_, _>>();
     let mut entries = Vec::new();
@@ -187,37 +205,6 @@ fn parse_ebnf_source_anchors(node: Node<'_, '_>) -> Vec<PendingEbnfAnchor> {
             Some(new!(PendingEbnfAnchor { id, label }))
         })
         .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn extract_ebnf_rule_name(text: &str) -> String {
-    trim_xml_space(text)
-        .chars()
-        .take_while(|character| {
-            character.is_ascii_alphanumeric() || *character == '-' || *character == '\''
-        })
-        .collect()
-}
-
-#[requires(!rule_name.is_empty())]
-#[ensures(ret.starts_with("ebnf-rule-"))]
-pub fn ebnf_rule_anchor_id(rule_name: &str) -> String {
-    let slug = rule_name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    format!("ebnf-rule-{slug}")
 }
 
 #[requires(true)]
@@ -457,5 +444,80 @@ fn next_ebnf_depth(depth: usize, token: &CllEbnfToken) -> usize {
         CllEbnfToken::Operator { body } if body == "[" || body == "(" => depth + 1,
         CllEbnfToken::Operator { body } if body == "]" || body == ")" => depth.saturating_sub(1),
         _ => depth,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::embedded_cll_site;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn build_time_ebnf_rule_table_matches_imported_book() {
+        #[cfg(feature = "site_access_probe")]
+        let before_reads = crate::embedded_site_access_count();
+
+        assert!(
+            EMBEDDED_CLL_EBNF_RULES
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0),
+            "build-time EBNF rule table must be strictly sorted by rule name"
+        );
+        assert!(
+            ebnf_rule_location("not-a-book-rule").is_none(),
+            "undefined EBNF rule must return None"
+        );
+        let free_location = ebnf_rule_location("free").expect("free rule exists");
+        assert_eq!(free_location.section_id, "ebnf-free");
+        assert_eq!(free_location.anchor_id, "ebnf-rule-free");
+
+        #[cfg(feature = "site_access_probe")]
+        assert_eq!(
+            crate::embedded_site_access_count(),
+            before_reads,
+            "ebnf_rule_location must not read the embedded book"
+        );
+
+        let site = embedded_cll_site().expect("embedded CLL loads");
+        let mut imported_rules = BTreeMap::<String, (String, String)>::new();
+        for section in site.sections_by_id.values() {
+            for block in &section.blocks {
+                if let CllBlock::Ebnf { entries, .. } = block {
+                    for entry in entries {
+                        let previous = imported_rules.insert(
+                            entry.rule_name.clone(),
+                            (section.section_id.clone(), entry.anchor_id.clone()),
+                        );
+                        assert!(
+                            previous.is_none(),
+                            "duplicate imported EBNF rule {:?}",
+                            entry.rule_name
+                        );
+                    }
+                }
+            }
+        }
+
+        let build_rules = EMBEDDED_CLL_EBNF_RULES
+            .iter()
+            .map(|&(rule, section_id, anchor_id)| {
+                (
+                    rule.to_owned(),
+                    (section_id.to_owned(), anchor_id.to_owned()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(build_rules, imported_rules);
+
+        for (rule, (section_id, anchor_id)) in &imported_rules {
+            let location = ebnf_rule_location(rule)
+                .unwrap_or_else(|| panic!("build table missing imported rule {rule:?}"));
+            assert_eq!(location.section_id, section_id);
+            assert_eq!(location.anchor_id, anchor_id);
+        }
     }
 }
