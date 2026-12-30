@@ -19,6 +19,7 @@ pub(super) enum StartupScrollRequest {
 struct StartupScrollVisit {
     destination: JbotciRoute,
     request: StartupScrollRequest,
+    restore_pending: bool,
 }
 
 #[invariant(true)]
@@ -133,6 +134,26 @@ impl BookFontWait {
 }
 
 #[requires(true)]
+#[ensures(matches!(ret, CuktaScrollVisit::Initial | CuktaScrollVisit::History))]
+pub(super) fn initial_book_scroll_visit() -> CuktaScrollVisit {
+    let navigation_type = web_sys::window()
+        .and_then(|window| window.performance())
+        .and_then(|performance| {
+            performance
+                .get_entries_by_type("navigation")
+                .get(0)
+                .dyn_into::<web_sys::PerformanceNavigationTiming>()
+                .ok()
+        })
+        .map(|entry| entry.type_());
+    if navigation_type == Some(web_sys::NavigationType::BackForward) {
+        CuktaScrollVisit::History
+    } else {
+        CuktaScrollVisit::Initial
+    }
+}
+
+#[requires(true)]
 #[ensures(ret.starts_with('/'))]
 fn browser_scroll_url() -> String {
     format!(
@@ -187,6 +208,7 @@ pub(super) fn use_shell_pane_scroll(
             new!(StartupScrollVisit {
                 destination: initial_location.clone(),
                 request,
+                restore_pending: true,
             })
         })
     });
@@ -231,8 +253,16 @@ pub(super) fn use_shell_pane_scroll(
             {
                 book.set(None);
             }
-            if startup.peek().is_some() {
-                startup.set(None);
+            if startup
+                .peek()
+                .as_ref()
+                .is_some_and(|visit| visit.restore_pending)
+            {
+                startup.with_mut(|visit| {
+                    *visit = visit
+                        .take()
+                        .map(|visit| visit.with_data(data! { restore_pending: false }));
+                });
             }
         }
         session_storage_set(&scroll_storage_key(&bound.url), &y.to_string());
@@ -240,9 +270,17 @@ pub(super) fn use_shell_pane_scroll(
 
     use_effect(use_reactive((&render,), move |(render,)| {
         font_wait.cancel();
-        let startup_matches = startup.read().as_ref().is_some_and(|visit| {
-            visit.destination == render.location && Some(&visit.request) == render.request.as_ref()
-        });
+        let (startup_matches, startup_may_restore) = {
+            let startup = startup.read();
+            let matching = startup.as_ref().filter(|visit| {
+                visit.destination == render.location
+                    && Some(&visit.request) == render.request.as_ref()
+            });
+            (
+                matching.is_some(),
+                matching.is_some_and(|visit| visit.restore_pending),
+            )
+        };
         if !startup_matches && startup.peek().is_some() {
             startup.set(None);
         }
@@ -254,19 +292,13 @@ pub(super) fn use_shell_pane_scroll(
             pane.borrow_mut().take();
             return;
         };
-        let restore = if book_matches {
-            Some(RestoreVisit::Book)
-        } else if startup_matches {
-            Some(RestoreVisit::Startup)
-        } else {
-            None
-        };
         match render.pane {
             PaneRender::Failed => {
-                match restore {
-                    Some(RestoreVisit::Book) => book.set(None),
-                    Some(RestoreVisit::Startup) => startup.set(None),
-                    None => {}
+                if book_matches {
+                    book.set(None);
+                }
+                if startup_matches {
+                    startup.set(None);
                 }
                 pane.borrow_mut().take();
                 return;
@@ -278,12 +310,21 @@ pub(super) fn use_shell_pane_scroll(
             PaneRender::WaitingWithPane
                 if render.displayed != AppRoute::Cukta && !startup_matches =>
             {
+                // Only the original startup request can own a waiting tool pane.
+                // It keeps that ownership when the reader takes over scrolling.
                 pane.borrow_mut().take();
                 return;
             }
             PaneRender::WaitingWithPane | PaneRender::Ready => {}
         }
 
+        let restore = if book_matches {
+            Some(RestoreVisit::Book)
+        } else if startup_may_restore {
+            Some(RestoreVisit::Startup)
+        } else {
+            None
+        };
         let ready = render.pane == PaneRender::Ready;
         let anchor = if ready && book_matches {
             book.peek()
@@ -296,6 +337,9 @@ pub(super) fn use_shell_pane_scroll(
             .as_ref()
             .is_some_and(|anchor| font_wait.defer(anchor));
         let applies = restore.is_some() && ready && !defer;
+        if ready && startup_matches {
+            startup.set(None);
+        }
         if applies {
             match restore {
                 Some(RestoreVisit::Book) => {
@@ -310,7 +354,6 @@ pub(super) fn use_shell_pane_scroll(
                     }
                 }
                 Some(RestoreVisit::Startup) => {
-                    startup.set(None);
                     next_pane
                         .element
                         .set_scroll_top(stored_pane_scroll(&next_pane.url));

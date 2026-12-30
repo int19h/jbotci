@@ -353,9 +353,14 @@ pub(super) fn AppShell() -> Element {
     let cukta_page_task = use_signal(|| None::<LatestAsyncTask>);
     let mut cukta_page_request = use_signal(|| None::<WebComputeRequest>);
     let cukta_semantic_task = use_signal(|| None::<LatestAsyncTask>);
-    let initial_pending_cukta_scroll =
-        cukta_visit(&current_route_location, CuktaScrollVisit::Initial);
-    let mut pending_cukta_scroll = use_signal(move || initial_pending_cukta_scroll.clone());
+    let initial_scroll_location = current_route_location.clone();
+    let mut pending_cukta_scroll = use_signal(move || {
+        #[cfg(target_arch = "wasm32")]
+        let visit = initial_book_scroll_visit();
+        #[cfg(not(target_arch = "wasm32"))]
+        let visit = CuktaScrollVisit::Initial;
+        cukta_visit(&initial_scroll_location, visit)
+    });
     let initial_last_route_for_scroll = current_route_location.clone();
     let mut last_route_for_scroll = use_signal(move || initial_last_route_for_scroll.clone());
     let initial_last_page_find_route = current_route_location.app_route();

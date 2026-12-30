@@ -118,13 +118,32 @@ test(`${engine}: a reader can scroll Gimfihi before the reload reply`, { skip: !
     await page.evaluate(() => sessionStorage.setItem("test.hold-gimfihi", "yes"));
     await page.reload();
     await page.waitForFunction(() => !!window.__answerGimfihi, null, WAIT);
+    assert.equal(await page.evaluate(() => performance.getEntriesByType("navigation")[0]?.type), "reload");
     await settleScroll(page);
-    assert.equal(await savePanePosition(page, APP_PANE, 60), key);
+    assert.equal(await savePanePosition(page, APP_PANE, 30), key);
+    // Change the rendered top bar while the result still waits.
+    await page.locator("button.app-topbar-settings-toggle").evaluate((button) => button.click());
+    await page.locator('button.app-topbar-settings-toggle[aria-expanded="true"]').waitFor(WAIT);
+    await settleScroll(page);
+    await page.locator(APP_PANE).evaluate((pane) => { pane.scrollTop = 60; });
+    await settleScroll(page);
+    assert.equal(await panePosition(page, APP_PANE), 60);
+    const savedPosition = () => page.evaluate((key) => sessionStorage.getItem(key), key);
+    assert.equal(await savedPosition(), "60", "the second movement must save while the reply waits");
     await page.evaluate(() => window.__answerGimfihi());
     await result.waitFor(WAIT);
     await settleScroll(page);
+    assert.equal(await savedPosition(), "60");
     const writes = (await paneTrace(page)).filter((event) => event.kind === "write" || event.kind === "window");
     assert.ok(!writes.some(({ y }) => y === 1200), writes);
     assert.equal(await panePosition(page, APP_PANE), 60);
+    await page.evaluate(() => sessionStorage.removeItem("test.hold-gimfihi"));
+    await page.reload();
+    await result.waitFor(WAIT);
+    await settleScroll(page);
+    assert.equal(await savedPosition(), "60");
+    assert.equal(await panePosition(page, APP_PANE), 60);
+    assert.ok(!(await paneTrace(page)).some(({ kind, y }) =>
+      (kind === "write" || kind === "window") && y === 1200));
   });
 });

@@ -23,6 +23,8 @@
 // module path. Set JBOTCI_TEST_BROWSER (chromium, firefox or webkit) and, if
 // needed, JBOTCI_TEST_EXECUTABLE for the browser under test.
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import test from "node:test";
 import {
@@ -698,6 +700,78 @@ test(`${engine}: the book restores only the destination pane`, { skip: !appUrl }
   });
 });
 
+test(`${engine}: history loads a fresh book document at the saved position`, { skip: !appUrl }, async (t) => {
+  const server = createServer((_, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end("<!doctype html><title>Other site</title>");
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => new Promise((done) => server.close(done)));
+  await once(server, "listening");
+  const away = `http://127.0.0.1:${server.address().port}/`;
+  const browser = await launch();
+  t.after(() => browser.close());
+  const path = basePath + EXAMPLE + "#c7e2d1";
+  const bookUrl = new URL(path, appUrl).href;
+  const key = `jbotci.scroll.${basePath}${EXAMPLE}`;
+
+  for (const [name, forward, saved] of [
+    ["Back with a saved position", false, 1200],
+    ["Forward with a saved position", true, 1000],
+    ["Back with a saved zero", false, 0],
+    ["Back with a missing key", false, null],
+  ]) {
+    await t.test(name, async () => {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await page.addInitScript(({ bookUrl, key }) => {
+          if (location.href !== bookUrl) return;
+          window.__bookEntryScroll = sessionStorage.getItem(key);
+          addEventListener("pageshow", (event) => { window.__bookPageResumed = event.persisted; });
+          // Ask the browser to discard the document when leaving it.
+          addEventListener("unload", () => {});
+        }, { bookUrl, key });
+        if (forward) await page.goto(away);
+        await cukta.open(EXAMPLE + "#c7e2d1");
+        const title = await heading(cukta, "7.2");
+        await page.waitForFunction(() => window.__paneScroll.some(
+          (event) => event.kind === "write" && event.pane === "book" && event.y > 0,
+        ), null, WAIT);
+        await settleScroll(page);
+        if (saved === null) await page.evaluate((key) => sessionStorage.removeItem(key), key);
+        else await savePanePosition(page, BOOK_PANE, saved);
+        const departure = await page.evaluate(() => performance.timeOrigin);
+
+        if (forward) await page.goBack({ ...WAIT, waitUntil: "commit" });
+        else await page.goto(away);
+        assert.equal(page.url(), away);
+        if (forward) await page.goForward({ ...WAIT, waitUntil: "commit" });
+        else await page.goBack({ ...WAIT, waitUntil: "commit" });
+        await page.waitForURL(bookUrl, { ...WAIT, waitUntil: "commit" });
+        await page.waitForFunction(() => typeof window.__bookPageResumed === "boolean", null, WAIT);
+        const arrival = await page.evaluate(() => ({
+          document: performance.timeOrigin,
+          type: performance.getEntriesByType("navigation")[0]?.type,
+          resumed: window.__bookPageResumed,
+          saved: window.__bookEntryScroll,
+        }));
+        assert.notEqual(arrival.document, departure);
+        assert.equal(arrival.type, "back_forward");
+        assert.equal(arrival.resumed, false);
+        assert.equal(arrival.saved, saved === null ? null : String(saved));
+
+        await heading(cukta, "7.2");
+        await page.waitForFunction(() => window.__paneScroll.some(
+          (event) => event.kind === "write" && event.pane === "book",
+        ), null, WAIT);
+        await settleScroll(page);
+        assertPaneWrites(await paneTrace(page), BOOK_PANE, [{ y: saved ?? 0, heading: title, path }]);
+        assert.equal(await panePosition(page, BOOK_PANE), saved ?? 0);
+      });
+    });
+  }
+});
+
 test(`${engine}: a reader can take over while the example waits for fonts`, { skip: !appUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
@@ -725,10 +799,12 @@ test(`${engine}: a reader can take over while the example waits for fonts`, { sk
     await settleScroll(page);
     assertPaneWrites(await paneTrace(page), BOOK_PANE, []);
     await savePanePosition(page, BOOK_PANE, 400);
+    await settleScroll(page);
+    await savePanePosition(page, BOOK_PANE, 450);
     const afterReader = (await paneTrace(page)).length;
     await page.evaluate(() => window.__releaseBookFonts());
     await settleScroll(page);
-    assert.equal(await panePosition(page, BOOK_PANE), 400);
+    assert.equal(await panePosition(page, BOOK_PANE), 450);
     assertPaneWrites((await paneTrace(page)).slice(afterReader), BOOK_PANE, []);
   });
 });
