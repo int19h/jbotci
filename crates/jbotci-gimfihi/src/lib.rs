@@ -175,6 +175,16 @@ pub enum GimfihiPreset {
 }
 
 impl GimfihiPreset {
+    /// Look up a normalized source code in this preset.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(source_weight_is_in_range))]
+    pub fn source_weight(self, language: &str) -> Option<u16> {
+        self.entries()
+            .iter()
+            .find(|entry| entry.language == language)
+            .map(|entry| entry.weight)
+    }
+
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub const fn as_str(self) -> &'static str {
@@ -1127,11 +1137,7 @@ fn resolve_preset_sources(
         .map(|source| (source.language.clone(), source))
         .collect::<BTreeMap<_, _>>();
     for language in source_by_language.keys() {
-        if !preset
-            .entries()
-            .iter()
-            .any(|entry| entry.language == language)
-        {
+        if preset.source_weight(language).is_none() {
             return Err(GimfihiError::ExtraPresetLanguage {
                 language: language.clone(),
             });
@@ -1184,7 +1190,7 @@ fn is_valid_source_word_char(value: char) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn unique_shapes(shapes: &[GismuShape]) -> Vec<GismuShape> {
+pub fn unique_shapes(shapes: &[GismuShape]) -> Vec<GismuShape> {
     let mut output = Vec::new();
     for shape in shapes {
         if !output.contains(shape) {
@@ -1942,7 +1948,7 @@ fn retain_top_candidate(
 
 #[requires(true)]
 #[ensures(ret.trim() == ret)]
-fn normalize_language(value: &str) -> String {
+pub fn normalize_language(value: &str) -> String {
     value.trim().to_ascii_lowercase()
 }
 
@@ -1968,7 +1974,7 @@ fn source_language_is_usable(language: &str) -> bool {
 
 #[requires(true)]
 #[ensures(!ret.contains(char::is_whitespace))]
-fn normalize_source_word(value: &str) -> String {
+pub fn normalize_source_word(value: &str) -> String {
     let stripped: String = value
         .chars()
         .filter(|character| !character.is_whitespace())

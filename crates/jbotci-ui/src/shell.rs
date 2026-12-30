@@ -327,10 +327,9 @@ pub(super) fn AppShell() -> Element {
     let vlacku_committed_state = use_signal(|| initial_vlacku);
     let vlacku_result = use_signal(VlackuAsyncResultState::default);
     let initial_gimfihi = initial_gimfihi_state(&current_route_location);
-    let initial_gimfihi_source_words = initial_gimfihi.clone();
-    let gimfihi_source_word_memory =
-        use_signal(move || gimfihi_source_word_memory_from_state(&initial_gimfihi_source_words));
-    let gimfihi_draft_state = use_signal(|| initial_gimfihi.clone());
+    let draft = jbotci_web_core::gimfihi_draft(&initial_gimfihi);
+    let gimfihi_source_word_memory = use_signal(|| gimfihi_source_word_memory_from_state(&draft));
+    let gimfihi_draft_state = use_signal(|| draft);
     let gimfihi_committed_state = use_signal(|| initial_gimfihi);
     let gimfihi_show_row_errors = use_signal(|| false);
     let gimfihi_result = use_signal(GimfihiAsyncResultState::default);

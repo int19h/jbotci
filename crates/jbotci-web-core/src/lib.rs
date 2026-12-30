@@ -2693,15 +2693,7 @@ impl Default for GimfihiWebState {
         Self {
             preset: Some(preset),
             scorer: GimfihiScorer::Classic,
-            sources: preset
-                .entries()
-                .iter()
-                .map(|entry| GimfihiWebSource {
-                    language: entry.language.to_owned(),
-                    weight: None,
-                    word: String::new(),
-                })
-                .collect(),
+            sources: gimfihi_sources_for_preset(preset),
             shapes: default_shapes(),
             all_letters: false,
             check_collisions: CollisionScope::All,
@@ -3533,7 +3525,10 @@ fn gimfihi_request_from_web_state(state: &GimfihiWebState) -> Result<GimfihiRequ
     let sources = state
         .sources
         .iter()
-        .map(gimfihi_source_input_from_web_source)
+        .map(|source| {
+            gimfihi_source_input_from_web_source(source, state.preset)
+                .map_err(|error| error.into_data().message)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(GimfihiRequest {
         scorer: state.scorer,
@@ -3551,70 +3546,90 @@ fn gimfihi_request_from_web_state(state: &GimfihiWebState) -> Result<GimfihiRequ
     })
 }
 
+/// The first colon ends the language in a web link.
 #[requires(true)]
-#[ensures(true)]
-fn gimfihi_source_input_from_web_source(
-    source: &GimfihiWebSource,
-) -> Result<GimfihiSourceInput, String> {
-    let explicit_weight = gimfihi_web_source_weight_text(source)
+#[ensures(ret.as_ref().ok().is_none_or(|code| !code.contains(':')))]
+pub fn gimfihi_web_language(value: &str) -> Result<String, GimfihiError> {
+    let language = normalized_source_language(value)?;
+    if language.contains(':') {
+        Err(GimfihiError::InvalidSourceLanguage { language })
+    } else {
+        Ok(language)
+    }
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|value| !value.is_empty()))]
+fn gimfihi_web_source_weight_text(source: &GimfihiWebSource) -> Option<&str> {
+    source
+        .weight
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|weight| weight.is_none()==gimfihi_web_source_weight_text(source).is_none()) || ret.is_err())]
+fn gimfihi_explicit_weight(source: &GimfihiWebSource) -> Result<Option<u16>, GimfihiError> {
+    gimfihi_web_source_weight_text(source)
         .map(parse_weight)
         .transpose()
-        .map_err(|error| error.to_string())?;
-    // `from_fields` normalizes the word, preserving a bracketed `[IPA]` (which is
-    // case-sensitive and transliterated later) instead of lowercasing it.
+}
+
+/// Copy only an inherited value. Leave explicit text and missing custom values alone.
+#[requires(true)]
+#[ensures(ret.is_none_or(|weight| (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight)))]
+pub fn gimfihi_inherited_weight(
+    source: &GimfihiWebSource,
+    preset: Option<GimfihiPreset>,
+) -> Option<u16> {
+    if gimfihi_web_source_weight_text(source).is_some() {
+        return None;
+    }
+    preset?.source_weight(&gimfihi_web_language(&source.language).ok()?)
+}
+
+/// An invalid explicit weight never inherits a preset value.
+#[requires(true)]
+#[ensures(ret.as_ref().ok().copied().flatten().is_none_or(|weight| (GIMFIHI_MIN_WEIGHT..=GIMFIHI_MAX_WEIGHT).contains(&weight)))]
+pub fn gimfihi_effective_weight(
+    source: &GimfihiWebSource,
+    preset: Option<GimfihiPreset>,
+) -> Result<Option<u16>, GimfihiError> {
+    Ok(gimfihi_explicit_weight(source)?.or_else(|| gimfihi_inherited_weight(source, preset)))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|input|preset.is_some() || input.explicit_weight.is_some()) || ret.is_err())]
+fn gimfihi_source_input_from_web_source(
+    source: &GimfihiWebSource,
+    preset: Option<GimfihiPreset>,
+) -> Result<GimfihiSourceInput, GimfihiSourceRowError> {
+    let language = gimfihi_web_language(&source.language)
+        .map_err(|error| gimfihi_source_row_error(GimfihiSourceField::Language, &error))?;
+    let explicit_weight = gimfihi_explicit_weight(source)
+        .map_err(|error| gimfihi_source_row_error(GimfihiSourceField::Weight, &error))?;
+    if explicit_weight.is_none() && preset.is_none() {
+        return Err(gimfihi_source_row_error(
+            GimfihiSourceField::Weight,
+            &GimfihiError::MissingExplicitWeight { language },
+        ));
+    }
     Ok(GimfihiSourceInput::from_fields(
-        &source.language,
+        &language,
         &source.word,
         explicit_weight,
     ))
 }
 
-/// The weight text when it is not blank. Blank weights are omitted. A weight
-/// that still has surrounding spaces is left as written, so `parse_weight`
-/// sees the same text as before.
-#[requires(true)]
-#[ensures(ret.is_none_or(|value| !value.trim().is_empty()))]
-fn gimfihi_web_source_weight_text(source: &GimfihiWebSource) -> Option<&str> {
-    source
-        .weight
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-}
-
-/// Check one Generate row. Language is judged before weight, and weight before
-/// the word. Only a preset may omit the weight. IPA and word errors both use
-/// the word field; the caller shows an IPA preview once.
+/// Check the word last. Keep the original IPA for the full request.
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.message.is_empty()))]
 pub fn check_gimfihi_source_row(
     source: &GimfihiWebSource,
     preset: Option<GimfihiPreset>,
 ) -> Result<(), GimfihiSourceRowError> {
-    let language = match normalized_source_language(&source.language) {
-        Ok(language) => language,
-        Err(error) => {
-            return Err(gimfihi_source_row_error(
-                GimfihiSourceField::Language,
-                &error,
-            ));
-        }
-    };
-    let explicit_weight = match gimfihi_web_source_weight_text(source) {
-        Some(value) => match parse_weight(value) {
-            Ok(weight) => Some(weight),
-            Err(error) => {
-                return Err(gimfihi_source_row_error(GimfihiSourceField::Weight, &error));
-            }
-        },
-        None if preset.is_some() => None,
-        None => {
-            return Err(gimfihi_source_row_error(
-                GimfihiSourceField::Weight,
-                &GimfihiError::MissingExplicitWeight { language },
-            ));
-        }
-    };
-    let input = GimfihiSourceInput::from_fields(&language, &source.word, explicit_weight);
+    let input = gimfihi_source_input_from_web_source(source, preset)?;
     let prepared = match prepare_source_word(&input) {
         Ok(prepared) => prepared,
         Err(error) => return Err(gimfihi_source_row_error(GimfihiSourceField::Word, &error)),
@@ -4180,10 +4195,9 @@ pub mod blocking {
     #[requires(true)]
     #[ensures(true)]
     fn build_gimfihi_page_meta(base_path: &str, state: &GimfihiWebState) -> PageMeta {
-        let state = normalize_gimfihi_state(state);
-        match &build_gimfihi_web_result(&state).output {
-            Some(output) => build_gimfihi_page_meta_from_output(base_path, &state, output),
-            None => build_gimfihi_provisional_page_meta(base_path, &state),
+        match &build_gimfihi_web_result(state).output {
+            Some(output) => build_gimfihi_page_meta_from_output(base_path, state, output),
+            None => build_gimfihi_provisional_page_meta(base_path, state),
         }
     }
 }
@@ -5163,11 +5177,10 @@ fn build_vlacku_page_meta_with_description(
 #[requires(true)]
 #[ensures(ret.image.is_none())]
 fn build_gimfihi_provisional_page_meta(base_path: &str, state: &GimfihiWebState) -> PageMeta {
-    let state = normalize_gimfihi_state(state);
     page_meta(
         "jbotci gimfi'i".to_owned(),
         gimfihi_default_metadata_description(state.scorer),
-        gimfihi_web_url(base_path, &state),
+        gimfihi_web_url(base_path, state),
         None,
     )
 }
@@ -5179,14 +5192,13 @@ pub fn build_gimfihi_page_meta_from_output(
     state: &GimfihiWebState,
     output: &GimfihiOutput,
 ) -> PageMeta {
-    let state = normalize_gimfihi_state(state);
     let Some(candidate) = output.highlighted_word.as_ref().or(output.winner.as_ref()) else {
-        return build_gimfihi_provisional_page_meta(base_path, &state);
+        return build_gimfihi_provisional_page_meta(base_path, state);
     };
     page_meta(
         format!("{candidate} - jbotci gimfi'i"),
         gimfihi_metadata_description(candidate, &output.resolved_sources, state.scorer),
-        gimfihi_web_url(base_path, &state),
+        gimfihi_web_url(base_path, state),
         None,
     )
 }
@@ -6168,46 +6180,57 @@ fn non_empty_string(value: String) -> Option<String> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub fn normalize_gimfihi_state(state: &GimfihiWebState) -> GimfihiWebState {
-    let preset = state.preset;
-    let mut sources = state
-        .sources
+#[ensures(ret.len()==preset.entries().len())]
+pub fn gimfihi_sources_for_preset(preset: GimfihiPreset) -> Vec<GimfihiWebSource> {
+    preset
+        .entries()
         .iter()
-        .map(|source| GimfihiWebSource {
-            language: source.language.trim().to_ascii_lowercase(),
-            weight: source
-                .weight
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-            word: source.word.trim().to_ascii_lowercase(),
+        .map(|entry| GimfihiWebSource {
+            language: entry.language.to_owned(),
+            weight: None,
+            word: String::new(),
         })
-        .collect::<Vec<_>>();
-    if sources.is_empty()
-        && let Some(preset) = preset
+        .collect()
+}
+
+/// Fill only omitted controls. Keep all editable strings as written.
+#[requires(true)]
+#[ensures(!ret.shapes.is_empty())]
+pub fn gimfihi_draft(state: &GimfihiWebState) -> GimfihiWebState {
+    let mut draft = state.clone();
+    if draft.sources.is_empty()
+        && let Some(preset) = draft.preset
     {
-        sources = preset
-            .entries()
-            .iter()
-            .map(|entry| GimfihiWebSource {
-                language: entry.language.to_owned(),
-                weight: None,
-                word: String::new(),
-            })
-            .collect();
+        draft.sources = gimfihi_sources_for_preset(preset);
     }
-    let shapes = if state.shapes.is_empty() {
+    draft.shapes = gimfihi_visible_shapes(&state.shapes);
+    draft
+}
+
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+pub fn gimfihi_visible_shapes(shapes: &[GismuShape]) -> Vec<GismuShape> {
+    if shapes.is_empty() {
         default_shapes()
     } else {
-        state.shapes.clone()
-    };
+        jbotci_gimfihi::unique_shapes(shapes)
+    }
+}
+
+#[requires(true)]
+#[ensures(!ret.shapes.is_empty())]
+pub fn normalize_gimfihi_state(state: &GimfihiWebState) -> GimfihiWebState {
+    let mut draft = gimfihi_draft(state);
+    for source in &mut draft.sources {
+        source.language = jbotci_gimfihi::normalize_language(&source.language);
+        source.word = jbotci_gimfihi::normalize_source_word(&source.word);
+        source.weight = gimfihi_web_source_weight_text(source).map(str::to_owned);
+    }
     GimfihiWebState {
-        preset,
-        scorer: state.scorer,
-        sources,
-        shapes,
+        preset: draft.preset,
+        scorer: draft.scorer,
+        sources: draft.sources,
+        shapes: draft.shapes,
         all_letters: state.all_letters,
         check_collisions: state.check_collisions,
         show_collisions: state.show_collisions,
@@ -12577,6 +12600,103 @@ mod tests {
         );
 
         check_gimfihi_source_row(&row("eng", Some("5"), "kat"), None).expect("usable row");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_web_language_cannot_split_a_record() {
+        let mut row = gimfihi_web_source_from_record("eng:5:kat");
+        row.language = "eng:500".into();
+        assert_eq!(
+            check_gimfihi_source_row(&row, None).unwrap_err().field,
+            GimfihiSourceField::Language
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_web_weight_accepts_outer_spaces() {
+        check_gimfihi_source_row(&gimfihi_web_source_from_record("eng: 5 :kat"), None).unwrap();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_web_link_controls() {
+        for (query, error) in [
+            (
+                "preset=1995&source=cmn::mlatu",
+                GimfihiError::MissingPresetLanguage {
+                    language: "hin".into(),
+                },
+            ),
+            (
+                "preset=&source=eng:0:kat",
+                GimfihiError::InvalidWeight { value: "0".into() },
+            ),
+            (
+                "preset=&source=old+english:5:kat",
+                GimfihiError::InvalidSourceLanguage {
+                    language: "old english".into(),
+                },
+            ),
+        ] {
+            let result = build_gimfihi_web_result(&parse_gimfihi_web_route("", query));
+            assert_eq!(result.state.sources.len(), 1);
+            assert_eq!(result.errors, [error.to_string()]);
+            assert!(result.output.is_none());
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_web_ipa_keeps_case() {
+        for scorer in [GimfihiScorer::Classic, GimfihiScorer::Phonetic] {
+            let mut state = parse_gimfihi_web_route(
+                "",
+                "preset=&source=eng:500:%5Bk%C3%A6t%5D&source=spa:500:gato",
+            );
+            state.scorer = scorer;
+            let output = build_gimfihi_web_result(&state).output.unwrap();
+            assert_eq!(output.resolved_sources[0].word, "kat");
+            assert_eq!(output.resolved_sources[0].ipa.as_deref(), Some("kæt"));
+            state.sources[0].word = "[Kæt]".into();
+            let result = build_gimfihi_web_result(&state);
+            assert!(
+                result.output.is_none() && result.errors.is_empty(),
+                "{scorer:?}"
+            );
+            let error = check_gimfihi_source_row(&result.state.sources[0], None).unwrap_err();
+            assert_eq!(error.field, GimfihiSourceField::Word);
+            assert!(error.message.contains('K'));
+            assert_eq!(normalize_gimfihi_state(&result.state), result.state);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi_web_old_links() {
+        for query in [
+            "preset=&source=eng:500:kat&source=spa:500:gato",
+            "preset=&source=eng:500:%5Bk%C3%A6t%5D&source=spa:500:gato&scorer=phonetic&shape=ccvcv",
+            "source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat",
+            "preset=1995&source=CMN:400:KLAMA&source=hin::klama&source=eng::klama&source=spa::klama&source=rus::klama&source=ara::klama&shape=cvccv",
+        ] {
+            let state = parse_gimfihi_web_route("", query);
+            let result = build_gimfihi_web_result(&state);
+            let output = result.output.unwrap();
+            let url = gimfihi_web_url("", &state);
+            let restored = parse_gimfihi_web_route("", url.split_once('?').unwrap().1);
+            assert_eq!(restored, state);
+            assert_eq!(
+                build_gimfihi_web_result(&restored).output.as_ref(),
+                Some(&output)
+            );
+        }
     }
 
     #[test]
