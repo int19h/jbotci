@@ -3562,10 +3562,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "reference bottoms are transient browser DOM measurements checked by reference height sizer tests",
     ),
     (
-        "crates/jbotci-ui/src/layout.rs:TopbarLayoutMetrics",
-        "topbar metrics are direct layout measurements used by platform layout commands",
-    ),
-    (
         "crates/jbotci-ui/src/lib.rs:AsyncActivityGuard",
         "activity guard is an RAII token whose cleanup invariant is enforced by finish and Drop",
     ),

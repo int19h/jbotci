@@ -625,40 +625,20 @@ pub(super) fn schedule_cukta_edition_release_fit_after_fonts_ready(
     });
 }
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn update_topbar_layout(
-    mut settings_layout: Signal<TopbarSettingsLayout>,
+fn update_topbar_layout(
+    mut layout: Signal<TopbarLayout>,
     mut settings_open: Signal<bool>,
-    mut nav_layout: Signal<TopbarNavLayout>,
     next_layout: TopbarLayout,
 ) {
-    if *settings_layout.peek() != next_layout.settings {
-        settings_layout.set(next_layout.settings);
+    if *layout.peek() != next_layout {
+        layout.set(next_layout);
     }
-    if *nav_layout.peek() != next_layout.nav {
-        nav_layout.set(next_layout.nav);
-    }
-    if next_layout.settings == TopbarSettingsLayout::BothInline && *settings_open.peek() {
+    if next_layout == TopbarLayout::FullBoth && *settings_open.peek() {
         settings_open.set(false);
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn schedule_topbar_settings_layout_measure(
-    settings_layout: Signal<TopbarSettingsLayout>,
-    settings_open: Signal<bool>,
-    nav_layout: Signal<TopbarNavLayout>,
-) {
-    platform::schedule_visual_measure_task(move || async move {
-        update_topbar_layout(
-            settings_layout,
-            settings_open,
-            nav_layout,
-            measure_topbar_settings_layout_scheduled().await,
-        );
-    });
 }
 
 #[requires(true)]
@@ -700,275 +680,156 @@ pub(super) async fn scroll_active_topbar_nav_into_view_scheduled() {}
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) async fn measure_topbar_settings_layout_scheduled() -> TopbarLayout {
-    measure_topbar_settings_layout()
+pub(super) fn use_topbar_fit_observer(
+    layout: Signal<TopbarLayout>,
+    settings_open: Signal<bool>,
+) -> impl Fn() {
+    let mut observer = use_signal(|| None::<ElementResizeObserver>);
+    use_drop(move || drop(observer.write().take()));
+    let on_resize = use_callback(move |()| {
+        update_topbar_layout(layout, settings_open, measure_topbar_settings_layout());
+    });
+    move || {
+        let mut observer = observer;
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let Some(boxes) = document
+            .query_selector(".app-topbar-fit-probes")
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        if observer
+            .peek()
+            .as_ref()
+            .is_some_and(|attached| attached.watches(&boxes))
+        {
+            return;
+        }
+        let Ok(probes) = boxes.query_selector_all(":scope > div") else {
+            return;
+        };
+        let mut watched = vec![&boxes];
+        let probes = (0..probes.length())
+            .filter_map(|index| probes.item(index)?.dyn_into::<web_sys::Element>().ok())
+            .collect::<Vec<_>>();
+        watched.extend(probes.iter());
+        drop(observer.write().take());
+        observer.set(ElementResizeObserver::attach(
+            boxes.clone(),
+            &watched,
+            on_resize,
+        ));
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) async fn measure_topbar_settings_layout_scheduled() -> TopbarLayout {
-    let mut layout = None;
-    for delay_ms in [0, 16, 64] {
-        platform::sleep_ms(delay_ms).await;
-        layout = measure_topbar_settings_layout_desktop().await;
-        if layout.is_some() {
-            break;
-        }
-    }
-    layout.unwrap_or(new!(TopbarLayout {
-        settings: TopbarSettingsLayout::BothInline,
-        nav: TopbarNavLayout::Full,
-    }))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) async fn measure_topbar_settings_layout_scheduled() -> TopbarLayout {
-    new!(TopbarLayout {
-        settings: TopbarSettingsLayout::BothInline,
-        nav: TopbarNavLayout::Full,
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn schedule_topbar_settings_layout_after_fonts_ready(
-    document: &web_sys::Document,
-    settings_layout: Signal<TopbarSettingsLayout>,
+pub(super) fn use_topbar_fit_observer(
+    mount: DesktopMountId,
+    layout: Signal<TopbarLayout>,
     settings_open: Signal<bool>,
-    nav_layout: Signal<TopbarNavLayout>,
-) {
-    platform::schedule_after_fonts_ready(document, move || async move {
-        schedule_topbar_settings_layout_measure(settings_layout, settings_open, nav_layout);
-    });
+) -> Callback<()> {
+    use_desktop_page_observer(
+        "topbar-fit",
+        mount,
+        r#"
+        observePageBoxes(bridge, root => {
+            const boxes = root.querySelector(".app-topbar-fit-probes");
+            return boxes ? [boxes, ...boxes.children] : [];
+        });
+        "#,
+        move || {
+            platform::schedule_visual_measure_task(move || async move {
+                if let Some(next_layout) = measure_topbar_settings_layout_desktop().await {
+                    update_topbar_layout(layout, settings_open, next_layout);
+                }
+            })
+        },
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn measure_topbar_settings_layout() -> TopbarLayout {
-    topbar_layout_from_probe_fits(|selector| topbar_probe_fits(selector))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[invariant(true)]
-pub(super) struct TopbarLayoutMetrics {
-    pub(super) available_width: f64,
-    pub(super) both_full_required_width: f64,
-    pub(super) theme_full_required_width: f64,
-    pub(super) none_full_required_width: f64,
-    pub(super) both_carousel_required_width: f64,
-    pub(super) theme_carousel_required_width: f64,
-    pub(super) none_carousel_required_width: f64,
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return TopbarLayout::FullBoth;
+    };
+    if !topbar_styles_ready(&document) {
+        return TopbarLayout::FullBoth;
+    }
+    let Some(boxes) = document
+        .query_selector(".app-topbar-fit-probes")
+        .ok()
+        .flatten()
+    else {
+        return TopbarLayout::FullBoth;
+    };
+    let available = boxes.get_bounding_client_rect().width();
+    let width = |selector: &str| {
+        boxes
+            .query_selector(selector)
+            .ok()
+            .flatten()
+            .map_or(0.0, |element| element.get_bounding_client_rect().width())
+    };
+    let normal_find = width(".app-topbar-find-normal-probe");
+    let least_find = width(".app-topbar-find-least-probe");
+    topbar_layout_from_probe_fits(|layout| {
+        let probe = width(&layout.probe_selector());
+        let find = if layout.is_tight() {
+            least_find
+        } else {
+            normal_find
+        };
+        probe + find <= available
+    })
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn measure_topbar_settings_layout_desktop() -> Option<TopbarLayout> {
-    let metrics: TopbarLayoutMetrics = eval_in_app_shell(
+    let fits: [bool; TopbarLayout::MEASURED.len()] = eval_in_app_shell(
         r#"
-        const inner = jbotciShell.querySelector(".app-topbar-inner");
-        const stylesReady = () => {
-            const shell = jbotciShell;
-            if (!shell) {
-                return false;
-            }
-            const shellStyle = window.getComputedStyle(shell);
-            return String(shellStyle.getPropertyValue("--topbar-bg") || "").trim().length > 0;
-        };
-        if (!stylesReady()) {
+        const boxes = jbotciShell.querySelector(".app-topbar-fit-probes");
+        if (!boxes || !getComputedStyle(jbotciShell).getPropertyValue("--topbar-bg").trim()) {
             return null;
         }
-        const widthFor = (parent, selector) => {
-            const element = parent && parent.querySelector(selector);
-            if (!element) {
-                return 0;
-            }
-            const style = window.getComputedStyle(element);
-            if (style.display === "none" || style.visibility === "hidden") {
-                return 0;
-            }
-            const rect = element.getBoundingClientRect();
-            return Math.max(Number(element.scrollWidth || 0), rect.width);
-        };
-        const centerWidthFor = (parent) => {
-            const center = parent && parent.querySelector(".app-topbar-center");
-            if (!center) {
-                return 0;
-            }
-            const style = window.getComputedStyle(center);
-            if (style.display === "none" || style.visibility === "hidden") {
-                return 0;
-            }
-            const dots = center.querySelector(".app-topbar-activity-dots");
-            if (!dots) {
-                return 0;
-            }
-            const rect = dots.getBoundingClientRect();
-            return Math.max(Number(dots.scrollWidth || 0), rect.width);
-        };
-        const columnGapFor = (element) => {
-            if (!element) {
-                return 0;
-            }
-            const value = Number.parseFloat(window.getComputedStyle(element).columnGap || "0");
-            return Number.isFinite(value) && value >= 0 ? value : 0;
-        };
-        const requiredFor = (selector) => {
-            if (!inner) {
-                return 0;
-            }
-            const probe = jbotciShell.querySelector(selector);
-            if (!probe) {
-                return 0;
-            }
-            const probeRect = probe.getBoundingClientRect();
-            const probeWidth = Math.max(Number(probe.scrollWidth || 0), probeRect.width);
-            const centerWidth = centerWidthFor(inner);
-            const rightWidth = widthFor(inner, ".app-topbar-right");
-            const visibleColumns = 1 + (centerWidth > 0 ? 1 : 0) + (rightWidth > 0 ? 1 : 0);
-            return probeWidth + centerWidth + rightWidth + (visibleColumns - 1) * columnGapFor(inner);
-        };
-        const availableWidth = inner ? inner.getBoundingClientRect().width : 0;
-        const bothFullRequiredWidth = requiredFor(".app-topbar-fit-probe-both-full");
-        const rightWidth = widthFor(inner, ".app-topbar-right");
-        if (!inner || availableWidth <= 0 || bothFullRequiredWidth <= 0 || rightWidth <= 0) {
-            return null;
-        }
-        return {
-            available_width: availableWidth,
-            both_full_required_width: bothFullRequiredWidth,
-            theme_full_required_width: requiredFor(".app-topbar-fit-probe-theme-full"),
-            none_full_required_width: requiredFor(".app-topbar-fit-probe-none-full"),
-            both_carousel_required_width: requiredFor(".app-topbar-fit-probe-both-carousel"),
-            theme_carousel_required_width: requiredFor(".app-topbar-fit-probe-theme-carousel"),
-            none_carousel_required_width: requiredFor(".app-topbar-fit-probe-none-carousel"),
-        };
+        const width = element => element.getBoundingClientRect().width;
+        const available = width(boxes);
+        const normalFind = width(boxes.querySelector(".app-topbar-find-normal-probe"));
+        const leastFind = width(boxes.querySelector(".app-topbar-find-least-probe"));
+        return Array.from(boxes.querySelectorAll(".app-topbar-fit-probe"), probe =>
+            width(probe) + (probe.classList.contains("is-tight") ? leastFind : normalFind) <= available
+        );
         "#,
     )
     .join()
     .await
     .ok()?;
-    Some(topbar_layout_from_metrics(metrics))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn topbar_layout_from_metrics(metrics: TopbarLayoutMetrics) -> TopbarLayout {
-    topbar_layout_from_probe_fits(|selector| {
-        let required_width = match selector {
-            ".app-topbar-fit-probe-both-full" => metrics.both_full_required_width,
-            ".app-topbar-fit-probe-theme-full" => metrics.theme_full_required_width,
-            ".app-topbar-fit-probe-none-full" => metrics.none_full_required_width,
-            ".app-topbar-fit-probe-both-carousel" => metrics.both_carousel_required_width,
-            ".app-topbar-fit-probe-theme-carousel" => metrics.theme_carousel_required_width,
-            ".app-topbar-fit-probe-none-carousel" => metrics.none_carousel_required_width,
-            _ => metrics.none_carousel_required_width,
-        };
-        required_width <= metrics.available_width + 1.0
-    })
+    Some(topbar_layout_from_probe_fits(|layout| {
+        TopbarLayout::MEASURED
+            .iter()
+            .zip(fits)
+            .any(|(candidate, fits)| *candidate == layout && fits)
+    }))
 }
 
 #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn topbar_layout_from_probe_fits(fits: impl Fn(&str) -> bool) -> TopbarLayout {
-    let candidates = [
-        new!(TopbarLayout {
-            settings: TopbarSettingsLayout::BothInline,
-            nav: TopbarNavLayout::Full,
-        }),
-        new!(TopbarLayout {
-            settings: TopbarSettingsLayout::ThemeInline,
-            nav: TopbarNavLayout::Full,
-        }),
-        new!(TopbarLayout {
-            settings: TopbarSettingsLayout::NoneInline,
-            nav: TopbarNavLayout::Full,
-        }),
-        new!(TopbarLayout {
-            settings: TopbarSettingsLayout::BothInline,
-            nav: TopbarNavLayout::Carousel,
-        }),
-        new!(TopbarLayout {
-            settings: TopbarSettingsLayout::ThemeInline,
-            nav: TopbarNavLayout::Carousel,
-        }),
-        new!(TopbarLayout {
-            settings: TopbarSettingsLayout::NoneInline,
-            nav: TopbarNavLayout::Carousel,
-        }),
-    ];
-    for candidate in candidates {
-        if fits(topbar_layout_probe_selector(candidate)) {
-            return candidate;
-        }
-    }
-    new!(TopbarLayout {
-        settings: TopbarSettingsLayout::NoneInline,
-        nav: TopbarNavLayout::Carousel,
-    })
-}
-
-#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn topbar_layout_probe_selector(layout: TopbarLayout) -> &'static str {
-    match (layout.settings, layout.nav) {
-        (TopbarSettingsLayout::BothInline, TopbarNavLayout::Full) => {
-            ".app-topbar-fit-probe-both-full"
-        }
-        (TopbarSettingsLayout::ThemeInline, TopbarNavLayout::Full) => {
-            ".app-topbar-fit-probe-theme-full"
-        }
-        (TopbarSettingsLayout::NoneInline, TopbarNavLayout::Full) => {
-            ".app-topbar-fit-probe-none-full"
-        }
-        (TopbarSettingsLayout::BothInline, TopbarNavLayout::Carousel) => {
-            ".app-topbar-fit-probe-both-carousel"
-        }
-        (TopbarSettingsLayout::ThemeInline, TopbarNavLayout::Carousel) => {
-            ".app-topbar-fit-probe-theme-carousel"
-        }
-        (TopbarSettingsLayout::NoneInline, TopbarNavLayout::Carousel) => {
-            ".app-topbar-fit-probe-none-carousel"
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(!selector.is_empty())]
-#[ensures(true)]
-pub(super) fn topbar_probe_fits(selector: &str) -> bool {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return true;
-    };
-    if !topbar_styles_ready(&document) {
-        return true;
-    }
-    let Some(inner) = document.query_selector(".app-topbar-inner").ok().flatten() else {
-        return true;
-    };
-    let Some(probe) = document.query_selector(selector).ok().flatten() else {
-        return true;
-    };
-    let available_width = inner.get_bounding_client_rect().width();
-    let center_width = topbar_center_content_width(&inner);
-    let right_width = topbar_visible_width(&inner, ".app-topbar-right");
-    let visible_columns = 1.0
-        + if center_width > 0.0 { 1.0 } else { 0.0 }
-        + if right_width > 0.0 { 1.0 } else { 0.0 };
-    let required_width = element_layout_width(&probe)
-        + center_width
-        + right_width
-        + (visible_columns - 1.0) * topbar_column_gap(&inner);
-    required_width <= available_width + 1.0
+pub(super) fn topbar_layout_from_probe_fits(
+    mut fits: impl FnMut(TopbarLayout) -> bool,
+) -> TopbarLayout {
+    TopbarLayout::MEASURED
+        .into_iter()
+        .find(|layout| fits(*layout))
+        .unwrap_or(TopbarLayout::Carousel)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -992,71 +853,6 @@ pub(super) fn topbar_styles_ready(document: &web_sys::Document) -> bool {
         .get_property_value("--topbar-bg")
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(ret >= 0.0)]
-pub(super) fn topbar_center_content_width(parent: &web_sys::Element) -> f64 {
-    let Some(center) = parent.query_selector(".app-topbar-center").ok().flatten() else {
-        return 0.0;
-    };
-    let Some(window) = web_sys::window() else {
-        return 0.0;
-    };
-    let Some(style) = window.get_computed_style(&center).ok().flatten() else {
-        return 0.0;
-    };
-    if style.get_property_value("display").ok().as_deref() == Some("none")
-        || style.get_property_value("visibility").ok().as_deref() == Some("hidden")
-    {
-        return 0.0;
-    }
-    center
-        .query_selector(".app-topbar-activity-dots")
-        .ok()
-        .flatten()
-        .map_or(0.0, |dots| element_layout_width(&dots))
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(ret >= 0.0)]
-pub(super) fn topbar_visible_width(parent: &web_sys::Element, selector: &str) -> f64 {
-    let Some(element) = parent.query_selector(selector).ok().flatten() else {
-        return 0.0;
-    };
-    let Some(window) = web_sys::window() else {
-        return 0.0;
-    };
-    let Some(style) = window.get_computed_style(&element).ok().flatten() else {
-        return 0.0;
-    };
-    if style.get_property_value("display").ok().as_deref() == Some("none")
-        || style.get_property_value("visibility").ok().as_deref() == Some("hidden")
-    {
-        return 0.0;
-    }
-    element_layout_width(&element)
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(ret >= 0.0)]
-pub(super) fn element_layout_width(element: &web_sys::Element) -> f64 {
-    f64::from(element.scroll_width()).max(element.get_bounding_client_rect().width())
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(ret >= 0.0)]
-pub(super) fn topbar_column_gap(element: &web_sys::Element) -> f64 {
-    web_sys::window()
-        .and_then(|window| window.get_computed_style(element).ok().flatten())
-        .and_then(|style| style.get_property_value("column-gap").ok())
-        .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .unwrap_or(0.0)
 }
 
 /// The room the vlacku controls have, and the room each arrangement needs, in
@@ -4969,21 +4765,12 @@ pub(super) fn toggle_compounds(display: &mut Signal<GentufaDisplayState>) {
 
 #[requires(true)]
 #[ensures(active -> ret.contains("active"))]
-#[ensures(loading -> ret.contains("is-loading"))]
-pub(super) fn topbar_link_class(active: bool, loading: bool) -> String {
-    class_names(
-        "app-topbar-link",
-        &[("active", active), ("is-loading", loading)],
-    )
-}
-
-#[requires(true)]
-#[ensures(active -> ret.contains("is-active"))]
-pub(super) fn topbar_activity_class(active: bool) -> String {
-    class_names(
-        "app-topbar-center app-topbar-activity",
-        &[("is-active", active)],
-    )
+pub(super) fn topbar_link_class(active: bool) -> &'static str {
+    if active {
+        "app-topbar-link active"
+    } else {
+        "app-topbar-link"
+    }
 }
 
 #[requires(true)]
@@ -5054,9 +4841,6 @@ struct ShellDomHandlers {
 #[ensures(true)]
 pub(super) fn use_shell_dom_handlers(
     jvozba_available: Signal<bool>,
-    topbar_settings_layout: Signal<TopbarSettingsLayout>,
-    topbar_settings_open: Signal<bool>,
-    topbar_nav_layout: Signal<TopbarNavLayout>,
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
@@ -5084,11 +4868,6 @@ pub(super) fn use_shell_dom_handlers(
     let update_layout = move || {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
-        schedule_topbar_settings_layout_measure(
-            topbar_settings_layout,
-            topbar_settings_open,
-            topbar_nav_layout,
-        );
         update_vlacku_jvozba_availability(jvozba_available);
         update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
         schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
@@ -5104,11 +4883,6 @@ pub(super) fn use_shell_dom_handlers(
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
-            schedule_topbar_settings_layout_measure(
-                topbar_settings_layout,
-                topbar_settings_open,
-                topbar_nav_layout,
-            );
             schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
             schedule_vlacku_jvozba_pane_metrics_sync();
         }
@@ -5194,12 +4968,6 @@ pub(super) fn use_shell_dom_handlers(
 
         schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
         schedule_gentufa_tree_layout_after_fonts_ready(&document);
-        schedule_topbar_settings_layout_after_fonts_ready(
-            &document,
-            topbar_settings_layout,
-            topbar_settings_open,
-            topbar_nav_layout,
-        );
         schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
         restore_scroll_for_current_url();
@@ -5221,9 +4989,6 @@ enum DesktopLayoutEvent {
 pub(super) fn use_shell_dom_handlers(
     mount: DesktopMountId,
     jvozba_available: Signal<bool>,
-    topbar_settings_layout: Signal<TopbarSettingsLayout>,
-    topbar_settings_open: Signal<bool>,
-    topbar_nav_layout: Signal<TopbarNavLayout>,
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
@@ -5246,11 +5011,6 @@ pub(super) fn use_shell_dom_handlers(
                     schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
                     schedule_gentufa_block_reference_layout();
                     schedule_gentufa_tree_layout();
-                    schedule_topbar_settings_layout_measure(
-                        topbar_settings_layout,
-                        topbar_settings_open,
-                        topbar_nav_layout,
-                    );
                     update_vlacku_jvozba_availability(jvozba_available);
                     update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
                     schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);

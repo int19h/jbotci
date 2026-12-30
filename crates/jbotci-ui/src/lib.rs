@@ -186,6 +186,7 @@ const _: Asset = asset!("/assets/icons/jbotci-icon.svg");
 const _: Asset = asset!("/assets/icons/jbotci-icon-maskable-192.png");
 const _: Asset = asset!("/assets/icons/jbotci-icon-maskable-512.png");
 const LOGO: Asset = asset!("/assets/icons/jbotci-dark.svg");
+const COMPACT_LOGO: Asset = asset!("/assets/icons/jbotci-compact-dark.svg");
 pub const APP_DISPLAY_NAME: &str = "jbotci";
 const DEFAULT_WEB_EMBEDDINGS_BASE_URL: &str = "https://assets.jbotci.app/embeddings/web/v1";
 const BUILD_WEB_EMBEDDINGS_BASE_URL: Option<&str> = option_env!("JBOTCI_WEB_EMBEDDINGS_BASE_URL");
@@ -474,25 +475,20 @@ enum ThemeMode {
 #[invariant(true)]
 enum TopbarSettingsLayout {
     BothInline,
-    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
     ThemeInline,
-    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
     NoneInline,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
-enum TopbarNavLayout {
-    Full,
-    #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-    Carousel,
-}
-
-#[invariant(!self.settings.shows_orthography_inline() || self.settings.shows_theme_inline())]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TopbarLayout {
-    settings: TopbarSettingsLayout,
-    nav: TopbarNavLayout,
+enum TopbarLayout {
+    FullBoth,
+    FullTheme,
+    FullMenu,
+    TightFull,
+    TightCompact,
+    TightNoLogo,
+    Carousel,
 }
 
 /// The one state that owns the reference arrows and cards.
@@ -1045,6 +1041,7 @@ impl AsyncActivityState {
         !self.active_tasks.is_empty()
     }
 
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     fn has_kind(&self, kind: AsyncTaskKind) -> bool {

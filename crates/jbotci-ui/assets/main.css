@@ -123,7 +123,6 @@ input:disabled {
   --topbar-text: #f4ede2;
   --topbar-muted: #9aa3ad;
   --topbar-active: #ffffff;
-  --topbar-status: #cab9a4;
   --topbar-commit: var(--dark-surface-link);
   --theme-switch-bg: rgba(255, 255, 255, 0.08);
   --theme-switch-border: rgba(255, 255, 255, 0.18);
@@ -394,6 +393,19 @@ body::-webkit-scrollbar-thumb:hover,
   overflow-y: auto;
 }
 
+/* A toolbar layout can add enough height to need a scrollbar. Reserve its
+   width before measuring, so the result is the same in either direction. */
+.app-page .spa-main:has(.spa-gentufa-page) {
+  scrollbar-gutter: stable;
+  background: var(--page-bg);
+}
+
+/* The viewport includes the scrollbar gutter. The stack measures the space
+   that is left for wide results and the start of the divider. */
+.app-page .spa-main:has(.spa-gentufa-page) > .spa-stack {
+  container-type: inline-size;
+}
+
 .spa-stack {
   width: 100%;
 }
@@ -410,14 +422,21 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .app-topbar-inner {
+  --topbar-column-gap: 0.65rem;
+  --topbar-find-normal: min(18rem, max(10rem, 26vw), 34vw);
+  --topbar-find-least: min(8rem, 45vw);
+  --topbar-right-padding: 0.2rem;
+  --topbar-left-padding: 0.2rem;
+  --topbar-left-gap: 0.16rem;
   width: 100%;
   max-width: none;
   margin: 0;
   padding: 0.08rem 0;
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, auto);
+  grid-template-columns: minmax(0, 1fr) max-content;
   align-items: center;
-  column-gap: 0.65rem;
+  column-gap: var(--topbar-column-gap);
   font-size: 0.92rem;
   line-height: 1.2;
 }
@@ -425,10 +444,11 @@ body::-webkit-scrollbar-thumb:hover,
 .app-topbar-left {
   grid-column: 1;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 0.16rem;
-  padding-left: 0.2rem;
+  gap: var(--topbar-left-gap);
+  padding-left: var(--topbar-left-padding);
+  min-height: min(1.9rem, 11vw);
   min-width: 0;
   overflow: visible;
 }
@@ -652,45 +672,10 @@ body::-webkit-scrollbar-thumb:hover,
   line-height: 1;
 }
 
-.app-topbar-link-dots {
-  position: absolute;
-  left: 50%;
-  bottom: 0.08rem;
-  transform: translateX(-50%);
-  display: inline-flex;
-  gap: 0.14rem;
-  opacity: 0;
-  color: var(--topbar-commit);
-}
-
-.app-page .app-topbar .app-topbar-link.is-loading .app-topbar-link-dots {
-  opacity: 1;
-}
-
-.app-topbar-link-dot {
-  width: 0.18rem;
-  height: 0.18rem;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.34;
-  animation: app-topbar-loading-dot 900ms infinite ease-in-out;
-}
-
-.app-topbar-link-dot:nth-child(2) {
-  animation-delay: 120ms;
-}
-
-.app-topbar-link-dot:nth-child(3) {
-  animation-delay: 240ms;
-}
-
 .app-page .app-topbar .app-topbar-nav-carousel {
-  --topbar-carousel-item-width: min(4.55rem, 100%);
-  --topbar-carousel-gap: 0.12rem;
-  width: min(13.6rem, 24vw);
   min-width: 0;
   max-width: 100%;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   display: block;
   position: relative;
   margin-left: 0.42rem;
@@ -708,16 +693,13 @@ body::-webkit-scrollbar-thumb:hover,
 .app-topbar-nav-carousel-track {
   display: flex;
   align-items: center;
-  gap: var(--topbar-carousel-gap);
+  gap: 0.75rem;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  padding: 0.08rem max(
-      0.75rem,
-      calc((100% - var(--topbar-carousel-item-width)) / 2)
-    );
+  padding: 0.08rem 0.75rem;
 }
 
 .app-topbar-nav-carousel-track::-webkit-scrollbar {
@@ -725,7 +707,7 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .app-page .app-topbar .app-topbar-carousel-link {
-  flex: 0 0 var(--topbar-carousel-item-width);
+  flex: 0 0 auto;
   min-width: 0;
   margin-left: 0;
   padding: 0.16rem 0.08rem 0.22rem;
@@ -746,71 +728,68 @@ body::-webkit-scrollbar-thumb:hover,
   line-height: 1.2;
 }
 
-.app-topbar-center {
-  grid-column: 2;
-  justify-self: stretch;
-  text-align: center;
-  color: var(--topbar-status);
-  white-space: nowrap;
-  font-size: 0.7rem;
-  min-height: 1rem;
-}
-
-.app-topbar-activity {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.app-topbar-activity-dots {
-  display: inline-flex;
-  gap: 0.17rem;
+/* Keep the line painted during the fade. The transition ends before the app
+   hides the line and stops its animation. */
+.app-topbar-activity-line {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  display: none;
+  overflow: hidden;
+  background: color-mix(in srgb, #ffab2e 38%, var(--topbar-bg));
+  pointer-events: none;
   opacity: 0;
-  color: var(--topbar-status);
+  transition: opacity 150ms linear 250ms;
 }
 
-.app-topbar-activity.is-active .app-topbar-activity-dots {
+.app-topbar-activity-line:is(.is-active, .is-fading) { display: block; }
+
+.app-topbar-activity-line.is-active {
   opacity: 1;
+  transition: none;
 }
 
-.app-topbar-activity-dot {
-  width: 0.22rem;
-  height: 0.22rem;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.35;
-  animation: app-topbar-loading-dot 900ms infinite ease-in-out;
+/* Work can end before the browser paints its first active frame. The fade
+   still needs a starting value so its end can turn off the animation. */
+@starting-style {
+  .app-topbar-activity-line.is-fading { opacity: 1; }
 }
 
-.app-topbar-activity-dot:nth-child(2) {
-  animation-delay: 120ms;
+.app-topbar-activity-line::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, #ffab2e 30%, #ffab2e 70%, transparent);
+  animation: app-topbar-activity-move 1.4s linear infinite;
 }
 
-.app-topbar-activity-dot:nth-child(3) {
-  animation-delay: 240ms;
+@keyframes app-topbar-activity-move {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
 }
 
-@keyframes app-topbar-loading-dot {
-  0%,
-  80%,
-  100% {
-    opacity: 0.35;
-    transform: translateY(0);
-  }
+@keyframes app-topbar-activity-pulse {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
 
-  40% {
-    opacity: 1;
-    transform: translateY(-0.08rem);
+@media (prefers-reduced-motion: reduce) {
+  .app-topbar-activity-line { background: transparent; }
+  .app-topbar-activity-line::after {
+    width: 100%;
+    background: #ffab2e;
+    animation: app-topbar-activity-pulse 1.6s ease-in-out infinite alternate;
   }
 }
 
 .app-topbar-right {
-  grid-column: 3;
+  grid-column: 2;
   justify-self: end;
   align-self: center;
   min-width: 0;
   max-width: 100%;
-  padding-right: 0.2rem;
+  padding-right: var(--topbar-right-padding);
   color: var(--topbar-text);
   text-align: right;
   white-space: nowrap;
@@ -819,7 +798,7 @@ body::-webkit-scrollbar-thumb:hover,
 
 /* The input keeps a usable width. A full row puts the actions on the next row. */
 .page-find-control {
-  width: min(18rem, max(10rem, 26vw), 34vw);
+  width: var(--topbar-find-normal);
   min-width: 0;
   max-width: 100%;
   min-height: 1.7rem;
@@ -866,6 +845,7 @@ body::-webkit-scrollbar-thumb:hover,
   outline: 0;
   appearance: none;
   -webkit-appearance: none;
+  text-overflow: ellipsis;
   background: transparent;
   color: var(--topbar-text);
   font-size: 0.78rem;
@@ -977,9 +957,11 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .app-topbar-fit-probes {
-  position: fixed;
-  left: 0;
-  top: 0;
+  /* Measure the room for the two columns without sizing from either one. */
+  position: absolute;
+  inset: 0 var(--topbar-column-gap) auto 0;
+  height: 0;
+  overflow: clip;
   visibility: hidden;
   pointer-events: none;
   contain: layout style;
@@ -989,26 +971,37 @@ body::-webkit-scrollbar-thumb:hover,
 .app-topbar-fit-probe {
   width: max-content;
   display: flex;
-  flex-wrap: nowrap;
   align-items: center;
-  gap: 0.16rem;
-  padding-left: 0.2rem;
+  gap: var(--topbar-left-gap);
+  padding-left: var(--topbar-left-padding);
   white-space: nowrap;
 }
 
-.app-topbar-fit-probe .app-topbar-brand {
-  display: inline-flex;
-  align-items: center;
+.app-topbar-find-normal-probe {
+  width: calc(var(--topbar-find-normal) + var(--topbar-right-padding));
 }
 
-.app-topbar-fit-probe .spa-nav {
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
+.app-topbar-find-least-probe {
+  width: calc(var(--topbar-find-least) + var(--topbar-right-padding));
 }
 
-.app-topbar-fit-probe .app-topbar-nav-carousel {
-  display: block;
+.app-topbar.is-tight .app-topbar-inner {
+  grid-template-columns: max-content minmax(
+    calc(var(--topbar-find-least) + var(--topbar-right-padding)),
+    calc(10rem + var(--topbar-right-padding))
+  );
+  justify-content: space-between;
 }
+
+.app-topbar.topbar-nav-carousel .app-topbar-inner {
+  grid-template-columns: minmax(0, 1fr) calc(var(--topbar-find-least) + var(--topbar-right-padding));
+}
+
+.app-topbar.is-tight .app-topbar-right,
+.app-topbar.is-tight .page-find-control { width: 100%; }
+
+.app-page .app-topbar .app-topbar-fit-probe.is-tight .app-topbar-link,
+.app-page .app-topbar.is-tight .app-topbar-left .app-topbar-link { margin-left: 0; }
 
 .spa-page .page-container {
   --page-padding-inline: 1rem;
@@ -1920,15 +1913,18 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .parse-page .view-toolbar.is-two-rows {
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 4fr);
   grid-template-areas: "views text" "controls controls";
-  row-gap: 0.35rem;
+  column-gap: 0.35rem;
 }
 
 .parse-page .view-toolbar.is-three-rows {
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "text" "views" "controls";
-  row-gap: 0.35rem;
+}
+
+.parse-page .view-toolbar.is-three-rows .view-tabs {
+  margin-top: 0.55rem;
 }
 
 .parse-page .view-toolbar .view-tabs { grid-area: views; }
@@ -1937,115 +1933,153 @@ body::-webkit-scrollbar-thumb:hover,
   justify-content: flex-start;
   margin: 0 0 0.32rem;
 }
+.parse-page .view-toolbar:not(.is-one-row) .controls { margin: 0.5rem 0 0; }
 .parse-page .view-toolbar .text-tabs { grid-area: text; }
 
-.gentufa-toolbar-fit-probe {
+.gentufa-toolbar-probes {
   position: fixed;
   left: 0;
   top: 0;
   z-index: -1;
-  width: max-content;
   visibility: hidden;
   pointer-events: none;
   contain: layout style;
 }
 
-.gentufa-toolbar-fit-probe .view-toolbar {
-  width: max-content;
-  flex-wrap: nowrap;
-}
-
-.parse-page .gentufa-toolbar-first-row-fit-probe {
+.gentufa-toolbar-fit-probe {
   display: flex;
-  align-items: flex-start;
   gap: 1rem;
   width: max-content;
 }
 
-.parse-page .view-toolbar::after {
-  content: "";
-  position: absolute;
-  right: calc(50% - 50vw);
-  bottom: 0;
-  left: calc(50% - 50vw);
-  z-index: 0;
+.gentufa-toolbar-fit-probe.is-least { gap: 0.35rem; }
+
+.parse-page .gentufa-toolbar-fit-probe :is(.view-tabs, .text-tabs, .controls) {
+  flex-wrap: nowrap;
+  max-width: none;
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* The divider shares the view tabs' grid row and sits behind their open edge. */
+.parse-page .view-toolbar-divider {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  align-self: end;
+  margin-inline: calc(50% - 50vw);
+  margin-left: calc(50% - 50cqw);
+  margin-right: calc(50% + 50cqw - 100vw);
   height: 1px;
   background: var(--border-color);
   pointer-events: none;
 }
 
+.parse-page .view-toolbar.is-three-rows .view-toolbar-divider { grid-row: 2; }
+
 .parse-page .view-tabs {
   position: relative;
   z-index: 1;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 0;
-  row-gap: 0.2rem;
-  width: auto;
-  min-width: 0;
-  max-width: 100%;
-  margin: 0;
-  border-bottom: 0;
 }
 
-.parse-page .view-tabs::after {
-  content: none;
-}
-
-.parse-page .view-tab {
+.parse-page :is(.view-tab, .text-tab) {
   position: relative;
-  z-index: 1;
-  padding: 0 0.8rem;
-  border: 1px solid var(--border-color);
-  border-bottom-color: var(--border-color);
-  border-radius: 10px 10px 0 0;
-  background: var(--page-bg);
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--app-muted);
+  font: inherit;
   font-size: 0.9rem;
   font-weight: 400;
   font-variant: all-small-caps;
+  line-height: 1.5;
   transition: color 120ms ease;
 }
 
-.parse-page .view-tab + .view-tab {
-  margin-left: -1px;
+.parse-page .tab-face {
+  display: inline-flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: var(--gentufa-tab-height, 0px);
+  padding: 0 0.8rem;
+  border: 1px solid var(--border-color);
+  background: var(--page-bg);
+  white-space: nowrap;
 }
 
-.parse-page .view-tab:hover {
-  color: var(--app-link-hover);
-}
+.parse-page .view-tab { z-index: 1; }
+.parse-page .view-tab .tab-face { border-radius: 10px 10px 0 0; }
+.parse-page .text-tab .tab-face { border-radius: 0 0 10px 10px; }
+.parse-page .view-tab + .view-tab,
+.parse-page .text-tab + .text-tab { margin-left: -1px; }
+
+.parse-page :is(.view-tab, .text-tab):hover { color: var(--app-link-hover); }
 
 .parse-page .view-tab.active {
   z-index: 3;
-  border-bottom-color: var(--page-bg);
   color: var(--app-link);
-  background: var(--page-bg);
   font-weight: 500;
 }
 
-.parse-page .view-tab,
-.parse-page .text-tab {
-  box-sizing: border-box;
-  max-width: 100%;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
+.parse-page .view-tab.active .tab-face { border-bottom-color: var(--page-bg); }
+
+.parse-page :is(.view-tab, .text-tab):focus-visible { box-shadow: none; }
+.parse-page :is(.view-tab, .text-tab):focus-visible .tab-face {
+  box-shadow: 0 0 0 3px var(--app-focus);
 }
 
-.parse-page .view-tab::after,
-.parse-page .text-tab::after {
+.parse-page .tab-label::after {
   content: attr(data-label);
   display: block;
-  box-sizing: border-box;
-  max-width: 100%;
-  min-width: 0;
   height: 0;
   overflow: hidden;
-  overflow-wrap: anywhere;
   visibility: hidden;
-  white-space: normal;
   font-weight: 500;
+}
+
+.parse-page .tab-icon {
+  flex: none;
+  display: block;
+  width: 1rem;
+  height: 1rem;
+}
+
+/* The buttons carry their names in every state. Hide labels from browser find
+   when the buttons show only icons. */
+.parse-page .is-icons .tab-label { display: none; }
+.parse-page .is-icons .tab-icon { width: 1.15rem; height: 1.15rem; }
+.parse-page .is-icons :is(.view-tab, .text-tab) { width: 2.9rem; }
+
+.parse-page .is-icons .tab-face {
+  min-height: var(--gentufa-tab-height, 1.6rem);
+  padding-inline: 0;
+}
+
+.parse-page .view-toolbar:not(.is-one-row) :is(.view-tab, .text-tab) {
+  flex-shrink: 1;
+  min-width: calc(1.65rem + 2px);
+}
+
+.parse-page :is(.is-two-rows, .is-least) :is(.view-tab + .view-tab, .text-tab + .text-tab) {
+  margin-left: 0;
+}
+
+.parse-page .is-least :is(.view-tab, .text-tab) { width: calc(1.65rem + 2px); }
+
+@media (pointer: coarse) {
+  .parse-page { --gentufa-tab-height: 2rem; }
+
+  /* Put the free space inside the button's hit box. A matching negative
+     margin keeps the visible face next to the divider or the output field. */
+  .parse-page .view-tab { padding-top: 0.55rem; margin-top: -0.55rem; }
+  .parse-page .text-tab { padding-bottom: 0.55rem; margin-bottom: -0.55rem; }
+
+  /* Stacked rows need room for both touch areas between them. */
+  .parse-page .view-toolbar.is-three-rows .view-tabs { margin-top: 1.1rem; }
 }
 
 .parse-page .controls {
@@ -2079,7 +2113,6 @@ body::-webkit-scrollbar-thumb:hover,
   position: relative;
   z-index: 3;
   display: flex;
-  flex-wrap: wrap;
   justify-content: flex-end;
   align-self: start;
   row-gap: 0.2rem;
@@ -2088,59 +2121,23 @@ body::-webkit-scrollbar-thumb:hover,
   margin-top: calc(-0.55rem - 1px);
 }
 
-.parse-page .gentufa-toolbar-fit-probe .view-tabs,
-.parse-page .gentufa-toolbar-fit-probe .text-tabs,
-.parse-page .gentufa-toolbar-first-row-fit-probe .view-tabs,
-.parse-page .gentufa-toolbar-first-row-fit-probe .text-tabs {
-  flex-wrap: nowrap;
-  max-width: none;
-  min-width: max-content;
-}
-
-.parse-page .gentufa-toolbar-fit-probe .view-tab,
-.parse-page .gentufa-toolbar-fit-probe .text-tab,
-.parse-page .gentufa-toolbar-first-row-fit-probe .view-tab,
-.parse-page .gentufa-toolbar-first-row-fit-probe .text-tab,
-.parse-page .gentufa-toolbar-fit-probe .view-tab::after,
-.parse-page .gentufa-toolbar-fit-probe .text-tab::after,
-.parse-page .gentufa-toolbar-first-row-fit-probe .view-tab::after,
-.parse-page .gentufa-toolbar-first-row-fit-probe .text-tab::after {
-  white-space: nowrap;
-  max-width: none;
-  min-width: max-content;
-  overflow-wrap: normal;
-}
-
-.parse-page .text-tab {
-  position: relative;
-  padding: 0 0.8rem;
-  border: 1px solid var(--border-color);
-  border-radius: 0 0 10px 10px;
-  background: var(--page-bg);
-  color: var(--app-muted);
-  font: inherit;
-  font-size: 0.9rem;
-  font-weight: 400;
-  font-variant: all-small-caps;
-  line-height: 1.5;
-  cursor: pointer;
-  transition: color 120ms ease;
-}
-
-.parse-page .text-tab + .text-tab { margin-left: -1px; }
-.parse-page .text-tab:hover { color: var(--app-link-hover); }
 .parse-page .text-tab[aria-selected="true"] {
   z-index: 1;
-  border-color: var(--app-border-strong);
-  border-top-color: var(--brackets-bg);
-  background: var(--brackets-bg);
   color: var(--brackets-text);
   font-weight: 500;
 }
-.parse-page .text-tab:focus-visible {
+
+.parse-page .text-tab[aria-selected="true"] .tab-face {
+  border-color: var(--app-border-strong);
+  border-top-color: var(--brackets-bg);
+  background: var(--brackets-bg);
+}
+
+.parse-page .text-tab:focus-visible .tab-face {
   outline: 2px solid var(--app-focus);
   outline-offset: -2px;
 }
+
 .parse-page .brackets-output[data-mode="ipa"] .brackets-output-markup {
   color: var(--brackets-text);
 }
@@ -2154,7 +2151,9 @@ body::-webkit-scrollbar-thumb:hover,
 .parse-page .blocks-view {
   min-width: 0;
   width: 100vw;
+  width: 100cqw;
   margin-inline: calc(50% - 50vw);
+  margin-inline: calc(50% - 50cqw);
 }
 
 .parse-page .blocks-scroll-shell {
@@ -2596,7 +2595,9 @@ body::-webkit-scrollbar-thumb:hover,
 .parse-page .table-view {
   min-width: 0;
   width: 100vw;
+  width: 100cqw;
   margin-inline: calc(50% - 50vw);
+  margin-inline: calc(50% - 50cqw);
 }
 
 .parse-page .table-wrap {
@@ -6211,30 +6212,11 @@ body::-webkit-scrollbar-thumb:hover,
 
 @media (max-width: 760px) {
   .app-topbar-inner {
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: min(0.35rem, 1.75vw);
-  }
-
-  .app-topbar-left {
-    gap: min(0.16rem, 0.8vw);
-    padding-left: min(0.2rem, 1vw);
-    min-width: 0;
-  }
-
-  .app-topbar-left {
-    grid-column: 1;
-  }
-
-  .app-topbar-center {
-    display: none;
-  }
-
-  .app-topbar-right {
-    grid-column: 2;
-    display: block;
-    min-width: min(10rem, 50vw);
-    max-width: 100%;
-    padding-right: min(0.2rem, 1vw);
+    --topbar-find-normal: max(min(10rem, 50vw), min(70vw, 6rem));
+    --topbar-right-padding: min(0.2rem, 1vw);
+    --topbar-left-padding: min(0.2rem, 1vw);
+    --topbar-left-gap: min(0.16rem, 0.8vw);
+    --topbar-column-gap: min(0.35rem, 1.75vw);
   }
 
   .app-topbar-settings {
@@ -6262,22 +6244,7 @@ body::-webkit-scrollbar-thumb:hover,
   }
 
   .app-page .app-topbar .app-topbar-nav-carousel {
-    --topbar-carousel-item-width: min(3.65rem, 18vw);
-    --topbar-carousel-gap: 0.08rem;
-    width: min(12.2rem, 38vw);
-    min-width: 0;
-    max-width: 100%;
-    flex: 1 1 auto;
-    flex-basis: min(12.2rem, 38vw);
     margin-left: min(0.28rem, 1.4vw);
-  }
-
-  .app-page .app-topbar .app-topbar-nav-carousel-track {
-    min-width: 0;
-  }
-
-  .app-page .app-topbar .app-topbar-carousel-link {
-    flex-basis: var(--topbar-carousel-item-width);
   }
 
   .app-page .app-topbar .app-topbar-link {
@@ -6287,12 +6254,6 @@ body::-webkit-scrollbar-thumb:hover,
 
   .app-page .app-topbar .app-topbar-carousel-link {
     margin-left: 0;
-  }
-
-  .page-find-control {
-    width: max(min(10rem, 50vw), min(70vw, 6rem));
-    min-width: 0;
-    max-width: max(min(10rem, 50vw), min(70vw, 6rem));
   }
 
   .spa-page .page-container {
@@ -6447,20 +6408,12 @@ body::-webkit-scrollbar-thumb:hover,
     width: auto;
   }
 
-  .parse-page .view-tab {
+  .parse-page :is(.view-toolbar, .gentufa-toolbar-fit-probe):not(.is-icons) > .view-tabs .tab-face {
     padding-inline: 0.72rem;
   }
 
   .parse-page .controls {
     gap: 0.8rem;
-  }
-}
-
-@media (min-width: 400px) and (max-width: 760px) {
-  .app-page .app-topbar .app-topbar-nav-carousel {
-    width: min(7.7rem, 34vw);
-    min-width: 0;
-    flex-basis: min(7.7rem, 34vw);
   }
 }
 
