@@ -1600,6 +1600,112 @@ pub(super) fn render_orthography_switch(
 }
 
 #[requires(true)]
+#[ensures(ret.is_finite() && ret >= 0.0)]
+pub(super) fn normalize_horizontal_scroll_offset(raw: f64) -> f64 {
+    if raw.is_finite() && raw > 0.0 {
+        raw
+    } else {
+        0.0
+    }
+}
+
+// Always emit an explicit `transform` declaration because Dioxus preserves
+// previous inline style properties when an attribute changes to an empty string.
+#[requires(true)]
+#[ensures(normalize_horizontal_scroll_offset(scroll_left) == 0.0 -> ret == "transform: none;")]
+pub(super) fn dialect_highlight_scroll_style(scroll_left: f64) -> String {
+    let offset = normalize_horizontal_scroll_offset(scroll_left);
+    if offset == 0.0 {
+        "transform: none;".to_owned()
+    } else {
+        format!("transform: translateX(-{offset}px);")
+    }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+#[component]
+fn GentufaDialectFormulaInput(mut dialect: Signal<String>) -> Element {
+    let formula_text = dialect.read().clone();
+    let mut scroll_left = use_signal(|| 0.0_f64);
+    let mut mounted = use_signal(|| None::<Rc<MountedData>>);
+    let mut scroll_sync_generation = use_hook(|| CopyValue::new(0_u64));
+
+    let sync_from_mounted = move || {
+        let Some(element) = mounted.peek().clone() else {
+            return;
+        };
+        let mut generation_slot = scroll_sync_generation;
+        let generation = generation_slot.peek().wrapping_add(1);
+        generation_slot.set(generation);
+        let mut scroll_left = scroll_left;
+        spawn(async move {
+            if let Ok(offset) = element.get_scroll_offset().await
+                && *generation_slot.peek() == generation
+            {
+                let next = normalize_horizontal_scroll_offset(offset.x);
+                if *scroll_left.peek() != next {
+                    scroll_left.set(next);
+                }
+            }
+        });
+    };
+
+    // Reconcile the horizontal offset after programmatic formula updates (such
+    // as dialect list choices) in case a host clamps scrollLeft without firing
+    // a scroll event.
+    use_effect(move || {
+        let _ = dialect.read();
+        let _ = mounted.read();
+        sync_from_mounted();
+    });
+
+    let highlight_style = dialect_highlight_scroll_style(*scroll_left.read());
+    rsx! {
+        div { class: "gentufa-dialect-formula-wrap",
+            div { class: "gentufa-dialect-formula-viewport",
+                pre {
+                    class: "settings-dialect-definition-highlight gentufa-dialect-formula-highlight",
+                    aria_hidden: "true",
+                    span {
+                        class: "gentufa-dialect-formula-highlight-content",
+                        style: "{highlight_style}",
+                        { render_dialect_highlight(&formula_text) }
+                    }
+                }
+                textarea {
+                    class: "settings-text-input settings-dialect-definition gentufa-dialect-formula-input",
+                    rows: "1",
+                    value: "{formula_text}",
+                    placeholder: "baseline (CLL + xorlo + LTR-magic)",
+                    spellcheck: "false",
+                    aria_label: "Dialect formula",
+                    onmounted: move |event| {
+                        mounted.set(Some(event.data()));
+                    },
+                    onscroll: move |event| {
+                        event.stop_propagation();
+                        let generation = scroll_sync_generation.peek().wrapping_add(1);
+                        scroll_sync_generation.set(generation);
+                        let next = normalize_horizontal_scroll_offset(event.data().scroll_left());
+                        if *scroll_left.peek() != next {
+                            scroll_left.set(next);
+                        }
+                    },
+                    onresize: move |_| {
+                        sync_from_mounted();
+                    },
+                    oninput: move |event| {
+                        dialect.set(event.value());
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[requires(true)]
 #[ensures(true)]
 pub(super) fn render_dialect_control(
     mut dialect: Signal<String>,
@@ -1625,24 +1731,7 @@ pub(super) fn render_dialect_control(
                 "Dialect:"
             }
             div { class: "gentufa-dialect-input-shell",
-                div { class: "gentufa-dialect-formula-wrap",
-                    pre {
-                        class: "settings-dialect-definition-highlight gentufa-dialect-formula-highlight",
-                        aria_hidden: "true",
-                        { render_dialect_highlight(&formula_text) }
-                    }
-                    textarea {
-                        class: "settings-text-input settings-dialect-definition gentufa-dialect-formula-input",
-                        rows: "1",
-                        value: "{formula_text}",
-                        placeholder: "baseline (CLL + xorlo + LTR-magic)",
-                        spellcheck: "false",
-                        aria_label: "Dialect formula",
-                        oninput: move |event| {
-                            dialect.set(event.value());
-                        },
-                    }
-                }
+                GentufaDialectFormulaInput { dialect }
                 if picker_is_open {
                     div { class: "gentufa-dialect-picker",
                         for name in picker_names.iter() {

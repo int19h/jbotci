@@ -7894,3 +7894,55 @@ fn native_semantic_search_distinguishes_stale_indexes_from_other_failures() {
     let cause = error.to_string();
     assert_eq!(native_embedding_search_error_response(error), Err(cause));
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dialect_highlight_scroll_offset_normalizes_and_formats_style() {
+    assert_eq!(normalize_horizontal_scroll_offset(0.0), 0.0);
+    assert_eq!(normalize_horizontal_scroll_offset(-0.0), 0.0);
+    assert_eq!(normalize_horizontal_scroll_offset(-12.5), 0.0);
+    assert_eq!(normalize_horizontal_scroll_offset(f64::NAN), 0.0);
+    assert_eq!(normalize_horizontal_scroll_offset(f64::INFINITY), 0.0);
+    assert_eq!(normalize_horizontal_scroll_offset(f64::NEG_INFINITY), 0.0);
+    assert_eq!(normalize_horizontal_scroll_offset(42.5), 42.5);
+
+    assert_eq!(dialect_highlight_scroll_style(0.0), "transform: none;");
+    assert_eq!(dialect_highlight_scroll_style(-5.0), "transform: none;");
+    assert_eq!(dialect_highlight_scroll_style(f64::NAN), "transform: none;");
+    assert_eq!(
+        dialect_highlight_scroll_style(128.0),
+        "transform: translateX(-128px);"
+    );
+    assert_eq!(
+        dialect_highlight_scroll_style(42.5),
+        "transform: translateX(-42.5px);"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_dialect_control_renders_clipped_highlight_viewport_at_zero_offset() {
+    let mut dom = VirtualDom::new(|| {
+        let dialect = use_signal(|| "(jboponei)".to_owned());
+        let picker_open = use_signal(|| false);
+        render_dialect_control(dialect, DialectSettings::default(), picker_open)
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    assert!(
+        html.contains("class=\"gentufa-dialect-formula-wrap\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("class=\"gentufa-dialect-formula-viewport\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("class=\"gentufa-dialect-formula-highlight-content\""),
+        "{html}"
+    );
+    assert!(html.contains("style=\"transform: none;\""), "{html}");
+    assert!(!html.contains("translateX("), "{html}");
+}
