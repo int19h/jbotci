@@ -8,10 +8,11 @@
 //     --features web-cll-site-probe-tests --inject-loading-scripts false \
 //     --base-path /jbotci
 //
-// The tests also cover book requests, reading positions, index links and the head. The server writes the first
-// title and metadata, and the page replaces them. So serve the build with
-// jbotci-server, not with a static file server. A release build of the server
-// takes its base path when it is compiled:
+// These tests cover reading positions and index see links (#1499).
+// Run cukta-page-requests.browser.test.mjs against the same debug web build.
+//
+// The server writes the first title and metadata. The page replaces them.
+// Serve the app with jbotci-server. Set the base path when you build the server:
 //
 //   DIOXUS_ASSET_ROOT=/jbotci cargo build -r -p jbotci-server
 //   IP=127.0.0.1 PORT=18800 DIOXUS_PUBLIC_PATH=<the public folder of the build> \
@@ -729,5 +730,140 @@ test(`${engine}: a reader can take over while the example waits for fonts`, { sk
     await settleScroll(page);
     assert.equal(await panePosition(page, BOOK_PANE), 400);
     assertPaneWrites((await paneTrace(page)).slice(afterReader), BOOK_PANE, []);
+  });
+});
+
+async function indexGroups(cukta) {
+  const { page } = cukta;
+  const row = (key) => page.locator(".cll-index-entry").filter({
+    has: page.locator(".cll-index-key").filter({ hasText: new RegExp(`^${key}$`) }),
+  });
+  const groups = row("groups");
+  const see = row("masses").locator("a.cll-index-see-target");
+  await see.waitFor(WAIT);
+  const hash = `#${await groups.getAttribute("id")}`;
+  assert.equal(hash, "#cll-index-entry-1746");
+  assert.equal(await see.getAttribute("href"), hash);
+  assert.equal(await page.locator(`.cll-index-entry${hash}`).count(), 1);
+  return { groups, hash, see };
+}
+
+async function requireGroupsAtTop(page, groups, hash) {
+  await page.waitForFunction((hash) => {
+    if (location.hash !== hash) return false;
+    const row = document.getElementById(hash.slice(1));
+    const pane = row?.closest("[data-cukta-scroll]");
+    if (!pane) return false;
+    return Math.abs(row.getBoundingClientRect().top - pane.getBoundingClientRect().top) <= 1;
+  }, hash, WAIT);
+  await settleScroll(page);
+  const rect = await groups.evaluate((row) => {
+    const { top, bottom } = row.getBoundingClientRect();
+    const pane = row.closest("[data-cukta-scroll]").getBoundingClientRect();
+    return { top, bottom, paneTop: pane.top, paneBottom: pane.bottom };
+  });
+  assert.ok(Math.abs(rect.top - rect.paneTop) <= 1 && rect.bottom <= rect.paneBottom, JSON.stringify(rect));
+}
+
+async function centerMasses(page, see) {
+  await see.evaluate((link) => link.scrollIntoView({ block: "center" }));
+  const y = await panePosition(page, BOOK_PANE);
+  assert.ok(y > 0);
+  const key = `jbotci.scroll.${basePath}/cukta/index`;
+  await page.waitForFunction(
+    ({ key, y }) => sessionStorage.getItem(key) === String(y), { key, y }, WAIT,
+  );
+  return key;
+}
+
+test(`${engine}: an index see link keeps its target at the top`, { skip: !appUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+
+  for (const action of ["fresh click", "saved click", "Enter", "repeated hash"]) {
+    await t.test(action, async () => {
+      await withCukta(browser, async (cukta) => {
+        const { page } = cukta;
+        await cukta.open("/cukta/index");
+        const { groups, hash, see } = await indexGroups(cukta);
+        let key = `jbotci.scroll.${basePath}/cukta/index`;
+        if (action === "repeated hash") {
+          await see.evaluate((link) => link.click());
+          await page.waitForFunction((hash) => location.hash === hash, hash, WAIT);
+          await settleScroll(page);
+        }
+        if (action !== "fresh click") {
+          key = await centerMasses(page, see);
+        }
+        if (action === "Enter") await see.focus();
+        const length = await page.evaluate(() => history.length);
+        const from = (await paneTrace(page)).length;
+        if (action === "Enter") {
+          await see.press("Enter");
+        } else {
+          await see.evaluate((link) => link.click());
+        }
+        await requireGroupsAtTop(page, groups, hash);
+        assert.equal(new URL(page.url()).pathname, `${basePath}/cukta/index`);
+        assert.equal(await page.evaluate(() => history.length), length + (action === "repeated hash" ? 0 : 1));
+        const events = await paneTrace(page, from);
+        const reads = events.filter((event) => event.kind === "read" && event.key === key);
+        assert.deepEqual(reads, []);
+        const writes = events.filter((event) => event.kind === "write" && event.pane === "book");
+        assert.deepEqual(writes.map(({ path, y }) => ({ path, y })), [{
+          path: `${basePath}/cukta/index${hash}`,
+          y: await panePosition(page, BOOK_PANE),
+        }]);
+        assert.equal(await cukta.readsOnThePage(), 0);
+      });
+    });
+  }
+
+  await t.test("the direct anchor and its history entry use different choices", async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      await cukta.open("/cukta/index#cll-index-entry-1746");
+      const { groups, hash } = await indexGroups(cukta);
+      await requireGroupsAtTop(page, groups, hash);
+      const position = await panePosition(page, BOOK_PANE);
+      assert.ok(position > 0);
+      const key = `jbotci.scroll.${basePath}/cukta/index`;
+      await page.waitForFunction(
+        ({ key, position }) => sessionStorage.getItem(key) === String(position), { key, position }, WAIT,
+      );
+      await groups.getByRole("link", { name: /6\.3/ }).first().click();
+      await heading(cukta, "6.3");
+      await page.goBack();
+      await groups.waitFor(WAIT);
+      await settleScroll(page);
+      assert.equal(new URL(page.url()).hash, hash);
+      assert.equal(await panePosition(page, BOOK_PANE), position);
+      await page.goForward();
+      await heading(cukta, "6.3");
+    });
+  });
+
+  await t.test("Ctrl-click opens the same anchor in a new tab", { skip: engine !== "chromium" }, async () => {
+    await withCukta(browser, async (cukta) => {
+      const { page } = cukta;
+      await cukta.open("/cukta/index");
+      const { hash, see } = await indexGroups(cukta);
+      await centerMasses(page, see);
+      const y = await panePosition(page, BOOK_PANE);
+      const url = page.url();
+      const popup = page.context().waitForEvent("page", WAIT);
+      await see.click({ modifiers: ["Control"] });
+      const next = await popup;
+      try {
+        const other = new CuktaPage(next);
+        const { groups } = await indexGroups(other);
+        await requireGroupsAtTop(next, groups, hash);
+        assert.equal(new URL(next.url()).pathname, `${basePath}/cukta/index`);
+        assert.equal(page.url(), url);
+        assert.equal(await panePosition(page, BOOK_PANE), y);
+      } finally {
+        await next.close();
+      }
+    });
   });
 });

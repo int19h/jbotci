@@ -2111,6 +2111,26 @@ pub(super) fn cukta_section_view(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|route| matches!(
+    &route.web_route, WebRoute::Cukta(CuktaWebState { view: CuktaWebView::Index }),
+)))]
+#[ensures(ret.as_ref().is_none_or(|route| route.hash.as_deref() == href.strip_prefix('#')))]
+fn cukta_index_anchor_route(href: &str) -> Option<JbotciRoute> {
+    let id = href.strip_prefix('#')?;
+    if id.is_empty() || id.starts_with('#') {
+        return None;
+    }
+    Some(new!(JbotciRoute {
+        web_route: WebRoute::Cukta(CuktaWebState {
+            view: CuktaWebView::Index
+        }),
+        gentufa_text_explicit: false,
+        hash: Some(id.to_owned()),
+    }))
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn cukta_index_view(
@@ -2141,8 +2161,38 @@ fn cukta_index_view(
                     let terms = match href {
                         Some(href) => {
                             let href = href.clone();
+                            #[cfg(target_arch = "wasm32")]
+                            let action = cukta_index_anchor_route(&href)
+                                .map(|route| cukta_pending_scroll_for_route_link(context.base_path, &route));
+                            #[cfg(target_arch = "wasm32")]
+                            let pending = context.pending_cukta_scroll;
                             page_find_wrap(terms, move |children| {
-                                rsx! { a { class: "cll-index-see-target", href: "{href}", {children} } }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                return rsx! {
+                                    a { class: "cll-index-see-target", href: "{href}", {children} }
+                                };
+                                #[cfg(target_arch = "wasm32")]
+                                {
+                                    let action = action.clone();
+                                    rsx! {
+                                        a {
+                                            class: "cll-index-see-target",
+                                            href: "{href}",
+                                            onclick: move |event: MouseEvent| {
+                                                if event.modifiers().is_empty()
+                                                    && event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary)
+                                                    && let Some(scroll) = &action
+                                                {
+                                                    event.prevent_default();
+                                                    push_route_with_cukta_scroll_intent(
+                                                        pending, Some(scroll.clone()), scroll.destination.clone(),
+                                                    );
+                                                }
+                                            },
+                                            {children}
+                                        }
+                                    }
+                                }
                             })
                         }
                         None => page_find_wrap(terms, |children| rsx! { span { {children} } }),
