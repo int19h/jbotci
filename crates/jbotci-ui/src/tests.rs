@@ -1330,6 +1330,100 @@ fn cukta_pages_and_their_metadata_need_no_book_on_the_page_thread() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn cukta_tables_render_in_scroll_wrappers_with_table_ids_and_find_order() {
+    let section_page = |reference: &str| {
+        jbotci_web_core::build_cukta_web_page(
+            "",
+            &CuktaWebState {
+                view: CuktaWebView::Section {
+                    reference: reference.to_owned(),
+                },
+            },
+        )
+    };
+
+    let html_3_1 = crate::page_find_view_tests::cukta_test_page_html(
+        &section_page("3.1"),
+        "",
+        GentufaOrthography::Latin,
+    );
+    assert!(
+        html_3_1.contains("<div class=\"cll-table-scroll\"><table"),
+        "simplelist table in 3.1 must sit inside .cll-table-scroll: {html_3_1}"
+    );
+    assert!(
+        html_3_1.contains("class=\"cll-simplelist cll-simplelist-horizontal\""),
+        "{html_3_1}"
+    );
+
+    let html_3_12 = crate::page_find_view_tests::cukta_test_page_html(
+        &section_page("3.12"),
+        "",
+        GentufaOrthography::Latin,
+    );
+    assert!(
+        html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"cll-table-"),
+        "outer chart table in 3.12 must sit inside .cll-table-scroll with its anchor ID on table: {html_3_12}"
+    );
+    assert!(
+        html_3_12.contains("class=\"cll-table cll-table-simplelist-chart\""),
+        "{html_3_12}"
+    );
+    assert!(
+        html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"\" class=\"cll-simplelist cll-simplelist-vertical\""),
+        "nested simplelist table in 3.12 must sit inside .cll-table-scroll: {html_3_12}"
+    );
+
+    let page = crate::page_find_fixtures::cukta_test_section(vec![
+        CllBlock::Table {
+            id: Some("tbl-alpha".to_owned()),
+            caption: None,
+            header_rows: Vec::new(),
+            body_rows: vec![vec![new!(struct jbotci_cll::CllTableCell {
+                language: None,
+                blocks: vec![CllBlock::SimpleListTable {
+                    id: Some("sl-nested".to_owned()),
+                    orientation: jbotci_cll::CllSimpleListOrientation::Vertical,
+                    rows: vec![vec![Some(vec![CllInline::Text("first-cell".to_owned())])]],
+                }],
+                col_span: None,
+                row_span: None,
+                parse_href: None,
+                parse_group: None,
+            })]],
+            classes: Vec::new(),
+        },
+        CllBlock::Lojbanization {
+            id: Some("ljb-one".to_owned()),
+            lines: vec![new!(struct jbotci_cll::CllLojbanizationLine {
+                kind: jbotci_cll::CllLojbanizationLineKind::Jbo,
+                body: vec![CllInline::Text("second-cell".to_owned())],
+                comment: None,
+            })],
+        },
+    ]);
+    let html =
+        crate::page_find_view_tests::cukta_test_page_html(&page, "", GentufaOrthography::Latin);
+    assert!(
+        html.contains("<div class=\"cll-table-scroll\"><table id=\"tbl-alpha\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("<div class=\"cll-table-scroll\"><table id=\"sl-nested\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("<div class=\"cll-table-scroll\"><table id=\"ljb-one\""),
+        "{html}"
+    );
+    let first_pos = html.find("first-cell").expect("first-cell present");
+    let second_pos = html.find("second-cell").expect("second-cell present");
+    assert!(first_pos < second_pos);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn a_link_in_the_book_goes_to_the_place_that_the_page_data_holds() {
     let request = serde_json::to_string(&WebComputeRequest::CuktaPage {
         base_path: "/jbotci".to_owned(),

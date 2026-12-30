@@ -2393,6 +2393,20 @@ fn cll_anchored_view(
     page_find_wrap(child, move |children| draw(id.clone(), children))
 }
 
+/// Wrap an anchored table in a horizontally scrollable block so wide tables
+/// stay inside the reader column without clipping.
+#[requires(true)]
+#[ensures(true)]
+fn cll_table_scroll_view(
+    child: PageFindNode,
+    id: Option<String>,
+    draw: impl Fn(String, Element) -> Element + 'static,
+) -> PageFindNode {
+    page_find_wrap(cll_anchored_view(child, id, draw), |children| {
+        rsx! { div { class: "cll-table-scroll", {children} } }
+    })
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> PageFindNode {
@@ -2537,7 +2551,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 ),
                 |children| rsx! { tbody { {children} } },
             ));
-            cll_anchored_view(page_find_seq(children), id.clone(), move |id, children| {
+            cll_table_scroll_view(page_find_seq(children), id.clone(), move |id, children| {
                 rsx! { table { id: "{id}", class: "{table_class}", {children} } }
             })
         }
@@ -2568,7 +2582,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                     page_find_wrap(page_find_seq(cells), |children| rsx! { tr { {children} } })
                 })
                 .collect();
-            cll_anchored_view(page_find_seq(rows), id.clone(), move |id, children| {
+            cll_table_scroll_view(page_find_seq(rows), id.clone(), move |id, children| {
                 rsx! {
                     table { id: "{id}", class: "cll-simplelist cll-simplelist-{orientation_class}",
                         tbody { {children} }
@@ -2743,7 +2757,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                     )
                 })
                 .collect();
-            cll_anchored_view(page_find_seq(lines), id.clone(), |id, children| {
+            cll_table_scroll_view(page_find_seq(lines), id.clone(), |id, children| {
                 rsx! {
                     table { id: "{id}", class: "cll-lojbanization cll-lojbanization-table",
                         tbody { {children} }
