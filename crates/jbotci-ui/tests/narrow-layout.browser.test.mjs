@@ -692,3 +692,104 @@ test("the activity line delays, fades, and stops drawing when idle", { skip: !ur
   }
   await context.close();
 });
+
+function boxesOverlap(a, b) {
+  const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return x > 0.5 && y > 0.5;
+}
+
+test("the dialect field, its picker, and Parse stay inside the viewport without overlap", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+  const page = await open(context);
+  t.after(() => context.close());
+  const cases = [
+    [320, 200], [320, 150], [320, 100],
+    [360, 200], [360, 150], [360, 100],
+    [393, 200], [393, 150], [393, 100],
+    [760, 200], [760, 150], [760, 100],
+    [1280, 100],
+  ];
+
+  await t.test("dialect row controls stay inside the viewport without overlap", async () => {
+    for (const [width, percent] of cases) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      const boxes = await page.evaluate(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
+        return {
+          innerWidth: window.innerWidth,
+          label: rect("button.gentufa-dialect-label"),
+          field: rect(".gentufa-dialect-formula-input"),
+          parse: rect(".parse-page .btn-parse"),
+        };
+      });
+
+      const contextLabel = `${width}px at ${percent}%`;
+      const items = [
+        ["label", boxes.label],
+        ["field", boxes.field],
+        ["parse", boxes.parse],
+      ];
+      for (const [name, box] of items) {
+        assert.ok(box.width > 0 && box.height > 0, `${contextLabel}: ${name} has a positive box`);
+        assert.ok(box.left >= -0.5, `${contextLabel}: ${name} left ${box.left} stays inside the viewport`);
+        assert.ok(box.right <= boxes.innerWidth + 0.5,
+          `${contextLabel}: ${name} right ${box.right} stays inside ${boxes.innerWidth}`);
+      }
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          assert.equal(boxesOverlap(items[i][1], items[j][1]), false,
+            `${contextLabel}: ${items[i][0]} and ${items[j][0]} do not overlap`);
+        }
+      }
+
+      if (width === 320 && percent === 200) {
+        assert.ok(boxes.parse.top >= boxes.field.bottom - 0.5,
+          `${contextLabel}: Parse top ${boxes.parse.top} is below field bottom ${boxes.field.bottom}`);
+        assert.ok(boxes.field.width > 100,
+          `${contextLabel}: dialect field keeps usable width (${boxes.field.width}px)`);
+      }
+      if (percent === 100 && [393, 760, 1280].includes(width)) {
+        assert.ok(boxes.parse.left >= boxes.field.right - 0.5,
+          `${contextLabel}: Parse stays to the right of the dialect field`);
+        assert.ok(boxes.parse.top < boxes.field.bottom && boxes.field.top < boxes.parse.bottom,
+          `${contextLabel}: Parse stays on the same row as the dialect field`);
+      }
+    }
+  });
+
+  await t.test("open dialect picker stays inside the viewport", async () => {
+    const toggle = page.locator("button.gentufa-dialect-label");
+    const picker = page.locator(".gentufa-dialect-picker");
+    const pickerCases = [
+      [393, 100], [320, 200], [320, 150], [320, 100],
+      [360, 200], [360, 150], [360, 100],
+      [393, 200], [393, 150],
+      [760, 200], [760, 150], [760, 100],
+      [1280, 100],
+    ];
+    for (const [width, percent] of pickerCases) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+      await painted(page);
+
+      await toggle.click();
+      await picker.waitFor({ state: "visible" });
+      await painted(page);
+      const { innerWidth, pickerBox } = await page.evaluate(() => ({
+        innerWidth: window.innerWidth,
+        pickerBox: document.querySelector(".gentufa-dialect-picker").getBoundingClientRect().toJSON(),
+      }));
+      const contextLabel = `${width}px at ${percent}%`;
+      assert.ok(pickerBox.left >= -0.5, `${contextLabel}: picker left ${pickerBox.left} stays inside the viewport`);
+      assert.ok(pickerBox.right <= innerWidth + 0.5,
+        `${contextLabel}: picker right ${pickerBox.right} stays inside ${innerWidth}`);
+      await toggle.click();
+      await picker.waitFor({ state: "hidden" });
+    }
+  });
+});
