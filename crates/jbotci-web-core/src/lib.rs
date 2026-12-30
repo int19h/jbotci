@@ -6193,16 +6193,24 @@ pub fn gimfihi_sources_for_preset(preset: GimfihiPreset) -> Vec<GimfihiWebSource
         .collect()
 }
 
-/// Fill only omitted controls. Keep all editable strings as written.
+/// A bare preset opens with its empty rows in history. Keep omitted shapes omitted.
 #[requires(true)]
-#[ensures(!ret.shapes.is_empty())]
-pub fn gimfihi_draft(state: &GimfihiWebState) -> GimfihiWebState {
+#[ensures(ret.preset.is_none() || !ret.sources.is_empty())]
+pub fn gimfihi_with_preset_rows(state: &GimfihiWebState) -> GimfihiWebState {
     let mut draft = state.clone();
     if draft.sources.is_empty()
         && let Some(preset) = draft.preset
     {
         draft.sources = gimfihi_sources_for_preset(preset);
     }
+    draft
+}
+
+/// Only the editable copy needs an explicit selection for every visible shape.
+#[requires(true)]
+#[ensures(!ret.shapes.is_empty())]
+pub fn gimfihi_draft(state: &GimfihiWebState) -> GimfihiWebState {
+    let mut draft = gimfihi_with_preset_rows(state);
     draft.shapes = gimfihi_visible_shapes(&state.shapes);
     draft
 }

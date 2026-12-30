@@ -1705,3 +1705,56 @@ test("undo in the same definition restores the empty parentheses", { skip: !base
     await context.close();
   }
 });
+
+test("gimfihi keeps preset weights across a language case edit", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, "/gimfihi?preset=1995");
+  try {
+    const preset = page.locator(".gimfihi-preset-control select");
+    const row = firstSourceRow(page);
+    const weight = row.locator(".gimfihi-weight-number");
+    await weight.waitFor({ timeout: 120000 });
+    for (const word of await page.locator(".gimfihi-word-input").all()) await word.fill("klama");
+    await row.locator(".gimfihi-lang-input").fill(" CMN ");
+    assert.equal(await preset.inputValue(), "1995");
+    assert.equal(await weight.inputValue(), "347");
+    await preset.selectOption("");
+    assert.equal(await weight.inputValue(), "347");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi shows omitted shapes and locks the last shape", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const path = "/gimfihi?preset=&source=eng:500:kat&source=spa:500:gato";
+  const { context, page, traps } = await openApp(browser, path);
+  try {
+    const cc = page.getByRole("checkbox", { name: "CCVCV", exact: true });
+    const cv = page.getByRole("checkbox", { name: "CVCCV", exact: true });
+    await assertCandidateCount(page, 20);
+    assert.ok(await cc.isChecked() && await cv.isChecked());
+    await cc.uncheck();
+    assert.ok(await cv.isChecked() && await cv.isDisabled());
+    await page.locator(".gimfihi-generate-button").click();
+    await page.waitForURL(/shape=cvccv/);
+    assert.deepEqual(new URL(page.url()).searchParams.getAll("shape"), ["cvccv"]);
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelectorAll(".gimfihi-shape-toggle input:checked").length === 2);
+    await page.goForward();
+    await page.waitForFunction(() => document.querySelectorAll(".gimfihi-shape-toggle input:disabled").length === 1);
+    assert.ok(await cv.isChecked() && await cv.isDisabled());
+    await cc.check();
+    assert.ok(await cv.isEnabled());
+    await page.goto(new URL(path + "&shape=ccvcv", baseUrl).href);
+    await cc.waitFor({ timeout: 120000 });
+    assert.ok(await cc.isChecked() && await cc.isDisabled());
+    assert.equal(await cv.isChecked(), false);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});

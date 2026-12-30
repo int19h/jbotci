@@ -212,7 +212,7 @@ pub(super) fn initial_vlacku_state(route: &JbotciRoute) -> VlackuWebState {
 #[ensures(true)]
 pub(super) fn initial_gimfihi_state(route: &JbotciRoute) -> GimfihiWebState {
     if let WebRoute::Gimfihi(state) = &route.web_route {
-        state.clone()
+        jbotci_web_core::gimfihi_with_preset_rows(state)
     } else {
         GimfihiWebState::default()
     }
@@ -518,13 +518,14 @@ pub(super) fn apply_web_route_to_client_state(
             vlacku_draft_state.write().apply_state(state.clone());
             vlacku_committed_state.set(state.clone());
         }
-        WebRoute::Gimfihi(state) => {
-            let draft = jbotci_web_core::gimfihi_draft(state);
+        WebRoute::Gimfihi(_) => {
+            let state = initial_gimfihi_state(location);
+            let draft = jbotci_web_core::gimfihi_draft(&state);
             gimfihi_source_word_memory.with_mut(|memory| {
                 update_gimfihi_source_word_memory(memory, &draft);
             });
             gimfihi_draft_state.set(draft);
-            gimfihi_committed_state.set(state.clone());
+            gimfihi_committed_state.set(state);
         }
         WebRoute::Settings => {}
     }
