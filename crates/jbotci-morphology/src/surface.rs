@@ -1,8 +1,10 @@
 #[allow(unused_imports)]
 use bityzba::ensures;
-use bityzba::requires;
+use bityzba::{data, requires};
 
-use crate::{Cmavo, Selmaho, Word, WordKind, fold_lojban_diacritic};
+use crate::{
+    Cmavo, Selmaho, Word, WordKind, canonical_text_chars, fold_lojban_diacritic, is_consonant,
+};
 
 crate::define_string_enum_metadata! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,20 @@ crate::define_string_enum_metadata! {
         IndependentWord => ("INDEPENDENT_WORD", "independent-word"),
         BuLetterBase => ("BU_LETTER_BASE", "bu-letter-base"),
     }
+}
+
+/// Whether a parsed word is a cmavo of the form Cy.
+#[requires(true)]
+#[ensures(!ret || word.is_cmavo_word())]
+pub fn word_is_cy_cmavo(word: &Word) -> bool {
+    let data!(crate::Word::Cmavo { phonemes, .. }) = word.as_data() else {
+        return false;
+    };
+    let mut canonical = canonical_text_chars(phonemes.as_str());
+    matches!(
+        (canonical.next(), canonical.next(), canonical.next()),
+        (Some(consonant), Some('y'), None) if is_consonant(consonant)
+    )
 }
 
 #[requires(true)]

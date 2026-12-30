@@ -131,7 +131,8 @@ pub use segment::{
     transcribe_lookup_run, transcribe_lookup_run_cancellable,
 };
 pub use surface::{
-    LeadingPauseContext, LeadingPauseVowelMode, word_needs_leading_pause_in_context,
+    LeadingPauseContext, LeadingPauseVowelMode, word_is_cy_cmavo,
+    word_needs_leading_pause_in_context,
 };
 pub use syntax_eq::word_like_syntax_eq;
 pub use tree::{
@@ -3856,6 +3857,37 @@ fn normalized_lojban_input_separator(value: char) -> char {
 #[ensures(true)]
 pub fn is_separator_character(value: char) -> bool {
     segment::is_separator(value)
+}
+
+/// Whether a period in the gap touches either surviving span through separators.
+#[requires(true)]
+#[ensures(!ret || (left.byte_end < right.byte_start && left.source_id == right.source_id))]
+pub fn has_period_separator_between(source: &str, left: &SourceSpan, right: &SourceSpan) -> bool {
+    if left.source_id != right.source_id {
+        return false;
+    }
+    let start = left.byte_end;
+    let Some(gap) = source.get(start..right.byte_start) else {
+        return false;
+    };
+    let is_separator = |&(_, value): &(usize, char)| value == ',' || is_separator_character(value);
+    let is_pause = |(offset, value): (usize, char)| {
+        let point = start + offset;
+        is_period_character(value)
+            && !is_digit_sequence_point(
+                source[..point].chars().next_back(),
+                value,
+                source[point + value.len_utf8()..].chars().next(),
+            )
+    };
+
+    // Speech erased between the spans can contain its own separators.
+    gap.char_indices().take_while(is_separator).any(is_pause)
+        || gap
+            .char_indices()
+            .rev()
+            .take_while(is_separator)
+            .any(is_pause)
 }
 
 /// Can this character be read as `pi` inside a digit sequence?

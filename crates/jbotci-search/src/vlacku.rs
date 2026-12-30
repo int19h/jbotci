@@ -9324,6 +9324,72 @@ prefix "x": []
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn sound_search_agrees_with_the_written_pause_and_literal_ipa() {
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { count: 1 });
+        let literal = sound_query_to_sequence("[bə zej ˈsan.ʃe]", &CancellationToken::never())
+            .expect("literal IPA query");
+        let data!(jbotci_phonetic::SoundQuerySequence::Concrete(literal)) = literal.as_data()
+        else {
+            panic!("bracketed IPA must supply concrete segments");
+        };
+        assert_eq!(literal.segment_count(), 10);
+        for (query, expected) in [
+            ("[pɾami]", "prami"),
+            ("by zei sance", "by zei sance"),
+            ("by. zei sance", "by zei sance"),
+            ("[bə ʔzej ˈsan.ʃe]", "by zei sance"),
+        ] {
+            let result = search(dictionary, &[VlackuRequest::sound(query)], &options);
+            assert!(
+                result.diagnostics.is_empty(),
+                "{query}: {:?}",
+                result.diagnostics
+            );
+            let best = result.cards.first().expect("best sound match");
+            assert_eq!(best.word, expected, "{query}");
+            assert_eq!(best.similarity, Some(1.0), "{query}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn sound_search_keeps_both_spellings_in_dictionary_order() {
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { count: 2 });
+        for pair in [["kybu", "ky.bu"], ["vybu", "vy.bu"], ["xy bu", "xy.bu"]] {
+            let mut expected = pair;
+            expected.sort_by_key(|word| {
+                dictionary
+                    .entries()
+                    .iter()
+                    .position(|entry| entry.word == *word)
+                    .unwrap_or_else(|| panic!("missing dictionary entry for {word}"))
+            });
+            for query in pair {
+                let result = search(dictionary, &[VlackuRequest::sound(query)], &options);
+                assert!(
+                    result.diagnostics.is_empty(),
+                    "{query}: {:?}",
+                    result.diagnostics
+                );
+                let best = result
+                    .cards
+                    .iter()
+                    .map(|card| (card.word.as_str(), card.similarity));
+                assert_eq!(
+                    best.collect::<Vec<_>>(),
+                    expected.map(|word| (word, Some(1.0))),
+                    "{query}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn sound_score_retention_keeps_best_scores_with_dictionary_order_ties() {
         let dictionary = jbotci_dictionary_data::english();
         let entry = dictionary
