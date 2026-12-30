@@ -3,7 +3,7 @@ import test from "node:test";
 import { fixture, ids } from "./embedding-model-fixture.mjs";
 
 const code = {
-  missing: "embedding-pack-absent", unavailable: "embedding-model-storage-unavailable",
+  "not-installed": "embedding-pack-absent", missing: "embedding-pack-absent", unavailable: "embedding-model-storage-unavailable",
   outdated: "embedding-index-needs-update", damaged: "embedding-index-needs-update",
   "check-error": "embedding-model-check-failed",
 };
@@ -133,7 +133,7 @@ test("warm eviction, manual repair, cold eviction and complete site loss", async
   f.entries.clear();
   await refuse(f, await f.open(), "missing");
   for (const map of f.db.maps.values()) map.clear();
-  await refuse(f, await f.open(), "missing", []);
+  await refuse(f, await f.open(), "not-installed", []);
 });
 
 for (const mode of ["absent", "getter", "denied"]) {
@@ -234,4 +234,43 @@ test("three status polls during setup make no manifest requests", async () => {
   f.passive([]);
   held.resolve();
   await setup;
+});
+
+for (const mode of ["fresh", "removed", "getter", "open", "keys", "delete"]) {
+  test(`no pack after ${mode} preserves the correct model diagnosis`, async () => {
+    const f = await fixture({ size: 330, gpu: true });
+    const w = await f.open();
+    const meta = f.db.maps.get("meta");
+    const deny = () => { throw new DOMException("blocked", "SecurityError"); };
+    if (mode === "fresh") meta.clear();
+    if (mode === "getter") Object.defineProperty(globalThis, "caches", { configurable: true, get: deny });
+    if (mode === "open") f.storage.open = async () => deny();
+    if (mode === "keys" || mode === "delete") {
+      const open = f.storage.open;
+      f.storage.open = async name => ({ ...await open(name), [mode]: async () => deny() });
+    }
+    const reply = mode === "fresh" ? await w.status() : await w.module.removeSelectedModel();
+    assert.equal(f.db.maps.get("meta").has(f.key("pack")), false);
+    assert.equal(reply.status, "not-installed");
+    if (mode === "fresh" || mode === "removed") {
+      assert.equal(reply.detail, mode === "fresh" ? "No browser embedding index is installed."
+        : "330 model files and vector index were removed.");
+      assert.equal(reply.modelFiles.state, "not-installed");
+      f.reset();
+      await refuse(f, w, "not-installed", []);
+    } else {
+      assert.equal(reply.modelFiles.state, "unavailable");
+    }
+  });
+}
+
+test("Remove clears the legacy 80M installation even with blocked storage", async () => {
+  const f = await fixture({ legacy: true });
+  delete globalThis.caches;
+  const w = await f.open();
+  const reply = await w.module.removeSelectedModel();
+  assert.equal(reply.modelFiles.state, "unavailable");
+  assert.equal(reply.status, "not-installed");
+  assert.equal(f.db.maps.get("meta").has("pack"), false);
+  assert.equal(f.db.maps.get("meta").has("modelRuntime"), false);
 });

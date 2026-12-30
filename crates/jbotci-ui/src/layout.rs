@@ -2169,7 +2169,7 @@ pub(super) fn record_embedding_webgpu(state: &mut EmbeddingSettingsState, availa
     {
         return;
     }
-    if state.model_files.is_some() {
+    if state.model_files.is_some() || state.last_setup_model_files.is_some() {
         state.model_files = None;
         state.last_setup_model_files = None;
         state.last_setup_failure = None;
@@ -4119,6 +4119,8 @@ pub(super) fn accept_embedding_progress(
     state.phase == EmbeddingSettingsPhase::Idle
         && state.generation == old(state.generation)
         && state.corpora.is_empty()
+        && state.model_files.is_none()
+        && state.last_setup_model_files.is_none()
         && state.selected_model_key == old(state.selected_model_key.clone())
         && state.status == status
 })]
@@ -4132,6 +4134,9 @@ pub(super) fn accept_embedding_error(
         return false;
     }
     state.corpora.clear();
+    state.model_files = None;
+    state.last_setup_model_files = None;
+    state.last_setup_failure = None;
     state.status = status.to_owned();
     state.detail = if detail.is_empty() {
         "Embedding request failed.".to_owned()
@@ -4272,7 +4277,9 @@ fn semantic_search_response_message(
         .and_then(|reason| <ModelFileState as serde::Deserialize>::deserialize(reason).ok());
     let code = match reason {
         Some(ModelFileState::Unavailable) => Some(EMBEDDING_STORAGE_UNAVAILABLE_CODE),
-        Some(ModelFileState::Missing) => Some(EMBEDDING_PACK_ABSENT_CODE),
+        Some(ModelFileState::Missing | ModelFileState::NotInstalled) => {
+            Some(EMBEDDING_PACK_ABSENT_CODE)
+        }
         Some(ModelFileState::Outdated | ModelFileState::Damaged) => {
             Some(EMBEDDING_INDEX_NEEDS_UPDATE_CODE)
         }

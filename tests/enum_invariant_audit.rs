@@ -4122,6 +4122,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The worker sends this model file state as a unit tag with no payload to constrain.",
     ),
     (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::NotInstalled",
+        "The worker reports the absence of a pack with a unit tag carrying no data.",
+    ),
+    (
         "crates/jbotci-ui/src/lib.rs:ModelFileState::Outdated",
         "The worker sends this model file state as a unit tag with no payload to constrain.",
     ),

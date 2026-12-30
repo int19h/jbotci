@@ -653,6 +653,7 @@ enum EmbeddingCorpusState {
 #[invariant(::CheckError => true)]
 #[invariant(::Damaged => true)]
 #[invariant(::Missing => true)]
+#[invariant(::NotInstalled => true)]
 #[invariant(::Outdated => true)]
 #[invariant(::Quota => true)]
 #[invariant(::Ready => true)]
@@ -660,6 +661,7 @@ enum EmbeddingCorpusState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum ModelFileState {
+    NotInstalled,
     Ready,
     Missing,
     Outdated,
