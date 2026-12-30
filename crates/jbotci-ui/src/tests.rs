@@ -1048,7 +1048,11 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
         "broda".to_owned(),
         PageFindRouteQueryUpdate::Replace,
     );
-    update_page_find_active(&mut state, AppRoute::Cukta, PageFindDirection::Next, 3);
+    let content = page_find_test_content(&["broda"]);
+    state.cukta = state.cukta.clone().with_data(data! {
+        active: Some(build_page_find_index("broda", content.clone()).matches[0].clone()),
+        result_content: Some(content),
+    });
 
     set_page_find_query(
         &mut state,
@@ -1058,9 +1062,9 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
     );
 
     assert_eq!(state.cukta.query, "broda");
-    assert_eq!(state.cukta.active_index, Some(0));
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(0));
     assert_eq!(state.vlacku.query, "valsi");
-    assert_eq!(state.vlacku.active_index, None);
+    assert_eq!(state.vlacku.active.as_ref().map(|m| m.index), None);
 
     set_page_find_query(
         &mut state,
@@ -1069,36 +1073,92 @@ fn page_find_route_state_remembers_queries_and_resets_active_selection() {
         PageFindRouteQueryUpdate::Replace,
     );
     assert_eq!(state.cukta.query, "brode");
-    assert_eq!(state.cukta.active_index, None);
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), None);
 
     let first = page_find_test_content(&["brode"]);
     let second = page_find_test_content(&["brode brode"]);
     state.cukta = state.cukta.clone().with_data(data! {
-        active_index: Some(2),
+        active: Some(build_page_find_index("brode", first.clone()).matches[0].clone()),
         result_content: Some(first.clone()),
     });
-    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(second.clone()), 3);
-    assert_eq!(state.cukta.active_index, None);
-
-    // Equal content in a new allocation keeps the active match.
-    state.cukta = state
-        .cukta
-        .clone()
-        .with_data(data! { active_index: Some(1) });
     sync_page_find_result_content(
         &mut state,
         AppRoute::Cukta,
-        Some(page_find_test_content(&["brode brode"])),
-        3,
+        Some(second.clone()),
+        &build_page_find_index("brode", second.clone()).matches,
     );
-    assert_eq!(state.cukta.active_index, Some(1));
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), None);
+
+    // Equal content in a new allocation keeps the active match.
+    state.cukta = state.cukta.clone().with_data(
+        data! { active: Some(build_page_find_index("brode", second.clone()).matches[1].clone()) },
+    );
+    let equal = page_find_test_content(&["brode brode"]);
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(equal.clone()),
+        &build_page_find_index("brode", equal).matches,
+    );
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(1));
 
     state.cukta = state
         .cukta
         .clone()
-        .with_data(data! { active_index: Some(5) });
-    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(second), 3);
-    assert_eq!(state.cukta.active_index, None);
+        .with_data(data! { active: Some(build_page_find_index("brode", second.clone()).matches[1].clone().with_data(data! { index: 5 })) });
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(second.clone()),
+        &build_page_find_index("brode", second).matches,
+    );
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), None);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_replaced_list_clears_the_active_find_occurrence() {
+    // The leaf at the active place now holds other text ("prami" in place
+    // of "klama"), at the same byte range. That is a different occurrence,
+    // so the active mark clears instead of moving onto it.
+    let mut state = PageFindState::default();
+    state.cukta = state.cukta.clone().with_data(data! {
+        query: "a".to_owned(),
+        active: Some(build_page_find_index("a", page_find_test_content(&["klama"])).matches[0].clone()),
+        result_content: Some(page_find_test_content(&["klama"])),
+    });
+    let replaced = page_find_test_content(&["prami"]);
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(replaced.clone()),
+        &build_page_find_index("a", replaced).matches,
+    );
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), None);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_shifted_summary_renumbers_the_active_find_occurrence() {
+    // The summary leaf changes ("xa" to "xb"), so its match disappears,
+    // but the active leaf keeps its text and range: the occurrence
+    // survives with its new number.
+    let mut state = PageFindState::default();
+    state.cukta = state.cukta.clone().with_data(data! {
+        query: "a".to_owned(),
+        active: Some(build_page_find_index("a", page_find_test_content(&["xa", "ma"])).matches[1].clone()),
+        result_content: Some(page_find_test_content(&["xa", "ma"])),
+    });
+    let grown = page_find_test_content(&["xb", "ma"]);
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(grown.clone()),
+        &build_page_find_index("a", grown).matches,
+    );
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(0));
 }
 
 #[test]
@@ -1127,9 +1187,14 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &drawn,
         &view,
     ));
-    assert_eq!(state.cukta.active_index, None);
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), None);
 
-    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(content.clone()), 2);
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(content.clone()),
+        &build_page_find_index("broda", content.clone()).matches,
+    );
     assert!(step_page_find(
         &mut state,
         AppRoute::Cukta,
@@ -1137,7 +1202,7 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &drawn,
         &view,
     ));
-    assert_eq!(state.cukta.active_index, Some(1));
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(1));
 
     // A new query keeps the content, so the new result set can step at once.
     set_page_find_query(
@@ -1165,7 +1230,7 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &renamed,
         &view,
     ));
-    assert_eq!(state.cukta.active_index, Some(0));
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(0));
 
     // A signal of the page changes before the page draws again, and the
     // view memo computes a new view. With other content the drawn result
@@ -1189,7 +1254,7 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &renamed,
         &rebuilt,
     ));
-    assert_eq!(state.cukta.active_index, Some(1));
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(1));
 
     // Escape or Clear, and then Enter before the page draws again. The old
     // count must not set an active result on the empty query.
@@ -1200,7 +1265,7 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         PageFindRouteQueryUpdate::Clear,
     );
     assert_eq!(state.cukta.query, "");
-    assert_eq!(state.cukta.active_index, None);
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), None);
     assert_eq!(state.cukta.result_content, Some(content.clone()));
     let before = state.clone();
     assert!(!step_page_find(
@@ -1237,7 +1302,7 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         &renamed,
         &view,
     ));
-    assert_eq!(state.cukta.active_index, Some(0));
+    assert_eq!(state.cukta.active.as_ref().map(|m| m.index), Some(0));
 
     // Other results under the same query own the route after the sync.
     set_page_find_query(
@@ -1247,7 +1312,12 @@ fn a_page_find_step_runs_only_in_the_current_result_set() {
         PageFindRouteQueryUpdate::Replace,
     );
     let other = page_find_test_content(&["broda"]);
-    sync_page_find_result_content(&mut state, AppRoute::Cukta, Some(other), 1);
+    sync_page_find_result_content(
+        &mut state,
+        AppRoute::Cukta,
+        Some(other.clone()),
+        &build_page_find_index("broda", other).matches,
+    );
     let before = state.clone();
     assert!(!step_page_find(
         &mut state,
