@@ -3884,6 +3884,7 @@ pub fn is_fuhivla_rafsi_form(part: &str) -> bool {
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
 pub(crate) fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
@@ -4515,6 +4516,358 @@ mod tests {
         assert_eq!(data.warnings[1].text, "ŭ");
     }
 
+    mod breve {
+        use super::*;
+        use MorphologyWarningKind::{BreveNotGlide as Hint, ExperimentalCgv, ExperimentalMz};
+        use WordKind::*;
+        use std::ops::Range;
+
+        #[requires(!source.is_empty())]
+        #[ensures(true)]
+        fn read(source: &str) -> MorphologySegmentAttempt {
+            let opts = MorphologyOptions::default();
+            let strict = segment_words_with_modifiers_with_options_and_source_id_attempt(
+                source, &opts, None,
+            );
+            let recovered = segment_words_with_modifiers_recovered(source);
+            let display =
+                segment_words_for_display_with_options_and_source_id_attempt(source, &opts, None);
+            assert_eq!(strict.warnings, recovered.warnings);
+            assert_eq!(strict.warnings, display.warnings);
+            match &strict.result {
+                Ok(words) => {
+                    assert_eq!(words, &recovered.words);
+                    assert!(recovered.errors.is_empty());
+                    assert_eq!(words, &display.result.as_ref().unwrap().words);
+                }
+                Err(error) => {
+                    assert_eq!(recovered.errors.as_slice(), std::slice::from_ref(error));
+                    assert_eq!(Some(error), display.result.as_ref().err());
+                }
+            }
+            strict
+        }
+
+        #[requires(!source.is_empty())]
+        #[ensures(true)]
+        fn accepted(
+            source: &str,
+            expected: &[(WordKind, &str, Range<usize>)],
+            warnings: &[(MorphologyWarningKind, Range<usize>)],
+        ) {
+            let attempt = read(source);
+            let words = attempt.result.as_ref().unwrap();
+            assert_eq!(words.len(), expected.len());
+            for (word, (kind, text, span)) in words.iter().zip(expected) {
+                let word = base_word(word).unwrap();
+                assert_eq!(word.kind(), *kind);
+                assert_eq!(word.span().char_start..word.span().char_end, *span);
+                assert_eq!(word.phonemes().as_str(), text.replace('-', ""));
+                if *kind == Lujvo {
+                    assert!(
+                        word.lujvo_parts()
+                            .unwrap()
+                            .iter()
+                            .map(|p| p.phonemes().as_str())
+                            .eq(text.split('-'))
+                    );
+                }
+                if *kind == Gismu {
+                    assert_eq!(
+                        possible_short_rafsi_forms(&fold_lojban_diacritics(
+                            word.phonemes().as_str()
+                        )),
+                        possible_short_rafsi_forms(if text == &"símlu" {
+                            "simlu"
+                        } else {
+                            "namzi"
+                        })
+                    );
+                }
+            }
+            assert_eq!(attempt.warnings.len(), warnings.len());
+            for (warning, (kind, range)) in attempt.warnings.iter().zip(warnings) {
+                assert_eq!(warning.kind, *kind);
+                assert_eq!(warning.char_start..warning.char_end, *range);
+                assert_eq!(
+                    warning.text,
+                    source
+                        .chars()
+                        .skip(range.start)
+                        .take(range.len())
+                        .collect::<String>()
+                );
+                let context = warning.context.as_ref().unwrap();
+                let (word, _, span) = expected
+                    .iter()
+                    .find(|(_, _, span)| span.contains(&range.start))
+                    .unwrap();
+                assert_eq!(context.char_start..context.char_end, *span);
+                assert_eq!(
+                    context.kind,
+                    match word {
+                        Gismu => MorphologyContextKind::Gismu,
+                        Lujvo => MorphologyContextKind::Lujvo,
+                        Cmavo => MorphologyContextKind::Cmavo,
+                        Cmevla => MorphologyContextKind::Cmevla,
+                        Fuhivla => MorphologyContextKind::Fuhivla,
+                    }
+                );
+            }
+        }
+        #[requires(!source.is_empty())]
+        #[ensures(true)]
+        fn rejected(
+            source: &str,
+            kind: MorphologyErrorKind,
+            range: Range<usize>,
+            context_kind: MorphologyContextKind,
+            span: Range<usize>,
+        ) {
+            let attempt = read(source);
+            assert!(attempt.warnings.is_empty());
+            let error = attempt.result.as_ref().unwrap_err();
+            assert_invalid_error(error, kind, range.start, range.end, Some(context_kind));
+            let MorphologyError::Invalid {
+                text,
+                context: Some(ctx),
+                ..
+            } = error
+            else {
+                panic!()
+            };
+            assert_eq!(ctx.char_start..ctx.char_end, span);
+            assert_eq!(
+                *text,
+                source
+                    .chars()
+                    .skip(range.start)
+                    .take(range.len())
+                    .collect::<String>()
+            );
+        }
+        macro_rules! case {
+            ($name:ident,$call:expr) => {
+                #[test]
+                #[requires(true)]
+                #[ensures(true)]
+                fn $name() {
+                    $call
+                }
+            };
+        }
+        case!(plain, accepted("simlu", &[(Gismu, "símlu", 0..5)], &[]));
+        case!(
+            lower,
+            accepted("sĭmlu", &[(Gismu, "símlu", 0..5)], &[(Hint, 1..2)])
+        );
+        case!(
+            upper,
+            accepted("sĬmlu", &[(Gismu, "símlu", 0..5)], &[(Hint, 1..2)])
+        );
+        case!(
+            both,
+            accepted("sĭmlŭ", &[(Gismu, "símlu", 0..5)], &[(Hint, 1..2)])
+        );
+        case!(
+            decomposed,
+            accepted("si\u{0306}mlu", &[(Gismu, "símlu", 0..6)], &[(Hint, 1..3)])
+        );
+        case!(
+            acute,
+            accepted("sĭ\u{0301}mlu", &[(Gismu, "símlu", 0..6)], &[(Hint, 1..3)])
+        );
+        case!(
+            comma,
+            accepted("s,ĭmlu", &[(Gismu, "símlu", 0..6)], &[(Hint, 2..3)])
+        );
+        case!(
+            compound,
+            accepted("brĭvla", &[(Lujvo, "brí-vla", 0..6)], &[(Hint, 2..3)])
+        );
+        case!(
+            suffix,
+            accepted(
+                "mĭbrĭvla",
+                &[(Cmavo, "mi", 0..2), (Lujvo, "brí-vla", 2..8)],
+                &[(Hint, 1..2), (Hint, 4..5)]
+            )
+        );
+        case!(
+            borrowing,
+            accepted("spagetĭ", &[(Fuhivla, "spagéti", 0..7)], &[(Hint, 6..7)])
+        );
+        case!(
+            name,
+            accepted(".mĭln.", &[(Cmevla, "miln", 1..5)], &[(Hint, 2..3)])
+        );
+        case!(
+            particle,
+            accepted("pŭ", &[(Cmavo, "pu", 0..2)], &[(Hint, 1..2)])
+        );
+        case!(
+            required_i,
+            rejected(
+                ".mĭlйn.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Cmevla,
+                1..6
+            )
+        );
+        case!(
+            required_j,
+            rejected(
+                ".mĭlјn.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Cmevla,
+                1..6
+            )
+        );
+        case!(
+            glyph_i,
+            rejected(
+                ".mĭl\u{edaa}n.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Cmevla,
+                1..6
+            )
+        );
+        case!(
+            glyph_u,
+            rejected(
+                ".mĭl\u{edab}n.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Cmevla,
+                1..6
+            )
+        );
+        case!(
+            required_u,
+            rejected(
+                "sĭmlў",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Fuhivla,
+                0..5
+            )
+        );
+        case!(
+            composed_i,
+            rejected(
+                ".mĭlи\u{0306}n.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..6,
+                MorphologyContextKind::Cmevla,
+                1..7
+            )
+        );
+        case!(
+            composed_u,
+            rejected(
+                "si\u{0306}mlу\u{0306}",
+                MorphologyErrorKind::BreveNotGlide,
+                5..7,
+                MorphologyContextKind::Fuhivla,
+                0..7
+            )
+        );
+        case!(
+            reverse_name,
+            rejected(
+                ".mйlĭn.",
+                MorphologyErrorKind::BreveNotGlide,
+                2..3,
+                MorphologyContextKind::Cmevla,
+                1..6
+            )
+        );
+        case!(
+            reverse_root,
+            rejected(
+                "sйmlŭ",
+                MorphologyErrorKind::BreveNotGlide,
+                1..2,
+                MorphologyContextKind::Fuhivla,
+                0..5
+            )
+        );
+        case!(
+            required_alone,
+            rejected(
+                ".milйn.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Cmevla,
+                1..6
+            )
+        );
+        case!(
+            double_consonant,
+            rejected(
+                ".mĭlйnn.",
+                MorphologyErrorKind::BreveNotGlide,
+                4..5,
+                MorphologyContextKind::Fuhivla,
+                1..7
+            )
+        );
+        case!(
+            apostrophe,
+            rejected(
+                "sĭmlў'",
+                MorphologyErrorKind::InvalidApostrophe,
+                5..6,
+                MorphologyContextKind::Fuhivla,
+                0..6
+            )
+        );
+        case!(
+            mz,
+            accepted(
+                "namzĭ",
+                &[(Gismu, "námzi", 0..5)],
+                &[(ExperimentalMz, 2..4), (Hint, 4..5)]
+            )
+        );
+        case!(
+            cgv,
+            accepted(
+                "atkŭ,ĭla",
+                &[(Fuhivla, "atkŭíla", 0..8)],
+                &[(ExperimentalCgv, 2..6), (Hint, 5..6)]
+            )
+        );
+        case!(onset, accepted("ĭ,a", &[(Cmavo, "ĭa", 0..3)], &[]));
+        case!(falling, accepted("ca,ĭ", &[(Cmavo, "caĭ", 0..4)], &[]));
+        case!(
+            final_pair,
+            accepted("múvgaŭ", &[(Lujvo, "múv-gaŭ", 0..6)], &[])
+        );
+        case!(
+            repeated,
+            accepted(
+                "leĭismu",
+                &[(Cmavo, "le", 0..2), (Fuhivla, "ĭísmu", 2..7)],
+                &[]
+            )
+        );
+        case!(
+            adjacent,
+            accepted("ĭĭ", &[(Cmavo, "ĭi", 0..2)], &[(Hint, 1..2)])
+        );
+        case!(
+            boundary,
+            accepted(
+                "mĭйa",
+                &[(Cmavo, "mi", 0..2), (Cmavo, "ĭa", 2..4)],
+                &[(Hint, 1..2)]
+            )
+        );
+    }
     #[test]
     #[requires(true)]
     #[ensures(true)]

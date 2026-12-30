@@ -6,7 +6,6 @@ use bityzba::{data, invariant, new, requires};
 use jbotci_dialect::{CmavoDialectEntry, CmavoDialectEntryData, DialectDefinition};
 use jbotci_source::SourceSpan;
 use serde::{Deserialize, Serialize};
-use vec1::Vec1;
 
 use crate::diacritics::stripped_lojban_diacritics_eq;
 use crate::{Phonemes, Word, WordKey, WordKind};
@@ -328,17 +327,24 @@ impl CompiledDialectWord {
     #[requires(!text.is_empty())]
     #[ensures(ret.as_ref().is_ok_and(|word| word.key.phonemes.as_str().len() > 0) || ret.is_err())]
     fn parse(text: &str) -> Result<Self, DialectCompilationError> {
-        let normalized = crate::segment::normalize_word_checked_with_options(
-            text,
+        let mut letters = crate::segment::normalize_source_chars_checked(
+            text.chars().enumerate(),
             &crate::MorphologyOptions::default(),
         )
-        .ok_or_else(|| {
+        .map_err(|_| {
             new!(DialectCompilationError::InvalidWord {
                 word: text.to_owned()
             })
         })?;
+        let marks = crate::segment::read_breves(&mut letters, None);
+        if marks.iter().any(|mark| mark.failed()) {
+            return Err(new!(DialectCompilationError::InvalidWord {
+                word: text.to_owned()
+            }));
+        }
+        let normalized: String = letters.iter().map(|letter| letter.value).collect();
         let (kind, phoneme_text) =
-            parse_cmavo_or_classified_word(&normalized).ok_or_else(|| {
+            parse_cmavo_or_classified_word(&normalized, &marks).ok_or_else(|| {
                 new!(DialectCompilationError::InvalidWord {
                     word: text.to_owned()
                 })
@@ -353,7 +359,7 @@ impl CompiledDialectWord {
                 word: text.to_owned()
             })
         })?;
-        let word = compiled_word(normalized.as_str(), kind, phonemes, span, text)?;
+        let word = compiled_word(&letters, kind, phonemes, span, text)?;
         Ok(new!(CompiledDialectWord {
             key: word.key(),
             word,
@@ -369,10 +375,13 @@ impl CompiledDialectWord {
 
 #[requires(!normalized.is_empty())]
 #[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
-fn parse_cmavo_or_classified_word(normalized: &str) -> Option<(WordKind, String)> {
+fn parse_cmavo_or_classified_word(
+    normalized: &str,
+    marks: &[crate::segment::Breve],
+) -> Option<(WordKind, String)> {
     crate::segment::parse_cmavo_form(normalized)
         .map(|phonemes| (WordKind::Cmavo, phonemes))
-        .or_else(|| crate::segment::classify_word(normalized))
+        .or_else(|| crate::segment::classify_spelling(normalized, marks))
 }
 
 #[requires(!normalized.is_empty())]
@@ -380,23 +389,20 @@ fn parse_cmavo_or_classified_word(normalized: &str) -> Option<(WordKind, String)
 #[requires(!phonemes.as_str().is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|word| word.kind() == kind) || ret.is_err())]
 fn compiled_word(
-    normalized: &str,
+    normalized: &[crate::segment::NormalizedSourceChar],
     kind: WordKind,
     phonemes: Phonemes,
     span: SourceSpan,
     source_text: &str,
 ) -> Result<Word, DialectCompilationError> {
     if kind == WordKind::Lujvo {
-        let parts = crate::parse_lujvo_word_parts(normalized).ok_or_else(|| {
-            new!(DialectCompilationError::InvalidWord {
-                word: source_text.to_owned()
-            })
-        })?;
-        let parts = Vec1::try_from_vec(parts).map_err(|_| {
-            new!(DialectCompilationError::InvalidWord {
-                word: source_text.to_owned()
-            })
-        })?;
+        let spelling = crate::segment::RecognitionSpelling::fresh(normalized);
+        let parts = crate::segment::lujvo_parts_with_cache(&spelling, phonemes.as_str())
+            .ok_or_else(|| {
+                new!(DialectCompilationError::InvalidWord {
+                    word: source_text.to_owned()
+                })
+            })?;
         Ok(Word::lujvo(parts, span))
     } else {
         Ok(Word::from_kind(kind, phonemes, span))
@@ -405,6 +411,28 @@ fn compiled_word(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn breve_in_a_dialect_entry_keeps_its_origin() {
+        assert_eq!(
+            CompiledDialectWord::parse("sĭmlu").unwrap().key.kind,
+            WordKind::Gismu
+        );
+        assert_eq!(
+            CompiledDialectWord::parse("brĭvla")
+                .unwrap()
+                .word
+                .lujvo_parts()
+                .unwrap()
+                .len(),
+            2
+        );
+        for text in ["mĭlйn", "mĭlЈn", "sĭmlЎ", "mĭlЙn"] {
+            assert!(CompiledDialectWord::parse(text).is_err(), "{text}");
+        }
+    }
     use super::*;
     use crate::{
         MorphologyError, MorphologyOptions, segment_words_for_display_with_options_and_source_id,
