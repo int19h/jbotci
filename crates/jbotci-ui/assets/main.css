@@ -422,6 +422,7 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .app-topbar-inner {
+  --topbar-column-gap: 0.65rem;
   --topbar-find-normal: min(18rem, max(10rem, 26vw), 34vw);
   --topbar-find-least: min(8rem, 45vw);
   --topbar-right-padding: 0.2rem;
@@ -431,10 +432,11 @@ body::-webkit-scrollbar-thumb:hover,
   max-width: none;
   margin: 0;
   padding: 0.08rem 0;
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content;
   align-items: center;
-  column-gap: 0.65rem;
+  column-gap: var(--topbar-column-gap);
   font-size: 0.92rem;
   line-height: 1.2;
 }
@@ -955,9 +957,11 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .app-topbar-fit-probes {
-  position: fixed;
-  left: 0;
-  top: 0;
+  /* Measure the room for the two columns without sizing from either one. */
+  position: absolute;
+  inset: 0 var(--topbar-column-gap) auto 0;
+  height: 0;
+  overflow: clip;
   visibility: hidden;
   pointer-events: none;
   contain: layout style;
@@ -6212,7 +6216,7 @@ body::-webkit-scrollbar-thumb:hover,
     --topbar-right-padding: min(0.2rem, 1vw);
     --topbar-left-padding: min(0.2rem, 1vw);
     --topbar-left-gap: min(0.16rem, 0.8vw);
-    column-gap: min(0.35rem, 1.75vw);
+    --topbar-column-gap: min(0.35rem, 1.75vw);
   }
 
   .app-topbar-settings {
@@ -6404,7 +6408,7 @@ body::-webkit-scrollbar-thumb:hover,
     width: auto;
   }
 
-  .parse-page .view-tab .tab-face {
+  .parse-page :is(.view-toolbar, .gentufa-toolbar-fit-probe):not(.is-icons) > .view-tabs .tab-face {
     padding-inline: 0.72rem;
   }
 

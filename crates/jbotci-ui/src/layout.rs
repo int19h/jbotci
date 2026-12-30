@@ -625,9 +625,10 @@ pub(super) fn schedule_cukta_edition_release_fit_after_fonts_ready(
     });
 }
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn update_topbar_layout(
+fn update_topbar_layout(
     mut layout: Signal<TopbarLayout>,
     mut settings_open: Signal<bool>,
     next_layout: TopbarLayout,
@@ -638,21 +639,6 @@ pub(super) fn update_topbar_layout(
     if next_layout == TopbarLayout::FullBoth && *settings_open.peek() {
         settings_open.set(false);
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn schedule_topbar_settings_layout_measure(
-    layout: Signal<TopbarLayout>,
-    settings_open: Signal<bool>,
-) {
-    platform::schedule_visual_measure_task(move || async move {
-        update_topbar_layout(
-            layout,
-            settings_open,
-            measure_topbar_settings_layout_scheduled().await,
-        );
-    });
 }
 
 #[requires(true)]
@@ -694,43 +680,76 @@ pub(super) async fn scroll_active_topbar_nav_into_view_scheduled() {}
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) async fn measure_topbar_settings_layout_scheduled() -> TopbarLayout {
-    measure_topbar_settings_layout()
+pub(super) fn use_topbar_fit_observer(
+    layout: Signal<TopbarLayout>,
+    settings_open: Signal<bool>,
+) -> impl Fn() {
+    let mut observer = use_signal(|| None::<ElementResizeObserver>);
+    use_drop(move || drop(observer.write().take()));
+    let on_resize = use_callback(move |()| {
+        update_topbar_layout(layout, settings_open, measure_topbar_settings_layout());
+    });
+    move || {
+        let mut observer = observer;
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let Some(boxes) = document
+            .query_selector(".app-topbar-fit-probes")
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        if observer
+            .peek()
+            .as_ref()
+            .is_some_and(|attached| attached.watches(&boxes))
+        {
+            return;
+        }
+        let Ok(probes) = boxes.query_selector_all(":scope > div") else {
+            return;
+        };
+        let mut watched = vec![&boxes];
+        let probes = (0..probes.length())
+            .filter_map(|index| probes.item(index)?.dyn_into::<web_sys::Element>().ok())
+            .collect::<Vec<_>>();
+        watched.extend(probes.iter());
+        drop(observer.write().take());
+        observer.set(ElementResizeObserver::attach(
+            boxes.clone(),
+            &watched,
+            on_resize,
+        ));
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) async fn measure_topbar_settings_layout_scheduled() -> TopbarLayout {
-    let mut layout = None;
-    for delay_ms in [0, 16, 64] {
-        platform::sleep_ms(delay_ms).await;
-        layout = measure_topbar_settings_layout_desktop().await;
-        if layout.is_some() {
-            break;
-        }
-    }
-    layout.unwrap_or(TopbarLayout::FullBoth)
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(true)]
-#[ensures(ret == TopbarLayout::FullBoth)]
-pub(super) async fn measure_topbar_settings_layout_scheduled() -> TopbarLayout {
-    TopbarLayout::FullBoth
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn schedule_topbar_settings_layout_after_fonts_ready(
-    document: &web_sys::Document,
+pub(super) fn use_topbar_fit_observer(
+    mount: DesktopMountId,
     layout: Signal<TopbarLayout>,
     settings_open: Signal<bool>,
-) {
-    platform::schedule_after_fonts_ready(document, move || async move {
-        schedule_topbar_settings_layout_measure(layout, settings_open);
-    });
+) -> Callback<()> {
+    use_desktop_page_observer(
+        "topbar-fit",
+        mount,
+        r#"
+        observePageBoxes(bridge, root => {
+            const boxes = root.querySelector(".app-topbar-fit-probes");
+            return boxes ? [boxes, ...boxes.children] : [];
+        });
+        "#,
+        move || {
+            platform::schedule_visual_measure_task(move || async move {
+                if let Some(next_layout) = measure_topbar_settings_layout_desktop().await {
+                    update_topbar_layout(layout, settings_open, next_layout);
+                }
+            })
+        },
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -743,12 +762,16 @@ pub(super) fn measure_topbar_settings_layout() -> TopbarLayout {
     if !topbar_styles_ready(&document) {
         return TopbarLayout::FullBoth;
     }
-    let Some(inner) = document.query_selector(".app-topbar-inner").ok().flatten() else {
+    let Some(boxes) = document
+        .query_selector(".app-topbar-fit-probes")
+        .ok()
+        .flatten()
+    else {
         return TopbarLayout::FullBoth;
     };
-    let available = inner.get_bounding_client_rect().width() - topbar_column_gap(&inner);
+    let available = boxes.get_bounding_client_rect().width();
     let width = |selector: &str| {
-        inner
+        boxes
             .query_selector(selector)
             .ok()
             .flatten()
@@ -773,15 +796,15 @@ pub(super) fn measure_topbar_settings_layout() -> TopbarLayout {
 pub(super) async fn measure_topbar_settings_layout_desktop() -> Option<TopbarLayout> {
     let fits: [bool; TopbarLayout::MEASURED.len()] = eval_in_app_shell(
         r#"
-        const inner = jbotciShell.querySelector(".app-topbar-inner");
-        if (!inner || !getComputedStyle(jbotciShell).getPropertyValue("--topbar-bg").trim()) {
+        const boxes = jbotciShell.querySelector(".app-topbar-fit-probes");
+        if (!boxes || !getComputedStyle(jbotciShell).getPropertyValue("--topbar-bg").trim()) {
             return null;
         }
         const width = element => element.getBoundingClientRect().width;
-        const available = width(inner) - parseFloat(getComputedStyle(inner).columnGap);
-        const normalFind = width(inner.querySelector(".app-topbar-find-normal-probe"));
-        const leastFind = width(inner.querySelector(".app-topbar-find-least-probe"));
-        return Array.from(inner.querySelectorAll(".app-topbar-fit-probe"), probe =>
+        const available = width(boxes);
+        const normalFind = width(boxes.querySelector(".app-topbar-find-normal-probe"));
+        const leastFind = width(boxes.querySelector(".app-topbar-find-least-probe"));
+        return Array.from(boxes.querySelectorAll(".app-topbar-fit-probe"), probe =>
             width(probe) + (probe.classList.contains("is-tight") ? leastFind : normalFind) <= available
         );
         "#,
@@ -830,18 +853,6 @@ pub(super) fn topbar_styles_ready(document: &web_sys::Document) -> bool {
         .get_property_value("--topbar-bg")
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
-#[ensures(ret >= 0.0)]
-pub(super) fn topbar_column_gap(element: &web_sys::Element) -> f64 {
-    web_sys::window()
-        .and_then(|window| window.get_computed_style(element).ok().flatten())
-        .and_then(|style| style.get_property_value("column-gap").ok())
-        .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .unwrap_or(0.0)
 }
 
 /// The room the vlacku controls have, and the room each arrangement needs, in
@@ -4830,8 +4841,6 @@ struct ShellDomHandlers {
 #[ensures(true)]
 pub(super) fn use_shell_dom_handlers(
     jvozba_available: Signal<bool>,
-    topbar_layout: Signal<TopbarLayout>,
-    topbar_settings_open: Signal<bool>,
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
@@ -4859,7 +4868,6 @@ pub(super) fn use_shell_dom_handlers(
     let update_layout = move || {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
-        schedule_topbar_settings_layout_measure(topbar_layout, topbar_settings_open);
         update_vlacku_jvozba_availability(jvozba_available);
         update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
         schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
@@ -4875,7 +4883,6 @@ pub(super) fn use_shell_dom_handlers(
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
-            schedule_topbar_settings_layout_measure(topbar_layout, topbar_settings_open);
             schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);
             schedule_vlacku_jvozba_pane_metrics_sync();
         }
@@ -4961,11 +4968,6 @@ pub(super) fn use_shell_dom_handlers(
 
         schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
         schedule_gentufa_tree_layout_after_fonts_ready(&document);
-        schedule_topbar_settings_layout_after_fonts_ready(
-            &document,
-            topbar_layout,
-            topbar_settings_open,
-        );
         schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
         restore_scroll_for_current_url();
@@ -4987,8 +4989,6 @@ enum DesktopLayoutEvent {
 pub(super) fn use_shell_dom_handlers(
     mount: DesktopMountId,
     jvozba_available: Signal<bool>,
-    topbar_layout: Signal<TopbarLayout>,
-    topbar_settings_open: Signal<bool>,
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
@@ -5011,7 +5011,6 @@ pub(super) fn use_shell_dom_handlers(
                     schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
                     schedule_gentufa_block_reference_layout();
                     schedule_gentufa_tree_layout();
-                    schedule_topbar_settings_layout_measure(topbar_layout, topbar_settings_open);
                     update_vlacku_jvozba_availability(jvozba_available);
                     update_cukta_toc_forced_autohide(cukta_toc_forced_autohide);
                     schedule_cukta_edition_release_fit_measure(cukta_edition_release_fits);

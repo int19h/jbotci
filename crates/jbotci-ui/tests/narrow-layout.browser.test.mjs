@@ -110,6 +110,98 @@ function barState({ theme, script, logoWidth, tight, carousel }, fullWidth) {
   return script ? 1 : theme ? 2 : 3;
 }
 
+async function checkBarFit(page, expectedCarousel) {
+  await painted(page);
+  const result = await page.evaluate(() => {
+    const bar = document.querySelector(".app-topbar-inner");
+    const width = (element) => element.getBoundingClientRect().width;
+    const available = width(bar) - Number.parseFloat(getComputedStyle(bar).columnGap);
+    const normal = width(bar.querySelector(".app-topbar-find-normal-probe"));
+    const least = width(bar.querySelector(".app-topbar-find-least-probe"));
+    const probes = [...bar.querySelectorAll(".app-topbar-fit-probe")];
+    const firstFit = probes.findIndex((probe) =>
+      width(probe) + (probe.classList.contains("is-tight") ? least : normal) <= available);
+    const find = bar.querySelector(".app-topbar-right .page-find-control").getBoundingClientRect();
+    return {
+      firstFit: firstFit === -1 ? 7 : firstFit + 1,
+      fullLogo: width(probes[0].querySelector(".app-topbar-brand-logo")),
+      findRight: find.right,
+      width: innerWidth,
+      resizes: window.barTestResizes,
+    };
+  });
+  assert.equal(result.firstFit === 7, expectedCarousel, "the probe widths cross the carousel boundary");
+  const drawn = await snapshot(page);
+  assert.equal(barState(drawn.top, result.fullLogo), result.firstFit, "the bar uses the first state that fits");
+  assert.ok(result.findRight <= result.width + 1, "Find fits inside the window");
+  assert.equal(result.resizes, 0, "the viewport did not resize");
+  await painted(page);
+  assert.deepEqual((await snapshot(page)).top, drawn.top, "the layout stays settled");
+}
+
+test("the bar refits when the text size changes at a fixed width", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 393, height: 760 } });
+  const page = await open(context);
+  await page.evaluate(() => {
+    window.barTestResizes = 0;
+    window.addEventListener("resize", () => window.barTestResizes++);
+  });
+  for (const percent of [100, 150, 100]) {
+    await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+    await checkBarFit(page, percent === 150);
+  }
+  await context.close();
+});
+
+test("the bar refits when a font arrives after the stylesheet", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 393, height: 760 } });
+  const page = await open(context);
+  await page.waitForLoadState("load");
+  const fontUrl = await page.evaluate(() => {
+    window.barTestResizes = 0;
+    window.addEventListener("resize", () => window.barTestResizes++);
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        if (rule instanceof CSSFontFaceRule && rule.style.fontFamily.includes("Noto Sans") &&
+            rule.style.fontStyle === "normal") {
+          return new URL(rule.style.getPropertyValue("src").match(/url\(["']?([^"')]+)["']?\)/)[1], sheet.href ?? location.href).href;
+        }
+      }
+    }
+  });
+  assert.ok(fontUrl, "the shipped Noto Sans font is available");
+  const font = await context.request.get(fontUrl);
+  assert.ok(font.ok());
+  const arrived = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  await page.route("**/late-topbar-font.ttf", async (route) => {
+    requested.resolve();
+    await arrived.promise;
+    await route.fulfill({ contentType: "font/ttf", body: await font.body() });
+  });
+  await page.addStyleTag({ content: `
+    @font-face {
+      font-family: "Late test face";
+      src: url("/late-topbar-font.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: swap;
+      size-adjust: 170%;
+    }
+    .app-topbar { --ui-font: "Late test face", "Noto Sans", sans-serif; }
+  ` });
+  try {
+    await requested.promise;
+    await checkBarFit(page, false);
+  } finally {
+    arrived.resolve();
+  }
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await checkBarFit(page, true);
+  await context.close();
+});
+
 function checkToolbar(layout, expected) {
   assert.equal(toolState(layout), expected);
   assert.deepEqual(layout.tabs.map((tab) => tab.label).sort(), tabNames.toSorted());
@@ -338,6 +430,32 @@ test("the real results, tab names, and search work in narrow layouts", { skip: !
   await context.close();
 });
 
+async function selectView(page, name) {
+  const view = page.locator(toolbar).getByRole("button", { name, exact: true });
+  await view.focus();
+  await page.keyboard.press("Enter");
+  await painted(page);
+  assert.equal(await view.getAttribute("aria-current"), "page");
+}
+
+async function checkIconFaces(page, selection) {
+  const faces = await page.locator(`${toolbar} button`).evaluateAll((buttons) => buttons.map((button) => {
+    const box = button.getBoundingClientRect();
+    const face = button.querySelector(".tab-face").getBoundingClientRect();
+    const y = (face.top + face.bottom) / 2;
+    const hits = [face.left + 2, face.right - 2].map((x) =>
+      document.elementFromPoint(x, y)?.closest("button") === button);
+    return { name: button.getAttribute("aria-label"), box: box.toJSON(), face: face.toJSON(), hits };
+  }));
+  assert.equal(faces.length, 6);
+  for (const { name, box, face, hits } of faces) {
+    const label = `${selection}, ${name}`;
+    assert.ok(face.left >= box.left && face.right <= box.right + 0.1 &&
+      face.top >= box.top && face.bottom <= box.bottom, `${label}: face ${face.width}px, button ${box.width}px`);
+    assert.deepEqual(hits, [true, true], `${label}: hits near the left and right edges`);
+  }
+}
+
 test("the six icon tabs reach their measured least width together", { skip: !url, timeout: 60_000 }, async (t) => {
   const browser = await launch(t);
   const context = await browser.newContext({ viewport: { width: 393, height: 760 } });
@@ -357,9 +475,35 @@ test("the six icon tabs reach their measured least width together", { skip: !url
   checkToolbar(tight, 3);
   assert.ok(Math.abs(tight.output.left - tight.views.right - 0.35 * 24) < 0.1);
   assert.ok(tight.tabs.every((tab) => Math.abs(tab.width - (1.65 * 24 + 2)) < 0.1));
+  for (const name of ["Blocks", "Tree"]) {
+    await selectView(page, name);
+    await checkIconFaces(page, `minimum width, ${name} selected`);
+  }
   await container.evaluate((el, width) => { el.style.width = `${width}px`; }, minimum - 1);
   await painted(page);
   checkToolbar(await snapshot(page), 4);
+  await context.close();
+});
+
+test("each icon face fits its button and hits at both edges", { skip: !url, timeout: 60_000 }, async (t) => {
+  const browser = await launch(t);
+  const context = await browser.newContext({ viewport: { width: 320, height: 760 } });
+  const page = await open(context, undefined, undefined, { glosses: "true" });
+  for (const [width, percent] of [[320, 150], [393, 200]]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, percent);
+    await painted(page);
+    const layout = await snapshot(page);
+    assert.equal(toolState(layout), layout.gutter > 0 && percent === 200 ? 4 : 3);
+    for (const name of ["Blocks", "Tree"]) {
+      await selectView(page, name);
+      if (shots && width === 320 && name === "Blocks") {
+        await mkdir(shots, { recursive: true });
+        await page.screenshot({ path: join(shots, "320-150-percent.png"), animations: "disabled" });
+      }
+      await checkIconFaces(page, `${width}px, ${percent}%, ${name} selected`);
+    }
+  }
   await context.close();
 });
 

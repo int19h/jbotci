@@ -515,8 +515,6 @@ pub(super) fn AppShell() -> Element {
     #[cfg(target_arch = "wasm32")]
     let mut mount_shell_dom_handlers = use_shell_dom_handlers(
         jvozba_available,
-        topbar_layout,
-        topbar_settings_open,
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         toolbar_layout,
@@ -533,14 +531,17 @@ pub(super) fn AppShell() -> Element {
     let mut mount_shell_dom_handlers = use_shell_dom_handlers(
         desktop_mount,
         jvozba_available,
-        topbar_layout,
-        topbar_settings_open,
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         vlacku_controls,
         toolbar_layout,
         reference_hover,
     );
+    #[cfg(target_arch = "wasm32")]
+    let mount_topbar_fit = use_topbar_fit_observer(topbar_layout, topbar_settings_open);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let mount_topbar_fit =
+        use_topbar_fit_observer(desktop_mount, topbar_layout, topbar_settings_open);
     let scroll_base_path = base_path.clone();
     let scroll_route_location = current_route_location.clone();
     use_effect(use_reactive(
@@ -1190,14 +1191,6 @@ pub(super) fn AppShell() -> Element {
         }
     });
     use_effect(move || {
-        let _ = (
-            *route.read(),
-            settings.read().theme,
-            settings.read().orthography,
-        );
-        schedule_topbar_settings_layout_measure(topbar_layout, topbar_settings_open);
-    });
-    use_effect(move || {
         let _ = (*route.read(), *topbar_layout.read());
         schedule_topbar_active_nav_sync();
         if *route.read() == AppRoute::Vlacku {
@@ -1245,6 +1238,10 @@ pub(super) fn AppShell() -> Element {
             onmounted: move |_| {
                 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
                 mount_shell_dom_handlers();
+                #[cfg(target_arch = "wasm32")]
+                mount_topbar_fit();
+                #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+                mount_topbar_fit.call(());
             },
             onclick: move |_| close_reference_cards(reference_hover, false),
             onkeydown: move |event| {

@@ -510,7 +510,7 @@ for (const [view, otherTab] of [["blocks", "Tree"], ["tree", "Blocks"]]) {
     // The other view draws the same labels. Nothing stays open or selected.
     await (await marker(first.source)).click();
     await page.waitForSelector("#reference-tooltip-overlay");
-    await page.locator(`.view-tabs button[data-label="${otherTab}"]:enabled`).first().click();
+    await page.locator("#gentufa-view-toolbar").getByRole("button", { name: otherTab, exact: true }).click();
     await page.waitForFunction(
       (tree) => Boolean(document.querySelector(".parse-page .parse-table .ref-var")) === tree,
       otherTab === "Tree",
