@@ -10670,6 +10670,23 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn gentufa_ipa_shows_the_pause_after_a_letter_name() {
+        let request = GentufaWebRequest {
+            text: "by klama".to_owned(),
+            options: GentufaWebOptions::default(),
+        };
+        let GentufaWebResult::Success(success) = parse_gentufa_indexed_for_web(
+            &jbotci_source::IndexedSource::borrowed(&request.text),
+            &request.options,
+        ) else {
+            panic!("expected successful parse");
+        };
+        assert_eq!(pronunciation_text(&success.ipa_text), "bə ˈʔkla.ma");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn simple_parse_builds_v0_style_block_spans() {
         let request = GentufaWebRequest {
             text: "mi klama le zarci".to_owned(),

@@ -1141,7 +1141,7 @@ mod tests {
             ("lo'u mi le'u", "ˈlo.hu mi ˈle.hu"),
             ("mi bu", "mi bu"),
             ("mi zei do", "mi zej do"),
-            ("zoi gy raw_payload gy", "zoj gə raw_payload gə"),
+            ("zoi gy raw_payload gy", "zoj gə ʔraw_payload ʔgə"),
             ("bolxada", "bol.ˈxa.da"),
             ("dikyjvo", "ˈdi.kə.ʒvo"),
             ("bisydja", "ˈbi.sə.dʒa"),
@@ -2167,7 +2167,7 @@ mod bounded_output_tests {
     #[requires(true)]
     #[ensures(true)]
     fn morphology_formats_refuse_one_byte_below_the_exact_output() {
-        let source = "mi klama lo zarci";
+        let source = "by klama lo zarci";
         let words = jbotci_morphology::segment_words_with_modifiers(source).expect("morphology");
         for indent in [
             Indentation::compact(),
@@ -2214,6 +2214,7 @@ mod bounded_output_tests {
                     format!("{words:#?}\n")
                 },
             ];
+            assert_eq!(outputs[3], "bə ˈʔkla.ma lo ˈzar.ʃi");
             for (format, expected) in outputs.iter().enumerate() {
                 for bytes in [expected.len() - 1, expected.len()] {
                     let limit = ByteLimit::new(bytes).unwrap();
