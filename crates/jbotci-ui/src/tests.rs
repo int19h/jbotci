@@ -4326,6 +4326,111 @@ fn diagnostic_input_tooltip_card_uses_opaque_background_variable() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn free_modifier_app_link_opens_section_21_3_12_at_the_rule() {
+    let before_reads = jbotci_cll::embedded_site_access_count();
+    let part = diagnostic_test_part(DiagnosticTextRole::Construct, "free modifier");
+    let href = diagnostic_text_part_href(&part, "/jbotci");
+    assert_eq!(
+        jbotci_cll::embedded_site_access_count(),
+        before_reads,
+        "building an EBNF rule link must not read the embedded book"
+    );
+    assert_eq!(
+        href.as_deref(),
+        Some("/jbotci/cukta/section/ebnf-free#ebnf-rule-free")
+    );
+
+    let site = jbotci_cll::embedded_cll_site().expect("embedded CLL loads");
+    let section =
+        jbotci_cll::cll_lookup_section(site, "ebnf-free").expect("ebnf-free section exists");
+    assert_eq!(
+        section.number.map(|number| number.to_string()).as_deref(),
+        Some("21.3.12")
+    );
+    let matches = section
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            jbotci_cll::CllBlock::Ebnf { entries, .. } => Some(entries),
+            _ => None,
+        })
+        .flatten()
+        .filter(|entry| entry.anchor_id == "ebnf-rule-free")
+        .count();
+    assert_eq!(matches, 1);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn every_diagnostic_ebnf_rule_app_link_matches_an_imported_anchor_or_omits_link() {
+    let before_reads = jbotci_cll::embedded_site_access_count();
+    let resolved = jbotci_diagnostics::diagnostic_ebnf_rule_mappings()
+        .map(|mapping| {
+            let part = diagnostic_test_part(mapping.role, mapping.text);
+            let href = diagnostic_text_part_href(&part, "/jbotci");
+            (mapping, href)
+        })
+        .collect::<Vec<_>>();
+    let missing_part = diagnostic_text_render_part(
+        DiagnosticTextRole::Construct,
+        "missing rule".to_owned(),
+        Some(new!(jbotci_diagnostics::DiagnosticTextLink::EbnfRule {
+            rule_name: "not-a-book-rule".to_owned(),
+        })),
+    );
+    let missing_href = diagnostic_text_part_href(&missing_part, "/jbotci");
+    assert_eq!(
+        jbotci_cll::embedded_site_access_count(),
+        before_reads,
+        "building EBNF rule links must not read the embedded book"
+    );
+    assert_eq!(missing_href, None);
+    assert!(!resolved.is_empty());
+
+    let site = jbotci_cll::embedded_cll_site().expect("embedded CLL loads");
+    for (mapping, href) in resolved {
+        let Some(href) = href else {
+            continue;
+        };
+        let target = href
+            .strip_prefix("/jbotci/cukta/section/")
+            .unwrap_or_else(|| {
+                panic!(
+                    "unexpected app link for {:?} ({}): {href}",
+                    mapping.text, mapping.rule_name
+                )
+            });
+        let (section_id, anchor_id) = target
+            .split_once('#')
+            .unwrap_or_else(|| panic!("link missing anchor for {}: {target}", mapping.rule_name));
+        let section = jbotci_cll::cll_lookup_section(site, section_id).unwrap_or_else(|| {
+            panic!(
+                "section {section_id:?} not found in imported book for rule {:?}",
+                mapping.rule_name
+            )
+        });
+        let anchor_matches = section
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                jbotci_cll::CllBlock::Ebnf { entries, .. } => Some(entries),
+                _ => None,
+            })
+            .flatten()
+            .filter(|entry| entry.anchor_id == anchor_id)
+            .count();
+        assert_eq!(
+            anchor_matches, 1,
+            "section {section_id:?} must contain exactly one anchor {anchor_id:?} for rule {:?}",
+            mapping.rule_name
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn diagnostic_token_links_follow_cukta_and_vlacku_conventions() {
     let word = diagnostic_test_part(DiagnosticTextRole::SpecificWord, "fe'e");
     let selmaho = diagnostic_test_part(DiagnosticTextRole::Selmaho, "BAI");
@@ -4347,11 +4452,11 @@ fn diagnostic_token_links_follow_cukta_and_vlacku_conventions() {
     );
     assert_eq!(
         diagnostic_text_part_href(&construct, "/jbotci").as_deref(),
-        Some("/jbotci/cukta/section/section-EBNF#ebnf-rule-sumti")
+        Some("/jbotci/cukta/section/ebnf-sumti#ebnf-rule-sumti")
     );
     assert_eq!(
         diagnostic_text_part_href(&statement, "/jbotci").as_deref(),
-        Some("/jbotci/cukta/section/section-EBNF#ebnf-rule-statement")
+        Some("/jbotci/cukta/section/ebnf-statements#ebnf-rule-statement")
     );
 }
 
@@ -4376,9 +4481,13 @@ fn diagnostic_construct_links_cover_new_syntax_constructs() {
         let part = diagnostic_test_part(DiagnosticTextRole::Construct, construct);
         let expected_href = diagnostic_ebnf_rule_href("/jbotci", rule);
 
+        assert!(
+            expected_href.is_some(),
+            "expected defined EBNF rule link for {construct:?} ({rule:?})"
+        );
         assert_eq!(
-            diagnostic_text_part_href(&part, "/jbotci").as_deref(),
-            Some(expected_href.as_str()),
+            diagnostic_text_part_href(&part, "/jbotci"),
+            expected_href,
             "unexpected link for diagnostic construct {construct:?}",
         );
     }
