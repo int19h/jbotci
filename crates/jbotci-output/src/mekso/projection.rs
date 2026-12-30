@@ -6364,6 +6364,56 @@ mod tests {
         }
     }
 
+    /// Each child of a named infix stands for words of its own: a spacer
+    /// and a numeral that the notation supplies are rejected in each of
+    /// the three positions. The valid record keeps the gap that `bi'e`
+    /// leaves between its operands and round-trips.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn worker_json_rejects_a_named_infix_child_without_words() {
+        let valid = [
+            r#"{"kind":"numeral","text":"3","words":[3,4]}"#,
+            r#"{"kind":"literal","parts":["gei"],"words":[5,6]}"#,
+            r#"{"kind":"numeral","text":"4","words":[6,7]}"#,
+        ];
+        for (position, wordless) in [
+            (0, r#"{"kind":"space"}"#),
+            (0, r#"{"kind":"numeral","text":"1","words":null}"#),
+            (1, r#"{"kind":"space"}"#),
+            (1, r#"{"kind":"numeral","text":"1","words":null}"#),
+            (2, r#"{"kind":"space"}"#),
+            (2, r#"{"kind":"numeral","text":"1","words":null}"#),
+        ] {
+            let mut children = valid;
+            children[position] = wordless;
+            let json = format!(
+                r#"[{{"kind":"named-infix","words":[3,7]}},{}]"#,
+                children.join(",")
+            );
+            assert!(
+                serde_json::from_str::<MeksoExpr>(&json).is_err(),
+                "{json} must not decode"
+            );
+        }
+        // `bi'e` stands at 4, between the left operand and the operator.
+        let json = format!(
+            r#"[{{"kind":"named-infix","words":[3,7]}},{}]"#,
+            valid.join(",")
+        );
+        let decoded = serde_json::from_str::<MeksoExpr>(&json).expect("a valid record decodes");
+        assert_eq!(
+            outline(&decoded),
+            "named-infix 3..7 (num 3 3..4, text gei 5..6, num 4 6..7)"
+        );
+        let encoded = serde_json::to_string(&decoded).expect("serialize");
+        assert_eq!(encoded, json);
+        assert_eq!(
+            serde_json::from_str::<MeksoExpr>(&encoded).expect("deserialize"),
+            decoded
+        );
+    }
+
     /// Redundant `vei` keeps a written pair and changes no reading.
     #[test]
     #[requires(true)]
