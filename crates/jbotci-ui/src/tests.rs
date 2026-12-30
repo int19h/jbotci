@@ -7,6 +7,79 @@ use std::num::NonZeroUsize;
 
 const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_applies_saved_dialect_to_stressed_cmavo() {
+    const CHILD: &str = "JBOTCI_UI_DIALECT_SETTINGS_CHILD";
+    const TEST: &str = "tests::gentufa_applies_saved_dialect_to_stressed_cmavo";
+    // The child has its own settings store, so it can save a dialect while
+    // other tests use settings in the parent.
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(TEST),
+            "Settings test child failed: {}\n{stdout}\n{stderr}",
+            output.status
+        );
+        return;
+    }
+
+    let mut dom = VirtualDom::new(|| rsx! {});
+    dom.rebuild_in_place();
+    dom.in_scope(ScopeId::ROOT, || {
+        let settings = Signal::new(DialectSettings {
+            custom_dialects: vec![CustomDialect {
+                name: "demo".to_owned(),
+                definition: "()".to_owned(),
+                show_in_gentufa: true,
+            }],
+            ..DialectSettings::default()
+        });
+        let selection = Signal::new(new!(DialectEditorSelection::Custom {
+            index: 0,
+            draft: None,
+        }));
+        update_custom_dialect_definition(settings, selection, "((mI -> dO))");
+    });
+    let saved = load_dialect_settings();
+    assert_eq!(saved.custom_dialects[0].definition, "((mI -> dO))");
+    assert!(
+        gentufa_picker_dialect_names(&saved)
+            .iter()
+            .any(|name| name == "demo")
+    );
+
+    let options = web_options(
+        UserSettings::default(),
+        GentufaDisplayState::default(),
+        GentufaWebViewMode::Blocks,
+        "demo".to_owned(),
+        &saved,
+    );
+    let analysis = jbotci_web_core::analyze_gentufa_morphology_indexed(
+        &IndexedSource::borrowed("mí .klama"),
+        &options,
+        &jbotci_interrupt::CancellationToken::never(),
+    )
+    .unwrap();
+    let morphology = analysis.morphology();
+    assert!(morphology.errors.is_empty(), "{:?}", morphology.errors);
+    let phonemes = morphology
+        .words
+        .iter()
+        .map(|word| word.bare_word().unwrap().phonemes().into_string())
+        .collect::<Vec<_>>();
+    assert_eq!(phonemes, ["do", "kláma"]);
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]

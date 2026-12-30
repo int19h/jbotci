@@ -7200,6 +7200,44 @@ fn indentation_eight_renders_json_and_tree_through_the_cli() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_dialect_matches_stressed_spellings() {
+    let outputs = ["ce .klama", "cE .klama", "cé .klama"].map(|input| {
+        let run = run_cli_capture(
+            &["jbotci", "gentufa", "--dialect", "ce-ki-tau", input],
+            false,
+        );
+        assert_eq!(run.status, CliStatus::Success, "{input}: {}", run.stderr);
+        run.stdout
+    });
+    assert_eq!(
+        outputs.map(|output| output.trim().to_owned()),
+        ["(ce'u kláma)"; 3]
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlasei_dialect_matches_stressed_spellings() {
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "vlasei",
+            "--format",
+            "brackets",
+            "--dialect",
+            "((mi -> do) (klama -> cadzu))",
+            "mí klama",
+        ],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::Success, "{}", run.stderr);
+    assert_eq!(run.stdout.trim(), "(do cádzu)");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn cli_checks_dialect_limits_at_configuration_and_expansion() {
     // Without the guard, twelve entries produce only 4,096 words.
     let chain = format!("({})", "(mi -> mi mi) ".repeat(12).trim_end());
@@ -7946,6 +7984,51 @@ fn blocks_render_a_quote_opener_after_zei() {
             assert!(svg.starts_with("<svg"), "{orthography} {text:?}: {svg}");
         }
     }
+}
+
+/// The parse leaves out a hesitation that a quote reader skips, so the views
+/// of the parsed words do not write it. Only a view of the source text does.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn views_of_parsed_words_leave_out_a_skipped_hesitation() {
+    let gentufa = |format| {
+        orthography_stdout(&[
+            "jbotci",
+            "gentufa",
+            "--orthography",
+            "cyrillic",
+            "--format",
+            format,
+            "zo .y. valsi cu klama",
+        ])
+    };
+    let words = "зо ва\u{301}лси шу кла\u{301}ма";
+    assert_eq!(gentufa("plain"), format!("{words}\n"));
+    let svg_texts = svg_text_contents(&gentufa("blocks"));
+    for word in words.split(' ') {
+        assert_eq!(
+            svg_texts.iter().filter(|text| *text == word).count(),
+            1,
+            "{word:?}: {svg_texts:?}"
+        );
+    }
+    assert!(
+        !svg_texts.iter().any(|text| text.contains(['y', 'ъ'])),
+        "{svg_texts:?}"
+    );
+
+    let vlasei = |options: &[&str]| {
+        let mut args = vec!["jbotci", "vlasei"];
+        args.extend_from_slice(options);
+        args.push("zo .y. valsi");
+        orthography_stdout(&args)
+    };
+    assert_eq!(
+        vlasei(&["--orthography", "cyrillic"]),
+        "(зо ва\u{301}лси)\n"
+    );
+    assert_eq!(vlasei(&["--format", "ipa"]), "zo ˈval.si\n");
 }
 
 /// The font family and the text content of each `<text>` element.

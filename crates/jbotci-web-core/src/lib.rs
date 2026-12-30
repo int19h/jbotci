@@ -12059,6 +12059,27 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reference_target_writes_a_hesitation_that_a_quote_reader_skips() {
+        let success = parse_success_with_options(
+            "zo .y. valsi cu klama",
+            GentufaWebOptions {
+                orthography: GentufaOrthography::Cyrillic,
+                ..GentufaWebOptions::default()
+            },
+        );
+        assert_eq!(success.surface_text, "зо .ъ. ва\u{301}лси шу кла\u{301}ма");
+        let outgoing = outgoing_tooltip_for_block(&success, "klama");
+        let x1 = outgoing
+            .rows
+            .iter()
+            .find(|row| row.label.latin_text() == "k<1>")
+            .expect("the x1 row");
+        assert_eq!(x1.target_text, "зо .ъ. ва\u{301}лси");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reference_labels_do_not_use_web_only_invented_names() {
         let success = parse_success("mi klama le zarci i do klama ri");
         let stems = all_reference_stems(&success);
