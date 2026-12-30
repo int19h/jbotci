@@ -23,14 +23,13 @@ use bityzba::{
 };
 use jbotci_cll::{
     CllBlock, CllError, CllExample, CllIndexEntryData, CllIndexPath, CllPageReferenceCollector,
-    CllPageReferences, CllParagraphRole, CllSearchChunkKind, CuktaSearchMode, CuktaSearchWindow,
-    CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID, DEFAULT_CUKTA_WEB_RESULT_COUNT,
-    MAX_CUKTA_RESULT_COUNT, chrestomathy_section_parse_href, cll_first_section_id,
-    cll_index_entries, cll_index_entry_id, cll_index_see_position, cll_lookup_section,
-    cll_next_section_id, cll_numbered_title, cll_previous_section_id,
-    cll_resolve_section_reference, cll_search_all_chunks, cll_search_chunk_href,
-    cll_section_chapter_title, cll_section_prelude_blocks, cukta_search, embedded_cll_site,
-    format_section_display_title, truncate_preview,
+    CllPageReferences, CllParagraphRole, CllSearchChunkKind, CllSection, CuktaSearchMode,
+    CuktaSearchWindow, CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID, DEFAULT_CUKTA_WEB_RESULT_COUNT,
+    MAX_CUKTA_RESULT_COUNT, chrestomathy_section_parse_href, cll_index_entries, cll_index_entry_id,
+    cll_index_see_position, cll_lookup_section, cll_next_section_id, cll_numbered_title,
+    cll_previous_section_id, cll_resolve_section_reference, cll_search_all_chunks,
+    cll_search_chunk_href, cll_section_chapter_title, cll_section_prelude_blocks, cukta_search,
+    embedded_cll_site, format_section_display_title, truncate_preview,
 };
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity,
@@ -2366,6 +2365,7 @@ pub struct CuktaSemanticSearchHit {
 #[invariant(::Section { .. } => true)]
 #[invariant(::Index { .. } => true)]
 #[invariant(::Search { .. } => true)]
+#[invariant(::MissingSection => true)]
 #[invariant(::Error { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2391,6 +2391,7 @@ pub enum CuktaPageKind {
         has_more: bool,
         load_more_href: Option<String>,
     },
+    MissingSection,
     Error {
         message: String,
     },
@@ -2401,6 +2402,10 @@ pub enum CuktaPageKind {
 #[invariant(
     matches!(page_kind, CuktaPageKind::Section { .. } | CuktaPageKind::Index { .. }) || references.is_empty(),
     "only a section and the index show text of the book"
+)]
+#[invariant(
+    !matches!(page_kind, CuktaPageKind::MissingSection) || current_section_id.is_none(),
+    "a missing section page has no current section ID"
 )]
 #[expensive_invariant(
     cukta_page_reference_names(references.examples(), page_kind).names_exactly(references),
@@ -2485,7 +2490,9 @@ fn cukta_page_reference_names<'a>(
                 }
             }
         }
-        CuktaPageKind::Search { .. } | CuktaPageKind::Error { .. } => {}
+        CuktaPageKind::Search { .. }
+        | CuktaPageKind::MissingSection
+        | CuktaPageKind::Error { .. } => {}
     }
     names
 }
@@ -3759,6 +3766,16 @@ pub fn build_vlacku_semantic_web_result_with_loading(
     })
 }
 
+#[requires(!reference.trim().is_empty())]
+#[ensures(true)]
+fn lookup_cukta_section<'a>(
+    site: &'a jbotci_cll::CllSite,
+    reference: &str,
+) -> Option<&'a CllSection> {
+    let section_id = cll_resolve_section_reference(site, reference)?;
+    cll_lookup_section(site, &section_id)
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPageData {
@@ -3769,34 +3786,30 @@ pub fn build_cukta_web_page(base_path: &str, state: &CuktaWebState) -> CuktaPage
     };
     let (current_section_id, page_kind) = match normalized_state.view {
         CuktaWebView::Section { reference } => {
-            let section_id = cll_resolve_section_reference(site, &reference)
-                .or_else(|| cll_first_section_id(site).map(str::to_owned))
-                .unwrap_or_else(|| DEFAULT_CUKTA_SECTION_ID.to_owned());
-            let Some(section) = cll_lookup_section(site, &section_id) else {
-                return CuktaPageData::message(
-                    build_cukta_toc(site, base_path, None),
-                    "CLL section not found.".to_owned(),
-                );
-            };
-            (
-                Some(section.section_id.clone()),
-                CuktaPageKind::Section {
-                    section_heading: new!(CuktaSectionHeading {
-                        number: section.number,
-                        title_inlines: section.title_inlines.clone(),
-                    }),
-                    section_parse_href: chrestomathy_section_parse_href(site, section),
-                    chapter_title: cll_section_chapter_title(site, &section.section_id),
-                    previous_section: cll_previous_section_id(site, &section.section_id).and_then(
-                        |section_id| build_cukta_section_link(site, base_path, section_id),
-                    ),
-                    next_section: cll_next_section_id(site, &section.section_id).and_then(
-                        |section_id| build_cukta_section_link(site, base_path, section_id),
-                    ),
-                    chapter_prelude_blocks: cll_section_prelude_blocks(site, section).to_vec(),
-                    blocks: section.blocks.clone(),
-                },
-            )
+            if let Some(section) = lookup_cukta_section(site, &reference) {
+                (
+                    Some(section.section_id.clone()),
+                    CuktaPageKind::Section {
+                        section_heading: new!(CuktaSectionHeading {
+                            number: section.number,
+                            title_inlines: section.title_inlines.clone(),
+                        }),
+                        section_parse_href: chrestomathy_section_parse_href(site, section),
+                        chapter_title: cll_section_chapter_title(site, &section.section_id),
+                        previous_section: cll_previous_section_id(site, &section.section_id)
+                            .and_then(|section_id| {
+                                build_cukta_section_link(site, base_path, section_id)
+                            }),
+                        next_section: cll_next_section_id(site, &section.section_id).and_then(
+                            |section_id| build_cukta_section_link(site, base_path, section_id),
+                        ),
+                        chapter_prelude_blocks: cll_section_prelude_blocks(site, section).to_vec(),
+                        blocks: section.blocks.clone(),
+                    },
+                )
+            } else {
+                (None, CuktaPageKind::MissingSection)
+            }
         }
         CuktaWebView::Index => (
             None,
@@ -5054,9 +5067,7 @@ fn build_cukta_page_meta(base_path: &str, state: &CuktaWebState) -> PageMeta {
             );
         }
     };
-    let Some(section) = cll_resolve_section_reference(site, reference)
-        .and_then(|section_id| cll_lookup_section(site, &section_id))
-    else {
+    let Some(section) = lookup_cukta_section(site, reference) else {
         return page_meta(
             "jbotci CLL - missing section".to_owned(),
             "The requested CLL section was not found.".to_owned(),
@@ -13781,8 +13792,9 @@ mod tests {
 
     /// The metadata before the worker answers names the same URL as the finished
     /// metadata. For the index and a search it is already finished. A reference
-    /// that the book does not have shows the first section, and its finished
-    /// metadata still says that the section is missing.
+    /// that the book does not have returns a missing-section page with no
+    /// selected section, and its finished metadata says that the section is
+    /// missing.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -13822,17 +13834,87 @@ mod tests {
             })
         );
 
-        let missing = cukta_section_view("no-such-section");
-        let (page, finished) = cukta_page_of_the_worker("/jbotci", missing);
-        assert_eq!(
-            page.current_section_id.as_deref(),
-            Some(DEFAULT_CUKTA_SECTION_ID)
-        );
-        assert_eq!(finished.title, "jbotci CLL - missing section");
-        assert_eq!(
-            finished.canonical_url,
-            "/jbotci/cukta/section/no-such-section"
-        );
+        for reference in ["99.99", "no-such-section"] {
+            let missing = cukta_section_view(reference);
+            let (page, finished) = cukta_page_of_the_worker("/jbotci", missing.clone());
+            assert_eq!(page.page_kind, CuktaPageKind::MissingSection);
+            assert_eq!(page.current_section_id, None);
+            assert!(page.references.is_empty());
+            assert!(!page.toc.is_empty());
+            assert!(!toc_has_current(&page.toc));
+            assert_eq!(
+                finished,
+                new!(PageMeta {
+                    title: "jbotci CLL - missing section".to_owned(),
+                    description: "The requested CLL section was not found.".to_owned(),
+                    canonical_url: format!("/jbotci/cukta/section/{reference}"),
+                    image: None,
+                })
+            );
+            assert_eq!(provisional(&missing).canonical_url, finished.canonical_url);
+
+            // A missing-section page cannot carry a current section ID or references.
+            let mut with_id = serde_json::to_value(&page).expect("missing page serializes");
+            with_id["current-section-id"] = serde_json::json!(DEFAULT_CUKTA_SECTION_ID);
+            assert!(serde_json::from_value::<CuktaPageData>(with_id).is_err());
+
+            let (section, _) =
+                cukta_page_of_the_worker("/jbotci", cukta_section_view("section-mi-series"));
+            let mut with_refs = serde_json::to_value(&page).expect("missing page serializes");
+            with_refs["references"] =
+                serde_json::to_value(&section.references).expect("references serialize");
+            assert!(serde_json::from_value::<CuktaPageData>(with_refs).is_err());
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn toc_has_current(nodes: &[CuktaTocNode]) -> bool {
+        nodes
+            .iter()
+            .any(|node| node.current || toc_has_current(&node.children))
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cukta_defaults_and_aliases_resolve_to_expected_sections() {
+        let default_route = parse_cukta_web_route("/cukta", "");
+        let blank = CuktaWebState {
+            view: CuktaWebView::Section {
+                reference: "   ".to_owned(),
+            },
+        };
+        let one_one = CuktaWebState {
+            view: CuktaWebView::Section {
+                reference: "1.1".to_owned(),
+            },
+        };
+        let c2 = CuktaWebState {
+            view: CuktaWebView::Section {
+                reference: "c2".to_owned(),
+            },
+        };
+
+        for (label, state, expected_id) in [
+            ("/cukta", default_route, "section-what-is-lojban"),
+            ("blank", blank, "section-what-is-lojban"),
+            ("1.1", one_one, "section-what-is-lojban"),
+            ("c2", c2, "section-bridi"),
+        ] {
+            let page = build_cukta_web_page("/jbotci", &state);
+            assert!(
+                matches!(page.page_kind, CuktaPageKind::Section { .. }),
+                "{label}: expected section page"
+            );
+            assert_eq!(
+                page.current_section_id.as_deref(),
+                Some(expected_id),
+                "{label}"
+            );
+            let meta = build_cukta_page_meta("/jbotci", &state);
+            assert_ne!(meta.title, "jbotci CLL - missing section", "{label}");
+        }
     }
 
     #[test]

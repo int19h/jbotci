@@ -1288,13 +1288,11 @@ pub(super) fn diagnostic_text_part_view(
                         to: route.clone(),
                         onclick_only: true,
                         onclick: move |_| {
-                            if let Some(pending_scroll) = pending_scroll.clone() {
-                                push_route_with_cukta_scroll_intent(
-                                    pending_cukta_scroll,
-                                    Some(pending_scroll),
-                                    click_route.clone(),
-                                );
-                            }
+                            push_route_with_cukta_scroll_intent(
+                                pending_cukta_scroll,
+                                pending_scroll.clone(),
+                                click_route.clone(),
+                            );
                         },
                         {children}
                     }
