@@ -11,6 +11,7 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
     output_terminal_width: Option<usize>,
     tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
+    show_embedding_setup_hint: bool,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
     validate_vlacku_input(&input)?;
@@ -19,7 +20,9 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
         match run_semantic_vlacku(&query, &options, tool_context) {
             Ok(output) => output,
             Err(error) => {
-                writeln!(stderr, "vlacku: {error}")?;
+                let message =
+                    super::semantic_search_error_message(&error, show_embedding_setup_hint);
+                writeln!(stderr, "vlacku: {message}")?;
                 return Ok(CliStatus::InvalidInput);
             }
         }
@@ -123,7 +126,7 @@ where
         DEFAULT_MODEL_KEY,
         entry_allowed,
     )
-    .map_err(|error| anyhow!(error.to_string()))
+    .map_err(anyhow::Error::new)
 }
 
 #[requires(true)]

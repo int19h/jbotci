@@ -720,29 +720,19 @@ fn composition_find_view(orthography: GentufaOrthography) -> PageFindView {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn semantic_update_message_renders_as_one_sentence() {
-    // An empty query draws the sentence with no match marks. A query that
-    // is part of the sentence would split the text, so a raw search of the
-    // HTML would miss it.
-    for (class_name, message) in [
-        ("dictionary-empty", SEMANTIC_UPDATE_RUNNING_MESSAGE),
-        (
-            "dictionary-empty cll-search-message",
-            SEMANTIC_UPDATE_CHECKING_MESSAGE,
-        ),
-    ] {
-        let texts = page_find_view_leaf_texts(|| {
+fn outdated_search_notice_links_settings_and_has_one_find_match() {
+    let message = "Semantic search data is out of date. Open Settings and press Update.";
+    for class_name in ["dictionary-empty", "dictionary-empty cll-search-message"] {
+        let texts = page_find_view_leaf_texts(move || {
             freeze_page_find_view(semantic_search_message_view(class_name, message))
         });
-        assert_eq!(texts, vec![message.to_owned()]);
-        let (html, count) = render_page_find_view_case("", || {
+        assert_eq!(texts.concat(), message);
+        let (html, count) = render_page_find_view_case("Settings", move || {
             freeze_page_find_view(semantic_search_message_view(class_name, message))
         });
-        assert_eq!(count, 0, "{html}");
-        assert!(html.contains(message), "{html}");
-        assert!(html.contains(&format!("class=\"{class_name}\"")), "{html}");
-        assert!(!html.contains("href="), "{html}");
-        assert!(!html.contains(SEMANTIC_SEARCH_SETUP_MESSAGE), "{html}");
+        assert_eq!(count, 1, "{html}");
+        assert_eq!(html.matches("href=").count(), 1, "{html}");
+        assert!(html.contains("href=\"/settings\""), "{html}");
     }
 }
 

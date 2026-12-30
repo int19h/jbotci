@@ -274,7 +274,8 @@ resolveActiveModel = async () => {
 };
 putMeta = async () => {};
 getMeta = async () => null;
-installPackForSetup = async () => ({ installed: true });
+deleteMeta = async () => {};
+loadRemotePackIfAvailable = async () => ({ loaded: true });
 `;
   // Replace the loader that ensureModel calls. The real ensureModel clears
   // modelLoadPromise after a rejection, so the next request can try again.
@@ -469,10 +470,9 @@ function embeddingClient() {
   });
 }
 
-function embeddingSetupPayload(allowBrowserLocalBuild) {
+function embeddingSetupPayload() {
   return {
     corpusJson: embeddingCorpusJson,
-    allowBrowserLocalBuild,
     remoteBaseUrl: "https://fixture.invalid",
   };
 }
@@ -537,28 +537,26 @@ function useEmbeddingWorkers() {
 test("a failed embedding module retires its worker and the next setup uses a fresh one", async () => {
   const restore = useEmbeddingWorkers();
   try {
-    for (const allowBrowserLocalBuild of [true, false]) {
-      embeddingModes.length = 0;
-      embeddingWorkers.length = 0;
-      embeddingModes.push("fatal", "success");
-      const client = embeddingClient();
-      const first = client.request("embedding-setup", embeddingSetupPayload(allowBrowserLocalBuild));
-      await assert.rejects(first);
-      assert.equal(embeddingWorkers.length, 1);
-      const failed = embeddingWorkers[0];
-      assert.equal(failed.mode, "fatal");
-      assert.equal(failed.terminated, true, "the failed module retires its worker");
-      assert.equal(failed.posted.filter((message) => message.kind !== "warm").length, 1);
-      assert.equal(failed.sent.some((message) => message.fatal === true), true);
-      const second = client.request("embedding-setup", embeddingSetupPayload(true));
-      const value = await second;
-      assert.ok(value);
-      assert.equal(embeddingWorkers.length, 2);
-      assert.notEqual(embeddingWorkers[1], failed, "the next request uses a fresh worker");
-      assert.equal(embeddingWorkers[1].terminated, false);
-      assert.equal(embeddingWorkers[1].mode, "success");
-      client.terminateAllWorkers();
-    }
+    embeddingModes.length = 0;
+    embeddingWorkers.length = 0;
+    embeddingModes.push("fatal", "success");
+    const client = embeddingClient();
+    const first = client.request("embedding-setup", embeddingSetupPayload());
+    await assert.rejects(first);
+    assert.equal(embeddingWorkers.length, 1);
+    const failed = embeddingWorkers[0];
+    assert.equal(failed.mode, "fatal");
+    assert.equal(failed.terminated, true, "the failed module retires its worker");
+    assert.equal(failed.posted.filter((message) => message.kind !== "warm").length, 1);
+    assert.equal(failed.sent.some((message) => message.fatal === true), true);
+    const second = client.request("embedding-setup", embeddingSetupPayload());
+    const value = await second;
+    assert.ok(value);
+    assert.equal(embeddingWorkers.length, 2);
+    assert.notEqual(embeddingWorkers[1], failed, "the next request uses a fresh worker");
+    assert.equal(embeddingWorkers[1].terminated, false);
+    assert.equal(embeddingWorkers[1].mode, "success");
+    client.terminateAllWorkers();
   } finally {
     restore();
   }
@@ -569,14 +567,14 @@ test("an ordinary embedding model failure keeps the worker", async () => {
   try {
     embeddingModes.push("ordinary");
     const client = embeddingClient();
-    const first = client.request("embedding-setup", embeddingSetupPayload(true));
+    const first = client.request("embedding-setup", embeddingSetupPayload());
     await assert.rejects(first, /offline/);
     assert.equal(embeddingWorkers.length, 1);
     const worker = embeddingWorkers[0];
     assert.equal(worker.terminated, false, "an ordinary model failure keeps the worker");
     assert.equal(worker.sent.some((message) => message.fatal === true), false);
     assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 1);
-    const second = client.request("embedding-setup", embeddingSetupPayload(true));
+    const second = client.request("embedding-setup", embeddingSetupPayload());
     const value = await second;
     assert.ok(value);
     assert.equal(embeddingWorkers.length, 1);
@@ -588,12 +586,11 @@ test("an ordinary embedding model failure keeps the worker", async () => {
   }
 });
 
-test("a failed session start retires the worker for search and both setup modes", async () => {
+test("a failed session start retires the worker for search and setup", async () => {
   const restore = useEmbeddingWorkers();
   try {
     const requests = [
-      ["manual setup", "embedding-setup", embeddingSetupPayload(true)],
-      ["automatic setup", "embedding-setup", embeddingSetupPayload(false)],
+      ["setup", "embedding-setup", embeddingSetupPayload()],
       ["search", "embedding-search", embeddingSearchPayload()],
     ];
     for (const [name, channel, payload] of requests) {
@@ -608,7 +605,7 @@ test("a failed session start retires the worker for search and both setup modes"
       assert.equal(failed.terminated, true, `${name} retires the worker`);
       assert.equal(failed.posted.filter((message) => message.kind !== "warm").length, 1, name);
       assert.equal(failed.sent.some((message) => message.fatal === true), true, name);
-      const second = client.request("embedding-setup", embeddingSetupPayload(true));
+      const second = client.request("embedding-setup", embeddingSetupPayload());
       const value = await second;
       assert.ok(value, name);
       assert.equal(embeddingWorkers.length, 2, name);
@@ -643,14 +640,14 @@ test("an ordinary model fetch keeps the worker and the next request retries ther
   try {
     embeddingModes.push("fetch");
     const client = embeddingClient();
-    const first = client.request("embedding-setup", embeddingSetupPayload(true));
+    const first = client.request("embedding-setup", embeddingSetupPayload());
     await assert.rejects(first, /offline/);
     assert.equal(embeddingWorkers.length, 1);
     const worker = embeddingWorkers[0];
     assert.equal(worker.terminated, false, "a fetch error keeps the worker");
     assert.equal(worker.sent.some((message) => message.fatal === true), false);
     assert.equal(worker.posted.filter((message) => message.kind !== "warm").length, 1);
-    const second = client.request("embedding-setup", embeddingSetupPayload(true));
+    const second = client.request("embedding-setup", embeddingSetupPayload());
     const value = await second;
     assert.ok(value);
     assert.equal(embeddingWorkers.length, 1);

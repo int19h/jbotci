@@ -245,12 +245,13 @@ const COMPUTE_CHANNEL_EXPORT: &str = "gentufa-export";
 const EMBEDDING_CHANNEL_VLACKU_SEMANTIC: &str = "embedding-vlacku-semantic";
 const EMBEDDING_CHANNEL_CUKTA_SEMANTIC: &str = "embedding-cukta-semantic";
 const ASYNC_ACTIVITY_INDICATOR_DELAY_MS: i32 = 100;
-const SEMANTIC_LOADING_MESSAGE_DELAY_MS: i32 = 100;
 const SEMANTIC_SEARCH_SETUP_MESSAGE: &str = "Download model and embeddings to use semantic search";
 const SEMANTIC_SEARCH_SETUP_LINK_LABEL: &str = "Download";
+#[cfg(test)]
 const SEMANTIC_SEARCH_SETUP_LINK_SUFFIX: &str = " model and embeddings to use semantic search";
-const SEMANTIC_UPDATE_CHECKING_MESSAGE: &str = "Checking for a semantic search update.";
-const SEMANTIC_UPDATE_RUNNING_MESSAGE: &str = "Updating semantic search data.";
+const SEMANTIC_SEARCH_UPDATE_MESSAGE: &str =
+    "Semantic search data is out of date. Open Settings and press Update.";
+const SEMANTIC_SEARCH_DURING_SETUP_MESSAGE: &str = "This search started during setup. See Settings for progress. Search again when the data is ready.";
 const EMBEDDING_DICTIONARY_READY_DETAIL: &str =
     "Dictionary ready. The CLL pack for this version is not available.";
 const EMBEDDING_CLL_READY_DETAIL: &str =
@@ -641,33 +642,27 @@ enum EmbeddingCorpusState {
 
 /// The operation that currently owns embedding settings.
 ///
-/// Busy is manual setup, automatic setup, or removal. Refresh is not busy,
-/// so a user action can replace it. Idle is the start and the end of an
-/// accepted run.
+/// Manual setup and removal own the controls. A click can replace a refresh.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EmbeddingSettingsPhase {
     Idle,
     Refresh,
     ManualSetup,
-    AutomaticSetup,
     Remove,
 }
 
 impl EmbeddingSettingsPhase {
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::ManualSetup | Self::AutomaticSetup | Self::Remove))]
+    #[ensures(ret == matches!(self, Self::ManualSetup | Self::Remove))]
     fn is_busy(self) -> bool {
-        matches!(
-            self,
-            Self::ManualSetup | Self::AutomaticSetup | Self::Remove
-        )
+        matches!(self, Self::ManualSetup | Self::Remove)
     }
 
     #[requires(true)]
-    #[ensures(ret == matches!(self, Self::ManualSetup | Self::AutomaticSetup))]
+    #[ensures(ret == matches!(self, Self::ManualSetup))]
     fn is_setup(self) -> bool {
-        matches!(self, Self::ManualSetup | Self::AutomaticSetup)
+        matches!(self, Self::ManualSetup)
     }
 }
 
@@ -703,6 +698,7 @@ struct EmbeddingSettingsState {
     webgpu_available: Option<bool>,
     status: String,
     detail: String,
+    last_setup_failure: Option<String>,
     model_size: String,
     index_size: String,
     progress_kind: Option<String>,
@@ -723,203 +719,6 @@ impl EmbeddingSettingsState {
     }
 }
 
-/// Whether the latest setup is still running or has ended.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EmbeddingSetupOutcome {
-    Running,
-    Succeeded,
-    Failed,
-}
-
-/// The one setup a search can join. It stays after the setup ends.
-#[invariant(*generation > 0 && !model_key.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EmbeddingSetupRecord {
-    generation: u64,
-    model_key: String,
-    vlacku_verified: bool,
-    cukta_verified: bool,
-    outcome: EmbeddingSetupOutcome,
-}
-
-/// The latest setup and one waiter. Refresh and removal are absent.
-#[invariant(true)]
-#[derive(Clone)]
-struct EmbeddingRunInner {
-    latest: Option<EmbeddingSetupRecord>,
-    waiter: Option<std::task::Waker>,
-}
-
-/// Shared setup record. Search tasks and the settings page hold clones.
-/// The clones share one record, so a setup that ends during a search is still visible.
-#[invariant(true)]
-#[derive(Clone)]
-struct EmbeddingRunLedger {
-    inner: std::rc::Rc<std::cell::RefCell<EmbeddingRunInner>>,
-}
-
-impl Default for EmbeddingRunLedger {
-    #[requires(true)]
-    #[ensures(ret.latest().is_none())]
-    #[ensures(ret.ignored_generation() == 0)]
-    fn default() -> Self {
-        Self {
-            inner: std::rc::Rc::new(std::cell::RefCell::new(EmbeddingRunInner {
-                latest: None,
-                waiter: None,
-            })),
-        }
-    }
-}
-
-impl EmbeddingRunLedger {
-    #[requires(true)]
-    #[ensures(true)]
-    fn latest(&self) -> Option<EmbeddingSetupRecord> {
-        self.inner.borrow().latest.clone()
-    }
-
-    /// A setup that already ended. A search that starts now does not join it.
-    #[requires(true)]
-    #[ensures(ret == 0 || self.latest().is_some_and(|record| {
-        record.generation == ret && record.outcome != EmbeddingSetupOutcome::Running
-    }))]
-    fn ignored_generation(&self) -> u64 {
-        match self.inner.borrow().latest.as_ref() {
-            Some(record) if record.outcome != EmbeddingSetupOutcome::Running => record.generation,
-            _ => 0,
-        }
-    }
-
-    /// Replace a finished setup. A running setup stays, so two setups cannot overlap.
-    #[requires(generation > 0)]
-    #[requires(!model_key.is_empty())]
-    #[ensures(!ret -> self.latest().is_some_and(|record| record.outcome == EmbeddingSetupOutcome::Running))]
-    #[ensures(ret -> self.latest().is_some_and(|record| {
-        record.generation == generation
-            && record.model_key == model_key
-            && record.outcome == EmbeddingSetupOutcome::Running
-            && !record.vlacku_verified
-            && !record.cukta_verified
-    }))]
-    fn begin_setup(&self, generation: u64, model_key: &str) -> bool {
-        let waker = {
-            let mut inner = self.inner.borrow_mut();
-            if inner
-                .latest
-                .as_ref()
-                .is_some_and(|record| record.outcome == EmbeddingSetupOutcome::Running)
-            {
-                None
-            } else {
-                inner.latest = Some(new!(EmbeddingSetupRecord {
-                    generation: generation,
-                    model_key: model_key.to_owned(),
-                    vlacku_verified: false,
-                    cukta_verified: false,
-                    outcome: EmbeddingSetupOutcome::Running,
-                }));
-                Some(inner.waiter.take())
-            }
-        };
-        let Some(waker) = waker else {
-            return false;
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-        true
-    }
-
-    /// Record one verified corpus while this setup still owns the record.
-    #[requires(generation > 0)]
-    #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
-    #[ensures(true)]
-    fn note_verified(&self, generation: u64, corpus_id: &str) {
-        let waker = {
-            let mut inner = self.inner.borrow_mut();
-            let Some(record) = inner.latest.clone() else {
-                return;
-            };
-            if record.generation != generation || record.outcome != EmbeddingSetupOutcome::Running {
-                return;
-            }
-            let (vlacku_verified, cukta_verified) = match corpus_id {
-                EMBEDDING_CORPUS_VLACKU if !record.vlacku_verified => (true, record.cukta_verified),
-                EMBEDDING_CORPUS_CUKTA if !record.cukta_verified => (record.vlacku_verified, true),
-                _ => return,
-            };
-            inner.latest = Some(record.with_data(data! {
-                vlacku_verified: vlacku_verified,
-                cukta_verified: cukta_verified,
-            }));
-            inner.waiter.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-
-    /// End the setup that owns this generation. A late reply does not replace a newer setup.
-    #[requires(generation > 0)]
-    #[ensures(true)]
-    fn finish_setup(&self, generation: u64, vlacku: bool, cukta: bool, success: bool) {
-        let waker = {
-            let mut inner = self.inner.borrow_mut();
-            let Some(record) = inner.latest.clone() else {
-                return;
-            };
-            if record.generation != generation || record.outcome != EmbeddingSetupOutcome::Running {
-                return;
-            }
-            let outcome = if success {
-                EmbeddingSetupOutcome::Succeeded
-            } else {
-                EmbeddingSetupOutcome::Failed
-            };
-            let vlacku_verified = record.vlacku_verified || vlacku;
-            let cukta_verified = record.cukta_verified || cukta;
-            inner.latest = Some(record.with_data(data! {
-                vlacku_verified: vlacku_verified,
-                cukta_verified: cukta_verified,
-                outcome: outcome,
-            }));
-            inner.waiter.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-
-    #[requires(generation > 0 && !model_key.is_empty())]
-    #[requires(corpus_id == EMBEDDING_CORPUS_VLACKU || corpus_id == EMBEDDING_CORPUS_CUKTA)]
-    #[ensures(true)]
-    fn corpus_becomes_current<'a>(
-        &'a self,
-        generation: u64,
-        model_key: &'a str,
-        corpus_id: &'a str,
-    ) -> impl Future<Output = bool> + 'a {
-        let ledger = self.clone();
-        std::future::poll_fn(move |context| {
-            let mut inner = ledger.inner.borrow_mut();
-            let Some(record) = inner.latest.as_ref() else {
-                return std::task::Poll::Ready(false);
-            };
-            let same = record.generation == generation && record.model_key == model_key;
-            let verified = (corpus_id == EMBEDDING_CORPUS_VLACKU && record.vlacku_verified)
-                || (corpus_id == EMBEDDING_CORPUS_CUKTA && record.cukta_verified);
-            let running = record.outcome == EmbeddingSetupOutcome::Running;
-            if !same || verified || !running {
-                return std::task::Poll::Ready(same && verified);
-            }
-            inner.waiter = Some(context.waker().clone());
-            std::task::Poll::Pending
-        })
-    }
-}
-
 /// Start `phase` as the owner of settings.
 ///
 /// A busy phase refuses the new run and leaves the state unchanged.
@@ -936,19 +735,12 @@ impl EmbeddingRunLedger {
 }))]
 fn begin_embedding_run(
     state: &mut EmbeddingSettingsState,
-    runs: &EmbeddingRunLedger,
     phase: EmbeddingSettingsPhase,
 ) -> Option<EmbeddingRunToken> {
-    if state.phase.is_busy() {
+    if state.is_busy() || (phase.is_setup() && state.effective_model_key.is_empty()) {
         return None;
     }
     let generation = state.generation.saturating_add(1).max(1);
-    if phase.is_setup()
-        && (state.effective_model_key.is_empty()
-            || !runs.begin_setup(generation, &state.effective_model_key))
-    {
-        return None;
-    }
     state.generation = generation;
     state.phase = phase;
     if phase.is_busy() {
@@ -1416,6 +1208,7 @@ impl Default for EmbeddingSettingsState {
             status: "unknown".to_owned(),
             corpora: std::collections::BTreeMap::new(),
             detail: "Checking embedding storage.".to_owned(),
+            last_setup_failure: None,
             model_size: "unknown".to_owned(),
             index_size: "unknown".to_owned(),
             progress_kind: None,
