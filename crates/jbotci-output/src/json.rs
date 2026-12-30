@@ -133,7 +133,15 @@ pub(crate) fn morphology_json_value(words: &[WordLike], phonemes: PhonemeRenderO
 #[requires(true)]
 #[ensures(ret.as_array().is_some_and(|items| items.len() == words.len()))]
 pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
-    let phonemes = PhonemeRenderOptions::default();
+    compact_valsi_words_json_value_with_options(words, PhonemeRenderOptions::default())
+}
+
+#[requires(true)]
+#[ensures(ret.as_array().is_some_and(|items| items.len() == words.len()))]
+pub fn compact_valsi_words_json_value_with_options(
+    words: &[ValsiUnit],
+    phonemes: PhonemeRenderOptions,
+) -> Value {
     Value::Array(
         words
             .iter()
@@ -810,6 +818,86 @@ mod tests {
         assert_eq!(
             GENERATED_MODEL_SCHEMA_INDEX_BUILD_COUNT.load(Ordering::Relaxed),
             1
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compact_valsi_words_json_value_with_options_renders_phoneme_marks_for_all_unit_kinds() {
+        let plain_gismu = jbotci_morphology::analyze_valsi("klama")
+            .into_data()
+            .result
+            .into_data()
+            .word
+            .expect("klama unit");
+        let plain_cmavo = jbotci_morphology::analyze_valsi("ia")
+            .into_data()
+            .result
+            .into_data()
+            .word
+            .expect("ia unit");
+        let plain_lujvo = jbotci_morphology::analyze_valsi("jetcybolxada")
+            .into_data()
+            .result
+            .into_data()
+            .word
+            .expect("jetcybolxada unit");
+        let hesitation = jbotci_morphology::analyze_valsi("y")
+            .into_data()
+            .result
+            .into_data()
+            .word
+            .expect("y unit");
+        let lerfu = jbotci_morphology::analyze_valsi("ybu")
+            .into_data()
+            .result
+            .into_data()
+            .word
+            .expect("ybu unit");
+        let units = [plain_gismu, plain_cmavo, plain_lujvo, hesitation, lerfu];
+
+        assert_eq!(
+            compact_valsi_words_json_value(&units),
+            compact_valsi_words_json_value_with_options(&units, PhonemeRenderOptions::default()),
+        );
+
+        let unmarked = compact_valsi_words_json_value_with_options(
+            &units,
+            PhonemeRenderOptions {
+                mark_stress: crate::StressMark::None,
+                mark_glides: crate::GlideMark::None,
+            },
+        );
+        assert_eq!(unmarked[0]["PlainWord"]["Gismu"]["phonemes"], "klama");
+        assert_eq!(unmarked[1]["PlainWord"]["Cmavo"]["phonemes"], "ia");
+        assert_eq!(
+            unmarked[2]["PlainWord"]["Lujvo"]["parts"],
+            serde_json::json!([
+                {"Rafsi": "jetc"},
+                {"Hyphen": "y"},
+                {"Rafsi": "bolxada"},
+            ])
+        );
+        assert_eq!(unmarked[3]["Hesitation"]["phonemes"], "y");
+        assert_eq!(
+            unmarked[4]["LerfuWord"]["base"]["PlainWord"]["Cmavo"]["phonemes"],
+            "y"
+        );
+        assert_eq!(unmarked[4]["LerfuWord"]["bu"]["Cmavo"]["phonemes"], "bu");
+
+        let caps = compact_valsi_words_json_value_with_options(
+            &units,
+            PhonemeRenderOptions {
+                mark_stress: crate::StressMark::Caps,
+                mark_glides: crate::GlideMark::Breve,
+            },
+        );
+        assert_eq!(caps[0]["PlainWord"]["Gismu"]["phonemes"], "klAma");
+        assert_eq!(caps[1]["PlainWord"]["Cmavo"]["phonemes"], "ĭa");
+        assert_eq!(
+            caps[2]["PlainWord"]["Lujvo"]["parts"][2],
+            serde_json::json!({"Rafsi": "bolxAda"})
         );
     }
 }

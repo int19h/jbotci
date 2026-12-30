@@ -291,7 +291,8 @@ fn mcp_tools() -> Vec<Value> {
             "Parse Lojban grammar",
             "Parse Lojban text into its grammar (syntax) tree — the authoritative way to see how a \
              sentence is structured and which word fills each role. For word-level analysis only use \
-             `vlasei`. Recoverable errors return a marked partial tree plus diagnostics. Defaults \
+             `vlasei`. Recoverable errors return the partial result in the requested format plus \
+             diagnostics, except `png`, which returns diagnostics only. Defaults \
              to a readable tree with place references. Use `plain` for normalized words without \
              structural brackets. Use `mekso/gfm` for normalized words with TeX math in \
              GitHub-flavored Markdown, or `mekso/mathml` for normalized words with MathML formulas \

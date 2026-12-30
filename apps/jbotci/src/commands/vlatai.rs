@@ -1,7 +1,7 @@
 use super::super::*;
 use jbotci_orthography::render_latin_word_surface_for_orthography;
 use jbotci_output::{
-    Indentation, LujvoFragmentKind, compact_valsi_words_json_value,
+    Indentation, LujvoFragmentKind, compact_valsi_words_json_value_with_options,
     pretty_valsi_brackets_with_limit, render_lujvo_fragment_for_orthography,
 };
 
@@ -24,6 +24,7 @@ pub(crate) fn run_vlatai<WOut: Write>(
         glyphs,
         input.mark_glides,
     )?;
+    validate_ascii_phoneme_projection(input.mark_stress, input.mark_glides, glyphs)?;
     let dialect = input.dialect_definition()?;
     let morphology_options = MorphologyOptions::default()
         .try_with_dialect_definition(&dialect)?
@@ -210,11 +211,17 @@ fn vlatai_json_value(
                 .as_ref()
                 .expect("valid vlatai result carries a classification");
             value["classification"] = vlatai_classification_json(classification, phoneme_options);
-            value["word"] = compact_valsi_words_json_value(std::slice::from_ref(unit));
+            value["word"] = compact_valsi_words_json_value_with_options(
+                std::slice::from_ref(unit),
+                phoneme_options,
+            );
         }
         ValsiAnalysisStatus::Invalid => {}
         ValsiAnalysisStatus::NotSingleWord => {
-            value["words"] = compact_valsi_words_json_value(&analysis.result.words);
+            value["words"] = compact_valsi_words_json_value_with_options(
+                &analysis.result.words,
+                phoneme_options,
+            );
         }
         ValsiAnalysisStatus::Interrupted => {
             return Err(jbotci_interrupt::Interrupted.into());
@@ -331,6 +338,14 @@ fn vlatai_lujvo_fragment(
         .map_err(|error| anyhow!("cannot write lujvo piece `{text}` in {orthography}: {error}"))
 }
 
+/// Render one canonical lujvo part in Latin using `phoneme_options`.
+#[requires(!part.text.is_empty())]
+#[ensures(!ret.is_empty())]
+fn vlatai_lujvo_part_latin(part: &ValsiLujvoPart, phoneme_options: PhonemeRenderOptions) -> String {
+    Phonemes::render_canonical(&part.text, phoneme_options)
+        .expect("classified lujvo part text is canonical Lojban phonemes")
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|surface| !surface.is_empty()) || ret.is_err())]
 fn vlatai_lujvo_part_surface(
@@ -338,6 +353,9 @@ fn vlatai_lujvo_part_surface(
     orthography: LojbanOrthography,
     phoneme_options: PhonemeRenderOptions,
 ) -> Result<String> {
+    if orthography == LojbanOrthography::Latin {
+        return Ok(vlatai_lujvo_part_latin(part, phoneme_options));
+    }
     vlatai_lujvo_fragment(
         &part.text,
         match part.kind {
@@ -408,6 +426,28 @@ fn vlatai_classification_json(
         value
     };
     value["phonemes"] = serde_json::Value::String(classification.render_phonemes(phoneme_options));
+    if let Some(lujvo) = plain.filter(|word| word.category == WordKind::Lujvo) {
+        let rendered_parts = lujvo
+            .parts
+            .iter()
+            .map(|part| {
+                let text = vlatai_lujvo_part_latin(part, phoneme_options);
+                new!(ValsiLujvoPart {
+                    kind: part.kind,
+                    text,
+                    rafsi_kind: part.rafsi_kind,
+                })
+            })
+            .collect::<Vec<_>>();
+        let split = rendered_parts
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect::<Vec<_>>()
+            .join("-");
+        value["split"] = serde_json::Value::String(split);
+        value["parts"] =
+            serde_json::to_value(&rendered_parts).expect("rendered lujvo parts serialize");
+    }
     // Derive these forms here so consumers that only need the word class
     // do not pay to compute possible rafsi.
     if let Some(gismu) = plain.filter(|word| word.category == WordKind::Gismu) {
