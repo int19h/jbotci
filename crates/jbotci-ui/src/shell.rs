@@ -260,11 +260,10 @@ pub(super) fn AppShell() -> Element {
     let embedding_action = use_callback(move |action: EmbeddingSettingsAction| {
         dispatch_embedding_settings_action(embedding_settings, embedding_runs, activity, action);
     });
-    let activity_indicator_visible = use_signal(|| false);
+    let activity_line = use_signal(|| ActivityLine::Hidden);
     let activity_indicator_delay_task = use_signal(|| None::<Task>);
-    let topbar_settings_layout = use_signal(|| TopbarSettingsLayout::BothInline);
+    let topbar_layout = use_signal(|| TopbarLayout::FullBoth);
     let topbar_settings_open = use_signal(|| false);
-    let topbar_nav_layout = use_signal(|| TopbarNavLayout::Full);
     let mut page_find_state = use_signal(PageFindState::default);
     let initial_gentufa = initial_gentufa_state(&current_route_location);
     let initial_gentufa_has_text = initial_gentufa_text_explicit(&current_route_location);
@@ -379,8 +378,7 @@ pub(super) fn AppShell() -> Element {
 
     let settings_value = *settings.read();
     let dialect_settings_value = dialect_settings.read().clone();
-    let activity_value = activity.read().clone();
-    let activity_indicator_visible_value = *activity_indicator_visible.read();
+    let activity_active = activity.read().is_active();
     let route_value = *route.read();
     let view_mode_value = *view_mode.read();
     let gentufa_output_value = *gentufa_output.read();
@@ -517,9 +515,6 @@ pub(super) fn AppShell() -> Element {
     #[cfg(target_arch = "wasm32")]
     let mut mount_shell_dom_handlers = use_shell_dom_handlers(
         jvozba_available,
-        topbar_settings_layout,
-        topbar_settings_open,
-        topbar_nav_layout,
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         toolbar_layout,
@@ -536,15 +531,17 @@ pub(super) fn AppShell() -> Element {
     let mut mount_shell_dom_handlers = use_shell_dom_handlers(
         desktop_mount,
         jvozba_available,
-        topbar_settings_layout,
-        topbar_settings_open,
-        topbar_nav_layout,
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         vlacku_controls,
         toolbar_layout,
         reference_hover,
     );
+    #[cfg(target_arch = "wasm32")]
+    let mount_topbar_fit = use_topbar_fit_observer(topbar_layout, topbar_settings_open);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+    let mount_topbar_fit =
+        use_topbar_fit_observer(desktop_mount, topbar_layout, topbar_settings_open);
     let scroll_base_path = base_path.clone();
     let scroll_route_location = current_route_location.clone();
     use_effect(use_reactive(
@@ -658,25 +655,27 @@ pub(super) fn AppShell() -> Element {
     });
     use_effect(move || {
         let active = activity.read().is_active();
-        let mut visible = activity_indicator_visible;
+        let mut line = activity_line;
         let mut delay_task = activity_indicator_delay_task;
         if !active {
             if let Some(task) = delay_task.write().take() {
                 task.cancel();
             }
-            visible.set(false);
+            if *line.peek() == ActivityLine::Working {
+                line.set(ActivityLine::Fading);
+            }
             return;
         }
-        if *visible.peek() || delay_task.peek().is_some() {
+        if *line.peek() == ActivityLine::Working || delay_task.peek().is_some() {
             return;
         }
         let activity_for_delay = activity;
-        let mut visible_for_delay = visible;
+        let mut line_for_delay = line;
         let mut delay_task_for_delay = delay_task;
         let task = spawn(async move {
             platform::sleep_ms(ASYNC_ACTIVITY_INDICATOR_DELAY_MS).await;
             if activity_for_delay.peek().is_active() {
-                visible_for_delay.set(true);
+                line_for_delay.set(ActivityLine::Working);
             }
             delay_task_for_delay.set(None);
         });
@@ -1192,20 +1191,7 @@ pub(super) fn AppShell() -> Element {
         }
     });
     use_effect(move || {
-        let _ = (
-            *route.read(),
-            settings.read().theme,
-            settings.read().orthography,
-            activity.read().is_active(),
-        );
-        schedule_topbar_settings_layout_measure(
-            topbar_settings_layout,
-            topbar_settings_open,
-            topbar_nav_layout,
-        );
-    });
-    use_effect(move || {
-        let _ = (*route.read(), *topbar_nav_layout.read());
+        let _ = (*route.read(), *topbar_layout.read());
         schedule_topbar_active_nav_sync();
         if *route.read() == AppRoute::Vlacku {
             schedule_vlacku_jvozba_pane_metrics_sync();
@@ -1252,6 +1238,10 @@ pub(super) fn AppShell() -> Element {
             onmounted: move |_| {
                 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
                 mount_shell_dom_handlers();
+                #[cfg(target_arch = "wasm32")]
+                mount_topbar_fit();
+                #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+                mount_topbar_fit.call(());
             },
             onclick: move |_| close_reference_cards(reference_hover, false),
             onkeydown: move |event| {
@@ -1270,13 +1260,12 @@ pub(super) fn AppShell() -> Element {
                 topbar_settings_route,
                 &base_path,
                 pending_cukta_scroll,
-                *topbar_settings_layout.read(),
+                *topbar_layout.read(),
                 topbar_settings_open,
-                *topbar_nav_layout.read(),
                 page_find_state,
                 &route_find,
-                &activity_value,
-                activity_indicator_visible_value,
+                activity_active,
+                activity_line,
             ) }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
@@ -1286,6 +1275,14 @@ pub(super) fn AppShell() -> Element {
             ReferenceTooltipLayer { state: reference_hover, route: route_value, orthography: settings_value.orthography }
         }
     }
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActivityLine {
+    Hidden,
+    Working,
+    Fading,
 }
 
 #[requires(true)]
@@ -1301,20 +1298,16 @@ pub(super) fn render_topbar(
     settings_route: JbotciRoute,
     base_path: &str,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
-    settings_layout: TopbarSettingsLayout,
+    layout: TopbarLayout,
     settings_open: Signal<bool>,
-    nav_layout: TopbarNavLayout,
     page_find_state: Signal<PageFindState>,
     page_find: &DrawnPageFind,
-    activity: &AsyncActivityState,
-    activity_visible: bool,
+    activity_active: bool,
+    mut activity_line: Signal<ActivityLine>,
 ) -> Element {
-    let cukta_loading = activity_visible && activity.has_kind(AsyncTaskKind::Cukta);
-    let vlacku_loading = activity_visible && activity.has_kind(AsyncTaskKind::Vlacku);
-    let gimfihi_loading = activity_visible && activity.has_kind(AsyncTaskKind::Gimfihi);
-    let gentufa_loading = activity_visible && activity.has_kind(AsyncTaskKind::Gentufa);
-    let activity_class = topbar_activity_class(activity_visible);
-    let header_class = topbar_header_class(settings_layout, *settings_open.read(), nav_layout);
+    let line = *activity_line.read();
+    let settings_layout = layout.settings();
+    let header_class = topbar_header_class(layout, *settings_open.read());
     let show_theme_inline = settings_layout.shows_theme_inline();
     let show_orthography_inline = settings_layout.shows_orthography_inline();
     let topbar_home_href = deployment_root_href(base_path);
@@ -1323,12 +1316,14 @@ pub(super) fn render_topbar(
         header { class: "{header_class}",
             div { class: "app-topbar-inner spa-topbar-inner",
                 div { class: "app-topbar-left",
-                    a {
-                        class: "app-topbar-brand",
-                        href: "{topbar_home_href}",
-                        aria_label: "jbotci home",
-                        title: "{logo_title}",
-                        img { class: "app-topbar-brand-logo", src: LOGO, alt: "jbotci" }
+                    if let Some(logo) = layout.logo() {
+                        a {
+                            class: "app-topbar-brand",
+                            href: "{topbar_home_href}",
+                            aria_label: "jbotci home",
+                            title: "{logo_title}",
+                            { render_topbar_logo(logo, "jbotci") }
+                        }
                     }
                     { render_topbar_settings_button(settings, current, settings_route.clone(), settings_layout, settings_open) }
                     if show_theme_inline {
@@ -1341,45 +1336,32 @@ pub(super) fn render_topbar(
                             { render_orthography_switch(settings, current.orthography) }
                         }
                     }
-                    match nav_layout {
-                        TopbarNavLayout::Full => {
-                            { render_topbar_nav(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
-                        }
-                        #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-                        TopbarNavLayout::Carousel => {
-                            { render_topbar_nav_carousel(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
-                        }
+                    if layout == TopbarLayout::Carousel {
+                        { render_topbar_nav_carousel(route, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
+                    } else {
+                        { render_topbar_nav(route, cukta_route, vlacku_route, gimfihi_route, gentufa_route, base_path, pending_cukta_scroll) }
                     }
                 }
-                { render_topbar_fit_probes(
-                    settings,
-                    current,
-                    route,
-                    cukta_loading,
-                    vlacku_loading,
-                    gimfihi_loading,
-                    gentufa_loading,
-                    cukta_route,
-                    vlacku_route,
-                    gimfihi_route,
-                    gentufa_route,
-                    base_path,
-                    pending_cukta_scroll,
-                ) }
-                div { class: "{activity_class}", role: "status", aria_live: "polite",
-                    span { class: "sr-only",
-                        if activity_visible {
-                            "Working"
-                        }
-                    }
-                    span { class: "app-topbar-activity-dots", aria_hidden: "true",
-                        span { class: "app-topbar-activity-dot" }
-                        span { class: "app-topbar-activity-dot" }
-                        span { class: "app-topbar-activity-dot" }
-                    }
-                }
+                { render_topbar_fit_probes(settings, current, route) }
                 div { class: "app-topbar-right",
                     { render_page_find_control(route, page_find_state, page_find) }
+                }
+            }
+            div {
+                class: class_names("app-topbar-activity-line", &[
+                    ("is-active", line == ActivityLine::Working),
+                    ("is-fading", line == ActivityLine::Fading),
+                ]),
+                aria_hidden: "true",
+                ontransitionend: move |_| {
+                    if *activity_line.peek() == ActivityLine::Fading {
+                        activity_line.set(ActivityLine::Hidden);
+                    }
+                },
+            }
+            span { class: "sr-only", role: "status",
+                if activity_active {
+                    "Working"
                 }
             }
         }
@@ -1390,10 +1372,6 @@ pub(super) fn render_topbar(
 #[ensures(true)]
 pub(super) fn render_topbar_nav(
     route: AppRoute,
-    cukta_loading: bool,
-    vlacku_loading: bool,
-    gimfihi_loading: bool,
-    gentufa_loading: bool,
     cukta_route: JbotciRoute,
     vlacku_route: JbotciRoute,
     gimfihi_route: JbotciRoute,
@@ -1406,7 +1384,7 @@ pub(super) fn render_topbar_nav(
     rsx! {
         nav { class: "spa-nav", aria_label: "Primary navigation",
             Link {
-                class: topbar_link_class(route == AppRoute::Cukta, cukta_loading),
+                class: topbar_link_class(route == AppRoute::Cukta),
                 to: cukta_route,
                 aria_current: if route == AppRoute::Cukta { "page" } else { "false" },
                 onclick_only: true,
@@ -1420,24 +1398,19 @@ pub(super) fn render_topbar_nav(
                 span { class: "app-topbar-link-label", "cukta" }
             }
             Link {
-                class: topbar_link_class(route == AppRoute::Vlacku, vlacku_loading),
+                class: topbar_link_class(route == AppRoute::Vlacku),
                 to: vlacku_route,
                 aria_current: if route == AppRoute::Vlacku { "page" } else { "false" },
                 span { class: "app-topbar-link-label", "vlacku" }
             }
             Link {
-                class: topbar_link_class(route == AppRoute::Gentufa, gentufa_loading),
+                class: topbar_link_class(route == AppRoute::Gentufa),
                 to: gentufa_route,
                 aria_current: if route == AppRoute::Gentufa { "page" } else { "false" },
                 span { class: "app-topbar-link-label", "gentufa" }
-                span { class: "app-topbar-link-dots", aria_hidden: "true",
-                    span { class: "app-topbar-link-dot" }
-                    span { class: "app-topbar-link-dot" }
-                    span { class: "app-topbar-link-dot" }
-                }
             }
             Link {
-                class: topbar_link_class(route == AppRoute::Gimfihi, gimfihi_loading),
+                class: topbar_link_class(route == AppRoute::Gimfihi),
                 to: gimfihi_route,
                 aria_current: if route == AppRoute::Gimfihi { "page" } else { "false" },
                 span { class: "app-topbar-link-label", "gimfi'i" }
@@ -1446,16 +1419,11 @@ pub(super) fn render_topbar_nav(
     }
 }
 
-#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 #[allow(clippy::too_many_arguments)]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_topbar_nav_carousel(
     route: AppRoute,
-    cukta_loading: bool,
-    vlacku_loading: bool,
-    gimfihi_loading: bool,
-    gentufa_loading: bool,
     cukta_route: JbotciRoute,
     vlacku_route: JbotciRoute,
     gimfihi_route: JbotciRoute,
@@ -1471,10 +1439,6 @@ pub(super) fn render_topbar_nav_carousel(
                     first_route,
                     route,
                     topbar_carousel_route_slot_class(first_route, route),
-                    cukta_loading,
-                    vlacku_loading,
-                    gimfihi_loading,
-                    gentufa_loading,
                     cukta_route.clone(),
                     vlacku_route.clone(),
                     gimfihi_route.clone(),
@@ -1486,10 +1450,6 @@ pub(super) fn render_topbar_nav_carousel(
                     second_route,
                     route,
                     topbar_carousel_route_slot_class(second_route, route),
-                    cukta_loading,
-                    vlacku_loading,
-                    gimfihi_loading,
-                    gentufa_loading,
                     cukta_route.clone(),
                     vlacku_route.clone(),
                     gimfihi_route.clone(),
@@ -1501,10 +1461,6 @@ pub(super) fn render_topbar_nav_carousel(
                     third_route,
                     route,
                     topbar_carousel_route_slot_class(third_route, route),
-                    cukta_loading,
-                    vlacku_loading,
-                    gimfihi_loading,
-                    gentufa_loading,
                     cukta_route.clone(),
                     vlacku_route.clone(),
                     gimfihi_route.clone(),
@@ -1516,10 +1472,6 @@ pub(super) fn render_topbar_nav_carousel(
                     fourth_route,
                     route,
                     topbar_carousel_route_slot_class(fourth_route, route),
-                    cukta_loading,
-                    vlacku_loading,
-                    gimfihi_loading,
-                    gentufa_loading,
                     cukta_route,
                     vlacku_route,
                     gimfihi_route,
@@ -1532,7 +1484,6 @@ pub(super) fn render_topbar_nav_carousel(
     }
 }
 
-#[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
 #[allow(clippy::too_many_arguments)]
 #[requires(target != AppRoute::Settings)]
 #[requires(!slot_class.is_empty())]
@@ -1541,10 +1492,6 @@ pub(super) fn render_topbar_nav_carousel_link(
     target: AppRoute,
     active_route: AppRoute,
     slot_class: &'static str,
-    cukta_loading: bool,
-    vlacku_loading: bool,
-    gimfihi_loading: bool,
-    gentufa_loading: bool,
     cukta_route: JbotciRoute,
     vlacku_route: JbotciRoute,
     gimfihi_route: JbotciRoute,
@@ -1553,14 +1500,7 @@ pub(super) fn render_topbar_nav_carousel_link(
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
 ) -> Element {
     let active = target == active_route;
-    let loading = topbar_carousel_route_loading(
-        target,
-        cukta_loading,
-        vlacku_loading,
-        gimfihi_loading,
-        gentufa_loading,
-    );
-    let class = topbar_carousel_link_class(active, loading, slot_class);
+    let class = topbar_carousel_link_class(active, slot_class);
     let aria_current = if active { "page" } else { "false" };
     let data_active = if active { "true" } else { "false" };
     let label = topbar_carousel_route_label(target);
@@ -1597,85 +1537,15 @@ pub(super) fn render_topbar_nav_carousel_link(
                 );
             },
             span { class: "app-topbar-link-label", "{label}" }
-            if target == AppRoute::Gentufa {
-                span { class: "app-topbar-link-dots", aria_hidden: "true",
-                    span { class: "app-topbar-link-dot" }
-                    span { class: "app-topbar-link-dot" }
-                    span { class: "app-topbar-link-dot" }
-                }
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn render_topbar_nav_carousel_probe(
-    route: AppRoute,
-    cukta_loading: bool,
-    vlacku_loading: bool,
-    gimfihi_loading: bool,
-    gentufa_loading: bool,
-) -> Element {
-    let [first_route, second_route, third_route, fourth_route] = topbar_carousel_routes(route);
-    let first_label = topbar_carousel_route_label(first_route);
-    let second_label = topbar_carousel_route_label(second_route);
-    let third_label = topbar_carousel_route_label(third_route);
-    let fourth_label = topbar_carousel_route_label(fourth_route);
-    rsx! {
-        nav { class: "spa-nav app-topbar-nav-carousel", aria_label: "Primary navigation",
-            div { class: "app-topbar-nav-carousel-track",
-                span {
-                    class: topbar_carousel_link_class(
-                        first_route == route,
-                        topbar_carousel_route_loading(first_route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading),
-                        topbar_carousel_route_slot_class(first_route, route),
-                    ),
-                    "data-topbar-nav-active": if first_route == route { "true" } else { "false" },
-                    span { class: "app-topbar-link-label", "{first_label}" }
-                }
-                span {
-                    class: topbar_carousel_link_class(
-                        second_route == route,
-                        topbar_carousel_route_loading(second_route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading),
-                        topbar_carousel_route_slot_class(second_route, route),
-                    ),
-                    "data-topbar-nav-active": if second_route == route { "true" } else { "false" },
-                    span { class: "app-topbar-link-label", "{second_label}" }
-                }
-                span {
-                    class: topbar_carousel_link_class(
-                        third_route == route,
-                        topbar_carousel_route_loading(third_route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading),
-                        topbar_carousel_route_slot_class(third_route, route),
-                    ),
-                    "data-topbar-nav-active": if third_route == route { "true" } else { "false" },
-                    span { class: "app-topbar-link-label", "{third_label}" }
-                }
-                span {
-                    class: topbar_carousel_link_class(
-                        fourth_route == route,
-                        topbar_carousel_route_loading(fourth_route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading),
-                        topbar_carousel_route_slot_class(fourth_route, route),
-                    ),
-                    "data-topbar-nav-active": if fourth_route == route { "true" } else { "false" },
-                    span { class: "app-topbar-link-label", "{fourth_label}" }
-                }
-            }
         }
     }
 }
 
 #[requires(!slot_class.is_empty())]
 #[ensures(!ret.is_empty())]
-pub(super) fn topbar_carousel_link_class(
-    active: bool,
-    loading: bool,
-    slot_class: &'static str,
-) -> String {
+pub(super) fn topbar_carousel_link_class(active: bool, slot_class: &'static str) -> String {
     let base = format!("app-topbar-link app-topbar-carousel-link {slot_class}");
-    class_names(&base, &[("active", active), ("is-loading", loading)])
+    class_names(&base, &[("active", active)])
 }
 
 #[requires(true)]
@@ -1698,24 +1568,6 @@ pub(super) fn topbar_carousel_route_slot_class(
         "is-current-slot"
     } else {
         "is-adjacent"
-    }
-}
-
-#[requires(route != AppRoute::Settings)]
-#[ensures(true)]
-pub(super) fn topbar_carousel_route_loading(
-    route: AppRoute,
-    cukta_loading: bool,
-    vlacku_loading: bool,
-    gimfihi_loading: bool,
-    gentufa_loading: bool,
-) -> bool {
-    match route {
-        AppRoute::Cukta => cukta_loading,
-        AppRoute::Vlacku => vlacku_loading,
-        AppRoute::Gimfihi => gimfihi_loading,
-        AppRoute::Gentufa => gentufa_loading,
-        AppRoute::Settings => false,
     }
 }
 
@@ -2018,88 +1870,68 @@ pub(super) fn render_topbar_settings_menu(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_topbar_fit_probes(
     settings: Signal<UserSettings>,
     current: UserSettings,
     route: AppRoute,
-    cukta_loading: bool,
-    vlacku_loading: bool,
-    gimfihi_loading: bool,
-    gentufa_loading: bool,
-    cukta_route: JbotciRoute,
-    vlacku_route: JbotciRoute,
-    gimfihi_route: JbotciRoute,
-    gentufa_route: JbotciRoute,
-    base_path: &str,
-    pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
 ) -> Element {
     rsx! {
-        div {
-            class: "app-topbar-fit-probes",
-            aria_hidden: "true",
-            div { class: "app-topbar-fit-probe app-topbar-fit-probe-both-full",
-                { render_topbar_probe_brand() }
-                { render_topbar_probe_settings_button() }
-                span { class: "app-topbar-theme app-topbar-theme-mode",
-                    { render_theme_switch(settings, current.theme) }
+        div { class: "app-topbar-fit-probes", aria_hidden: "true", "inert": "",
+            for layout in TopbarLayout::MEASURED {
+                div {
+                    class: class_names(
+                        &format!("app-topbar-fit-probe {}", layout.probe_class()),
+                        &[("is-tight", layout.is_tight())],
+                    ),
+                    if let Some(logo) = layout.logo() {
+                        span { class: "app-topbar-brand",
+                            { render_topbar_logo(logo, "") }
+                        }
+                    }
+                    { render_topbar_probe_settings_button() }
+                    if layout.settings().shows_theme_inline() {
+                        span { class: "app-topbar-theme app-topbar-theme-mode",
+                            { render_theme_switch(settings, current.theme) }
+                        }
+                    }
+                    if layout.settings().shows_orthography_inline() {
+                        span { class: "app-topbar-theme app-topbar-orthography",
+                            { render_orthography_switch(settings, current.orthography) }
+                        }
+                    }
+                    nav { class: "spa-nav",
+                        for target in TOPBAR_NAV_ROUTES {
+                            span { class: topbar_link_class(route == target),
+                                span { class: "app-topbar-link-label", {topbar_carousel_route_label(target)} }
+                            }
+                        }
+                    }
                 }
-                span { class: "app-topbar-theme app-topbar-orthography",
-                    { render_orthography_switch(settings, current.orthography) }
-                }
-                { render_topbar_nav(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
             }
-            div { class: "app-topbar-fit-probe app-topbar-fit-probe-theme-full",
-                { render_topbar_probe_brand() }
-                { render_topbar_probe_settings_button() }
-                span { class: "app-topbar-theme app-topbar-theme-mode",
-                    { render_theme_switch(settings, current.theme) }
-                }
-                { render_topbar_nav(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
-            }
-            div { class: "app-topbar-fit-probe app-topbar-fit-probe-none-full",
-                { render_topbar_probe_brand() }
-                { render_topbar_probe_settings_button() }
-                { render_topbar_nav(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading, cukta_route.clone(), vlacku_route.clone(), gimfihi_route.clone(), gentufa_route.clone(), base_path, pending_cukta_scroll) }
-            }
-            div { class: "app-topbar-fit-probe app-topbar-fit-probe-both-carousel",
-                { render_topbar_probe_brand() }
-                { render_topbar_probe_settings_button() }
-                span { class: "app-topbar-theme app-topbar-theme-mode",
-                    { render_theme_switch(settings, current.theme) }
-                }
-                span { class: "app-topbar-theme app-topbar-orthography",
-                    { render_orthography_switch(settings, current.orthography) }
-                }
-                { render_topbar_nav_carousel_probe(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading) }
-            }
-            div { class: "app-topbar-fit-probe app-topbar-fit-probe-theme-carousel",
-                { render_topbar_probe_brand() }
-                { render_topbar_probe_settings_button() }
-                span { class: "app-topbar-theme app-topbar-theme-mode",
-                    { render_theme_switch(settings, current.theme) }
-                }
-                { render_topbar_nav_carousel_probe(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading) }
-            }
-            div { class: "app-topbar-fit-probe app-topbar-fit-probe-none-carousel",
-                { render_topbar_probe_brand() }
-                { render_topbar_probe_settings_button() }
-                { render_topbar_nav_carousel_probe(route, cukta_loading, vlacku_loading, gimfihi_loading, gentufa_loading) }
-            }
+            div { class: "app-topbar-find-normal-probe" }
+            div { class: "app-topbar-find-least-probe" }
         }
     }
 }
 
+#[invariant(true)]
+#[derive(Clone, Copy)]
+enum TopbarLogo {
+    Full,
+    Compact,
+}
+
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_topbar_probe_brand() -> Element {
-    rsx! {
-        span { class: "app-topbar-brand app-topbar-brand-probe",
-            img { class: "app-topbar-brand-logo", src: LOGO, alt: "" }
-        }
-    }
+fn render_topbar_logo(logo: TopbarLogo, alt: &str) -> Element {
+    // Use the viewBox dimensions so the probes also work before the SVG loads.
+    let (src, width) = match logo {
+        TopbarLogo::Full => (LOGO, 460),
+        TopbarLogo::Compact => (COMPACT_LOGO, 272),
+    };
+    rsx! { img { class: "app-topbar-brand-logo", src, alt, width, height: 230 } }
 }
 
 #[requires(true)]
@@ -2169,9 +2001,7 @@ impl TopbarSettingsLayout {
     pub(super) fn shows_theme_inline(self) -> bool {
         match self {
             Self::BothInline => true,
-            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
             Self::ThemeInline => true,
-            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
             Self::NoneInline => false,
         }
     }
@@ -2189,32 +2019,90 @@ impl TopbarSettingsLayout {
     }
 }
 
+impl TopbarLayout {
+    pub(super) const MEASURED: [Self; 6] = [
+        Self::FullBoth,
+        Self::FullTheme,
+        Self::FullMenu,
+        Self::TightFull,
+        Self::TightCompact,
+        Self::TightNoLogo,
+    ];
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn settings(self) -> TopbarSettingsLayout {
+        match self {
+            Self::FullBoth => TopbarSettingsLayout::BothInline,
+            Self::FullTheme => TopbarSettingsLayout::ThemeInline,
+            _ => TopbarSettingsLayout::NoneInline,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn logo(self) -> Option<TopbarLogo> {
+        match self {
+            Self::TightNoLogo | Self::Carousel => None,
+            Self::TightCompact => Some(TopbarLogo::Compact),
+            _ => Some(TopbarLogo::Full),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn is_tight(self) -> bool {
+        matches!(
+            self,
+            Self::TightFull | Self::TightCompact | Self::TightNoLogo | Self::Carousel
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn probe_class(self) -> &'static str {
+        match self {
+            Self::FullBoth => "app-topbar-fit-probe-both-full",
+            Self::FullTheme => "app-topbar-fit-probe-theme-full",
+            Self::FullMenu => "app-topbar-fit-probe-none-full",
+            Self::TightFull => "app-topbar-fit-probe-tight-full",
+            Self::TightCompact => "app-topbar-fit-probe-tight-compact",
+            Self::TightNoLogo => "app-topbar-fit-probe-tight-no-logo",
+            Self::Carousel => "app-topbar-fit-probe-carousel",
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[requires(true)]
+    #[ensures(ret.starts_with('.'))]
+    pub(super) fn probe_selector(self) -> String {
+        format!(".{}", self.probe_class())
+    }
+}
+
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-pub(super) fn topbar_header_class(
-    settings_layout: TopbarSettingsLayout,
-    settings_open: bool,
-    nav_layout: TopbarNavLayout,
-) -> String {
-    format!(
-        "app-topbar spa-topbar {} {}{}",
-        match settings_layout {
-            TopbarSettingsLayout::BothInline => "topbar-settings-both-inline",
-            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-            TopbarSettingsLayout::ThemeInline => "topbar-settings-theme-inline",
-            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-            TopbarSettingsLayout::NoneInline => "topbar-settings-none-inline",
-        },
-        match nav_layout {
-            TopbarNavLayout::Full => "topbar-nav-full",
-            #[cfg(any(test, target_arch = "wasm32", feature = "desktop"))]
-            TopbarNavLayout::Carousel => "topbar-nav-carousel",
-        },
-        if settings_open && settings_layout.uses_popout() {
-            " topbar-settings-open"
-        } else {
-            ""
-        }
+pub(super) fn topbar_header_class(layout: TopbarLayout, settings_open: bool) -> String {
+    let settings_layout = layout.settings();
+    let settings_class = match settings_layout {
+        TopbarSettingsLayout::BothInline => "topbar-settings-both-inline",
+        TopbarSettingsLayout::ThemeInline => "topbar-settings-theme-inline",
+        TopbarSettingsLayout::NoneInline => "topbar-settings-none-inline",
+    };
+    let nav_class = if layout == TopbarLayout::Carousel {
+        "topbar-nav-carousel"
+    } else {
+        "topbar-nav-full"
+    };
+    class_names(
+        &format!("app-topbar spa-topbar {settings_class} {nav_class}"),
+        &[
+            ("is-tight", layout.is_tight()),
+            (
+                "topbar-settings-open",
+                settings_open && settings_layout.uses_popout(),
+            ),
+        ],
     )
 }
 
