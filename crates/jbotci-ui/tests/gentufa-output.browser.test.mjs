@@ -79,8 +79,10 @@ test("gentufa text selection and clipboard match the visible output", { skip: !b
       const { context, page } = await openOutput(browser, { output: mode });
       try {
         const { selected, visible } = await selectOutput(page);
-        assert.equal(selected, visible);
-        assert.equal(selected.includes("\n"), false);
+        // WebKit adds one trailing newline when a range selects the contents of a <pre> block.
+        const selectedText = selected.replace(/\n$/, "");
+        assert.equal(selectedText, visible);
+        assert.equal(selectedText.includes("\n"), false);
         if (mode !== "ipa") {
           assert.equal(await page.locator("#gentufa-text-output .bracket-word-link").count(), 2);
           const hrefs = await page.locator("#gentufa-text-output .bracket-word-link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
@@ -113,7 +115,7 @@ test("gentufa text cards prefer below and fall back above", { skip: !baseUrl }, 
         await page.waitForTimeout(100);
         assert.equal(await page.locator(".bracket-dictionary-tooltip-external > .rich-dictionary-tooltip").first().evaluate((card) => getComputedStyle(card).visibility), "visible");
         const withOpenCard = await selectOutput(page);
-        assert.equal(withOpenCard.selected, withOpenCard.visible);
+        assert.equal(withOpenCard.selected.replace(/\n$/, ""), withOpenCard.visible);
         if (engine === "chromium") {
           await page.keyboard.press("Control+c");
           await page.waitForTimeout(100);
@@ -178,7 +180,9 @@ test("drag selection never opens or copies a card", { skip: !baseUrl || engine !
         await page.keyboard.press("Control+c");
         await page.waitForTimeout(100);
         const copied = await page.evaluate(() => navigator.clipboard.readText());
-        assert.equal(copied, `${visible}\n`);
+        // Trailing whitespace from dragging past the output block into the toolbar
+        // below is allowed; any card text or toolbar text in the clipboard fails.
+        assert.equal(copied.trimEnd(), visible.trimEnd());
         assert.equal(openDuringDrag, 0);
       } finally {
         await context.close();
