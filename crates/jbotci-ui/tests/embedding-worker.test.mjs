@@ -279,6 +279,10 @@ const probeWebGpuSpec = {
 function probeModuleUrl(extra) {
   const source = `const self = { postMessage() {}, location: { href: "https://fixture.invalid/embedding-worker.js" } };
 ${attemptWorkerSource}
+function publishProbe() {
+  const plan = { modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" } };
+  return ensureModel(false, { install: true, plan, read: async () => new ArrayBuffer(4) });
+}
 ${extra}
 // ${Math.random()}`;
   return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
@@ -306,11 +310,7 @@ putModelMeta = async (kind) => {
   }
 };
 f2llmRuntimeModule = async () => ({});
-loadF2LlmTokenizer = async () => ({
-  tokenizer: {},
-  modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" },
-});
-loadOnnxModelBytes = async () => new ArrayBuffer(4);
+loadF2LlmTokenizer = async () => ({});
 ortModule = async () => ({
   InferenceSession: {
     async create() {
@@ -332,8 +332,8 @@ export function releasedHandleIds() {
   return releasedIds.slice();
 }
 export async function publishWaiters() {
-  const left = ensureModel(false);
-  const right = ensureModel(false);
+  const left = publishProbe();
+  const right = publishProbe();
   const settled = await Promise.allSettled([left, right]);
   return {
     statuses: settled.map((entry) => entry.status),
@@ -382,11 +382,7 @@ putModelMeta = async (kind) => {
   }
 };
 f2llmRuntimeModule = async () => ({});
-loadF2LlmTokenizer = async () => ({
-  tokenizer: {},
-  modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" },
-});
-loadOnnxModelBytes = async () => new ArrayBuffer(4);
+loadF2LlmTokenizer = async () => ({});
 ortModule = async () => ({
   InferenceSession: {
     async create() {
@@ -403,7 +399,7 @@ export function releaseCount() {
   return releases;
 }
 export function loadOnce() {
-  return ensureModel(false);
+  return publishProbe();
 }
 `));
   await assert.rejects(worker.loadOnce(), (error) => {
@@ -431,12 +427,6 @@ putModelMeta = async (kind) => {
     throw new Error("quota");
   }
 };
-modelArtifactSource = () => ({
-  fetchArrayBuffer: async () => new ArrayBuffer(0),
-  identity() {
-    return { modelRevision: "rev", modelSha256: "${probeDigest}" };
-  },
-});
 f2llmRuntimeModule = async () => ({
   async jbotciF2LlmWebGpuRuntimeLoad() {
     creates += 1;
@@ -456,8 +446,8 @@ export function releasedHandleIds() {
   return releasedIds.slice();
 }
 export async function webGpuWaiters() {
-  const left = ensureModel(false);
-  const right = ensureModel(false);
+  const left = publishProbe();
+  const right = publishProbe();
   const settled = await Promise.allSettled([left, right]);
   return {
     statuses: settled.map((entry) => entry.status),
@@ -494,39 +484,17 @@ export async function webGpuWaiters() {
 test("the tokenizer digest is checked once", async () => {
   const worker = await import(probeModuleUrl(`
 let hashes = 0;
-verifySha256 = async () => {
-  hashes += 1;
-};
-cachedFetchArrayBufferForSpec = () => async (_url, _label, expectedSha256 = null) => {
-  if (expectedSha256 !== null) {
-    hashes += 1;
-  }
-  return new TextEncoder().encode(JSON.stringify({ schema_version: 1 })).buffer;
-};
-readModelArtifactIdentity = async () => ({
-  manifest: {
-    tokenizer: {
-      url: "tokenizer.json",
-      canonical_json_sha256: "${probeDigest}",
-    },
-  },
-  modelIdentity: { modelRevision: "rev", modelSha256: "${probeDigest}" },
-});
-export function hashCount() {
-  return hashes;
-}
+sha256Hex = async () => { hashes += 1; return "${probeDigest}"; };
+export function hashCount() { return hashes; }
 export function loadProbeTokenizer() {
-  return loadF2LlmTokenizer({
-    label: "Test",
-    customRuntime: { artifactBaseUrl: "https://fixture.invalid/artifacts" },
-  }, {
-    jbotciF2LlmTokenizerLoad() {
-      return { loaded: true };
-    },
-  });
+  const bytes = new TextEncoder().encode('{"schema_version":1}');
+  const file = { url: "https://fixture.invalid/tokenizer", length: bytes.length, digest: "${probeDigest}" };
+  return loadF2LlmTokenizer({ label: "Test" }, {
+    jbotciF2LlmTokenizerLoad() { return { loaded: true }; },
+  }, { tokenizer: file }, entry => verifyFile(entry, bytes));
 }
 `));
   const loaded = await worker.loadProbeTokenizer();
-  assert.equal(loaded.tokenizer.loaded, true);
+  assert.equal(loaded.loaded, true);
   assert.equal(worker.hashCount(), 1);
 });

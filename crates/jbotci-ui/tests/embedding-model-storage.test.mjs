@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fixture, ids } from "./embedding-model-fixture.mjs";
+
+const code = {
+  missing: "embedding-pack-absent", unavailable: "embedding-model-storage-unavailable",
+  outdated: "embedding-index-needs-update", damaged: "embedding-index-needs-update",
+  "check-error": "embedding-model-check-failed",
+};
+function hit(result) {
+  assert.deepEqual(result.hits, [{ id: 0, score: 1 }]);
+  assert.equal(result.message, null);
+}
+async function ready(f, w) {
+  for (const id of ids) {
+    hit(await w.search(id));
+    assert.deepEqual(f.reads, id === ids[0] ? Object.values(f.paths) : []);
+    f.passive(id === ids[0] ? f.manifestUrls : []);
+  }
+}
+async function refuse(f, w, state, manifests = f.manifestUrls, cause) {
+  for (const id of ids) {
+    const result = await w.search(id);
+    if (state === "outdated") assert.deepEqual(f.reads, []);
+    f.passive(manifests);
+    assert.deepEqual(result.hits, []);
+    assert.equal(result.error.code, code[state]);
+    assert.equal(result.error.reason, state);
+    if (cause) assert.match(result.message, cause);
+  }
+  const status = await w.status();
+  if (state === "outdated") assert.deepEqual(f.reads, []);
+  f.passive(manifests);
+  assert.equal(status.modelFiles.state, state);
+  if (cause) assert.match(status.modelFiles.cause, cause);
+}
+async function repair(f, w, urls) {
+  const status = await w.setup();
+  assert.deepEqual(f.requests, [...f.manifestUrls, ...urls].map(url => "GET " + url).concat(f.catalog));
+  assert.deepEqual(f.mutations, ["open", ...urls.map(url => "put " + url)]);
+  assert.deepEqual(f.reads, Object.values(f.paths));
+  assert.equal(status.modelFiles.state, "ready");
+  f.reset();
+  await ready(f, await f.open());
+}
+
+for (const size of [80, 160, 330]) {
+  for (const gpu of [true, false]) {
+    for (const local of [true, false]) {
+      test(`live ${size}M ${gpu ? "WebGPU" : "WASM"} ${local ? "local" : "remote"} survives activation`, async () => {
+        const f = await fixture({ size, gpu, local, record: local });
+        const snapshot = structuredClone(f.db.maps);
+        await f.activate();
+        const w = await f.open();
+        await ready(f, w);
+        assert.deepEqual(f.db.maps, snapshot);
+        const status = await w.status();
+        assert.equal(status.effectiveModelKey, f.modelKey);
+        assert.equal(status.status, "ready");
+        assert.equal(status.modelFiles.state, "ready");
+        assert.equal(f.opens.length, 1);
+        f.passive();
+      });
+    }
+  }
+}
+for (const gpu of [false, true]) {
+  test(`legacy 80M keys on ${gpu ? "WebGPU" : "WASM"}`, async () => {
+    const f = await fixture({ gpu, legacy: true });
+    const snapshot = structuredClone(f.db.maps);
+    await f.activate();
+    await ready(f, await f.open());
+    assert.deepEqual(f.db.maps, snapshot);
+  });
+  for (const name of gpu ? ["tokenizer", "data", "qweight", "scales", "zero_points"] : ["tokenizer", "onnx"]) {
+    for (const state of ["missing", "damaged"]) {
+      test(`${gpu ? "WebGPU" : "WASM"} ${state} ${name} waits for setup`, async () => {
+        const f = await fixture({ gpu });
+        const url = f.paths[name];
+        if (state === "missing") f.entries.delete(url);
+        else f.entries.set(url, new ArrayBuffer(f.entries.get(url).byteLength));
+        const w = await f.open();
+        await refuse(f, w, state);
+        await repair(f, w, [url]);
+      });
+    }
+  }
+}
+
+for (const field of ["revision", "weights"]) {
+  for (const move of [false, true]) {
+    test(`changed ${field} at ${move ? "new" : "old"} path precedes payload access`, async () => {
+      const f = await fixture({ record: false });
+      if (field === "revision") f.artifact.source_revision = "new";
+      else f.fallback.model_sha256 = f.artifact.q4_onnx_sha256 = "a".repeat(64);
+      if (move) f.artifact.tokenizer.url = "new-tokenizer.json";
+      const snapshot = structuredClone(f.entries);
+      await refuse(f, await f.open(), "outdated");
+      assert.deepEqual(f.entries, snapshot);
+    });
+  }
+}
+for (const field of ["tokenizerSha256", "artifactManifestSha256"]) {
+  for (const key of ["pack", "modelRuntime"]) {
+    test(`changed ${key} ${field} requires Update`, async () => {
+      const f = await fixture({ local: key === "pack" });
+      f.db.maps.get("meta").get(f.key(key)).modelIdentity[field] = "b".repeat(64);
+      await refuse(f, await f.open(), "outdated");
+    });
+  }
+}
+test("failed manual replacement keeps the old bytes", async () => {
+  const f = await fixture();
+  f.fallback.model_sha256 = f.artifact.q4_onnx_sha256 = "b".repeat(64);
+  const snapshot = structuredClone(f.entries);
+  await assert.rejects((await f.open()).setup(), /SHA-256 mismatch/);
+  assert.deepEqual(f.entries, snapshot);
+  assert.deepEqual(f.mutations, ["open"]);
+});
+
+test("warm eviction, manual repair, cold eviction and complete site loss", async () => {
+  const f = await fixture();
+  const w = await f.open();
+  hit(await w.search());
+  f.reset();
+  f.entries.clear();
+  hit(await w.search());
+  f.passive([]);
+  assert.equal((await w.status()).modelFiles.state, "missing");
+  f.passive();
+  await repair(f, w, Object.values(f.paths));
+  assert.equal(f.queries.filter(q => q === "query").length, 4);
+  f.entries.clear();
+  await refuse(f, await f.open(), "missing");
+  for (const map of f.db.maps.values()) map.clear();
+  await refuse(f, await f.open(), "missing", []);
+});
+
+for (const mode of ["absent", "getter", "denied"]) {
+  test(`storage ${mode} blocks access even without a pack`, async () => {
+    const f = await fixture();
+    const deny = () => { throw new DOMException("blocked", "SecurityError"); };
+    if (mode === "absent") delete globalThis.caches;
+    if (mode === "getter") Object.defineProperty(globalThis, "caches", { configurable: true, get: deny });
+    if (mode === "denied") f.storage.has = f.storage.open = f.storage.match = async () => deny();
+    const w = await f.open();
+    await refuse(f, w, "unavailable");
+    f.db.maps.get("meta").clear();
+    await refuse(f, w, "unavailable", []);
+    await assert.rejects(w.setup(), error => error.modelFiles.state === "unavailable");
+    f.passive([]);
+  });
+}
+test("open denial stops setup before any payload", async () => {
+  const f = await fixture();
+  f.storage.open = async () => { throw new DOMException("blocked", "SecurityError"); };
+  await assert.rejects((await f.open()).setup(), error => error.modelFiles.state === "unavailable");
+  f.passive([]);
+});
+for (const name of ["QuotaExceededError", "SecurityError"]) {
+  test(`put failure ${name} stops setup and permits a retry`, async () => {
+    const f = await fixture();
+    f.entries.clear();
+    f.hooks.put = () => { throw new DOMException("write failed", name); };
+    const w = await f.open();
+    await assert.rejects(w.setup(), error => error.modelFiles.state === (name === "SecurityError" ? "unavailable" : "quota"));
+    assert.deepEqual(f.requests, [...f.manifestUrls, f.paths.tokenizer].map(url => "GET " + url));
+    assert.equal(f.entries.size, 0);
+    assert.equal(f.opens.length, 0);
+    f.reset();
+    const status = await w.status();
+    assert.equal(status.lastSetupModelFiles.state, name === "SecurityError" ? "unavailable" : "quota");
+    f.passive();
+    delete f.hooks.put;
+    await repair(f, w, Object.values(f.paths));
+  });
+}
+
+test("another worker updates during one search without replay", async () => {
+  const f = await fixture({ gpu: true });
+  const w = await f.open();
+  hit(await w.search());
+  f.reset();
+  const held = Promise.withResolvers(), started = Promise.withResolvers();
+  f.hooks.embed = async ([text]) => {
+    if (text === "query") { started.resolve(); await held.promise; }
+  };
+  const first = w.search();
+  await started.promise;
+  f.passive([]);
+  f.artifact.source_revision = "new";
+  await (await f.open()).setup();
+  held.resolve();
+  hit(await first);
+  f.reset();
+  await ready(f, w);
+  assert.deepEqual(f.opens, ["revision", "new", "new"]);
+  assert.equal(f.queries.filter(q => q === "query").length, 4);
+});
+
+test("a WebGPU chunk disappears inside the Rust callback", async () => {
+  const f = await fixture({ gpu: true });
+  f.hooks.match = url => { if (url === f.paths.scales) f.entries.delete(url); };
+  await refuse(f, await f.open(), "missing");
+});
+
+for (const [name, gpu, change, cause] of [
+  ["offline", true, f => { f.hooks.manifest = () => { throw new Error("offline"); }; }, /offline/],
+  ["wrong ONNX model", false, f => { f.fallback.model_key = "other"; }, /model_key/],
+  ["missing digest", true, f => { delete f.artifact.tensors.quant.scales.chunks[0].sha256; }, /digest/],
+  ["unknown path", true, f => { f.artifact.tokenizer.url = "../manifest.json"; }, /path/],
+]) {
+  test(`manifest check reports ${name} without repair`, async () => {
+    const f = await fixture({ gpu });
+    change(f);
+    const snapshot = structuredClone(f.db.maps);
+    const w = await f.open();
+    await refuse(f, w, "check-error", f.manifestUrls, cause);
+    assert.deepEqual(f.db.maps, snapshot);
+    await assert.rejects(w.setup(), cause);
+    assert.deepEqual(f.requests, f.manifestUrls.map(url => "GET " + url));
+    assert.deepEqual(f.reads, []);
+  });
+}
+test("three status polls during setup make no manifest requests", async () => {
+  const f = await fixture();
+  const held = Promise.withResolvers(), started = Promise.withResolvers();
+  f.hooks.manifest = async () => { started.resolve(); await held.promise; };
+  const w = await f.open(), polling = await f.open();
+  const setup = w.setup();
+  await started.promise;
+  f.reset();
+  for (let i = 0; i < 3; i++) assert.equal((await polling.status(true)).status, "loading-model");
+  f.passive([]);
+  held.resolve();
+  await setup;
+});
