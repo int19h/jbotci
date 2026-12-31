@@ -4026,6 +4026,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the label-card DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
+        "crates/jbotci-ui/src/load_more.rs:ListStage::Displayed",
+        "The page is complete. This stage carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/load_more.rs:ListStage::Hits",
+        "The search waits for hits. This stage carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/load_more.rs:ListStage::Page",
+        "The request waits for a page. This stage carries no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/load_more.rs:SearchModel::Discovering",
+        "The browser still checks WebGPU. No model key exists yet.",
+    ),
+    (
+        "crates/jbotci-ui/src/load_more.rs:SearchModel::Independent",
+        "This request needs no embedding model.",
+    ),
+    (
         "crates/jbotci-ui/src/lib.rs:ReferenceCardsOpen::Closed",
         "the closed reference-card state carries no marker, so there is no data to constrain",
     ),

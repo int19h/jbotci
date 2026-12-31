@@ -886,28 +886,6 @@ pub(super) fn restore_scroll_for_current_url() {
 
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
-#[ensures(ret >= 0)]
-pub(super) fn current_scroll_y() -> i32 {
-    active_scroll_container()
-        .map(|element| element.scroll_top().max(0))
-        .unwrap_or_else(|| {
-            web_sys::window()
-                .and_then(|window| window.scroll_y().ok())
-                .unwrap_or(0.0)
-                .round()
-                .max(0.0) as i32
-        })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[requires(true)]
-#[ensures(ret == 0)]
-pub(super) fn current_scroll_y() -> i32 {
-    0
-}
-
-#[cfg(target_arch = "wasm32")]
-#[requires(true)]
 #[ensures(true)]
 pub(super) fn restore_scroll_for_url(url: &str) {
     let key = scroll_storage_key(url);

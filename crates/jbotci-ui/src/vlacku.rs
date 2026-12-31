@@ -2127,14 +2127,17 @@ pub(super) fn vlacku_page_view(
     mut vlacku_committed_state: Signal<VlackuWebState>,
     cards: VlackuCardSignals,
     jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
-    mut pending_vlacku_scroll_restore: Signal<Option<i32>>,
     base_path: &str,
     orthography: GentufaOrthography,
+    load_more: LoadMore,
 ) -> PageFindView {
-    let result = if result_state.state.as_ref() == Some(committed_state) {
-        result_state.result.clone()
-    } else {
+    // The search normalizes the input. Only the owner knows whether
+    // these cards belong to a previous submission.
+    let waiting = load_more.waiting_for_replacement();
+    let result = if waiting && result_state.result.cards.is_empty() {
         vlacku_loading_result(committed_state, "Loading dictionary results.")
+    } else {
+        result_state.result.clone()
     };
     let mut children = Vec::new();
     if let Some(info) = result.dictionary_info.clone() {
@@ -2142,7 +2145,7 @@ pub(super) fn vlacku_page_view(
             render_dictionary_info(&info)
         }));
     }
-    if result.hidden_by_vote_filter {
+    if !waiting && result.hidden_by_vote_filter {
         children.push(page_find_wrap(
             page_find_seq(vec![
                 page_find_text(vote_filter_empty_text(result.state.min_votes)),
@@ -2158,14 +2161,16 @@ pub(super) fn vlacku_page_view(
             ]),
             |children| rsx! { p { class: "dictionary-empty", {children} } },
         ));
-    } else if let Some(message) = &result.message {
+    } else if !waiting && let Some(message) = &result.message {
         children.push(semantic_search_message_view("dictionary-empty", message));
     }
-    children.extend(result.errors.iter().map(|error| {
-        page_find_wrap(page_find_text(error.as_str()), |children| {
-            rsx! { div { class: "spa-error dictionary-error", {children} } }
-        })
-    }));
+    if !waiting {
+        children.extend(result.errors.iter().map(|error| {
+            page_find_wrap(page_find_text(error.as_str()), |children| {
+                rsx! { div { class: "spa-error dictionary-error", {children} } }
+            })
+        }));
+    }
     let mut body = Vec::new();
     if !result.cards.is_empty() {
         body.push(page_find_wrap(
@@ -2183,28 +2188,7 @@ pub(super) fn vlacku_page_view(
             },
         ));
     }
-    if result.has_more {
-        body.push(page_find_wrap(page_find_text("Load more"), move |children| {
-            rsx! {
-                div { class: "load-more-wrap",
-                    button {
-                        class: "btn-parse load-more-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            pending_vlacku_scroll_restore.set(Some(current_scroll_y()));
-                            let next = vlacku_load_more_state(&vlacku_draft_state.read().web_state());
-                            set_vlacku_state_immediate(
-                                &mut vlacku_draft_state,
-                                &mut vlacku_committed_state,
-                                next,
-                            );
-                        },
-                        {children}
-                    }
-                }
-            }
-        }));
-    }
+    load_more.append(&mut body, result.has_more);
     children.push(page_find_wrap(
         page_find_seq(vec![
             page_find_wrap(page_find_seq(body), |children| {

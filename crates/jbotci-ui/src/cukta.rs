@@ -1920,6 +1920,7 @@ pub(super) fn cukta_main_view(
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
     base_path: &str,
     orthography: GentufaOrthography,
+    load_more: LoadMore,
 ) -> PageFindView {
     let context = CllViewContext {
         references: &page.references,
@@ -1964,6 +1965,7 @@ pub(super) fn cukta_main_view(
                 results,
                 message.as_deref(),
                 *has_more,
+                load_more,
             )
         }
         CuktaPageKind::MissingSection => {
@@ -2293,6 +2295,7 @@ fn cukta_search_view(
     results: &[CuktaSearchResultCard],
     message: Option<&str>,
     has_more: bool,
+    load_more: LoadMore,
 ) -> PageFindNode {
     let committed_for_controls = committed.clone();
     let mut children = vec![page_find_excluded(PageFindExclusion::Control, move || {
@@ -2319,33 +2322,7 @@ fn cukta_search_view(
         ),
         |children| rsx! { div { class: "cll-search-results", {children} } },
     ));
-    if has_more {
-        children.push(page_find_wrap(page_find_text("Load more"), move |children| {
-            let committed = committed.clone();
-            rsx! {
-                div { class: "load-more-wrap",
-                    button {
-                        class: "btn-parse load-more-link",
-                        r#type: "button",
-                        onclick: move |_| {
-                            // Start from the draft at the time of the click.
-                            let mut next =
-                                cukta_search_draft_for_page(&cukta_draft_state.peek(), &committed);
-                            next.count = next.count.saturating_mul(2).clamp(1, CUKTA_WEB_MAX_COUNT);
-                            set_cukta_state_immediate(
-                                cukta_draft_state,
-                                cukta_committed_state,
-                                CuktaWebState {
-                                    view: CuktaWebView::Search(next),
-                                },
-                            );
-                        },
-                        {children}
-                    }
-                }
-            }
-        }));
-    }
+    load_more.append(&mut children, has_more);
     page_find_wrap(page_find_seq(children), |children| {
         rsx! { section { class: "cll-search-view dictionary-page", {children} } }
     })

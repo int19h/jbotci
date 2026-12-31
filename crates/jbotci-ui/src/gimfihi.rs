@@ -1155,10 +1155,9 @@ pub(super) fn trim_gimfihi_float(value: &str) -> String {
 pub(super) fn gimfihi_results_view(
     committed_state: &GimfihiWebState,
     result_state: &GimfihiAsyncResultState,
-    gimfihi_committed_state: Signal<GimfihiWebState>,
-    gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
     orthography: GentufaOrthography,
+    load_more: LoadMore,
 ) -> PageFindView {
     // Only a finished result for this request can offer a candidate or Load more.
     let finished_match =
@@ -1183,10 +1182,9 @@ pub(super) fn gimfihi_results_view(
     }
     children.push(gimfihi_output_view(
         &result,
-        gimfihi_committed_state,
-        gimfihi_result,
         base_path,
         orthography,
+        load_more,
     ));
     freeze_page_find_view(page_find_seq(children))
 }
@@ -1203,10 +1201,9 @@ pub(super) fn gimfihi_error_view(error: &str) -> PageFindNode {
 #[ensures(true)]
 pub(super) fn gimfihi_output_view(
     result: &GimfihiWebResult,
-    mut gimfihi_committed_state: Signal<GimfihiWebState>,
-    gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
     orthography: GentufaOrthography,
+    load_more: LoadMore,
 ) -> PageFindNode {
     let Some(output) = &result.output else {
         return page_find_empty();
@@ -1216,6 +1213,7 @@ pub(super) fn gimfihi_output_view(
             rsx! { p { class: "dictionary-empty", {children} } }
         });
     }
+
     let show_collisions = result.state.show_collisions;
     let has_more =
         result.state.count < output.filtered_count && result.state.count < GIMFIHI_MAX_COUNT;
@@ -1228,10 +1226,9 @@ pub(super) fn gimfihi_output_view(
                 gimfihi_candidate_row_view(
                     candidate,
                     show_collisions,
-                    gimfihi_committed_state,
-                    gimfihi_result,
                     base_path,
                     orthography,
+                    load_more.clone(),
                 ),
             )
         })
@@ -1271,26 +1268,7 @@ pub(super) fn gimfihi_output_view(
             },
         ),
     ];
-    if has_more {
-        children.push(page_find_wrap(
-            page_find_text("Load more"),
-            move |children| {
-                rsx! {
-                    div { class: "load-more-wrap",
-                        button {
-                            class: "btn-parse load-more-link",
-                            r#type: "button",
-                            onclick: move |_| {
-                                let next = gimfihi_load_more_state(&gimfihi_committed_state.read());
-                                gimfihi_committed_state.set(next);
-                            },
-                            {children}
-                        }
-                    }
-                }
-            },
-        ));
-    }
+    load_more.append(&mut children, has_more);
     page_find_wrap(page_find_seq(children), |children| {
         rsx! { div { class: "gimfihi-results", {children} } }
     })
@@ -1301,41 +1279,27 @@ pub(super) fn gimfihi_output_view(
 pub(super) fn gimfihi_candidate_row_view(
     candidate: &GimfihiCandidate,
     show_collisions: bool,
-    mut gimfihi_committed_state: Signal<GimfihiWebState>,
-    mut gimfihi_result: Signal<GimfihiAsyncResultState>,
     base_path: &str,
     orthography: GentufaOrthography,
+    load_more: LoadMore,
 ) -> PageFindNode {
     let word = candidate.word.clone();
     let highlighted = candidate.highlighted;
     let row_class = class_names("gimfihi-candidate-row", &[("is-highlighted", highlighted)]);
-    let base_path_for_highlight = base_path.to_owned();
     let td = |child: PageFindNode| page_find_wrap(child, |children| rsx! { td { {children} } });
     let mut cells = vec![
         td(page_find_wrap(
             page_find_text(candidate.word.as_str()),
             move |children| {
                 let word = word.clone();
-                let base_path_for_highlight = base_path_for_highlight.clone();
+                let load_more = load_more.clone();
                 rsx! {
                     button {
                         class: "gimfihi-candidate-button",
                         r#type: "button",
                         aria_pressed: pressed_attr(highlighted),
                         onclick: move |_| {
-                            let next = gimfihi_state_with_highlight(
-                                &gimfihi_committed_state.read(),
-                                &word,
-                            );
-                            let current_result = gimfihi_result.read().clone();
-                            if let Some(highlighted_result) = gimfihi_result_state_with_highlight(
-                                &base_path_for_highlight,
-                                &next,
-                                &current_result,
-                            ) {
-                                gimfihi_result.set(highlighted_result);
-                            }
-                            gimfihi_committed_state.set(next);
+                            load_more.select(&word);
                         },
                         {children}
                     }
