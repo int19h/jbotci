@@ -54,6 +54,19 @@ class CiWorkflowSplitTests(unittest.TestCase):
         cls.render_workflow = RENDER_WORKFLOW.read_text(encoding="utf-8")
         cls.channel = toolchain_channel((REPOSITORY_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
 
+    def test_cached_cargo_jobs_have_the_same_environment(self) -> None:
+        workflow = yaml.safe_load(self.test_workflow)
+        jobs = workflow["jobs"]
+        cargo, programs = jobs["cargo-test"], jobs["text-programs"]
+        self.assertEqual(cargo["env"], programs["env"])
+        for job in (cargo, programs):
+            steps = job["steps"]
+            node = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/setup-node@"))
+            cargo_start = next(i for i, step in enumerate(steps) if step.get("name") == "Mark the start of Cargo work")
+            self.assertLess(node, cargo_start)
+            self.assertEqual(steps[node]["with"]["node-version"], "${{ env.NODE_VERSION }}")
+        self.assertTrue(workflow["env"]["NODE_VERSION"])
+
     def test_main_runs_are_not_cancelled(self) -> None:
         for name in ("test.yml", "browser-tests.yml"):
             workflow = (WORKFLOWS / name).read_text(encoding="utf-8")

@@ -12,6 +12,7 @@ permissions:
 
 env:
   RUSTUP_HOME: /usr/local/rustup
+  NODE_VERSION: 24.14.0
 
 concurrency:
   group: test-${{ github.ref }}
@@ -102,7 +103,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       JBOTCI_GIT_COMMIT: ${{ github.sha }}
       JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
-      NODE_VERSION: 24.14.0
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
       # the 16 GB runner twice and exited 137 while compiling `jbotci-syntax`.
       CARGO_BUILD_JOBS: 1
@@ -326,6 +326,13 @@ jobs:
             git -C "${repository}" rev-parse --git-common-dir
             git -C "${repository}" config --show-origin --list > /dev/null
           done
+
+      # llama-cpp-sys-4 watches PATH. Cargo tests saves the cache, so this
+      # job needs the same PATH to reuse it.
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Mark the start of Cargo work
         run: python3 -m tools.cargo_inputs begin
