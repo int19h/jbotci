@@ -2717,7 +2717,7 @@ pub(super) fn gimfihi_cached_result_for_state(
         result,
         meta: Some(build_gimfihi_page_meta_from_output(
             base_path,
-            &normalized,
+            state,
             &highlighted_output,
         )),
         loading: false,

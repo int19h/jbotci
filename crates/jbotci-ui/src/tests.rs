@@ -592,12 +592,11 @@ fn gimfihi_submission_resets_count_and_highlight() {
     draft.highlight = Some("glato".to_owned());
     draft.sources[0].word = "  Cukta ".to_owned();
 
-    let normalized = normalize_gimfihi_state(&draft);
-    let next = gimfihi_submission_state(&normalized);
+    let next = gimfihi_submission_state(&draft);
 
     assert_eq!(next.count, GIMFIHI_WEB_DEFAULT_COUNT);
     assert!(next.highlight.is_none());
-    assert_eq!(next.sources[0].word, "cukta");
+    assert_eq!(next.sources[0].word, "  Cukta ");
 }
 
 #[test]
@@ -8132,4 +8131,77 @@ fn dialect_editors_render_native_scroll_overlay_and_trailing_newline_sizer() {
         !settings_html.contains("settings-dialect-definition-grid"),
         "{settings_html}"
     );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_fields_preset_weight() {
+    for weight in [None, Some("400")] {
+        let mut state = GimfihiWebState::default();
+        for row in &mut state.sources {
+            row.word = "klama".into();
+        }
+        state.sources[0].weight = weight.map(str::to_owned);
+        let edited = gimfihi_state_with_source_language(&state, 0, " CMN ");
+        assert_eq!(edited.preset, Some(GimfihiPreset::Data1995));
+        let expected = weight.unwrap_or("347");
+        let output = jbotci_web_core::build_gimfihi_web_result(&edited)
+            .output
+            .unwrap();
+        assert_eq!(output.resolved_sources[0].weight.to_string(), expected);
+        let custom = gimfihi_state_with_explicit_custom_weights(&edited);
+        assert_eq!(custom.sources[0].weight.as_deref(), Some(expected));
+        assert_eq!(custom.sources[0].language, " CMN ");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_fields_missing_weight() {
+    let state = jbotci_web_core::parse_gimfihi_web_route("", "preset=&source=eng::kat");
+    let custom = gimfihi_state_with_explicit_custom_weights(&state);
+    assert_eq!(custom.sources[0].weight, None);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_fields_shape_defaults() {
+    let state = jbotci_web_core::parse_gimfihi_web_route(
+        "",
+        "preset=&source=eng:500:kat&source=spa:500:gato",
+    );
+    let next = gimfihi_state_with_shape_toggled(&state, GismuShape::Ccvcv);
+    assert_eq!(next.shapes, [GismuShape::Cvccv]);
+    assert!(gimfihi_load_more_state(&state).shapes.is_empty());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_fields_last_shape() {
+    let state = jbotci_web_core::parse_gimfihi_web_route("", "shape=cvccv");
+    assert_eq!(
+        gimfihi_state_with_shape_toggled(&state, GismuShape::Cvccv),
+        state
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_fields_cache() {
+    let mut state = jbotci_web_core::parse_gimfihi_web_route(
+        "",
+        "preset=&source=eng:500:%5Bk%C3%A6t%5D&source=spa:500:gato",
+    );
+    let key = gimfihi_generation_cache_key(&state);
+    state.sources[0].language = " ENG ".into();
+    assert_eq!(gimfihi_generation_cache_key(&state), key);
+    for word in ["[kat]", "[Kæt]"] {
+        state.sources[0].word = word.into();
+        assert_ne!(gimfihi_generation_cache_key(&state), key);
+    }
 }

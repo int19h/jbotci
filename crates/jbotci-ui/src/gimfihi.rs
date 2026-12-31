@@ -53,8 +53,7 @@ pub(super) fn GimfihiControlsPanel(
         if !*gimfihi_show_row_errors.read() {
             return;
         }
-        let normalized = normalize_gimfihi_state(&gimfihi_draft_state.read());
-        if first_gimfihi_row_alert(&normalized).is_none() {
+        if first_gimfihi_row_alert(&gimfihi_draft_state.read()).is_none() {
             gimfihi_show_row_errors.set(false);
         }
     });
@@ -79,7 +78,7 @@ pub(super) fn render_gimfihi_controls(
     state: &GimfihiWebState,
 ) -> Element {
     let row_alert = if *show_row_errors.read() {
-        first_gimfihi_row_alert(&normalize_gimfihi_state(state))
+        first_gimfihi_row_alert(state)
     } else {
         None
     };
@@ -245,15 +244,16 @@ pub(super) fn render_gimfihi_controls(
                     class: "btn-parse gimfihi-generate-button",
                     r#type: "button",
                     onclick: move |_| {
-                        let normalized = normalize_gimfihi_state(&gimfihi_draft_state.read());
+                        let draft = gimfihi_draft_state.read();
                         // Judge the draft before either signal write. A bad row
                         // keeps the typed draft, the last result, and the URL.
-                        if first_gimfihi_row_alert(&normalized).is_some() {
+                        if first_gimfihi_row_alert(&draft).is_some() {
                             show_row_errors.set(true);
                             return;
                         }
                         show_row_errors.set(false);
-                        let submitted = gimfihi_submission_state(&normalized);
+                        let submitted = gimfihi_submission_state(&draft);
+                        drop(draft);
                         gimfihi_draft_state.set(submitted.clone());
                         gimfihi_committed_state.set(submitted);
                     },
@@ -553,7 +553,18 @@ pub(super) fn render_gimfihi_source_row(
     source: &GimfihiWebSource,
 ) -> Element {
     let row_count = state.sources.len();
-    let weight_value = gimfihi_source_weight_value(state, source);
+    let weight = jbotci_web_core::gimfihi_effective_weight(source, state.preset)
+        .ok()
+        .flatten();
+    let weight_value = weight.map(|value| value.to_string()).unwrap_or_default();
+    // Keep even an empty edit in the draft until blur. A native number input
+    // would also turn some invalid text into an empty string.
+    let weight_text = source.weight.as_deref().unwrap_or(&weight_value);
+    let mut edit_weight = move |value: String| {
+        if let Some(row) = gimfihi_draft_state.write().sources.get_mut(index) {
+            row.weight = Some(value);
+        }
+    };
     let min_weight = GIMFIHI_MIN_WEIGHT.to_string();
     let max_weight = GIMFIHI_MAX_WEIGHT.to_string();
     let language = source.language.clone();
@@ -613,26 +624,27 @@ pub(super) fn render_gimfihi_source_row(
                 div { class: "gimfihi-weight-cell",
                     input {
                         class: "gimfihi-weight-slider",
+                        disabled: weight.is_none(),
                         r#type: "range",
                         min: "{min_weight}",
                         max: "{max_weight}",
                         step: "1",
                         value: "{weight_value}",
-                        onchange: move |event| {
-                            let next = gimfihi_state_with_source_weight(&gimfihi_draft_state.read(), index, &event.value());
-                            gimfihi_draft_state.set(next);
-                        },
+                        onchange: move |event| edit_weight(event.value()),
                     }
                     input {
                         class: "gimfihi-weight-number",
-                        r#type: "number",
-                        min: "{min_weight}",
-                        max: "{max_weight}",
-                        step: "1",
-                        value: "{weight_value}",
-                        onchange: move |event| {
-                            let next = gimfihi_state_with_source_weight(&gimfihi_draft_state.read(), index, &event.value());
-                            gimfihi_draft_state.set(next);
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{weight_text}",
+                        oninput: move |event| edit_weight(event.value()),
+                        onblur: move |_| {
+                            // Navigation or another control can replace the row before blur.
+                            if gimfihi_draft_state.peek().sources.get(index)
+                                .is_some_and(|row| row.weight.as_deref() == Some(""))
+                            {
+                                gimfihi_draft_state.write().sources[index].weight = None;
+                            }
                         },
                     }
                     if let Some(message) = weight_message {
@@ -744,6 +756,7 @@ pub(super) fn render_gimfihi_shape_toggle(
             input {
                 r#type: "checkbox",
                 checked: selected,
+                disabled: selected && state.shapes.len()==1,
                 onchange: move |_| {
                     let next = gimfihi_state_with_shape_toggled(&gimfihi_draft_state.read(), shape);
                     gimfihi_draft_state.set(next);
@@ -779,20 +792,6 @@ pub(super) fn gimfihi_language_suggestions() -> Vec<String> {
         }
     }
     languages.into_iter().collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gimfihi_sources_for_preset(preset: GimfihiPreset) -> Vec<GimfihiWebSource> {
-    preset
-        .entries()
-        .iter()
-        .map(|entry| GimfihiWebSource {
-            language: entry.language.to_owned(),
-            weight: None,
-            word: String::new(),
-        })
-        .collect()
 }
 
 #[requires(true)]
@@ -857,8 +856,7 @@ pub(super) fn gimfihi_set_source_word_memory_entry(
     let Some(language) = gimfihi_source_language_key(language) else {
         return;
     };
-    let word = word.trim();
-    if word.is_empty() {
+    if word.trim().is_empty() {
         memory.remove(&language);
     } else {
         memory.insert(language, word.to_owned());
@@ -879,8 +877,7 @@ pub(super) fn gimfihi_remove_source_word_memory_entry(
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|value| !value.is_empty()))]
 pub(super) fn gimfihi_source_language_key(language: &str) -> Option<String> {
-    let language = language.trim().to_ascii_lowercase();
-    (!language.is_empty()).then_some(language)
+    jbotci_web_core::gimfihi_web_language(language).ok()
 }
 
 #[requires(true)]
@@ -892,8 +889,8 @@ pub(super) fn gimfihi_state_with_explicit_custom_weights(
     let mut next = state.clone();
     next.preset = None;
     for source in &mut next.sources {
-        if source.weight.is_none() {
-            source.weight = Some(gimfihi_preset_weight_text(preset, &source.language));
+        if let Some(weight) = jbotci_web_core::gimfihi_inherited_weight(source, preset) {
+            source.weight = Some(weight.to_string());
         }
     }
     next
@@ -913,7 +910,9 @@ pub(super) fn gimfihi_state_with_source_language(
     let Some(preset) = state.preset else {
         return next;
     };
-    if gimfihi_language_multiset(&next.sources) == gimfihi_preset_language_multiset(preset) {
+    if gimfihi_language_multiset(&next.sources)
+        .is_some_and(|languages| languages == gimfihi_preset_language_multiset(preset))
+    {
         next
     } else {
         let mut custom = gimfihi_state_with_explicit_custom_weights(state);
@@ -922,20 +921,6 @@ pub(super) fn gimfihi_state_with_source_language(
         }
         custom
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gimfihi_state_with_source_weight(
-    state: &GimfihiWebState,
-    index: usize,
-    weight: &str,
-) -> GimfihiWebState {
-    let mut next = state.clone();
-    if let Some(source) = next.sources.get_mut(index) {
-        source.weight = gimfihi_optional_text(weight);
-    }
-    next
 }
 
 #[requires(true)]
@@ -972,8 +957,11 @@ pub(super) fn gimfihi_state_with_shape_toggled(
     shape: GismuShape,
 ) -> GimfihiWebState {
     let mut next = state.clone();
+    next.shapes = jbotci_web_core::gimfihi_visible_shapes(&state.shapes);
     if let Some(index) = next.shapes.iter().position(|current| *current == shape) {
-        next.shapes.remove(index);
+        if next.shapes.len() > 1 {
+            next.shapes.remove(index);
+        }
     } else {
         next.shapes.push(shape);
     }
@@ -984,12 +972,20 @@ pub(super) fn gimfihi_state_with_shape_toggled(
 #[ensures(ret.count == GIMFIHI_WEB_DEFAULT_COUNT && ret.highlight.is_none())]
 #[expensive_ensures({
     let mut expected = draft.clone();
+    for source in &mut expected.sources {
+        source.weight = source.weight.take().filter(|text| !text.is_empty());
+    }
     expected.count = GIMFIHI_WEB_DEFAULT_COUNT;
     expected.highlight = None;
     ret == expected
 })]
 pub(super) fn gimfihi_submission_state(draft: &GimfihiWebState) -> GimfihiWebState {
     let mut next = draft.clone();
+    // Submission can precede blur. Links represent an empty
+    // weight as an omission, so keep the submitted state equal to its link.
+    for source in &mut next.sources {
+        source.weight.take_if(|text| text.is_empty());
+    }
     next.count = GIMFIHI_WEB_DEFAULT_COUNT;
     next.highlight = None;
     next
@@ -1026,13 +1022,13 @@ pub(super) fn gimfihi_load_more_state(state: &GimfihiWebState) -> GimfihiWebStat
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn gimfihi_language_multiset(sources: &[GimfihiWebSource]) -> Vec<String> {
+pub(super) fn gimfihi_language_multiset(sources: &[GimfihiWebSource]) -> Option<Vec<String>> {
     let mut languages = sources
         .iter()
-        .map(|source| source.language.trim().to_ascii_lowercase())
-        .collect::<Vec<_>>();
+        .map(|source| gimfihi_source_language_key(&source.language))
+        .collect::<Option<Vec<_>>>()?;
     languages.sort();
-    languages
+    Some(languages)
 }
 
 #[requires(true)]
@@ -1045,43 +1041,6 @@ pub(super) fn gimfihi_preset_language_multiset(preset: GimfihiPreset) -> Vec<Str
         .collect::<Vec<_>>();
     languages.sort();
     languages
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gimfihi_source_weight_value(
-    state: &GimfihiWebState,
-    source: &GimfihiWebSource,
-) -> String {
-    source
-        .weight
-        .clone()
-        .unwrap_or_else(|| gimfihi_preset_weight_text(state.preset, &source.language))
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn gimfihi_preset_weight_text(preset: Option<GimfihiPreset>, language: &str) -> String {
-    preset
-        .and_then(|preset| {
-            preset
-                .entries()
-                .iter()
-                .find(|entry| entry.language == language.trim())
-                .map(|entry| entry.weight.to_string())
-        })
-        .unwrap_or_else(|| "1".to_owned())
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn gimfihi_optional_text(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
 }
 
 #[requires(true)]
