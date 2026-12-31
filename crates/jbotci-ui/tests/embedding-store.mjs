@@ -72,8 +72,8 @@ class Transaction {
   }
 }
 const hash = bytes => createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
-function corpus(id, generation = 0) {
-  const items = [{ [id === "vlacku-en" ? "entry_index" : "chunk_index"]: 0, row: 0, kind: "gismu", input_hash: `${id}-${generation}` }];
+function corpus(id, generation = 0, kind = "gismu") {
+  const items = [{ [id === "vlacku-en" ? "entry_index" : "chunk_index"]: 0, row: 0, kind, input_hash: `${id}-${generation}` }];
   const raw = new TextEncoder().encode(JSON.stringify(items)).buffer;
   const vectors = new Float32Array(generation ? [-1, 0] : [1, 0]).buffer;
   return { raw, vectors, manifest: { corpus_id: id, input_hash: `${id}-${generation}`, row_count: 1,

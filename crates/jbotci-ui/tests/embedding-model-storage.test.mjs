@@ -322,3 +322,33 @@ for (const id of ids) {
     });
   }
 }
+
+test("a pack without word types gives a structured refusal", async () => {
+  const f = await fixture({ kind: null });
+  const w = await f.open();
+  const result = await w.search(ids[0], ["gismu"]);
+  assert.match(result.message, /word-type metadata/);
+  assert.equal(result.error?.code, "embedding-kind-metadata-absent");
+  f.storage.has = async () => { throw new DOMException("denied", "SecurityError"); };
+  assert.equal((await w.search(ids[0], ["gismu"])).error.code, code.unavailable);
+  f.passive([]);
+});
+
+for (const name of ["SecurityError", "InvalidStateError"]) {
+  test(`a corpus read failing with ${name} is not a stale pack`, async () => {
+    const f = await fixture();
+    const w = await f.open();
+    const transaction = f.db.transaction.bind(f.db);
+    const error = new DOMException("cannot read blobs", name);
+    f.db.transaction = (store, mode) => {
+      if (store === "blobs") throw error;
+      return transaction(store, mode);
+    };
+    if (name === "SecurityError") await refuse(f, w, "unavailable", []);
+    else {
+      await assert.rejects(w.search(), error);
+      await assert.rejects(w.status(), error);
+      f.passive([]);
+    }
+  });
+}

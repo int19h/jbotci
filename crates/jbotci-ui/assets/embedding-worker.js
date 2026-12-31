@@ -446,26 +446,22 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
 
 async function status(corpusIdentityJson = null, setupActive = false, knownModelFiles = null) {
   const spec = activeModelSpec();
-  let meta, lastSetupFailure, pack = null, storedModelRuntime = null;
+  const states = {};
+  let meta, lastSetupFailure, pack = null, storedModelRuntime = null, compatibilityIssue = null;
   try {
     meta = activeStatusMeta(await getModelMeta("status"));
     ({ pack, stored: storedModelRuntime } = await installationMetadata());
     lastSetupFailure = await getModelMeta("lastSetupFailure");
+    // Removal may keep the pack without supplying a current corpus identity.
+    const identity = pack && corpusIdentityJson != null ? normalizeCorpusIdentity(corpusIdentityJson) : null;
+    if (pack) compatibilityIssue = packCompatibilityIssue(pack, identity);
+    for (const id of ["vlacku-en", "cukta-cll"]) states[id] = (await corpusState(pack, identity, id)).kind;
   } catch (error) {
     knownModelFiles = await storageProblem(error);
   }
-  // A missing identity must not throw. Removal uses that call when it keeps the pack.
-  const corpusIdentity = pack === null || corpusIdentityJson == null
-    ? null
-    : normalizeCorpusIdentity(corpusIdentityJson);
-  const compatibilityIssue = pack === null
-    ? null
-    : packCompatibilityIssue(pack, corpusIdentity);
   const modelFiles = knownModelFiles ?? (setupActive || setupInProgress
     ? null : await checkModelFiles(spec, pack, storedModelRuntime));
   const indexBytes = await packIndexBytes(pack);
-  const states = {};
-  for (const id of ["vlacku-en", "cukta-cll"]) states[id] = (await corpusState(pack, corpusIdentity, id)).kind;
   const requiresUpdate = compatibilityIssue !== null || Object.values(states).includes("stale");
   const display = statusDisplay(meta, pack, setupActive, requiresUpdate);
   return {
@@ -587,17 +583,16 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
   const kindFilters = parseStringArray(kindFiltersJson)
     .map(normalizeWordTypeFilter)
     .filter((value) => value.length > 0);
-  let pack, stored;
+  let pack, stored, state;
   try {
     ({ pack, stored } = await installationMetadata());
+    if (pack) state = await corpusState(pack, normalizeCorpusIdentity(corpusIdentityJson), corpusId);
   } catch (error) {
     return modelSearchError(await storageProblem(error));
   }
   if (!pack) {
     return modelSearchError(await checkModelFiles(activeModelSpec(), null, null));
   }
-  const corpusIdentity = normalizeCorpusIdentity(corpusIdentityJson);
-  const state = await corpusState(pack, corpusIdentity, corpusId);
   // A verified warm handle needs no cache access. Refusals must still
   // check whether the action they recommend is available.
   const verified = state instanceof VerifiedCorpus;
@@ -1775,7 +1770,11 @@ async function corpusState(pack, identity, corpusId, read = getBinary) {
   if (issue) return new StaleCorpus(issue);
   if (record.state === "downloading") return new DownloadingCorpus();
   try { return await proveStoredCorpus(record, read); }
-  catch (error) { return new StaleCorpus({ field: "byte-proof", corpusId, detail: errorMessage(error) }); }
+  catch (error) {
+    // IndexedDB request failures say nothing about the bytes in the pack.
+    if (error instanceof DOMException) throw error;
+    return new StaleCorpus({ field: "byte-proof", corpusId, detail: errorMessage(error) });
+  }
 }
 
 function contentBlobKey(hash) {

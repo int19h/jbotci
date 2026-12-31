@@ -1476,6 +1476,11 @@ scenario("padded vote advice offers Show all entries", async browser => {
   await page.locator(dictionary).first().waitFor();
 });
 
+async function heldCall(page, type) {
+  await page.waitForFunction(type => window.__emb.calls.some(c => c.type === type && window.__emb.held.has(c.id)), type);
+  return page.evaluate(type => window.__emb.calls.findIndex(c => c.type === type && window.__emb.held.has(c.id)), type);
+}
+
 for (const [kind, message, term] of [
   ["missing", "Download model and embeddings to use semantic search", "embeddings"],
   ["outdated", "Semantic search data is out of date. Open Settings and press Update.", "Update"],
@@ -1484,21 +1489,17 @@ for (const [kind, message, term] of [
 ]) {
   scenario("padded replacement shows " + kind, async browser => {
     const page = await initialMeaning(browser, ...meanings[0]);
-    const waitForCall = async type => {
-      await page.waitForFunction(type => window.__emb.calls.some(c => c.type === type && window.__emb.held.has(c.id)), type);
-      return page.evaluate(type => window.__emb.calls.findIndex(c => c.type === type && window.__emb.held.has(c.id)), type);
-    };
     if (kind === "setup") {
       await page.locator('a[href$="/settings"]').first().click();
-      await releaseSearch(page, await waitForCall("status"), { value: statusValue("not-installed", "absent", "absent") });
+      await releaseSearch(page, await heldCall(page, "status"), { value: statusValue("not-installed", "absent", "absent") });
       await page.getByRole("button", { name: "Download", exact: true }).click();
-      await waitForCall("setup");
+      await heldCall(page, "setup");
       await page.goBack();
-      await releaseSearch(page, await waitForCall("search"), hits(11));
+      await releaseSearch(page, await heldCall(page, "search"), hits(11));
       await page.locator("button.load-more-link").waitFor();
     }
     await page.locator("input.query-input").fill("klama ");
-    const index = await waitForCall("search");
+    const index = await heldCall(page, "search");
     await page.waitForTimeout(1100);
     assert.equal(await page.locator(dictionary).count(), 10);
     assert.equal(await page.locator(".load-more-link").count(), 0);
@@ -1597,6 +1598,29 @@ for (const [path, selector] of meanings) {
 }
 
 for (const [path, selector] of meanings.slice(0, 2)) {
+  const pageType = selector === dictionary ? "vlacku-semantic-page" : "cukta-semantic-page";
+
+  scenario("refusal during setup keeps the expanded search on hold " + path, async browser => {
+    const page = await initialMeaning(browser, path, selector);
+    await page.locator('a[href$="/settings"]').first().click();
+    await releaseSearch(page, await heldCall(page, "status"), {
+      value: statusValue("ready", "verified-current", "verified-current"),
+    });
+    await page.getByRole("button", { name: "Update", exact: true }).click();
+    await heldCall(page, "setup");
+    await page.goBack();
+    await releaseSearch(page, await heldCall(page, "search"), hits(11));
+    await showButton(page);
+    const before = await computeRequests(page, pageType);
+    await page.locator("button.load-more-link").click();
+    await releaseSearch(page, await heldCall(page, "search"), { value: fileError({ state: "missing" }) });
+    const alert = page.locator(".load-more-error");
+    await alert.waitFor(WAIT);
+    assert.equal(await alert.innerText(), "This search started during setup. See Settings for progress. Search again when the data is ready.");
+    assert.equal(await computeRequests(page, pageType), before);
+    assert.equal(await page.locator(selector).count(), 10);
+  });
+
   scenario("structured refusals stop before page dispatch " + path, async browser => {
     const page = await initialMeaning(browser, path, selector);
     const cards = page.locator(selector);
@@ -1604,11 +1628,10 @@ for (const [path, selector] of meanings.slice(0, 2)) {
     const url = page.url();
     const button = page.locator("button.load-more-link");
     const alert = page.locator(".load-more-error");
-    const requests = () => page.evaluate(() => window.__compute.requests.length);
+    const requests = () => computeRequests(page, pageType);
     const before = await requests();
     let index = 1;
     for (const [state, message] of [
-      ["check-error", "Could not check model files. offline"],
       ["missing", "Download model and embeddings to use semantic search"],
       ["damaged", "Semantic search data is out of date. Open Settings and press Update."],
       ["unavailable", "This browser cannot store model files. See Settings."],
@@ -1623,13 +1646,6 @@ for (const [path, selector] of meanings.slice(0, 2)) {
       assert.equal(await requests(), before);
       assert.equal(page.url(), url);
       assert.deepEqual(await cards.allInnerTexts(), original);
-      if (state === "check-error") {
-        assert.equal(await alert.locator("a").count(), 0);
-        const find = page.locator(".page-find-input");
-        await find.fill("offline");
-        await alert.locator(".page-find-hit").waitFor(WAIT);
-        await find.fill("");
-      }
     }
     const swapped = hits(21);
     [swapped.value.hits[0], swapped.value.hits[1]] = [swapped.value.hits[1], swapped.value.hits[0]];
@@ -1639,6 +1655,19 @@ for (const [path, selector] of meanings.slice(0, 2)) {
     await alert.waitFor(WAIT);
     assert.equal(await alert.innerText(), "Results changed. Search again.");
     assert.equal(await requests(), before + 1);
+    await button.click();
+    await waitSearch(page, index);
+    await releaseSearch(page, index++, { value: fileError({ state: "check-error", cause: "offline" }) });
+    await alert.waitFor(WAIT);
+    assert.equal(await alert.innerText(), "Could not check model files. offline");
+    assert.equal(await requests(), before + 1);
+    assert.equal(page.url(), url);
+    assert.deepEqual(await cards.allInnerTexts(), original);
+    assert.equal(await alert.locator("a").count(), 0);
+    const find = page.locator(".page-find-input");
+    await find.fill("offline");
+    await alert.locator(".page-find-hit").waitFor(WAIT);
+    await find.fill("");
     await button.click();
     await waitSearch(page, index);
     await releaseSearch(page, index, hits(21));

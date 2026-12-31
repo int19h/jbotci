@@ -43,7 +43,7 @@ export async function start(db, catalog, selected, gpu, api) {
 export { removeSelectedModel, search, setup, status, corpusIdentityFromCorpus };
 `;
 let serial = 0;
-export async function fixture({ size = 80, gpu = false, local = false, legacy = false, record = true } = {}) {
+export async function fixture({ size = 80, gpu = false, local = false, legacy = false, record = true, kind } = {}) {
   const db = new Database();
   const models = Object.fromEntries([80, 160, 330].map(n => [keys[n], spec(n)]));
   const modelKey = keys[gpu ? size : 80];
@@ -145,7 +145,7 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
     };
     await module.start(db, { models, wasmFallbackModelKey: keys[80], defaultDesktopModelKey: keys[330] }, keys[size], gpu, api);
     const identity = module.corpusIdentityFromCorpus(doc);
-    return { module, search: (id = ids[0]) => module.search(identity, id, "query", 1, "[]", false),
+    return { module, search: (id = ids[0], filters = []) => module.search(identity, id, "query", 1, JSON.stringify(filters), false),
       status: (active = false) => module.status(identity, active),
       setup: () => module.setup(JSON.stringify(doc), packRoot, false) };
   }
@@ -155,7 +155,7 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
     packId: "old", inputHash: "same", inputFormatVersion: "format", vectorSpaceKey: "space", pooling: "mean",
     maxWindowTokens: 512, runtime, compatibleQueryRuntimes: [runtime] };
   const seed = await open();
-  for (const id of ids) await install(seed.module, db, corpus(id), null, info);
+  for (const id of ids) await install(seed.module, db, corpus(id, 0, kind), null, info);
   const meta = db.maps.get("meta");
   const key = name => legacy ? name : name + ":" + modelKey;
   if (legacy) {
