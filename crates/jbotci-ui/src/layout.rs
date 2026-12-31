@@ -2424,6 +2424,27 @@ pub(super) async fn remove_embeddings(
             }
         }
         Err(error) => {
+            // The removal failure does not tell us whether setup is possible.
+            // Refresh the browser's storage diagnosis, but keep the action's cause.
+            if !embedding_run_owns(&settings.peek(), token) {
+                return;
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Ok(json) = embedding_status_json(&model_key).await {
+                settings.with_mut(|state| {
+                    if !accept_embedding_final(state, token, &json, None) {
+                        return;
+                    }
+                    if state.model_storage_blocked() {
+                        state.detail.push(' ');
+                        state.detail.push_str(&error);
+                    } else {
+                        state.status = "error".to_owned();
+                        state.detail = error;
+                    }
+                });
+                return;
+            }
             settings.with_mut(|state| accept_embedding_error(state, token, "error", error));
         }
     }
