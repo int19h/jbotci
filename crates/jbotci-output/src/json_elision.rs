@@ -421,15 +421,10 @@ fn transform_named_object(
     options: JsonRenderOptions,
 ) -> JsonHandle {
     let mut entries = Vec::new();
-    let mut deferred_leading = None;
     for field in schema.fields {
         if let Some(child) = object_field(fields, field.name) {
             let child = mapped[child.0].expect("field transformed before parent");
-            if schema.constructor == "Text" && field.name == "leading_indicators" {
-                deferred_leading = Some(child);
-            } else {
-                entries.push((field.name.to_owned(), child));
-            }
+            entries.push((field.name.to_owned(), child));
         } else if let Some(spec) = actions.insert.get(&(source, field.name)) {
             entries.push((
                 field.name.to_owned(),
@@ -441,9 +436,6 @@ fn transform_named_object(
         if key != "trailing" && !schema.fields.iter().any(|field| field.name == key) {
             entries.push((key.clone(), mapped[child.0].expect("leftover transformed")));
         }
-    }
-    if let Some(child) = deferred_leading {
-        entries.push(("leading_indicators".to_owned(), child));
     }
     if let Some(child) = object_field(fields, "trailing") {
         entries.push((

@@ -392,7 +392,7 @@ fn node_value(constructor: &'static str, variant: bool, entries: Vec<JsonEntry>)
     if variant {
         constructor_value(constructor, variant_payload(constructor, entries))
     } else {
-        Value::Object(struct_fields(constructor, entries))
+        Value::Object(entries_to_object(entries))
     }
 }
 
@@ -444,61 +444,11 @@ pub(crate) fn constructor_single_payload_field(constructor: &str) -> Option<&'st
 
 #[requires(true)]
 #[ensures(true)]
-fn struct_fields(constructor: &'static str, entries: Vec<JsonEntry>) -> Map<String, Value> {
-    if constructor == "Word" {
-        return word_fields(entries);
-    }
-    entries_to_object(entries)
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn entries_to_object(entries: Vec<JsonEntry>) -> Map<String, Value> {
-    let mut object = Map::new();
-    let mut leading_indicators = None;
-    for entry in entries {
-        if let Some(label) = entry.label {
-            if label == "leading_indicators" {
-                leading_indicators = Some(entry.value);
-            } else {
-                object.insert(label.to_owned(), entry.value);
-            }
-        }
-    }
-    if let Some(leading_indicators) = leading_indicators {
-        object.insert("leading_indicators".to_owned(), leading_indicators);
-    }
-    object
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn word_fields(entries: Vec<JsonEntry>) -> Map<String, Value> {
-    let mut span = None;
-    let mut phonemes = None;
-    let mut kind = None;
-    let mut rest = Vec::new();
-    for entry in entries {
-        match entry.label {
-            Some("span") => span = Some(entry.value),
-            Some("phonemes") => phonemes = Some(entry.value),
-            Some("kind") => kind = Some(entry.value),
-            Some(other) => rest.push((other.to_owned(), entry.value)),
-            None => {}
-        }
-    }
-    let mut ordered = Map::new();
-    if let Some(value) = span {
-        ordered.insert("span".to_owned(), value);
-    }
-    if let Some(value) = phonemes {
-        ordered.insert("phonemes".to_owned(), value);
-    }
-    if let Some(value) = kind {
-        ordered.insert("kind".to_owned(), value);
-    }
-    ordered.extend(rest);
-    ordered
+    entries
+        .into_iter()
+        .filter_map(|entry| entry.label.map(|label| (label.to_owned(), entry.value)))
+        .collect()
 }
 
 #[requires(true)]

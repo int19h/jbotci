@@ -1589,7 +1589,7 @@ fn mutation_json_writer_order_and_duplicate_keys_fail() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
+fn leading_indicators_follow_declared_order() {
     on_large_stack(|| {
         for source in [
             "bu si",
@@ -1617,6 +1617,23 @@ fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
                     .expect("strict/recovered parity with leading_indicators");
                 verify_recovered_json_round_trip(&recovered, opts)
                     .expect("round-trip with leading_indicators");
+                if source == "ui mi klama" || source == "na'i .i mi na djuno" {
+                    let strict_json =
+                        crate::compact_generated_model_json_string_with_options(&strict, opts)
+                            .expect("strict JSON");
+                    let recovered_json =
+                        compact_recovered_syntax_json_string_with_options(&recovered, opts)
+                            .expect("recovered JSON");
+                    for json in [strict_json, recovered_json] {
+                        let indicator = json.find(r#""leading_indicators":"#).unwrap();
+                        let paragraphs = json.find(r#""paragraphs":"#).unwrap();
+                        assert!(indicator < paragraphs, "{json}");
+                        if source.starts_with("na'i") {
+                            let statements = json.find(r#""leading_i_statements":"#).unwrap();
+                            assert!(indicator < statements && statements < paragraphs, "{json}");
+                        }
+                    }
+                }
             }
         }
 
@@ -1643,8 +1660,8 @@ fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
             .find(r#""leading_indicators":"#)
             .expect("leading_indicators key");
         assert!(
-            free_pos < conn_pos && conn_pos < ind_pos,
-            "TextSyntax keys must preserve field order before trailing leading_indicators: {iu_json}"
+            ind_pos < free_pos && free_pos < conn_pos,
+            "TextSyntax keys must preserve declared field order: {iu_json}"
         );
         verify_recovered_json_round_trip(
             &iu_is_love,
