@@ -1144,6 +1144,27 @@ test("a click on row 2 takes focus from Delete", { skip: !baseUrl }, async (t) =
   }
 });
 
+test("Enter keeps focus on Add dialect as rows are added", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, "/settings");
+  try {
+    const add = page.getByRole("button", { name: "Add dialect", exact: true });
+    await add.focus();
+    for (let count = 1; count <= 2; count++) {
+      await page.keyboard.press("Enter");
+      await page.waitForFunction((count) => document.querySelectorAll(".settings-dialect-list-group:last-child .settings-dialect-list-item").length === count, count);
+      assert.equal(await add.evaluate((button) => document.activeElement === button), true);
+      assert.equal(await nameField(page).inputValue(), `custom-${count}`);
+    }
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await customRows(page).nth(1).evaluate((row) => document.activeElement === row), true);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a click on Add takes focus from Delete", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());

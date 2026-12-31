@@ -247,7 +247,7 @@ pub(super) fn dialect_settings_view(
             )
         })
         .collect::<Vec<_>>();
-    let mut custom_items = current
+    let custom_items = current
         .custom_dialects
         .iter()
         .enumerate()
@@ -285,20 +285,17 @@ pub(super) fn dialect_settings_view(
             )
         })
         .collect::<Vec<_>>();
-    custom_items.push(page_find_wrap(
-        page_find_text("Add dialect"),
-        move |children| {
-            rsx! {
-                button {
-                    class: "settings-dialect-add",
-                    r#type: "button",
-                    onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
-                    { render_add_icon() }
-                    span { {children} }
-                }
+    let add_button = page_find_wrap(page_find_text("Add dialect"), move |children| {
+        rsx! {
+            button {
+                class: "settings-dialect-add",
+                r#type: "button",
+                onclick: move |_| add_custom_dialect(dialect_settings, selected_dialect),
+                { render_add_icon() }
+                span { {children} }
             }
-        },
-    ));
+        }
+    });
     let editor = match resolved.as_data() {
         data!(DialectEditorSelection::Builtin { name }) => match find_builtin_dialect(name) {
             Some(builtin) => {
@@ -341,7 +338,10 @@ pub(super) fn dialect_settings_view(
                     page_find_wrap(
                         page_find_seq(vec![
                             settings_dialect_list_group_view("Builtins", builtin_items),
-                            settings_dialect_list_group_view("Custom", custom_items),
+                            settings_dialect_list_group_view(
+                                "Custom",
+                                vec![page_find_seq(custom_items), add_button],
+                            ),
                         ]),
                         |children| {
                             rsx! { nav { class: "settings-dialect-list", aria_label: "Dialects", {children} } }
