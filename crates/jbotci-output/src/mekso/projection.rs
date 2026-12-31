@@ -4659,7 +4659,33 @@ fn assignment(token: &Token, alphabet: Alphabet) -> Option<Assignment> {
     };
     match word.kind() {
         WordKind::Cmavo => lookup(alphabet, Key::Bu(word.cmavo()?)),
-        WordKind::Cmevla => lookup(alphabet, Key::Name(word.phonemes_ref()?.as_str())),
+        WordKind::Cmevla => {
+            use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark, is_vowel};
+            let phonemes = word.phonemes_ref()?;
+            let text = phonemes.as_str();
+            // Preserve required stress first (e.g. daGEC). Morphology already
+            // marks glides, so neither glides nor y count toward CLL 3.9 stress.
+            lookup(alphabet, Key::Name(text)).or_else(|| {
+                let mut nuclei = text
+                    .chars()
+                    .rev()
+                    .filter(|&c| is_vowel(c) || matches!(c, 'á' | 'é' | 'í' | 'ó' | 'ú'));
+                let last = nuclei.next()?;
+                let default = match nuclei.next() {
+                    Some(penult) if is_vowel(last) => penult,
+                    None => last,
+                    _ => return None,
+                };
+                if is_vowel(default) || !nuclei.all(is_vowel) || text.contains('ý') {
+                    return None;
+                }
+                let plain = phonemes.render(PhonemeRenderOptions {
+                    mark_stress: StressMark::None,
+                    mark_glides: GlideMark::Breve,
+                });
+                lookup(alphabet, Key::Name(&plain))
+            })
+        }
         WordKind::Gismu => lookup(alphabet, Key::Gismu(word.phonemes_ref()?.as_str())),
         _ => None,
     }
@@ -4720,7 +4746,7 @@ mod tests {
                 } else {
                     ""
                 },
-                &name.text(),
+                &name.mathml_text(),
                 output,
             ),
             data!(MeksoExpr::Literal { parts, .. }) => {
@@ -7827,7 +7853,51 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn compound_writers() {
+        for (body, mathml, linear) in [
+            ("je'o by. re", "ב\u{200e}2", "\u{200e}ב\u{200e}2"),
+            (
+                "je'o by. re .alef. bu",
+                "ב\u{200e}2א",
+                "\u{200e}ב\u{200e}2\u{200e}א\u{200e}",
+            ),
+            (
+                "je'o by. gy. re lo'a xy.",
+                "בג\u{200e}2x",
+                "\u{200e}בג\u{200e}2x",
+            ),
+            (
+                "tei je'o by. gy. foi re",
+                "בג\u{200e}2",
+                "\u{200e}בג\u{200e}2",
+            ),
+            (
+                "tei je'o by. .ibu foi re",
+                "בִ\u{200e}2",
+                "\u{200e}בִ\u{200e}2",
+            ),
+        ] {
+            let source = format!("li {body}");
+            assert!(
+                formula_mathml(&source)[0].contains(&format!("<mi>{mathml}</mi>")),
+                "{source}"
+            );
+            assert_eq!(linear_formula(&source), linear);
+        }
+
         for (body, tex) in [
+            ("je'o by. re", r"\mathrm{\text{ב}2}"),
+            ("je'o by. re .alef. bu", r"\mathrm{\text{ב}2\text{א}}"),
+            ("je'o by. gy. re lo'a xy.", r"\mathrm{\text{בג}2x}"),
+            ("tei cy. .sedilas. bu .akut. bu foi", r"\text{ḉ}"),
+            ("tei .ebu .sedilas. bu .brevis. bu foi", r"\text{ḝ}"),
+            (
+                "xy. tei cy. .sedilas. bu .akut. bu foi",
+                r"\mathrm{x\text{ḉ}}",
+            ),
+            (
+                "xy. tei .abu .ogonek. bu .akut. bu foi",
+                r"\text{xy tei .a bu .ogonek. bu .akut. bu foi}",
+            ),
             ("ty.bu", r"\text{þ}"),
             ("dy.bu", r"\text{ð}"),
             ("ru'o jy.", r"\text{ж}"),
@@ -7859,6 +7929,10 @@ mod tests {
             assert_eq!(render_recovered(&source, false), expected, "{source}");
         }
         for (source, expected) in [
+            (
+                "li xy. tei cy. .sedilas. bu .akut. bu foi",
+                r"\text{xy tei cy .sedilas. bu .akut. bu foi}",
+            ),
             ("li ru'o jy.", r"\text{ru'o jy}"),
             ("li ma'o ru'o jy. boi xy.", r"\text{ru'o jy}(x)"),
             ("li tei xy. .makron. bu foi xi re", r"{\bar{x}}_{2}"),
@@ -8045,6 +8119,13 @@ mod tests {
     #[ensures(true)]
     fn alphabet_collisions_and_undefined_compounds() {
         for (body, expected) in [
+            (".JIvet. bu", "ж"),
+            (".Alef. bu", "א"),
+            ("tei .ebu .Akut. bu foi", "é"),
+            ("tei .bet. bu .XIrik. bu foi", "בִ"),
+            ("tei .daSEias. bu .alfas. bu foi", "ἁ"),
+            ("tei .abu .PRItygal. bu foi", "á"),
+            (".LIiud. bu", "л"),
             ("je'o ty.bu ky.bu .y'y.", "טקה"),
             ("ge'o ty.bu ky.bu", "θχ"),
             ("ru'o .tsys. bu .tcys. bu .ctcys. bu", "цчщ"),
@@ -8060,6 +8141,13 @@ mod tests {
             assert_name(body, expected);
         }
         for body in [
+            "by. .jivEt. bu",
+            "tei .ebu .akUt. bu foi",
+            ".alEf. bu",
+            ".epsIlon. bu",
+            "tei .bet. bu .DAgec. bu foi",
+            "tei .bet. bu .SEgol. bu foi",
+            "tei .bet. bu .cyvas. bu foi",
             "je'o tei by. .ibu foi",
             "by. .akut. bu",
             "tei .bet. bu .dagec. bu foi",

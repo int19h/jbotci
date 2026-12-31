@@ -274,56 +274,30 @@ pub fn lookup(alphabet: Alphabet, key: Key<'_>) -> Option<Assignment> {
         (Alphabet::Latin, Bu(C::Ty)) => Letter(Base::Latin(Latin::Thorn)),
         (Alphabet::Latin, Bu(C::Dy)) => Letter(Base::Latin(Latin::Edh)),
         (Alphabet::Latin, By(C::Yhy)) => Letter(Base::Apostrophe),
-        (_, Name("alfas" | "álfas")) | (Alphabet::Greek, Bu(C::A)) => {
-            Letter(Base::Greek(Greek::Alpha))
-        }
-        (_, Name("betas" | "bétas")) | (Alphabet::Greek, By(C::By)) => {
-            Letter(Base::Greek(Greek::Beta))
-        }
-        (_, Name("gamas" | "gámas")) | (Alphabet::Greek, By(C::Gy)) => {
-            Letter(Base::Greek(Greek::Gamma))
-        }
-        (_, Name("deltas" | "déltas")) | (Alphabet::Greek, By(C::Dy)) => {
-            Letter(Base::Greek(Greek::Delta))
-        }
+        (_, Name("alfas")) | (Alphabet::Greek, Bu(C::A)) => Letter(Base::Greek(Greek::Alpha)),
+        (_, Name("betas")) | (Alphabet::Greek, By(C::By)) => Letter(Base::Greek(Greek::Beta)),
+        (_, Name("gamas")) | (Alphabet::Greek, By(C::Gy)) => Letter(Base::Greek(Greek::Gamma)),
+        (_, Name("deltas")) | (Alphabet::Greek, By(C::Dy)) => Letter(Base::Greek(Greek::Delta)),
         (_, Name("épsilon")) | (Alphabet::Greek, Bu(C::E)) => Letter(Base::Greek(Greek::Epsilon)),
-        (_, Name("zetas" | "zétas")) | (Alphabet::Greek, By(C::Zy)) => {
-            Letter(Base::Greek(Greek::Zeta))
-        }
-        (_, Name("etas" | "étas")) | (Alphabet::Greek, Bu(C::Ehe)) => {
-            Letter(Base::Greek(Greek::Eta))
-        }
-        (_, Name("tetas" | "tétas")) | (Alphabet::Greek, Bu(C::Ty)) => {
-            Letter(Base::Greek(Greek::Theta))
-        }
-        (_, Name("ĭotas" | "ĭótas")) | (Alphabet::Greek, Bu(C::I)) => {
-            Letter(Base::Greek(Greek::Iota))
-        }
-        (_, Name("kapas" | "kápas")) | (Alphabet::Greek, By(C::Ky)) => {
-            Letter(Base::Greek(Greek::Kappa))
-        }
-        (_, Name("lamdas" | "lámdas")) | (Alphabet::Greek, By(C::Ly)) => {
-            Letter(Base::Greek(Greek::Lambda))
-        }
-        (_, Name("mus" | "mús")) | (Alphabet::Greek, By(C::My)) => Letter(Base::Greek(Greek::Mu)),
-        (_, Name("nus" | "nús")) | (Alphabet::Greek, By(C::Ny)) => Letter(Base::Greek(Greek::Nu)),
-        (_, Name("ksis" | "ksís")) => Letter(Base::Greek(Greek::Xi)),
+        (_, Name("zetas")) | (Alphabet::Greek, By(C::Zy)) => Letter(Base::Greek(Greek::Zeta)),
+        (_, Name("etas")) | (Alphabet::Greek, Bu(C::Ehe)) => Letter(Base::Greek(Greek::Eta)),
+        (_, Name("tetas")) | (Alphabet::Greek, Bu(C::Ty)) => Letter(Base::Greek(Greek::Theta)),
+        (_, Name("ĭotas")) | (Alphabet::Greek, Bu(C::I)) => Letter(Base::Greek(Greek::Iota)),
+        (_, Name("kapas")) | (Alphabet::Greek, By(C::Ky)) => Letter(Base::Greek(Greek::Kappa)),
+        (_, Name("lamdas")) | (Alphabet::Greek, By(C::Ly)) => Letter(Base::Greek(Greek::Lambda)),
+        (_, Name("mus")) | (Alphabet::Greek, By(C::My)) => Letter(Base::Greek(Greek::Mu)),
+        (_, Name("nus")) | (Alphabet::Greek, By(C::Ny)) => Letter(Base::Greek(Greek::Nu)),
+        (_, Name("ksis")) => Letter(Base::Greek(Greek::Xi)),
         (_, Name("ómikron")) | (Alphabet::Greek, Bu(C::O)) => Letter(Base::Greek(Greek::Omicron)),
-        (_, Name("pis" | "pís")) | (Alphabet::Greek, By(C::Py)) => Letter(Base::Greek(Greek::Pi)),
-        (_, Name("ros" | "rós")) | (Alphabet::Greek, By(C::Ry)) => Letter(Base::Greek(Greek::Rho)),
-        (_, Name("sigmas" | "sígmas")) | (Alphabet::Greek, By(C::Sy)) => {
-            Letter(Base::Greek(Greek::Sigma))
-        }
-        (_, Name("taŭs" | "táŭs")) | (Alphabet::Greek, By(C::Ty)) => {
-            Letter(Base::Greek(Greek::Tau))
-        }
+        (_, Name("pis")) | (Alphabet::Greek, By(C::Py)) => Letter(Base::Greek(Greek::Pi)),
+        (_, Name("ros")) | (Alphabet::Greek, By(C::Ry)) => Letter(Base::Greek(Greek::Rho)),
+        (_, Name("sigmas")) | (Alphabet::Greek, By(C::Sy)) => Letter(Base::Greek(Greek::Sigma)),
+        (_, Name("taŭs")) | (Alphabet::Greek, By(C::Ty)) => Letter(Base::Greek(Greek::Tau)),
         (_, Name("úpsilon")) | (Alphabet::Greek, Bu(C::U)) => Letter(Base::Greek(Greek::Upsilon)),
-        (_, Name("fis" | "fís")) | (Alphabet::Greek, Bu(C::Py)) => Letter(Base::Greek(Greek::Phi)),
-        (_, Name("xis" | "xís")) | (Alphabet::Greek, Bu(C::Ky)) => Letter(Base::Greek(Greek::Chi)),
-        (_, Name("psis" | "psís")) => Letter(Base::Greek(Greek::Psi)),
-        (_, Name("omegas" | "omégas")) | (Alphabet::Greek, Bu(C::Oho)) => {
-            Letter(Base::Greek(Greek::Omega))
-        }
+        (_, Name("fis")) | (Alphabet::Greek, Bu(C::Py)) => Letter(Base::Greek(Greek::Phi)),
+        (_, Name("xis")) | (Alphabet::Greek, Bu(C::Ky)) => Letter(Base::Greek(Greek::Chi)),
+        (_, Name("psis")) => Letter(Base::Greek(Greek::Psi)),
+        (_, Name("omegas")) | (Alphabet::Greek, Bu(C::Oho)) => Letter(Base::Greek(Greek::Omega)),
         (_, Name("az")) | (Alphabet::Cyrillic, Bu(C::A)) => Letter(Base::Cyrillic(Cyrillic::A)),
         (_, Name("buk")) | (Alphabet::Cyrillic, By(C::By)) => Letter(Base::Cyrillic(Cyrillic::Be)),
         (_, Name("ved")) | (Alphabet::Cyrillic, By(C::Vy)) => Letter(Base::Cyrillic(Cyrillic::Ve)),
@@ -584,22 +558,91 @@ impl Name {
         text
     }
 }
+
+/// A writer sees each base of a group, but the model keeps the group intact.
 #[invariant(::Digit(..) => true)]
-#[invariant(::Letter(..) => true)]
+#[invariant(::Letter { .. } => true)]
 pub(super) enum Item<'a> {
-    Letter(&'a Letter),
+    Letter { base: &'a Cased, marks: &'a [Mark] },
     Digit(char),
+    StartHebrew,
+    EndHebrew,
 }
+
 impl Name {
+    /// A digit or a letter of another alphabet ends a Hebrew run.
+    /// A point belongs to its base and cannot start or end a run.
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn items(&self) -> impl Iterator<Item = Item<'_>> {
-        std::iter::once(Item::Letter(&self.first)).chain(self.rest.iter().map(|entry| {
-            match entry.as_data() {
-                ContinuationData::Letter(l) => Item::Letter(l),
-                ContinuationData::Digit(d) => Item::Digit(*d),
+    pub(super) fn visit_display<E>(
+        &self,
+        mut emit: impl FnMut(Item<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut hebrew = false;
+        for entry in std::iter::once(None).chain(self.rest.iter().map(Some)) {
+            let letter = match entry.map(Continuation::as_data) {
+                None => &self.first,
+                Some(ContinuationData::Letter(l)) => l,
+                Some(ContinuationData::Digit(d)) => {
+                    if hebrew {
+                        emit(Item::EndHebrew)?;
+                        hebrew = false;
+                    }
+                    emit(Item::Digit(*d))?;
+                    continue;
+                }
+            };
+            let (bases, marks) = letter.parts();
+            for base in bases {
+                let next = matches!(base.stem, Stem::Simple(Base::Hebrew(_)));
+                if hebrew != next {
+                    emit(if next {
+                        Item::StartHebrew
+                    } else {
+                        Item::EndHebrew
+                    })?;
+                    hebrew = next;
+                }
+                emit(Item::Letter { base, marks })?;
             }
-        }))
+        }
+        if hebrew {
+            emit(Item::EndHebrew)?;
+        }
+        Ok(())
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub(super) fn mathml_text(&self) -> String {
+        // In one mi, a digit can move before the preceding Hebrew run.
+        // Separate that pair without inserting marks inside a Hebrew name.
+        let mut text = String::new();
+        let mut after_hebrew = false;
+        self.visit_display(|item| {
+            match item {
+                Item::StartHebrew => {}
+                Item::EndHebrew => after_hebrew = true,
+                Item::Digit(d) => {
+                    if after_hebrew {
+                        text.push('\u{200e}');
+                    }
+                    text.push(d);
+                    after_hebrew = false;
+                }
+                Item::Letter { base, marks } => {
+                    after_hebrew = false;
+                    text.extend(
+                        std::iter::once(base.glyph())
+                            .chain(marks.iter().map(|m| m.glyph()))
+                            .nfc(),
+                    );
+                }
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        text
     }
 }
 

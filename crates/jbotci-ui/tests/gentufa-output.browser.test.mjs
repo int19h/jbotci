@@ -758,15 +758,15 @@ test("Hebrew names read right to left inside a left-to-right formula", { skip: !
         }, linear);
         const url = new URL("/gentufa", baseUrl);
         url.search = new URLSearchParams({
-          text: "li .alef. bu su'i .bet. bu .i li je'o cy. ly. vy. my. .i li tei .bet. bu .xirik. bu foi tei .vav. bu .curuk. bu foi .i li tei xy. .makron. bu foi xi re",
+          text: "li .alef. bu su'i .bet. bu .i li je'o cy. ly. vy. my. .i li tei .bet. bu .xirik. bu foi tei .vav. bu .curuk. bu foi .i li tei xy. .makron. bu foi xi re .i li je'o by. re .i li je'o by. re .alef. bu .i li je'o by. gy. re lo'a xy.",
           output: "mekso", dialect: "()",
         });
         await page.goto(url.href);
         const formulas = page.locator("#gentufa-text-output .mekso-formula");
-        await formulas.nth(3).waitFor({ timeout: 120000 });
+        await formulas.nth(6).waitFor({ timeout: 120000 });
         await page.waitForFunction((linear) => {
           const nodes = [...document.querySelectorAll("#gentufa-text-output .mekso-formula")];
-          return nodes.length === 4 && nodes.every((n) => linear ? n.textContent === n.dataset.meksoLinear : n.querySelector("math"));
+          return nodes.length === 7 && nodes.every((n) => linear ? n.textContent === n.dataset.meksoLinear : n.querySelector("math"));
         }, linear);
         await page.evaluate(() => document.fonts.ready);
         assert.ok(await page.evaluate(() => [...document.fonts].some((f) => f.family.includes("Noto Sans Hebrew") && f.status === "loaded")));
@@ -784,10 +784,11 @@ test("Hebrew names read right to left inside a left-to-right formula", { skip: !
           }
           return chars.split("").map((c) => xs[c]);
         }, chars);
-        const [alef, plus, bet] = await positions(0, "א+ב");
-        assert.ok(alef < plus && plus < bet, JSON.stringify([alef, plus, bet]));
-        const [shin, lamed, vav, mem] = await positions(1, "שלומ");
-        assert.ok(shin > lamed && lamed > vav && vav > mem, JSON.stringify([shin, lamed, vav, mem]));
+        for (const [index, order] of [[4, "ב2"], [5, "ב2א"], [6, "גב2x"], [1, "מולש"], [0, "א+ב"]]) {
+          const xs = await positions(index, order);
+          t.diagnostic(JSON.stringify({ linear, order, xs }));
+          assert.ok(xs.every((x, i) => Number.isFinite(x) && (!i || x > xs[i - 1])), JSON.stringify({ order, xs }));
+        }
         assert.equal(await formulas.nth(2).getAttribute("data-mekso-linear"), "\u200eבִוּ\u200e");
         assert.equal(await formulas.nth(3).getAttribute("data-mekso-linear"), "x\u0304₂");
         if (!linear) {
