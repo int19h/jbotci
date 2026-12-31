@@ -4,6 +4,7 @@
 Usage:
     python3 tools/browser_tests.py
     python3 tools/browser_tests.py --public-dir /path/to/public
+    python3 tools/browser_tests.py --part 1 --parts 4
     python3 tools/browser_tests.py crates/jbotci-ui/tests/page-find.browser.test.mjs
 """
 from __future__ import annotations
@@ -84,6 +85,17 @@ def select_browser_tests(
     if not selected:
         raise BrowserTestError("No browser test files matched crates/**/*.browser.test.mjs.")
     return selected, skipped
+
+
+def select_test_part(files: Sequence[str], part: int | None, parts: int | None) -> list[str]:
+    if part is None and parts is None:
+        return list(files)
+    if part is None or parts is None or parts < 1 or not 1 <= part <= parts:
+        raise BrowserTestError("Specify a part between 1 and the number of parts.")
+    selected = sorted(files)[part - 1::parts]
+    if not selected:
+        raise BrowserTestError(f"Browser test part {part} of {parts} is empty.")
+    return selected
 
 
 def resolve_main_stylesheet(public_dir: Path) -> str:
@@ -196,6 +208,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--browser", default=None, choices=("chromium", "firefox", "webkit"))
     p.add_argument("--playwright-module", default=None, help="Path to playwright-core.")
     p.add_argument("--concurrency", type=int, default=2, help="node --test concurrency. Default: 2.")
+    p.add_argument("--part", type=int, default=None, help="One-based browser test part.")
+    p.add_argument("--parts", type=int, default=None, help="Total number of browser test parts.")
     p.add_argument("files", nargs="*", help="Optional specific test files to run.")
     return p
 
@@ -208,6 +222,7 @@ def run_browser_tests(
     node_command: Sequence[str] = ("node",),
 ) -> int:
     selected, skipped = select_browser_tests(repo_root, args.files, excluded=excluded)
+    selected = select_test_part(selected, args.part, args.parts)
     print(f"Selected browser test files ({len(selected)}):", flush=True)
     for path in selected:
         print(f"  - {path}", flush=True)

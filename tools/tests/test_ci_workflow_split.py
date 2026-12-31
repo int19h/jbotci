@@ -59,6 +59,31 @@ class CiWorkflowSplitTests(unittest.TestCase):
             workflow = (WORKFLOWS / name).read_text(encoding="utf-8")
             self.assertIn("  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", workflow)
 
+    def test_browser_result_requires_build_and_every_part(self) -> None:
+        jobs = yaml.safe_load((WORKFLOWS / "browser-tests.yml").read_text(encoding="utf-8"))["jobs"]
+        build, checks, result = jobs["browser-build"], jobs["browser-checks"], jobs["browser-result"]
+        self.assertEqual(checks["needs"], "browser-build")
+        self.assertEqual(checks["strategy"]["matrix"]["part"], [1, 2, 3, 4, 5, 6])
+        self.assertFalse(checks["strategy"]["fail-fast"])
+        upload = next(step for step in build["steps"] if step.get("name") == "Upload browser app and harnesses")
+        download = next(step for step in checks["steps"] if step.get("name") == "Download browser app and harnesses")
+        self.assertEqual(upload["with"]["name"], download["with"]["name"])
+        run = next(step["run"] for step in checks["steps"] if step.get("name") == "Run browser tests in Chromium")
+        self.assertIn('--part "${PART}" --parts 6', run)
+        self.assertFalse(any("cargo " in str(step.get("run", "")) or "dx build" in str(step.get("run", ""))
+                             for step in checks["steps"]))
+        self.assertEqual(result["name"], "Browser tests (Chromium)")
+        self.assertEqual(result["if"], "${{ always() }}")
+        self.assertEqual(set(result["needs"]), {"browser-build", "browser-checks"})
+        command = result["steps"][0]["run"]
+        for build_status in ("success", "failure", "cancelled", "skipped"):
+            for check_status in ("success", "failure", "cancelled", "skipped"):
+                with self.subTest(build=build_status, checks=check_status):
+                    proc = subprocess.run(["bash", "-e", "-c", command],
+                                          env={**os.environ, "BUILD": build_status, "CHECKS": check_status},
+                                          capture_output=True, check=False)
+                    self.assertEqual(proc.returncode == 0, build_status == check_status == "success")
+
     @unittest.skipUnless(shutil.which("actionlint"), "actionlint is not installed")
     def test_every_workflow_passes_actionlint(self) -> None:
         self.assertIsNotNone(shutil.which("shellcheck"), "actionlint requires ShellCheck")

@@ -15,6 +15,16 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
 class BrowserTestRunnerTests(unittest.TestCase):
+    def test_parts_cover_every_discovered_test_once_and_reject_empty_parts(self) -> None:
+        files, _ = browser_tests.select_browser_tests(REPOSITORY_ROOT)
+        parts = [browser_tests.select_test_part(files, i, 6) for i in range(1, 7)]
+        self.assertEqual(sorted(path for part in parts for path in part), sorted(files))
+        self.assertEqual(len({path for part in parts for path in part}), len(files))
+        self.assertEqual(browser_tests.select_test_part(files, None, None), files)
+        for part, count in ((None, 4), (1, None), (0, 4), (5, 4), (1, 0), (len(files) + 1, len(files) + 1)):
+            with self.subTest(part=part, count=count), self.assertRaises(browser_tests.BrowserTestError):
+                browser_tests.select_test_part(files, part, count)
+
     def test_discovery_finds_new_browser_test_file_automatically(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
