@@ -764,7 +764,7 @@ pub(super) fn embedding_settings_view(
                 kv("Model", &state.model_size),
                 kv("Index", &state.index_size),
             ]),
-            move |children| rsx! { div { id: "settings-embedding-status", tabindex: "-1", aria_label: "{status_label}", class: "settings-kv-grid", {children} } },
+            move |children| rsx! { div { id: "settings-embedding-status", tabindex: "-1", role: "region", aria_label: "{status_label}", class: "settings-kv-grid", {children} } },
         ),
         page_find_wrap(page_find_text(state.detail.as_str()), |children| {
             rsx! { p { class: "settings-help-text", {children} } }

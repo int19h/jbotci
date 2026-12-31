@@ -421,7 +421,7 @@ test("Remove dialog keeps keyboard focus and returns it on close", { skip: !base
       await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
       await page.keyboard.press("Enter");
       const first = await waitCall(page, { type: "remove", after: entry.index + 1 });
-      const status = page.locator("#settings-embedding-status");
+      const status = page.getByRole("region", { name: /^Semantic search status:/ });
       await page.waitForFunction(() => document.activeElement?.id === "settings-embedding-status");
       assert.match(await status.getAttribute("aria-label"), /Semantic search status:/);
       assert.equal(await opener.isDisabled(), true);
