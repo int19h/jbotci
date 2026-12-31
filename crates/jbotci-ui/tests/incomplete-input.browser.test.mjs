@@ -739,26 +739,128 @@ test("gimfihi leaves a missing custom weight blank on Add", { skip: !baseUrl }, 
   }
 });
 
-test("gimfihi keeps an invalid explicit weight separate from an omitted one", { skip: !baseUrl }, async (t) => {
+const completePreset =
+  "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
+
+async function replaceByKeys(input, text) {
+  await input.press("Control+a");
+  await input.pressSequentially(text);
+}
+
+test("gimfihi keeps a cleared preset weight empty until blur", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
-  const { context, page, traps } = await openPage(browser, "/gimfihi?preset=1995");
+  const { context, page, traps } = await openPage(browser, completePreset);
   try {
     const weight = page.locator(".gimfihi-weight-number").first();
     await weight.waitFor({ timeout: 120000 });
-    await weight.fill("0");
-    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), "347");
+    await weight.press("End");
+    for (const expected of ["34", "3", ""]) {
+      await weight.press("Backspace");
+      assert.equal(await weight.inputValue(), expected);
+    }
+    await weight.pressSequentially("500");
+    assert.equal(await weight.inputValue(), "500");
+    await weight.press("Control+a");
+    await weight.press("Delete");
     assert.equal(await weight.inputValue(), "");
+    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), "347");
+    await page.locator(".gimfihi-generate-button").click();
+    await page.waitForURL(/shape=/);
+    assert.equal(new URL(page.url()).searchParams.get("source"), "cmn::mlatu");
+
+    await replaceByKeys(weight, "8");
+    await weight.press("Backspace");
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelector(".gimfihi-weight-number").value === "347");
+    await replaceByKeys(weight, "500");
+    await page.locator(".gimfihi-weight-slider").first().press("ArrowRight");
+    assert.equal(await weight.inputValue(), "501");
+    await replaceByKeys(weight, "500");
+    await page.locator(".gimfihi-preset-control select").selectOption("evenly");
+    assert.equal(await weight.inputValue(), await page.locator(".gimfihi-weight-slider").first().inputValue());
+    assert.notEqual(await weight.inputValue(), "500");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi keeps an invalid explicit weight separate from an omitted one", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, completePreset);
+  try {
+    const weight = page.locator(".gimfihi-weight-number").first();
+    const slider = page.locator(".gimfihi-weight-slider").first();
+    const generate = page.locator(".gimfihi-generate-button");
+    await page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 120000 });
+    const sent = await gimfihiCount(page);
+    await replaceByKeys(weight, "0");
+    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), "0");
+    assert.ok(await slider.isDisabled());
+    await generate.click();
+    await rowAlerts(page).filter({ hasText: "source weight" }).waitFor();
+    assert.equal(await weight.inputValue(), "0");
+    assert.equal(await gimfihiCount(page), sent);
+    await replaceByKeys(weight, " 400 ");
+    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), " 400 ");
+    assert.equal(await slider.inputValue(), "400");
+    await generate.click();
+    await page.waitForFunction(() => new URL(location.href).searchParams.get("source") === "cmn: 400 :mlatu");
+    assert.equal(await weight.inputValue(), " 400 ");
+    assert.equal(await rowAlerts(page).count(), 0);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi shows the invalid weight from a link", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gimfihi?preset=&source=eng:0:kat");
+  try {
+    const weight = page.locator(".gimfihi-weight-number").first();
+    await weight.waitFor({ timeout: 120000 });
+    assert.equal(await weight.inputValue(), "0");
     assert.ok(await page.locator(".gimfihi-weight-slider").first().isDisabled());
     await page.locator(".gimfihi-generate-button").click();
     await rowAlerts(page).filter({ hasText: "source weight" }).waitFor();
-    await weight.focus();
     assert.equal(await weight.inputValue(), "0");
-    await weight.fill(" 400 ");
-    await weight.press("Tab");
-    assert.equal(await weight.inputValue(), "400");
-    assert.equal(await page.locator(".gimfihi-weight-slider").first().inputValue(), "400");
-    assert.equal(await gimfihiCount(page), 0);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi keeps keyboard edits and pasted text in all three fields", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gimfihi?preset=&source=eng:5:kat");
+  try {
+    for (const [field, text] of [["lang-input", " ENG "], ["word-input", "[Ka"], ["weight-number", " 007 "]]) {
+      const input = page.locator(".gimfihi-" + field).first();
+      await input.waitFor({ timeout: 120000 });
+      await replaceByKeys(input, "1");
+      await input.press("Backspace");
+      assert.equal(await input.inputValue(), "");
+      await input.pressSequentially(text);
+      assert.equal(await input.inputValue(), text);
+      await input.press("Control+a");
+      await input.press("Control+c");
+      await replaceByKeys(input, "2");
+      assert.equal(await input.inputValue(), "2");
+      await input.press("Control+a");
+      await input.press("Control+v");
+      assert.equal(await input.inputValue(), text);
+      await input.press("Tab");
+      assert.equal(await input.inputValue(), text);
+    }
     assertNoTraps(traps);
   } finally {
     await context.close();

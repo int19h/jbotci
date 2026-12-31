@@ -517,36 +517,6 @@ pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'stati
     let _ = element_id;
 }
 
-// A native number input reports an empty string for some invalid edits.
-// Keep those edits distinct from an omitted weight that inherits a preset.
-#[requires(true)]
-#[ensures(true)]
-#[component]
-fn GimfihiWeightInput(
-    raw: Option<String>,
-    effective: Option<u16>,
-    onedit: EventHandler<String>,
-) -> Element {
-    let mut editing = use_signal(|| false);
-    let displayed = effective.map(|value| value.to_string()).unwrap_or_default();
-    let value = if editing() {
-        raw.as_deref().unwrap_or(&displayed)
-    } else {
-        &displayed
-    };
-    rsx! {
-        input {
-            class: "gimfihi-weight-number",
-            r#type: "text",
-            inputmode: "numeric",
-            value: "{value}",
-            onfocus: move |_| editing.set(true),
-            onblur: move |_| editing.set(false),
-            oninput: move |event| onedit.call(event.value()),
-        }
-    }
-}
-
 /// The row Generate refused, and the field it named.
 #[invariant(!message.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,6 +557,14 @@ pub(super) fn render_gimfihi_source_row(
         .ok()
         .flatten();
     let weight_value = weight.map(|value| value.to_string()).unwrap_or_default();
+    // Keep even an empty edit in the draft until blur. A native number input
+    // would also turn some invalid text into an empty string.
+    let weight_text = source.weight.as_deref().unwrap_or(&weight_value);
+    let mut edit_weight = move |value: String| {
+        if let Some(row) = gimfihi_draft_state.write().sources.get_mut(index) {
+            row.weight = Some(value);
+        }
+    };
     let min_weight = GIMFIHI_MIN_WEIGHT.to_string();
     let max_weight = GIMFIHI_MAX_WEIGHT.to_string();
     let language = source.language.clone();
@@ -652,18 +630,22 @@ pub(super) fn render_gimfihi_source_row(
                         max: "{max_weight}",
                         step: "1",
                         value: "{weight_value}",
-                        onchange: move |event| {
-                            let next = gimfihi_state_with_source_weight(&gimfihi_draft_state.read(), index, &event.value());
-                            gimfihi_draft_state.set(next);
-                        },
+                        onchange: move |event| edit_weight(event.value()),
                     }
-                    GimfihiWeightInput {
-                        raw: source.weight.clone(),
-                        effective: weight,
-                        onedit: move |value:String| {
-                            let next = gimfihi_state_with_source_weight(&gimfihi_draft_state.read(), index, &value);
-                            gimfihi_draft_state.set(next);
-                        }
+                    input {
+                        class: "gimfihi-weight-number",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{weight_text}",
+                        oninput: move |event| edit_weight(event.value()),
+                        onblur: move |_| {
+                            // Navigation or another control can replace the row before blur.
+                            if gimfihi_draft_state.peek().sources.get(index)
+                                .is_some_and(|row| row.weight.as_deref() == Some(""))
+                            {
+                                gimfihi_draft_state.write().sources[index].weight = None;
+                            }
+                        },
                     }
                     if let Some(message) = weight_message {
                         div { class: "gimfihi-source-error", role: "alert", "{message}" }
@@ -943,20 +925,6 @@ pub(super) fn gimfihi_state_with_source_language(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn gimfihi_state_with_source_weight(
-    state: &GimfihiWebState,
-    index: usize,
-    weight: &str,
-) -> GimfihiWebState {
-    let mut next = state.clone();
-    if let Some(source) = next.sources.get_mut(index) {
-        source.weight = (!weight.is_empty()).then(|| weight.to_owned());
-    }
-    next
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn gimfihi_state_with_source_word(
     state: &GimfihiWebState,
     index: usize,
@@ -1004,12 +972,20 @@ pub(super) fn gimfihi_state_with_shape_toggled(
 #[ensures(ret.count == GIMFIHI_WEB_DEFAULT_COUNT && ret.highlight.is_none())]
 #[expensive_ensures({
     let mut expected = draft.clone();
+    for source in &mut expected.sources {
+        source.weight = source.weight.take().filter(|text| !text.is_empty());
+    }
     expected.count = GIMFIHI_WEB_DEFAULT_COUNT;
     expected.highlight = None;
     ret == expected
 })]
 pub(super) fn gimfihi_submission_state(draft: &GimfihiWebState) -> GimfihiWebState {
     let mut next = draft.clone();
+    // Submission can precede blur. Links represent an empty
+    // weight as an omission, so keep the submitted state equal to its link.
+    for source in &mut next.sources {
+        source.weight.take_if(|text| text.is_empty());
+    }
     next.count = GIMFIHI_WEB_DEFAULT_COUNT;
     next.highlight = None;
     next
