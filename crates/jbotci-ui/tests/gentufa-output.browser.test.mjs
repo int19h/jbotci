@@ -758,7 +758,7 @@ test("Hebrew names read right to left inside a left-to-right formula", { skip: !
         }, linear);
         const url = new URL("/gentufa", baseUrl);
         url.search = new URLSearchParams({
-          text: "li .alef. bu su'i .bet. bu du li je'o cy. ly. vy. my. du li tei .bet. bu .xirik. bu foi tei .vav. bu .curuk. bu foi du li tei xy. .makron. bu foi xi re",
+          text: "li .alef. bu su'i .bet. bu .i li je'o cy. ly. vy. my. .i li tei .bet. bu .xirik. bu foi tei .vav. bu .curuk. bu foi .i li tei xy. .makron. bu foi xi re",
           output: "mekso", dialect: "()",
         });
         await page.goto(url.href);
