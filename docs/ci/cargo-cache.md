@@ -9,7 +9,7 @@ The CLI release workflow never restores a target cache.
 
 ## CI setup
 
-Both cached jobs export `JBOTCI_INPUT_SESSION` through `GITHUB_ENV` before their first Cargo step.
+Cached jobs export `JBOTCI_INPUT_SESSION` through `GITHUB_ENV` before their first Cargo step.
 Every later step receives the session path under `RUNNER_TEMP`.
 The job environment does not use the unavailable `runner` context.
 Cargo and DX paths use the container's `RUNNER_TEMP`, outside the checkout.

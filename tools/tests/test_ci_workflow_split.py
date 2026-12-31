@@ -54,10 +54,48 @@ class CiWorkflowSplitTests(unittest.TestCase):
         cls.render_workflow = RENDER_WORKFLOW.read_text(encoding="utf-8")
         cls.channel = toolchain_channel((REPOSITORY_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
 
+    def test_cached_cargo_jobs_have_the_same_environment(self) -> None:
+        workflow = yaml.safe_load(self.test_workflow)
+        jobs = workflow["jobs"]
+        cargo, programs = jobs["cargo-test"], jobs["text-programs"]
+        self.assertEqual(cargo["env"], programs["env"])
+        for job in (cargo, programs):
+            steps = job["steps"]
+            node = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/setup-node@"))
+            cargo_start = next(i for i, step in enumerate(steps) if step.get("name") == "Mark the start of Cargo work")
+            self.assertLess(node, cargo_start)
+            self.assertEqual(steps[node]["with"]["node-version"], "${{ env.NODE_VERSION }}")
+        self.assertTrue(workflow["env"]["NODE_VERSION"])
+
     def test_main_runs_are_not_cancelled(self) -> None:
         for name in ("test.yml", "browser-tests.yml"):
             workflow = (WORKFLOWS / name).read_text(encoding="utf-8")
             self.assertIn("  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", workflow)
+
+    def test_browser_result_requires_build_and_every_part(self) -> None:
+        jobs = yaml.safe_load((WORKFLOWS / "browser-tests.yml").read_text(encoding="utf-8"))["jobs"]
+        build, checks, result = jobs["browser-build"], jobs["browser-checks"], jobs["browser-result"]
+        self.assertEqual(checks["needs"], "browser-build")
+        self.assertEqual(checks["strategy"]["matrix"]["part"], [1, 2, 3, 4, 5, 6])
+        self.assertFalse(checks["strategy"]["fail-fast"])
+        upload = next(step for step in build["steps"] if step.get("name") == "Upload browser app and harnesses")
+        download = next(step for step in checks["steps"] if step.get("name") == "Download browser app and harnesses")
+        self.assertEqual(upload["with"]["name"], download["with"]["name"])
+        run = next(step["run"] for step in checks["steps"] if step.get("name") == "Run browser tests in Chromium")
+        self.assertIn('--part "${PART}" --parts 6', run)
+        self.assertFalse(any("cargo " in str(step.get("run", "")) or "dx build" in str(step.get("run", ""))
+                             for step in checks["steps"]))
+        self.assertEqual(result["name"], "Browser tests (Chromium)")
+        self.assertEqual(result["if"], "${{ always() }}")
+        self.assertEqual(set(result["needs"]), {"browser-build", "browser-checks"})
+        command = result["steps"][0]["run"]
+        for build_status in ("success", "failure", "cancelled", "skipped"):
+            for check_status in ("success", "failure", "cancelled", "skipped"):
+                with self.subTest(build=build_status, checks=check_status):
+                    proc = subprocess.run(["bash", "-e", "-c", command],
+                                          env={**os.environ, "BUILD": build_status, "CHECKS": check_status},
+                                          capture_output=True, check=False)
+                    self.assertEqual(proc.returncode == 0, build_status == check_status == "success")
 
     @unittest.skipUnless(shutil.which("actionlint"), "actionlint is not installed")
     def test_every_workflow_passes_actionlint(self) -> None:
@@ -263,7 +301,9 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertEqual(
             self.workflow_step_run("Run workspace tests with import feature"),
             "python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace "
-            "--features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook",
+            "--features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook,"
+            "jbotci-morphology/lujvo_search_counter,jbotci-morphology/cmevla_boundary_counter "
+            "--tests --exclude jbotci-workspace --exclude jbotci-jvozba",
         )
         self.assertIn(
             "cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
@@ -271,16 +311,18 @@ class CiWorkflowSplitTests(unittest.TestCase):
         )
         jobs = yaml.safe_load(self.test_workflow)["jobs"]
         programs = jobs["text-programs"]
-        build = next(step["run"] for step in programs["steps"] if step.get("name") == "Build text check programs")
+        build = next(step["run"] for step in programs["steps"] if step.get("name") == "Build check programs")
         self.assertIn("--workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook", build)
-        self.assertIn("--test tree_parity --test blocks_grammar_order --no-run", build)
+        self.assertIn("--no-run --message-format=json-render-diagnostics", build)
+        self.assertIn("tools.ci_normal_artifacts", build)
         self.assertIn("tools.ci_text_artifacts", build)
-        self.assertEqual(jobs["text-fixtures"]["strategy"]["matrix"]["part"], [1, 2, 3, 4])
-        for name in ("text-parity", "text-blocks", "text-fixtures"):
-            self.assertIn("text-programs", jobs[name]["needs"])
-            self.assertFalse(any("cargo " in str(step.get("run", "")) for step in jobs[name]["steps"]))
+        checks = jobs["text-checks"]
+        self.assertEqual(checks["strategy"]["matrix"]["check"],
+                         ["parity", "blocks", "fixtures-1", "fixtures-2", "fixtures-3", "fixtures-4", "normal-workspace", "normal-jvozba"])
+        self.assertIn("text-programs", checks["needs"])
+        self.assertFalse(any("cargo " in str(step.get("run", "")) for step in checks["steps"]))
         result = jobs["text-checks-result"]
-        self.assertEqual(set(result["needs"]), {"text-programs", "text-parity", "text-blocks", "text-fixtures"})
+        self.assertEqual(set(result["needs"]), {"text-programs", "text-checks"})
         self.assertEqual(result["if"], "${{ always() }}")
         self.assertIn("cargo tree --locked -p jbotci", self.test_workflow)
         self.assertIn(
@@ -295,6 +337,54 @@ class CiWorkflowSplitTests(unittest.TestCase):
             ".github-cache/home/.dx",
         ):
             self.assertNotIn(removed, self.test_workflow)
+
+    def test_text_matrix_dispatches_each_check_and_rejects_unknown(self) -> None:
+        job = yaml.safe_load(self.test_workflow)["jobs"]["text-checks"]
+        command = next(step["run"] for step in job["steps"] if step.get("name") == "Run check")
+        with tempfile.TemporaryDirectory() as temporary:
+            programs = Path(temporary) / "text-programs"
+            programs.mkdir()
+            for program in ("tree_parity", "blocks_grammar_order", "xtask-full"):
+                executable = programs / program
+                executable.write_text('#!/bin/sh\nprintf "%s\\n" "$(basename "$0") $*"\n')
+                executable.chmod(0o755)
+            for group, names in (("workspace", ("jbotci_workspace", "fixture_suite", "extra")),
+                                 ("jvozba", ("jbotci_jvozba", "extra"))):
+                folder = programs / "normal" / group
+                folder.mkdir(parents=True)
+                for name in names:
+                    executable = folder / name
+                    executable.write_text('#!/bin/sh\nprintf "%s\\n" "$(basename "$0") $*"\n')
+                    executable.chmod(0o755)
+            for check, expected in (
+                ("normal-workspace", "extra\nfixture_suite\njbotci_workspace"),
+                ("normal-jvozba", "extra\njbotci_jvozba"),
+                ("parity", "tree_parity --ignored --nocapture"),
+                ("blocks", "blocks_grammar_order --ignored --nocapture"),
+                *((f"fixtures-{i}", f"xtask-full fixture-test --profile all --part {i} --parts 4") for i in range(1, 5)),
+            ):
+                result = subprocess.run(["bash", "-e", "-c", command], cwd=REPOSITORY_ROOT,
+                                        env={**os.environ, "RUNNER_TEMP": temporary, "CHECK": check},
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual("\n".join(line.rstrip() for line in result.stdout.strip().splitlines()), expected)
+            for group in ("workspace", "jvozba"):
+                extra = programs / "normal" / group / "extra"
+                extra.write_text("#!/bin/sh\nexit 1\n")
+                result = subprocess.run(["sh", "-e", "-c", command], cwd=REPOSITORY_ROOT,
+                                        env={**os.environ, "RUNNER_TEMP": temporary, "CHECK": "normal-" + group},
+                                        capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                extra.unlink()
+                for file in (programs / "normal" / group).iterdir():
+                    file.unlink()
+                result = subprocess.run(["sh", "-e", "-c", command], cwd=REPOSITORY_ROOT,
+                                        env={**os.environ, "RUNNER_TEMP": temporary, "CHECK": "normal-" + group},
+                                        capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+            result = subprocess.run(["bash", "-e", "-c", command], cwd=REPOSITORY_ROOT,
+                                    env={**os.environ, "RUNNER_TEMP": temporary, "CHECK": "fixtures-5"},
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_render_bundle_probes_staged_public_directory_before_archive(self) -> None:
         build_bundle = self.render_workflow.split("  build-bundle:\n", 1)[1].split(
@@ -329,20 +419,14 @@ class CiWorkflowSplitTests(unittest.TestCase):
         )
 
     def test_target_cache_saves_require_a_successful_job(self) -> None:
-        # Only the normal test job saves: text jobs build no cache records that they publish.
+        # Restored units are checked against inputs and all tests run again.
         jobs = yaml.safe_load(self.test_workflow)["jobs"]
-        self.assertFalse(any(str(step.get("uses", "")).startswith("actions/cache/save@") for step in jobs["text-programs"]["steps"]))
-        self.assertFalse(any("text-" in name for name in jobs["cargo-test"].get("needs", [])))
-        for workflow, name, condition in (
-            (self.test_workflow, "test", "success() && github.event_name != 'pull_request'"),
-            (self.render_workflow, "render", "success()"),
-        ):
-            self.assertIn(
-                f"      - name: Save {name} target cache\n"
-                f"        if: ${{{{ {condition} }}}}\n"
-                "        uses: actions/cache/save@v5\n",
-                workflow,
-            )
+        self.assertNotIn("save-test-cache", jobs)
+        saves = [step for step in jobs["cargo-test"]["steps"] if str(step.get("uses", "")).startswith("actions/cache/save@")]
+        self.assertEqual(len(saves), 2)
+        self.assertTrue(all("success()" in step["if"] and "github.event_name != 'pull_request'" in step["if"] for step in saves))
+        for name in ("text-programs", "text-checks"):
+            self.assertFalse(any(str(step.get("uses", "")).startswith("actions/cache/save@") for step in jobs[name]["steps"]))
 
     def test_target_cache_keys_exclude_earlier_designs(self) -> None:
         for workflow, name in (
@@ -438,9 +522,8 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertEqual(
             {name: job["needs"] for name, job in jobs.items() if "needs" in job},
             {"cli-release-tool": "build-image", "cargo-test": "build-image", "text-programs": "build-image",
-             "text-parity": ["build-image", "text-programs"], "text-blocks": ["build-image", "text-programs"],
-             "text-fixtures": ["build-image", "text-programs"],
-             "text-checks-result": ["text-programs", "text-parity", "text-blocks", "text-fixtures"]},
+             "text-checks": ["build-image", "text-programs"],
+             "text-checks-result": ["text-programs", "text-checks"]},
         )
         for name in ("cli-release-tool", "cargo-test", "text-programs"):
             with self.subTest(job=name):
@@ -709,7 +792,7 @@ class TracedTargetTests(unittest.TestCase):
                                 command=command,
                             ):
                                 self.assertIn("--locked", command)
-        self.assertEqual(checked, 14)
+        self.assertEqual(checked, 17)
 
 
 if __name__ == "__main__":
