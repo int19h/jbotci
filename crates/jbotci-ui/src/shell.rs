@@ -1945,7 +1945,6 @@ pub(super) fn route_find_view(
             pages.load_more.call(()),
         ),
         AppRoute::Vlacku => vlacku_page_view(
-            &pages.vlacku_committed_state.read(),
             &pages.vlacku_result.read(),
             pages.vlacku_draft_state,
             pages.vlacku_committed_state,

@@ -2121,7 +2121,6 @@ impl VlackuCardSignals {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn vlacku_page_view(
-    _committed_state: &VlackuWebState,
     result_state: &VlackuAsyncResultState,
     mut vlacku_draft_state: Signal<VlackuDraftState>,
     mut vlacku_committed_state: Signal<VlackuWebState>,

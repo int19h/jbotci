@@ -809,10 +809,9 @@ fn vlacku_view_texts_with_control(
     load_more: LoadMore,
 ) -> Vec<String> {
     let mut page = vlacku_test_result_state(result);
-    page.state = Some(state.clone());
+    page.state = Some(state);
     page_find_view_leaf_texts(move || {
         vlacku_page_view(
-            &state,
             &page,
             use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
             use_signal(VlackuWebState::default),
