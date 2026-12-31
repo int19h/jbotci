@@ -19,6 +19,7 @@ pub(super) fn NativeModal(
             class,
             aria_label: label,
             aria_describedby: description_id,
+            oncancel: move |_| on_dismiss.call(()),
             onmounted: move |_| {
                 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
                 spawn(async move {

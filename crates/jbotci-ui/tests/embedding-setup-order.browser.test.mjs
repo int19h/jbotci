@@ -387,8 +387,18 @@ test("Remove dialog keeps keyboard focus and returns it on close", { skip: !base
       const remove = dialog.getByRole("button", { name: "Remove", exact: true });
       const focused = (locator) => locator.evaluate((element) => element === document.activeElement);
       await opener.focus();
+      await page.evaluate(() => {
+        window.__modalFocusEscapes = [];
+        document.addEventListener("focusin", (event) => {
+          if (!event.target.closest("dialog:modal")) window.__modalFocusEscapes.push(event.target.id || event.target.tagName);
+        });
+      });
       await page.keyboard.press("Enter");
+      await page.keyboard.press("Shift+Tab");
       await dialog.waitFor();
+      await page.waitForFunction(() => document.querySelector("dialog:modal"));
+      assert.deepEqual(await page.evaluate(() => window.__modalFocusEscapes), []);
+      await cancel.focus();
       await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Cancel");
       assert.equal(await focused(cancel), true);
       assert.equal(await dialog.evaluate((element) => element.matches(":modal")), true);
