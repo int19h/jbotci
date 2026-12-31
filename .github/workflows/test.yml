@@ -63,6 +63,9 @@ jobs:
       - name: Test Cargo advisory tooling
         run: python3 -m unittest tools.tests.test_cargo_advisories -v
 
+      - name: Test browser test runner tooling
+        run: python3 -m unittest tools.tests.test_browser_tests -v
+
   build-image:
     name: Resolve immutable build image
     runs-on: ubuntu-latest

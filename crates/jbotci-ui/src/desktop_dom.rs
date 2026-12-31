@@ -219,6 +219,20 @@ pub(super) fn eval_in_app_shell(script: &str) -> document::Eval {
     document::eval(&format!(
         r#"const jbotciShell = document.querySelector('[data-jbotci-mount="{mount}"]');
 if (!jbotciShell?.isConnected) return null;
+const jbotciShellKey = "{mount}";
 {script}"#
     ))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dispose_shell_controllers(mount: DesktopMountId) {
+    let _ = document::eval(&format!(
+        r#"const shells = window[Symbol.for("jbotci.shellControllers")];
+const controllers = shells?.get("{mount}");
+if (!controllers) return null;
+shells.delete("{mount}");
+for (const dispose of [...controllers.values()]) dispose();
+return null;"#
+    ));
 }
