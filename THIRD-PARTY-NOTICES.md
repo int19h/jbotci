@@ -35,6 +35,9 @@ Version 1.1**. The copyright notices for the bundled families are:
 - **Noto Sans** (upright and italic) —
   Copyright © 2022 The Noto Project Authors
   (<https://github.com/notofonts/latin-greek-cyrillic>).
+- **Noto Sans Hebrew** (Hebrew subset from `@fontsource/noto-sans-hebrew` 6.0.2)
+  Copyright 2022 The Noto Project Authors
+  (<https://github.com/notofonts/hebrew>).
 - **Noto Sans Math** —
   Copyright © 2022 Google LLC.
 - **Crisa** — a Modified Version of **Lato** —

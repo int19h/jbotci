@@ -4246,7 +4246,7 @@ fn css_font_stacks_cover_ui_controls_and_lojban_fallbacks() {
         "--lojban-font: \"Crisa\", \"Noto Sans\", \"STIX Two Math\", Verdana, sans-serif;"
     ));
     assert!(root_rule.contains(
-        "--math-font: \"STIX Two Math\", \"STIX Two Text\", \"Noto Sans\", \"Crisa\", math, serif;"
+        "--math-font: \"STIX Two Math\", \"Noto Sans Hebrew\", \"STIX Two Text\", \"Noto Sans\", \"Crisa\", math, serif;"
     ));
     assert!(root_rule.contains(
         "--diagnostic-code-font: \"STIX Two Text\", \"STIX Two Math\", \"Noto Sans\", \"Crisa\", math, serif;"

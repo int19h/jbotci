@@ -40,13 +40,13 @@ fn node_record(expression: &MeksoExpr) -> Value {
             ],
         ),
         data!(MeksoExpr::Identifier {
-            text,
+            name,
             upright,
             words
         }) => json(
             "identifier",
             [
-                ("text", text.as_str().into()),
+                ("name", serde_json::to_value(name).expect("letter name")),
                 ("upright", (*upright).into()),
                 ("words", words_to_json(words)),
             ],
@@ -373,7 +373,8 @@ fn node_from_record(
             origin: origin_field(object)?,
         }),
         "identifier" => try_new!(MeksoExpr::Identifier {
-            text: text_field(object, "text")?,
+            name: serde_json::from_value(object.remove("name").ok_or("missing name")?)
+                .map_err(|e| e.to_string())?,
             upright: bool_field(object, "upright")?,
             words: words_field(object)?,
         }),

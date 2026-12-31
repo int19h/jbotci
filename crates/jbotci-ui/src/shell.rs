@@ -162,6 +162,15 @@ pub(super) fn font_face_css() -> String {
 }}
 
 @font-face {{
+  font-family: "Noto Sans Hebrew";
+  src: url("{noto_sans_hebrew}") format("woff2");
+  unicode-range: U+0591-05C7, U+05D0-05EA;
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}}
+
+@font-face {{
   font-family: "STIX Two Text";
   src: url("{stix_two_text}") format("truetype");
   font-weight: 400;
@@ -187,6 +196,7 @@ pub(super) fn font_face_css() -> String {
 "#,
         noto_sans = NOTO_SANS,
         noto_sans_italic = NOTO_SANS_ITALIC,
+        noto_sans_hebrew = NOTO_SANS_HEBREW,
         stix_two_math = STIX_TWO_MATH,
         stix_two_text = STIX_TWO_TEXT,
         stix_two_text_bold = STIX_TWO_TEXT_BOLD,

@@ -735,3 +735,83 @@ test("393 x 650 px: a popup that opens on a tall tab shows once, and a scroll aw
   state = await meksoPairState(page, 3);
   assert.deepEqual({ open: state.open, scroll: state.scroll }, { open: true, scroll: 0 });
 });
+
+test("Hebrew names read right to left inside a left-to-right formula", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  for (const linear of [false, true]) {
+    await t.test(linear ? "linear" : "MathML", async () => {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        await page.addInitScript((linear) => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText: async (text) => { window.__copied = text; } },
+          });
+          if (!linear) return;
+          const rect = Element.prototype.getBoundingClientRect;
+          Element.prototype.getBoundingClientRect = function () {
+            const box = rect.call(this);
+            return this.namespaceURI === "http://www.w3.org/1998/Math/MathML" ? { ...box, height: 0 } : box;
+          };
+        }, linear);
+        const url = new URL("/gentufa", baseUrl);
+        url.search = new URLSearchParams({
+          text: "li .alef. bu su'i .bet. bu .i li je'o cy. ly. vy. my. .i li tei .bet. bu .xirik. bu foi tei .vav. bu .curuk. bu foi .i li tei xy. .makron. bu foi xi re .i li je'o by. re .i li je'o by. re .alef. bu .i li je'o by. gy. re lo'a xy.",
+          output: "mekso", dialect: "()",
+        });
+        await page.goto(url.href);
+        const formulas = page.locator("#gentufa-text-output .mekso-formula");
+        await formulas.nth(6).waitFor({ timeout: 120000 });
+        await page.waitForFunction((linear) => {
+          const nodes = [...document.querySelectorAll("#gentufa-text-output .mekso-formula")];
+          return nodes.length === 7 && nodes.every((n) => linear ? n.textContent === n.dataset.meksoLinear : n.querySelector("math"));
+        }, linear);
+        await page.evaluate(() => document.fonts.ready);
+        assert.ok(await page.evaluate(() => [...document.fonts].some((f) => f.family.includes("Noto Sans Hebrew") && f.status === "loaded")));
+        const positions = (index, chars) => formulas.nth(index).evaluate((node, chars) => {
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          const xs = {};
+          for (let text; (text = walker.nextNode());) {
+            for (let i = 0; i < text.length; i++) {
+              if (!chars.includes(text.data[i])) continue;
+              const range = new Range();
+              range.setStart(text, i);
+              range.setEnd(text, i + 1);
+              xs[text.data[i]] = range.getBoundingClientRect().x;
+            }
+          }
+          return chars.split("").map((c) => xs[c]);
+        }, chars);
+        for (const [index, order] of [[4, "ב2"], [5, "ב2א"], [6, "גב2x"], [1, "מולש"], [0, "א+ב"]]) {
+          const xs = await positions(index, order);
+          t.diagnostic(JSON.stringify({ linear, order, xs }));
+          assert.ok(xs.every((x, i) => Number.isFinite(x) && (!i || x > xs[i - 1])), JSON.stringify({ order, xs }));
+        }
+        assert.equal(await formulas.nth(2).getAttribute("data-mekso-linear"), "\u200eבִוּ\u200e");
+        assert.equal(await formulas.nth(3).getAttribute("data-mekso-linear"), "x\u0304₂");
+        if (!linear) {
+          assert.equal(await formulas.nth(2).locator("mi").textContent(), "בִוּ");
+          assert.equal(await formulas.nth(3).locator("msub mi").textContent(), "x\u0304");
+        }
+        const find = page.locator(".page-find-input");
+        await find.focus();
+        await page.keyboard.type("li ");
+        await page.keyboard.insertText("א");
+        await page.waitForSelector("#gentufa-text-output mark .mekso-formula");
+        await page.keyboard.press("Backspace");
+        await page.keyboard.insertText("א");
+        await page.waitForSelector("#gentufa-text-output mark .mekso-formula");
+        await formulas.nth(2).click();
+        const popup = page.locator(".mekso-popup:not([hidden])");
+        await popup.locator('.mekso-tab[data-mekso-tab="linear"]').click();
+        await popup.locator('.mekso-pane[data-mekso-tab="linear"] .mekso-copy').click();
+        await page.waitForFunction(() => window.__copied !== undefined);
+        assert.equal(await page.evaluate(() => window.__copied), "\u200eבִוּ\u200e");
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
