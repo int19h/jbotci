@@ -6842,3 +6842,5 @@ mod tests {
                 .any(|expectation| expectation.reason.construct() == construct)
     }
 }
+
+// Trigger a syntax rebuild for CI measurement.
