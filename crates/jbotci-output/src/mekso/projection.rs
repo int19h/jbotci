@@ -7880,4 +7880,237 @@ mod tests {
         );
         assert_eq!(linear_formula("li tei xy. .makron. bu foi"), "x\u{304}");
     }
+
+    #[requires(!body.is_empty() && !expected.is_empty())]
+    #[ensures(true)]
+    fn assert_name(body: &str, expected: &str) {
+        let source = format!("li {body}");
+        let document = project(&source, acceptance_options());
+        let mut formulas = document.runs.iter().filter_map(|r| match r.as_data() {
+            data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+            _ => None,
+        });
+        let expr = formulas.next().expect("formula");
+        assert!(formulas.next().is_none(), "{source}");
+        let data!(MeksoExpr::Identifier { name, .. }) = expr.as_data() else {
+            panic!("{source}: {expr:?}")
+        };
+        assert_eq!(name.text(), expected, "{source}");
+        let json = serde_json::to_string(&document).unwrap();
+        assert_eq!(
+            document,
+            serde_json::from_str::<MeksoDocument>(&json).unwrap(),
+            "{source}"
+        );
+        assert_eq!(
+            render(&source),
+            render_recovered(&source, false),
+            "{source}"
+        );
+        let math = formula_mathml(&source);
+        assert!(
+            math[0].contains(&format!("<mi>{expected}</mi>")),
+            "{source}: {math:?}"
+        );
+    }
+
+    // The spellings and glyphs come from the rows of CLL 17.17 and 17.18.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cyrillic_and_hebrew_tables() {
+        for (shift, full, short, lower, upper) in [
+            ("ru'o", ".az. bu", ".abu", "а", "А"),
+            ("ru'o", ".buk. bu", "by.", "б", "Б"),
+            ("ru'o", ".ved. bu", "vy.", "в", "В"),
+            ("ru'o", ".glagol. bu", "gy.", "г", "Г"),
+            ("ru'o", ".dobr. bu", "dy.", "д", "Д"),
+            ("ru'o", ".iest. bu", ".ebu", "е", "Е"),
+            ("ru'o", ".jivet. bu", "jy.", "ж", "Ж"),
+            ("ru'o", ".zemlis. bu", "zy.", "з", "З"),
+            ("ru'o", ".ijes. bu", ".ibu", "и", "И"),
+            ("ru'o", ".itord. bu", ".itord. bu", "й", "Й"),
+            ("ru'o", ".kak. bu", "ky.", "к", "К"),
+            ("ru'o", ".liiud. bu", "ly.", "л", "Л"),
+            ("ru'o", ".myslit. bu", "my.", "м", "М"),
+            ("ru'o", ".nac. bu", "ny.", "н", "Н"),
+            ("ru'o", ".on. bu", ".obu", "о", "О"),
+            ("ru'o", ".pokois. bu", "py.", "п", "П"),
+            ("ru'o", ".rtsis. bu", "ry.", "р", "Р"),
+            ("ru'o", ".slov. bu", "sy.", "с", "С"),
+            ("ru'o", ".tyverd. bu", "ty.", "т", "Т"),
+            ("ru'o", ".uk. bu", ".ubu", "у", "У"),
+            ("ru'o", ".frt. bu", "fy.", "ф", "Ф"),
+            ("ru'o", ".xer. bu", "xy.", "х", "Х"),
+            ("ru'o", ".tsis. bu", ".tsys. bu", "ц", "Ц"),
+            ("ru'o", ".tcrv. bu", ".tcys. bu", "ч", "Ч"),
+            ("ru'o", ".cas. bu", "cy.", "ш", "Ш"),
+            ("ru'o", ".ctas. bu", ".ctcys. bu", "щ", "Щ"),
+            ("ru'o", ".ier. bu", "jdari bu", "ъ", "Ъ"),
+            ("ru'o", ".ierys. bu", ".ybu", "ы", "Ы"),
+            ("ru'o", ".ierik. bu", "ranti bu", "ь", "Ь"),
+            ("ru'o", ".ecarn. bu", ".ecarn. bu", "э", "Э"),
+            ("ru'o", ".ius. bu", ".iubu", "ю", "Ю"),
+            ("ru'o", ".ias. bu", ".iabu", "я", "Я"),
+            ("je'o", ".alef. bu", ".alef. bu", "א", "א"),
+            ("je'o", ".bet. bu", "by.", "ב", "ב"),
+            ("je'o", ".gimel. bu", "gy.", "ג", "ג"),
+            ("je'o", ".daled. bu", "dy.", "ד", "ד"),
+            ("je'o", ".xex. bu", ".y'y.", "ה", "ה"),
+            ("je'o", ".vav. bu", "vy.", "ו", "ו"),
+            ("je'o", ".zaiin. bu", "zy.", "ז", "ז"),
+            ("je'o", ".xet. bu", "xy. bu", "ח", "ח"),
+            ("je'o", ".tet. bu", "ty. bu", "ט", "ט"),
+            ("je'o", ".iud. bu", ".iud. bu", "י", "י"),
+            ("je'o", ".kaf. bu", "ky.", "כ", "כ"),
+            ("je'o", ".lamed. bu", "ly.", "ל", "ל"),
+            ("je'o", ".mem. bu", "my.", "מ", "מ"),
+            ("je'o", ".nun. bu", "ny.", "נ", "נ"),
+            ("je'o", ".samex. bu", ".samex. bu", "ס", "ס"),
+            ("je'o", ".aiin. bu", ".aiin. bu", "ע", "ע"),
+            ("je'o", ".pex. bu", "py.", "פ", "פ"),
+            ("je'o", ".tsadik. bu", ".tsadik. bu", "צ", "צ"),
+            ("je'o", ".kuf. bu", "ky. bu", "ק", "ק"),
+            ("je'o", ".rec. bu", "ry.", "ר", "ר"),
+            ("je'o", ".cin. bu", "cy.", "ש", "ש"),
+            ("je'o", ".taf. bu", "ty.", "ת", "ת"),
+        ] {
+            for (prefix, expected) in [("", lower), ("ga'e ", upper), ("tau ", upper)] {
+                assert_name(&format!("{prefix}{full}"), expected);
+                assert_name(&format!("{shift} {prefix}{short}"), expected);
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn marks_and_joins() {
+        for (body, lower, upper) in [
+            ("tei .vav. bu .daGEC. bu foi", "וּ", "וּ"),
+            ("tei je'o vy. .daGEC. bu foi", "וּ", "וּ"),
+            ("tei .vav. bu .xirik. bu foi", "וִ", "וִ"),
+            ("tei je'o vy. .ibu foi", "וִ", "וִ"),
+            ("tei .vav. bu .tseirex. bu foi", "וֵ", "וֵ"),
+            ("tei je'o vy. .eibu foi", "וֵ", "וֵ"),
+            ("tei .vav. bu .seGOL. bu foi", "וֶ", "וֶ"),
+            ("tei je'o vy. .ebu foi", "וֶ", "וֶ"),
+            ("tei .vav. bu .kubuts. bu foi", "וֻ", "וֻ"),
+            ("tei je'o vy. .ubu foi", "וֻ", "וֻ"),
+            ("tei .vav. bu .kamats. bu foi", "וָ", "וָ"),
+            ("tei je'o vy. .abu foi", "וָ", "וָ"),
+            ("tei .vav. bu .patax. bu foi", "וַ", "וַ"),
+            ("tei je'o vy. .a'abu foi", "וַ", "וַ"),
+            ("tei .vav. bu .cyVAS. bu foi", "וְ", "וְ"),
+            ("tei je'o vy. .ybu foi", "וְ", "וְ"),
+            ("tei .vav. bu .xolem. bu foi", "וֹ", "וֹ"),
+            ("tei je'o vy. .obu foi", "וֹ", "וֹ"),
+            ("tei .vav. bu .curuk. bu foi", "וּ", "וּ"),
+            ("tei je'o vy. .u'ubu foi", "וּ", "וּ"),
+            ("tei .daseias. bu .alfas. bu foi", "ἁ", "Ἁ"),
+            ("tei ge'o .abu .y'y. foi", "ἁ", "Ἁ"),
+            ("tei .psiles. bu .alfas. bu foi", "ἀ", "Ἀ"),
+            ("tei ge'o .abu xutla bu foi", "ἀ", "Ἀ"),
+            ("tei .abu .akut. bu foi", "á", "Á"),
+            ("tei .abu .pritygal. bu foi", "á", "Á"),
+            ("tei .abu .grav. bu foi", "à", "À"),
+            ("tei .abu .zulgal. bu foi", "à", "À"),
+            ("tei .abu .cirkumfleks. bu foi", "â", "Â"),
+            ("tei .abu .midgal. bu foi", "â", "Â"),
+            ("tei .abu .tildes. bu foi", "ã", "Ã"),
+            ("tei .abu .makron. bu foi", "ā", "Ā"),
+            ("tei .abu .brevis. bu foi", "ă", "Ă"),
+            ("tei .abu .gapmoc. bu foi", "ȧ", "Ȧ"),
+            ("tei .abu .relmoc. bu foi", "ä", "Ä"),
+            ("tei .abu .gapyjin. bu foi", "å", "Å"),
+            ("tei .abu .sedilas. bu foi", "a̧", "A̧"),
+            ("tei .abu .re'akut. bu foi", "a̋", "A̋"),
+            ("tei .abu .ogonek. bu foi", "ą", "Ą"),
+            ("tei .abu .xatcek. bu foi", "ǎ", "Ǎ"),
+            ("tei .abu .ebu foi", "æ", "Æ"),
+            ("tei .ibu jy. foi", "ĳ", "Ĳ"),
+            ("tei sy. zy. foi", "ß", "ẞ"),
+            ("ty.bu", "þ", "Þ"),
+            ("dy.bu", "ð", "Ð"),
+        ] {
+            assert_name(body, lower);
+            assert_name(&format!("ga'e {body}"), upper);
+            assert_name(&format!("ga'e tau {body}"), lower);
+        }
+        assert_name("tei fy. ibu foi", "ﬁ");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn alphabet_collisions_and_undefined_compounds() {
+        for (body, expected) in [
+            ("je'o ty.bu ky.bu .y'y.", "טקה"),
+            ("ge'o ty.bu ky.bu", "θχ"),
+            ("ru'o .tsys. bu .tcys. bu .ctcys. bu", "цчщ"),
+            ("je'o .alfas. bu .deltas. bu .az. bu", "αδа"),
+            ("tei ly. ly. foi", "ll"),
+            ("tei cy. .y'y.bu foi", "ch"),
+            ("tei .abu .ebu foi .ibu", "æi"),
+            ("tei .abu .ebu .ibu foi", "aei"),
+            ("tei .abu .akut. bu .ogonek. bu foi", "ą\u{301}"),
+            ("tei .bet. bu .xirik. bu .daGEC. bu foi", "בִּ"),
+            ("tei .alfas. bu .psiles. bu foi", "ἀ"),
+        ] {
+            assert_name(body, expected);
+        }
+        for body in [
+            "je'o tei by. .ibu foi",
+            "by. .akut. bu",
+            "tei .bet. bu .dagec. bu foi",
+            "tei .abu .ebu .akut. bu foi",
+            "tei xy. .akut. bu .makron. bu foi",
+            "tei .bet. bu .curuk. bu foi",
+            "tei .curuk. bu foi",
+            "tei .abu .xirik. bu foi",
+            "tei .abu .psiles. bu foi",
+            "tei .abu re foi",
+            "tei ga'e .abu to'a .ebu foi",
+            "ga'e tei fy. .ibu foi",
+            "ga'e tei ly. ly. foi",
+            "ga'e tei to'a xy. .akut. bu foi",
+            "ru'o ty.bu",
+            "ru'o ky.bu",
+            "ru'o .y'y.",
+            "ge'o .ybu",
+            "je'o .ybu",
+            ".tsys. bu",
+            "jo'o by.",
+            "zai by. cy.",
+            "ce'a by. cy.",
+            "lau by.",
+            "se'e pa",
+            "tau tau by.",
+            "tau ga'e by.",
+            "ru'o re by.",
+            "je'o by. ru'o",
+            "by. .abubu",
+        ] {
+            let source = format!("li {body}");
+            let doc = project(&source, acceptance_options());
+            let mut formulas = doc.runs.iter().filter_map(|r| match r.as_data() {
+                data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+                _ => None,
+            });
+            assert!(
+                matches!(
+                    formulas.next().map(MeksoExpr::as_data),
+                    Some(data!(MeksoExpr::Literal { .. }))
+                ),
+                "{source}: {}",
+                render(&source)
+            );
+            assert!(formulas.next().is_none(), "{source}");
+            assert_eq!(
+                render(&source),
+                render_recovered(&source, false),
+                "{source}"
+            );
+        }
+    }
 }
