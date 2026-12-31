@@ -114,25 +114,6 @@ pub(super) fn glide_mark_storage_value(mark: GlideMark) -> &'static str {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn save_settings(settings: &UserSettings) {
-    storage_set("jbotci.theme", theme_class(settings.theme));
-    storage_set("jbotci.script", orthography_class(settings.orthography));
-    storage_set(
-        "jbotci.output.stress",
-        stress_mark_storage_value(settings.stress),
-    );
-    storage_set(
-        "jbotci.output.glides",
-        glide_mark_storage_value(settings.glides),
-    );
-    storage_set(
-        "jbotci.parsing.error-context-depth",
-        &settings.error_context_depth.to_string(),
-    );
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn load_vlacku_jvozba_pane_state() -> VlackuJvozbaPaneState {
     let open = matches!(
         storage_get("jbotci.vlacku.jvozba.open.v1").as_deref(),
