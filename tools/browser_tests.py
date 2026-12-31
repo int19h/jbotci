@@ -285,12 +285,13 @@ def run_browser_tests(
         cmd = [*node_command, "--test", f"--test-concurrency={args.concurrency}", "--test-reporter=spec", *selected]
         proc = subprocess.Popen(cmd, cwd=repo_root, env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         assert proc.stdout is not None
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            match = _SPEC_COUNT.match(_ANSI_ESCAPE.sub("", line).strip())
-            if match:
-                counts[match.group(1)] = int(match.group(2))
+        with proc.stdout:
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                match = _SPEC_COUNT.match(_ANSI_ESCAPE.sub("", line).strip())
+                if match:
+                    counts[match.group(1)] = int(match.group(2))
         returncode = proc.wait()
     finally:
         for server in servers:

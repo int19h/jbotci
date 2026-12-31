@@ -25,6 +25,38 @@ class BrowserTestRunnerTests(unittest.TestCase):
             with self.subTest(part=part, count=count), self.assertRaises(browser_tests.BrowserTestError):
                 browser_tests.select_test_part(files, part, count)
 
+    def test_runner_passes_each_part_to_node_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tests_dir, public = root / "crates/demo/tests", root / "public"
+            tests_dir.mkdir(parents=True)
+            public.mkdir(parents=True)
+            (public / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+            files = [f"crates/demo/tests/test-{i}.browser.test.mjs" for i in range(7)]
+            for name in files:
+                (root / name).write_text("// fixture\n", encoding="utf-8")
+            fake_node = root / "fake_node.py"
+            fake_node.write_text(
+                "import sys\n"
+                "files = [x for x in sys.argv if x.endswith('.browser.test.mjs')]\n"
+                "for name in files: print('NODE_FILE=' + name)\n"
+                "print('ℹ tests', len(files)); print('ℹ pass', len(files)); print('ℹ fail 0')\n",
+                encoding="utf-8",
+            )
+            observed = []
+            for part in range(1, 7):
+                args = browser_tests.build_parser().parse_args([
+                    "--public-dir", str(public), "--part", str(part), "--parts", "6",
+                ])
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(browser_tests.run_browser_tests(
+                        args, repo_root=root, excluded={}, node_command=(sys.executable, str(fake_node)),
+                    ), 0)
+                observed.extend(line.removeprefix("NODE_FILE=") for line in out.getvalue().splitlines()
+                                if line.startswith("NODE_FILE="))
+            self.assertCountEqual(observed, files)
+
     def test_discovery_finds_new_browser_test_file_automatically(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
