@@ -384,3 +384,34 @@ for (const routeCase of [
     },
   );
 }
+
+test(`${engine}: returning to gimfihi restores the preset selector`, { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openAndFollowLink(
+    browser,
+    "/settings",
+    ".settings-page",
+    "/gimfihi?preset=1987&scorer=phonetic&check-collisions=none",
+  );
+  try {
+    const preset = page.locator(".gimfihi-preset-control select");
+    await preset.waitFor({ timeout: 120000 });
+    await page.waitForFunction(() => location.search.includes("source="), null, { timeout: 120000 });
+    assert.equal(await preset.inputValue(), "1987");
+    await page.getByRole("link", { name: "Settings" }).click();
+    await page.locator(".settings-page").waitFor({ timeout: 30000 });
+    await page.goBack();
+    await preset.waitFor({ timeout: 30000 });
+    await page.waitForFunction(
+      () => document.querySelector(".gimfihi-preset-control select")?.value === "1987",
+      null,
+      { timeout: 10000 },
+    );
+    assert.equal(await page.locator(".gimfihi-scorer-control select").inputValue(), "phonetic");
+    assert.equal(await page.locator(".gimfihi-collision-control select").inputValue(), "none");
+    assert.deepEqual(traps, []);
+  } finally {
+    await context.close();
+  }
+});
