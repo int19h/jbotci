@@ -816,7 +816,6 @@ fn vlacku_view_texts_with_control(
             use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
             use_signal(VlackuWebState::default),
             vlacku_test_signals(false),
-            use_signal(|| None),
             "",
             orthography,
             load_more.clone(),

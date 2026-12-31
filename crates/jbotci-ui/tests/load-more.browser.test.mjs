@@ -54,7 +54,7 @@ export function createWorkerClient(options) {
 const CONTROL_COMPUTE_REPLIES = () => {
   const NativeWorker = window.Worker;
   const compute = {
-    mode: "pass",
+    mode: sessionStorage.getItem("hold-jvozba-reply") ? "hold" : "pass",
     error: null,
     held: [],
     delivered: 0,
@@ -337,6 +337,62 @@ async function answer(page) {
 
 async function endedWorkers(page) {
   return page.evaluate(() => window.__compute.ended.length);
+}
+
+for (const action of ["drag", "focus"]) {
+  test(`${engine}: jvozba ${action} survives dictionary results arriving`, { skip: !appUrl }, async () => {
+    const browser = await launch();
+    let context;
+    try {
+      const opened = await open(browser, "/vlacku/klama");
+      context = opened.context;
+      const page = opened.page;
+      await page.setViewportSize({ width: 1366, height: 850 });
+      await page.locator(".dictionary-result-card, .result-card").first().waitFor(WAIT);
+      await page.locator("[data-jvozba-toggle='1']").click();
+      await page.locator("button.dictionary-headword-link.dictionary-jvozba-highlighted-word", { hasText: /^klama$/ }).first().click();
+      await page.locator("button[aria-label='Add rafsi kla from klama']").first().click();
+      await page.locator("[data-jvozba-item-index='1']").waitFor(WAIT);
+      await page.evaluate(() => sessionStorage.setItem("hold-jvozba-reply", "1"));
+      await page.reload();
+      await page.locator("[data-jvozba-item-index='1']").waitFor(WAIT);
+      await page.waitForFunction(() => window.__compute.held.length > 0, null, WAIT);
+      await page.evaluate(() => {
+        sessionStorage.removeItem("hold-jvozba-reply");
+        window.__writes = 0;
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === "jbotci.vlacku.jvozba.items.v1") window.__writes++;
+          return set.call(this, key, value);
+        };
+        window.__dragSource = document.querySelector("[data-jvozba-item-index='0']");
+      });
+      if (action === "focus") {
+        await page.locator("[data-jvozba-item-index='1'] button[aria-label='Move item earlier']").focus();
+      } else {
+        const first = await page.locator("[data-jvozba-item-index='0'] .dictionary-jvozba-pane-item-row").boundingBox();
+        const second = await page.locator("[data-jvozba-item-index='1'] .dictionary-jvozba-pane-item-row").boundingBox();
+        await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2, { steps: 12 });
+        await page.locator("li.is-drop-after[data-jvozba-item-index='1']").waitFor(WAIT);
+      }
+      await answer(page);
+      await page.locator(".dictionary-result-card, .result-card").first().waitFor(WAIT);
+      if (action === "focus") {
+        assert.equal(await page.locator("[data-jvozba-item-index='1'] button[aria-label='Move item earlier']").evaluate(el => el === document.activeElement), true);
+      } else {
+        assert.equal(await page.evaluate(() => window.__dragSource.isConnected), true, "the dragged item must stay mounted");
+        await page.mouse.up();
+        await page.waitForFunction(() => !document.querySelector(".is-dragging, .is-drop-before, .is-drop-after"), null, { timeout: 10000 });
+        assert.equal(await page.evaluate(() => window.__writes), 1);
+        assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("jbotci.vlacku.jvozba.items.v1")).map(x => x.value)), ["kla", "klama"]);
+      }
+    } finally {
+      await context?.close();
+      await browser.close();
+    }
+  });
 }
 
 test(`${engine}: Load more keeps the dictionary cards on screen`, { skip: !appUrl }, async (t) => {

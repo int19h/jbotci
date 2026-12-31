@@ -1449,7 +1449,6 @@ pub(super) fn render_vlacku_math(math: &VlackuMath) -> Element {
 #[ensures(true)]
 pub(super) fn render_vlacku_jvozba_pane(
     mut jvozba_pane: Signal<VlackuJvozbaPaneState>,
-    jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
     orthography: GentufaOrthography,
 ) -> Element {
     let pane = jvozba_pane.read().clone();
@@ -1521,15 +1520,31 @@ pub(super) fn render_vlacku_jvozba_pane(
                                     p { em { "Added rafsi are used as-is regardless of their score." } }
                                 }
                             } else {
-                                ol { class: "dictionary-jvozba-list", "data-jvozba-list": "1",
-                                    for (index, item) in pane.items.iter().enumerate() {
-                                        { render_jvozba_item(jvozba_pane, jvozba_drag, index, item, orthography) }
-                                    }
-                                }
+                                JvozbaDragList { jvozba_pane, orthography }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The drag state belongs to the list. Removing the list cancels its preview,
+/// even when the browser cannot send dragend to the removed source element.
+#[requires(true)]
+#[ensures(true)]
+#[component]
+fn JvozbaDragList(
+    jvozba_pane: Signal<VlackuJvozbaPaneState>,
+    orthography: GentufaOrthography,
+) -> Element {
+    let jvozba_drag = use_signal(|| None::<VlackuJvozbaDragState>);
+    let pane = jvozba_pane.read();
+    rsx! {
+        ol { class: "dictionary-jvozba-list", "data-jvozba-list": "1",
+            for (index, item) in pane.items.iter().enumerate() {
+                { render_jvozba_item(jvozba_pane, jvozba_drag, index, item, orthography) }
             }
         }
     }
@@ -2125,7 +2140,6 @@ pub(super) fn vlacku_page_view(
     mut vlacku_draft_state: Signal<VlackuDraftState>,
     mut vlacku_committed_state: Signal<VlackuWebState>,
     cards: VlackuCardSignals,
-    jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
     base_path: &str,
     orthography: GentufaOrthography,
     load_more: LoadMore,
@@ -2200,7 +2214,8 @@ pub(super) fn vlacku_page_view(
         ));
     }
     load_more.append(&mut body, result.has_more);
-    children.push(page_find_wrap(
+    let notices = page_find_seq(children);
+    let layout = page_find_wrap(
         page_find_seq(vec![
             page_find_wrap(page_find_seq(body), |children| {
                 rsx! {
@@ -2211,15 +2226,15 @@ pub(super) fn vlacku_page_view(
             }),
             page_find_excluded(PageFindExclusion::Control, move || {
                 if *cards.jvozba_available.read() {
-                    render_vlacku_jvozba_pane(cards.jvozba_pane, jvozba_drag, orthography)
+                    render_vlacku_jvozba_pane(cards.jvozba_pane, orthography)
                 } else {
                     rsx! {}
                 }
             }),
         ]),
         |children| rsx! { div { class: "dictionary-layout", {children} } },
-    ));
-    freeze_page_find_view(page_find_seq(children))
+    );
+    freeze_page_find_view(page_find_seq(vec![notices, layout]))
 }
 
 #[requires(true)]
