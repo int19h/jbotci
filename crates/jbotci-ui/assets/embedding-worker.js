@@ -446,8 +446,14 @@ async function setup(corpusJson, remoteBaseUrl, forceWasm) {
 
 async function status(corpusIdentityJson = null, setupActive = false, knownModelFiles = null) {
   const spec = activeModelSpec();
-  const meta = activeStatusMeta(await getModelMeta("status"));
-  const { pack, stored: storedModelRuntime } = await installationMetadata();
+  let meta, lastSetupFailure, pack = null, storedModelRuntime = null;
+  try {
+    meta = activeStatusMeta(await getModelMeta("status"));
+    ({ pack, stored: storedModelRuntime } = await installationMetadata());
+    lastSetupFailure = await getModelMeta("lastSetupFailure");
+  } catch (error) {
+    knownModelFiles = await storageProblem(error);
+  }
   // A missing identity must not throw. Removal uses that call when it keeps the pack.
   const corpusIdentity = pack === null || corpusIdentityJson == null
     ? null
@@ -462,7 +468,6 @@ async function status(corpusIdentityJson = null, setupActive = false, knownModel
   for (const id of ["vlacku-en", "cukta-cll"]) states[id] = (await corpusState(pack, corpusIdentity, id)).kind;
   const requiresUpdate = compatibilityIssue !== null || Object.values(states).includes("stale");
   const display = statusDisplay(meta, pack, setupActive, requiresUpdate);
-  const lastSetupFailure = await getModelMeta("lastSetupFailure");
   return {
     status: display.status,
     modelFiles,
@@ -582,23 +587,35 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
   const kindFilters = parseStringArray(kindFiltersJson)
     .map(normalizeWordTypeFilter)
     .filter((value) => value.length > 0);
-  const { pack, stored } = await installationMetadata();
+  let pack, stored;
+  try {
+    ({ pack, stored } = await installationMetadata());
+  } catch (error) {
+    return modelSearchError(await storageProblem(error));
+  }
   if (!pack) {
     return modelSearchError(await checkModelFiles(activeModelSpec(), null, null));
   }
   const corpusIdentity = normalizeCorpusIdentity(corpusIdentityJson);
   const state = await corpusState(pack, corpusIdentity, corpusId);
-  if (!(state instanceof VerifiedCorpus)) {
+  // A verified warm handle needs no cache access. Refusals must still
+  // check whether the action they recommend is available.
+  const verified = state instanceof VerifiedCorpus;
+  const unsupported = verified && kindFilters.length > 0 && !corpusSupportsKindFilters(state);
+  const conflict = modelRuntime && identityIssue(pack, stored, modelRuntime.modelIdentity);
+  if (!verified || unsupported || !modelRuntime || conflict) {
+    const problem = await storageProblem();
+    if (problem) return modelSearchError(problem);
+  }
+  if (!verified) {
     return searchPackCompatibilityError(state.reason || { field: "corpus", corpusId });
   }
   const corpus = state;
-  if (kindFilters.length > 0 && !corpusSupportsKindFilters(corpus)) {
-    return {
-      hits: [],
-      message: "The cached embedding pack does not include word-type metadata. Remove and download embeddings again.",
-    };
+  if (unsupported) {
+    const message = "The cached embedding pack does not include word-type metadata. Remove and download embeddings again.";
+    return { hits: [], message, error: { code: "embedding-kind-metadata-absent", message } };
   }
-  if (modelRuntime && identityIssue(pack, stored, modelRuntime.modelIdentity)) {
+  if (conflict) {
     modelLoadPromise = null;
     modelRuntime = null;
   }
@@ -644,6 +661,8 @@ function identityIssue(pack, stored, identity) {
 
 async function installModel(forceWasm) {
   const spec = activeModelSpec();
+  const problem = await storageProblem();
+  if (problem) throw modelFileError(problem.state, "This browser cannot store model files. See Settings.");
   const cache = await storageOperation(() => caches.open(MODEL_CACHE_NAME));
   const plan = await describeModel(spec, activeRuntimeMode);
   const read = installer(cache);
@@ -2412,12 +2431,27 @@ async function storageOperation(operation) {
   }
 }
 
+// Use the actual metadata read as the IndexedDB probe. Chromium can report
+// UnknownError for denied site data, so require independent evidence of denial.
+async function storageProblem(databaseError = null) {
+  const denied = error => error?.name === "SecurityError" || error?.name === "NotAllowedError";
+  if (denied(databaseError)) return { state: "unavailable" };
+  try {
+    await caches.has(MODEL_CACHE_NAME);
+  } catch (error) {
+    if (!databaseError || (databaseError.name === "UnknownError" && denied(error))) {
+      return { state: "unavailable" };
+    }
+  }
+  if (databaseError) throw databaseError;
+  return null;
+}
+
 async function checkModelFiles(spec, pack, stored) {
   try {
-    if (!pack) {
-      await storageOperation(() => caches.has(MODEL_CACHE_NAME));
-      return { state: "not-installed" };
-    }
+    const problem = await storageProblem();
+    if (problem) return problem;
+    if (!pack) return { state: "not-installed" };
     const plan = await describeModel(spec, activeRuntimeMode);
     requireInstalledIdentity(pack, stored, plan);
     await readAllFiles(plan, readStoredFile);

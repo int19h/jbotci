@@ -4,7 +4,9 @@
 //
 // Each row holds worker replies by request id and releases them in the order
 // the case describes. A wait for the word "ready" is not the check.
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -1544,5 +1546,65 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
         await context.close();
       }
     });
+  }
+});
+
+test("real worker reports denied site data before recommending setup", { skip: !baseUrl }, async t => {
+  const drivers = createRequire(import.meta.url)(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const dir = await mkdtemp(join(tmpdir(), "embedding-profile-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "Default"));
+  await writeFile(join(dir, "Default", "Preferences"), JSON.stringify({
+    profile: { default_content_setting_values: { cookies: 2 } },
+  }));
+  const context = await drivers[engine].launchPersistentContext(dir, {
+    headless: true, serviceWorkers: "block",
+    ...(engine === "chromium" ? { channel: "chromium" } : {}),
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const external = [];
+    await context.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) {
+        external.push(url.href);
+        return route.abort();
+      }
+      if (engine === "webkit" && url.pathname.endsWith("/embedding-worker.js")) {
+        const script = await readFile(new URL("../assets/embedding-worker.js", import.meta.url), "utf8");
+        return route.fulfill({ contentType: "text/javascript", body: `
+          for (const key of ["indexedDB", "caches"]) Object.defineProperty(self, key, {
+            get() { throw new DOMException("denied", "SecurityError"); }
+          });
+        ` + script });
+      }
+      return route.continue();
+    });
+    await context.addInitScript(() => {
+      window.setupCalls = 0;
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (message?.type === "setup") window.setupCalls++;
+        return post.call(this, message, ...rest);
+      };
+    });
+    const page = await context.newPage();
+    for (const [path, selector] of [[DICTIONARY_PATH, ".dictionary-empty"], [CLL_PATH, ".cll-search-message"]]) {
+      await page.goto(origin + basePath + path);
+      await assertNotice(page, selector, BLOCKED, "Settings");
+    }
+    await page.goto(origin + basePath + "/settings");
+    await page.getByText(BLOCKED_DETAIL, { exact: true }).waitFor();
+    const actions = page.locator(".embeddings-settings .settings-actions").first();
+    for (const label of ["Download", "Update"]) {
+      const button = actions.getByRole("button", { name: label, exact: true });
+      assert.ok(await button.isDisabled());
+      await button.evaluate(node => { node.disabled = false; node.click(); });
+      await renderTurn(page);
+    }
+    assert.equal(await page.evaluate(() => window.setupCalls), 0);
+    assert.deepEqual(external, []);
+  } finally {
+    await context.close();
   }
 });

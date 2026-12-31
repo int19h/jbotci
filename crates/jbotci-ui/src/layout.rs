@@ -2450,13 +2450,13 @@ pub(super) async fn load_vlacku_semantic_result(
     .await
     {
         Ok(json) => {
-            let (hits, message) = parse_vlacku_semantic_search_json(&json, during_setup);
+            let (hits, message, failed) = parse_vlacku_semantic_search_json(&json, during_setup);
             VlackuSemanticResultState {
                 state: Some(state),
                 hits,
                 message,
                 loading: false,
-                failed: false,
+                failed,
             }
         }
         Err(error) => VlackuSemanticResultState {
@@ -2500,13 +2500,13 @@ pub(super) async fn load_cukta_semantic_result(
     .await
     {
         Ok(json) => {
-            let (hits, message) = parse_cukta_semantic_search_json(&json, during_setup);
+            let (hits, message, failed) = parse_cukta_semantic_search_json(&json, during_setup);
             CuktaSemanticResultState {
                 state: Some(state),
                 hits,
                 message,
                 loading: false,
-                failed: false,
+                failed,
             }
         }
         Err(error) => CuktaSemanticResultState {
@@ -4214,7 +4214,7 @@ pub(super) fn embedding_partial_ready_detail(
 pub(super) fn parse_vlacku_semantic_search_json(
     json: &str,
     during_setup: bool,
-) -> (Vec<VlackuSemanticSearchHit>, Option<String>) {
+) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
     let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
     let message = semantic_search_response_message(&value, during_setup);
     let probe = value.get("voteFilterProbe").filter(|_| {
@@ -4236,7 +4236,11 @@ pub(super) fn parse_vlacku_semantic_search_json(
             })
         })
         .collect();
-    (hits, message)
+    (
+        hits,
+        message,
+        value.get("error").is_some_and(serde_json::Value::is_object),
+    )
 }
 
 #[requires(true)]
@@ -4244,7 +4248,7 @@ pub(super) fn parse_vlacku_semantic_search_json(
 pub(super) fn parse_cukta_semantic_search_json(
     json: &str,
     during_setup: bool,
-) -> (Vec<CuktaSemanticSearchHit>, Option<String>) {
+) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
     let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
     let message = semantic_search_response_message(&value, during_setup);
     let hits = value
@@ -4259,7 +4263,11 @@ pub(super) fn parse_cukta_semantic_search_json(
             })
         })
         .collect();
-    (hits, message)
+    (
+        hits,
+        message,
+        value.get("error").is_some_and(serde_json::Value::is_object),
+    )
 }
 
 #[requires(true)]
