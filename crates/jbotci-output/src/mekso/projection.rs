@@ -4511,9 +4511,10 @@ fn greek_letter_token(token: &Token, shifted: bool) -> Option<&'static super::gr
         _ => return None,
     };
     if bu && word.kind() == jbotci_morphology::WordKind::Cmevla {
-        return GREEK
-            .iter()
-            .find(|letter| word.phonemes().as_str() == letter.name);
+        let phonemes = word.phonemes_ref()?;
+        return GREEK.iter().find(|letter| {
+            phonemes.as_str() == letter.name || phonemes.as_str() == letter.explicit_name
+        });
     }
     if !shifted {
         return None;
@@ -7295,6 +7296,10 @@ mod tests {
             ("li ge'o tau gy", "li $`Γ`$"),
             ("li ga'e tau .gamas. bu", "li $`γ`$"),
             ("li .Épsilon. bu", "li $`ε`$"),
+            ("li .ALfas. bu", "li $`α`$"),
+            ("li .iOtas. bu", "li $`ι`$"),
+            ("li .TAus. bu", "li $`τ`$"),
+            ("li .omEgas. bu", "li $`ω`$"),
             ("li ge'o cy", "li $`\\text{ge'o cy}`$"),
             ("li ge'o .abu cy", "li $`\\text{ge'o .a bu cy}`$"),
         ] {
