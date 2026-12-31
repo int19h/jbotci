@@ -729,17 +729,14 @@ fn compact_json_shape(value: Value) -> Value {
                     .next()
                     .is_some_and(|key| json::find_generated_variant_schema(key).is_some());
             let mut compacted = serde_json::Map::new();
-            let mut leading_indicators = None;
             let mut trailing = None;
             for (key, value) in object {
                 let value = compact_json_shape(value);
-                if key == "leading_indicators" {
-                    let value = compact_leading_indicators(value);
-                    if !is_omitted_compact_value(&value) {
-                        leading_indicators = Some(value);
-                    }
-                    continue;
-                }
+                let value = if key == "leading_indicators" {
+                    compact_leading_indicators(value)
+                } else {
+                    value
+                };
                 if is_omitted_compact_value(&value) && !wraps_variant {
                     continue;
                 }
@@ -748,9 +745,6 @@ fn compact_json_shape(value: Value) -> Value {
                 } else {
                     compacted.insert(key, value);
                 }
-            }
-            if let Some(leading_indicators) = leading_indicators {
-                compacted.insert("leading_indicators".to_owned(), leading_indicators);
             }
             if let Some(trailing) = trailing {
                 compacted.insert("trailing".to_owned(), trailing);

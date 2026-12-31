@@ -377,17 +377,14 @@ impl JsonDocument {
                     [(key, _)] if crate::json::find_generated_variant_schema(key).is_some()
                 );
                 let mut compacted = Vec::new();
-                let mut leading_indicators = None;
                 let mut trailing = None;
                 for (key, child) in &entries {
                     let child = mapped[child.0].expect("child compacted before parent");
-                    if key == "leading_indicators" {
-                        let child = compact_leading_indicators(result, child);
-                        if !result.is_omitted(child) {
-                            leading_indicators = Some(child);
-                        }
-                        continue;
-                    }
+                    let child = if key == "leading_indicators" {
+                        compact_leading_indicators(result, child)
+                    } else {
+                        child
+                    };
                     if result.is_omitted(child) && !wraps_variant {
                         continue;
                     }
@@ -396,9 +393,6 @@ impl JsonDocument {
                     } else {
                         compacted.push((key.clone(), child));
                     }
-                }
-                if let Some(child) = leading_indicators {
-                    compacted.push(("leading_indicators".to_owned(), child));
                 }
                 if let Some(trailing) = trailing {
                     compacted.push(trailing);

@@ -277,7 +277,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
                     positional_values.is_empty(),
                     "a named struct has no positional payload"
                 );
-                self.named_object(fields, trailing, None)
+                self.named_object(fields, trailing)
             }
             Some(GeneratedModelConstructorShape::DispatchVariant) => self.generated_variant_object(
                 schema.expect("variant schema"),
@@ -291,40 +291,14 @@ impl<'doc> FlatJsonBuilder<'doc> {
             None if fields.is_empty() && positional_values.len() == 1 && trailing.is_empty() => {
                 positional_values.pop().expect("one positional value")
             }
-            None => self.named_object(fields, trailing, Some(constructor)),
+            None => self.named_object(fields, trailing),
         };
         self.push_value(value);
     }
 
     #[requires(true)]
     #[ensures(ret.0 < self.document.nodes.len())]
-    fn named_object(
-        &mut self,
-        fields: Vec<JsonEntry>,
-        trailing: Vec<JsonHandle>,
-        constructor: Option<&'static str>,
-    ) -> JsonHandle {
-        let mut fields = fields;
-        // Word's Serialize implementation places span, phonemes and kind first.
-        if constructor == Some("Word") {
-            let mut span = None;
-            let mut phonemes = None;
-            let mut kind = None;
-            let mut rest = Vec::new();
-            for entry in fields {
-                match entry.field.name {
-                    Some("span") => span = Some(entry),
-                    Some("phonemes") => phonemes = Some(entry),
-                    Some("kind") => kind = Some(entry),
-                    _ => rest.push(entry),
-                }
-            }
-            fields = Vec::new();
-            fields.extend(span);
-            fields.extend(phonemes);
-            fields.extend(kind);
-            fields.extend(rest);
-        }
+    fn named_object(&mut self, fields: Vec<JsonEntry>, trailing: Vec<JsonHandle>) -> JsonHandle {
         let mut entries = fields
             .into_iter()
             .map(|entry| {
@@ -377,7 +351,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
                 positional_values.is_empty(),
                 "a struct variant has no positional payload"
             );
-            self.named_object(fields, trailing, None)
+            self.named_object(fields, trailing)
         };
         self.document.push(JsonNode::Object(vec![(
             schema.constructor.to_owned(),
@@ -395,7 +369,7 @@ impl<'doc> FlatJsonBuilder<'doc> {
         trailing: Vec<JsonHandle>,
     ) -> JsonHandle {
         let payload = if !fields.is_empty() && positional_values.is_empty() {
-            self.named_object(fields, trailing, None)
+            self.named_object(fields, trailing)
         } else {
             if !trailing.is_empty() {
                 let trailing = self.document.push(JsonNode::Array(trailing));
