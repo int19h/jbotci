@@ -332,7 +332,6 @@ fn use_host_route_page_signals(case: &str) -> (Signal<AppRoute>, RoutePageSignal
         vlacku_controls: VlackuControlsState::use_new(),
         jvozba_pane: use_signal(VlackuJvozbaPaneState::default),
         jvozba_available: use_signal(|| false),
-        jvozba_drag: use_signal(|| None),
         gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_result,

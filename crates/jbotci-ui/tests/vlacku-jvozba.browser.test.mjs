@@ -324,6 +324,27 @@ test(`${engine}: jvozba drag cancel, drop, keyboard move, and closed focus`, { s
     });
   }
 
+  await t.test("closing and reopening the pane during a drag clears its preview", async () => {
+    await withContextPage(browser, async (page) => {
+      await openPopulatedJvozba(page);
+      await dragFirstOverSecondUntilGap(page);
+
+      const toggle = page.locator("[data-jvozba-toggle='1']");
+      await toggle.evaluate((button) => button.click());
+      await page.locator("[data-jvozba-pane='1'][data-jvozba-open='0']").waitFor(WAIT);
+      await toggle.evaluate((button) => button.click());
+      await page.locator("[data-jvozba-pane='1'][data-jvozba-open='1']").waitFor(WAIT);
+      await page.mouse.up();
+
+      await page.waitForFunction(
+        () => document.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").length === 0,
+        null,
+        { timeout: 10000 },
+      );
+      assert.deepEqual(await readStoredOrder(page), ["word:klama", "rafsi:kla"]);
+    });
+  });
+
   await t.test("direct drop saves once and Move item earlier restores original order (control)", async () => {
     await withContextPage(browser, async (page) => {
       await openPopulatedJvozba(page);
