@@ -618,6 +618,26 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
     });
   }
 
+  await t.test("failed Remove keeps its cause after a healthy status", async () => {
+    const { context, page, entry } = await openSettings(browser, { holdEntry: true });
+    try {
+      const installed = readyValue("verified-current", "verified-current");
+      await release(page, entry.index, { value: installed });
+      await page.getByText(READY, { exact: true }).waitFor();
+      await confirmRemove(page);
+      const remove = await waitCall(page, { type: "remove", after: entry.index + 1 });
+      await release(page, remove.index, { error: "Removal interrupted." });
+      const check = await waitCall(page, { type: "status", after: remove.index + 1, setupActive: false });
+      await release(page, check.index, { value: installed });
+      await page.getByText("Removal interrupted.", { exact: true }).waitFor();
+      const result = await readSettings(page);
+      assert.equal(result.status, "error");
+      assertControls(result, true);
+      assert.equal(await page.getByText(BLOCKED_DETAIL).count(), 0);
+      assert.deepEqual(await callsSince(page, remove.index), ["remove", "status"]);
+    } finally { await context.close(); }
+  });
+
   await t.test("an old poll cannot change the model during Remove", async () => {
     const { context, page, errors } = await openSettings(browser);
     try {
@@ -1549,6 +1569,13 @@ test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
   }
 });
 
+async function confirmRemove(page) {
+  await page.locator(".embeddings-settings .settings-actions").first()
+    .getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("dialog", { name: "Remove embedding model" })
+    .getByRole("button", { name: "Remove", exact: true }).click();
+}
+
 test("real worker reports denied site data before recommending setup", { skip: !baseUrl }, async t => {
   const drivers = createRequire(import.meta.url)(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
   const dir = await mkdtemp(join(tmpdir(), "embedding-profile-"));
@@ -1585,10 +1612,11 @@ test("real worker reports denied site data before recommending setup", { skip: !
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
         if (message?.type === "setup") window.setupCalls++;
-        if (message?.payload?.modelCatalog && ["status", "search"].includes(message.type)) {
+        if (message?.payload?.modelCatalog && ["status", "search", "remove"].includes(message.type)) {
           const receive = event => {
             if (event.data.id !== message.id) return;
             this.removeEventListener("message", receive);
+            if (message.type === "remove") window.removeReply = event.data;
             window.embeddingReply = event.data;
           };
           this.addEventListener("message", receive);
@@ -1610,6 +1638,18 @@ test("real worker reports denied site data before recommending setup", { skip: !
     assert.equal(reply.value?.modelFiles?.state, "unavailable", JSON.stringify(reply));
     await page.getByText(BLOCKED_DETAIL, { exact: true }).waitFor();
     const actions = page.locator(".embeddings-settings .settings-actions").first();
+    for (const label of ["Download", "Update"]) {
+      assert.ok(await actions.getByRole("button", { name: label, exact: true }).isDisabled());
+    }
+    await confirmRemove(page);
+    await page.waitForFunction(() => window.removeReply, null, { timeout: STARTUP_WAIT });
+    const failure = await page.evaluate(() => window.removeReply);
+    assert.equal(failure.ok, false);
+    assert.ok(failure.error);
+    await page.getByText(failure.error).waitFor({ timeout: SHORT });
+    const detail = await page.locator(".embeddings-settings").innerText();
+    assert.ok(detail.includes(BLOCKED_DETAIL), detail);
+    assert.doesNotMatch(detail, /were removed|was removed/);
     for (const label of ["Download", "Update"]) {
       const button = actions.getByRole("button", { name: label, exact: true });
       assert.ok(await button.isDisabled());
