@@ -435,6 +435,12 @@ struct FixtureRunArgs {
     jobs: Option<usize>,
     #[arg(long, value_name = "N")]
     failure_samples: Option<usize>,
+    /// One-based fixture part to run.
+    #[arg(long, requires = "parts")]
+    part: Option<usize>,
+    /// Total number of fixture parts.
+    #[arg(long, requires = "part")]
+    parts: Option<usize>,
     #[arg(long, hide = true)]
     chunk_worker: bool,
 }
@@ -12515,6 +12521,25 @@ fn syntax_accepts_success_tree_refresh(syntax: &fixtures::SyntaxExpectation) -> 
 }
 
 #[requires(true)]
+#[ensures(ret.is_err() || !paths.is_empty())]
+fn partition_fixture_paths(paths: &mut Vec<PathBuf>, part: usize, parts: usize) -> Result<()> {
+    if parts == 0 || part == 0 || part > parts {
+        bail!("fixture part must be between 1 and the number of parts");
+    }
+    paths.sort();
+    let mut index = 0usize;
+    paths.retain(|_| {
+        let selected = index % parts == part - 1;
+        index += 1;
+        selected
+    });
+    if paths.is_empty() {
+        bail!("fixture part selected no paths");
+    }
+    Ok(())
+}
+
+#[requires(true)]
 #[ensures(true)]
 fn fixture_test(args: FixtureRunArgs) -> Result<()> {
     let profile = merged_profile(&args)?;
@@ -12523,6 +12548,9 @@ fn fixture_test(args: FixtureRunArgs) -> Result<()> {
         .with_context(|| format!("listing fixtures under `{}`", args.root.display()))?;
     let jobs = args.jobs.unwrap_or_else(default_fixture_jobs);
     paths.retain(|path| path_matches_selector(&args.root, path, &profile.selector));
+    if let (Some(part), Some(parts)) = (args.part, args.parts) {
+        partition_fixture_paths(&mut paths, part, parts)?;
+    }
     warn_if_large_debug_fixture_test(&args, &profile, paths.len());
     if !args.chunk_worker && should_spawn_fixture_test_chunks(&profile) {
         return fixture_test_subprocess_chunks(&args, &profile, &paths, jobs);
@@ -12552,6 +12580,9 @@ fn fixture_test(args: FixtureRunArgs) -> Result<()> {
     }
     summary.selected_facets = profile.facets.len();
     print_fixture_test_summary(&summary);
+    if args.part.is_some() && summary.selected_fixtures == 0 {
+        bail!("fixture part selected no fixtures");
+    }
     if summary.failed > 0 && !args.chunk_worker {
         bail!("fixture-test failed {} facet(s)", summary.failed);
     }
@@ -12908,6 +12939,8 @@ fn syntax_parser_benchmark_profile(args: &SyntaxParserBenchmarkArgs) -> Result<F
         muplis_form: None,
         jobs: None,
         failure_samples: None,
+        part: None,
+        parts: None,
         chunk_worker: false,
     };
     merged_profile(&run_args)
@@ -13504,6 +13537,9 @@ fn fixture_test_subprocess_chunks(
     }
     summary.selected_facets = profile.facets.len();
     print_fixture_test_summary(&summary);
+    if args.part.is_some() && summary.selected_fixtures == 0 {
+        bail!("fixture part selected no fixtures");
+    }
     if summary.failed > 0 {
         bail!("fixture-test failed {} facet(s)", summary.failed);
     }
@@ -15731,6 +15767,30 @@ mod tests {
     use std::num::NonZeroU16;
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fixture_parts_cover_each_path_once_and_reject_empty_parts() {
+        let paths = fixture_paths(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures"))
+            .expect("fixture paths");
+        assert!(!paths.is_empty());
+        let mut combined = Vec::new();
+        for part in 1..=4 {
+            let mut selected = paths.clone();
+            partition_fixture_paths(&mut selected, part, 4).expect("nonempty part");
+            combined.extend(selected);
+        }
+        combined.sort();
+        let mut expected = paths.clone();
+        expected.sort();
+        assert_eq!(combined, expected);
+        let mut single = vec![PathBuf::from("only")];
+        assert!(partition_fixture_paths(&mut single, 2, 2).is_err());
+        assert!(partition_fixture_paths(&mut paths.clone(), 0, 4).is_err());
+        assert!(partition_fixture_paths(&mut paths.clone(), 5, 4).is_err());
+        assert!(partition_fixture_paths(&mut paths.clone(), 1, 0).is_err());
+    }
 
     #[invariant(true)]
     struct SeedTestBackend {
