@@ -30,6 +30,7 @@ RESUME_LINE = re.compile(r"<\.\.\. (\w+|\?\?\?) resumed>(.*)", re.DOTALL)
 PID_CHANGED = re.compile(r"^(.*) <pid changed to (\d+) \.\.\.>$")
 SUPERSEDED = re.compile(r"\+\+\+ superseded by execve in pid (\d+) \+\+\+")
 CLONE_NAMES = ("clone", "clone3", "fork", "vfork")
+TRACED_CALLS = ("execve", *CLONE_NAMES, "chdir", "open", "openat", "openat2")
 CLONE_CALL = re.compile(r"(?:clone3?|fork|vfork)\(")
 CHILD_PID = re.compile(r"= (\d+)(?:<[^>]*>)?\s*$")
 FAILED_CLONE = re.compile(r"= (?:-1\b|\?\s*ERESTART)")
@@ -111,7 +112,6 @@ class Generation:
     pending: str | None = None
     waiting: list[tuple[int, str]] = field(default_factory=list)
     identity: dict = field(default_factory=lambda: {"exe": None, "cmdline": None, "parent": None})
-    buffer_closed: bool = False
     deferred: CloneCall | None = None
     open_clone: int | None = None
     # The pending text was moved here by `superseded by execve`.
@@ -754,8 +754,8 @@ class Parser:
         self.errors = 0
         self.root_pid: int | None = None
         # Index from a pid to its current generation. Process state, the
-        # unfinished call, the waiting lines, the identity, and the closed
-        # flag live on `generation_info[(pid, generation)]`.
+        # unfinished call, the waiting lines, the identity, and the exit
+        # line live on `generation_info[(pid, generation)]`.
         self.generation_of: dict[int, int] = {}
         self.line_no = 0
         self.next_clone_id = 1
@@ -816,39 +816,33 @@ class Parser:
         if self._is_current(pid, info):
             self.processes[pid] = process
 
-    def _generation_has_exited(self, pid: int) -> bool:
-        """Return true when the current generation is a known process that has exited."""
-        info = self._current_info(pid)
-        return info is not None and info.process is not None and info.exit is not None
-
     def _bump_generation(self, pid: int) -> None:
         """Move the pid index to the next generation. The old record stays intact."""
         old = self.generation_of.get(pid, 1)
         self.generation_of[pid] = old + 1
         self.processes.pop(pid, None)
 
-    def _no_cache_input(self, bodies: list[str]) -> bool:
-        """Return true when an unknown generation records nothing the cache needs.
+    @staticmethod
+    def _needs_owner(body: str) -> bool:
+        """Does this line need replay if the process exits?
 
-        Issue #1166. The decision uses the recorded lines only. A missing
-        snapshot does not matter. The killed child of `sh -c sleep` opens no
-        file, changes no directory, and completes no exec. Strace can show an
-        unfinished exec, a resumed exec whose result is unknown, and a kill.
-        A completed open, a directory change, a completed exec, or an
-        unfinished call with no exit is not in this group.
+        Signals and incomplete calls have no result to apply. Test each line
+        separately so a successful resume still requires an owner. Keep unknown
+        operations and completed file operations for replay.
         """
-        saw_exit = False
-        for body in bodies:
-            if EXIT.fullmatch(body):
-                saw_exit = True
-                continue
-            if TEARDOWN.fullmatch(body) or body.endswith(UNFINISHED_MARK) or PID_CHANGED.search(body):
-                continue
-            # `= ?` means the process died during exec. That is not a completed exec.
-            if body.startswith(("execve(", "<... execve resumed>")) and not succeeded_zero(body):
-                continue
+        if body.startswith("--- ") or TEARDOWN.fullmatch(body):
             return False
-        return saw_exit
+        if body.endswith(UNFINISHED_MARK) or PID_CHANGED.fullmatch(body):
+            return False
+        name = operation_name(body)
+        if name in TRACED_CALLS:
+            if re.search(r"=\s*\?(?: ERESTART\w+(?: \([^()]*\))?)?\s*$", body):
+                return False
+            if name in CLONE_NAMES and FAILED_CLONE.search(body):
+                return False
+            if name == "execve" and not succeeded_zero(body):
+                return False
+        return True
 
     def _start_new_generation(self, pid: int) -> None:
         """Point the pid at a new generation. The exited record keeps its state.
@@ -988,13 +982,6 @@ class Parser:
         self.emit({"event": "unbound-clone", "pid": child, "parent": parent,
                    "reason": "The clone result does not name one generation"})
 
-    def _competing_generation(self, child: int, current: Generation) -> bool:
-        """Return true when another generation of `child` still has no creator."""
-        for (pid, _generation), info in self.generation_info.items():
-            if pid == child and info is not current and not info.owned:
-                return True
-        return False
-
     def _eligible_generations(self, call: CloneCall, child: int) -> list[Generation]:
         """Return generations of `child` that this clone call can still own.
 
@@ -1029,7 +1016,6 @@ class Parser:
             return False
         info.owned = True
         info.owner = call.id
-        info.buffer_closed = False
         info.deferred = None
         process = replace(call.saved, parent=parent)
         self._assign_process(child, info, process)
@@ -1093,20 +1079,12 @@ class Parser:
         info.waiting = []
         self._replay_lines(child, info, lines)
 
-    def _refuse_clone(self, parent: int, child: int, call: CloneCall, *, attach: bool) -> None:
+    def _refuse_clone(self, parent: int, child: int) -> None:
         """Keep a buffer that this result cannot own, and fail the run."""
         self._reject_claim(parent, child)
         info = self._current_info(child)
         if info is not None and info.exit is None:
             info.blocked = True
-            return
-        if info is not None and (info.waiting or info.buffer_closed):
-            self._bump_generation(child)
-        if not attach:
-            return
-        if self._generation_has_exited(child):
-            self._start_new_generation(child)
-        self._attach_fresh(parent, child, call)
 
     def _release_deferred(self) -> None:
         """Adopt a late result after every other in-flight creator is ruled out."""
@@ -1120,8 +1098,8 @@ class Parser:
                     claim = info.deferred
                     if claim is None or info.owned or info.blocked or info.accepted:
                         continue
-                    if self._competing_generation(pid, info):
-                        continue
+                    # A returned call cannot create a later lifetime. Only
+                    # calls open at this lifetime's first line can compete.
                     if self._has_competing_creator(
                         info, claim, (CloneState.IN_FLIGHT, CloneState.UNKNOWN_CHILD), returned_pid=pid,
                     ):
@@ -1158,15 +1136,17 @@ class Parser:
             self._reject_claim(parent, child)
             return
         found = self._eligible_generations(call, child)
+        # Even several lifetimes can match after PID reuse. If none
+        # needs replay, there is no input to assign. Keep the lifetimes
+        # as candidates so a later result cannot steal a different read.
+        if found and all(info.accepted for info in found):
+            return
         if len(found) == 1:
             info = found[0]
             # A live pid has not been reused. This result names that generation.
             # When another in-flight call can create an exited generation, wait.
             live = info.exit is None
             sole = info.eligible == {call.id}
-            # This generation recorded no cache input. There is nothing to adopt.
-            if info.accepted:
-                return
             if live or sole:
                 self._adopt_generation(parent, child, call, info)
                 return
@@ -1176,7 +1156,7 @@ class Parser:
         if found:
             for info in found:
                 info.blocked = True
-            self._refuse_clone(parent, child, call, attach=False)
+            self._refuse_clone(parent, child)
             return
         info = self._current_info(child)
         if info is not None and info.exit is None:
@@ -1187,14 +1167,11 @@ class Parser:
             # Rule A: a clone's entry precedes its child's first event, so a
             # clone result that is not eligible for a live unowned generation
             # contradicts strace's line order and fails the run.
-            self._refuse_clone(parent, child, call, attach=False)
+            self._refuse_clone(parent, child)
             return
-        if info is not None and (info.waiting or info.buffer_closed):
-            self._refuse_clone(parent, child, call, attach=True)
-            return
-        # A known exit frees the pid for a new generation before the preset check.
-        # The check still rejects a live preset or the root pid with no generation.
-        if self._generation_has_exited(child):
+        if info is not None:
+            # No buffered lifetime matches this result. Keep the old
+            # buffer for a late result from an earlier call.
             self._start_new_generation(child)
         if child in self.processes or child == self.root_pid:
             self._reject_claim(parent, child)
@@ -1214,14 +1191,10 @@ class Parser:
             self._apply_line(pid, info, body, line)
             return
         self.generation_of.setdefault(pid, 1)
-        if self._generation_has_exited(pid):
-            if not body.startswith("<... "):
-                self._start_new_generation(pid)
-        else:
-            current = self._current_info(pid)
-            if current is not None and current.buffer_closed and not body.startswith("<... "):
-                self._bump_generation(pid)
         info = self._current_info(pid)
+        if info is not None and info.exit is not None and not body.startswith("<... "):
+            self._start_new_generation(pid)
+            info = None
         if info is None and pid in self.processes:
             # A preset process is owned before its first line. A clone cannot take it.
             info = Generation(owned=True, process=self.processes[pid])
@@ -1311,14 +1284,7 @@ class Parser:
         info.pending = None
         if not known:
             bodies = [LINE.fullmatch(item)[3] for _line_no, item in info.waiting]
-            if self._no_cache_input(bodies + [body]):
-                # A dying thread can have no reported clone result. The same
-                # rule covers the killed child of `sh -c sleep` (issue #1166).
-                # The trace is an unfinished exec, a resumed exec whose result
-                # is unknown, and the kill. None of those lines records a file
-                # the cache needs. A completed open, a directory change, or a
-                # completed exec stays queued. The next event for this pid is
-                # a new generation, so this identity does not cross.
+            if not any(self._needs_owner(item) for item in bodies):
                 teardown = [item for item in bodies if TEARDOWN.fullmatch(item)]
                 event = {"event": "unattributed-exit", "pid": pid, **info.identity,
                          "teardown_events": len(teardown),
@@ -1338,7 +1304,6 @@ class Parser:
                 return
             info.waiting.append((self.line_no, line))
             self._mark_exit(pid)
-            info.buffer_closed = True
             return
         if self._is_current(pid, info):
             fork = self.fork_states.pop(pid, None)
@@ -1384,8 +1349,6 @@ class Parser:
             self.fork_states.pop(thread, None)
             if thread_info.exit is None:
                 thread_info.exit = self.line_no
-            if thread_info.process is None and not thread_info.accepted:
-                thread_info.buffer_closed = True
             if self._is_current(thread, thread_info):
                 self._bump_generation(thread)
         self._close_open_clone(leader_info)
@@ -1838,7 +1801,7 @@ def trace(workspace: Path, target: Path, journal: Path, command: list[str]) -> i
             try:
                 with subprocess.Popen([
                     "strace", "-f", "--seccomp-bpf", "-q", "-v", "-s", "1048576", "-yy", "-Y",
-                    "-e", "trace=execve,clone,clone3,fork,vfork,chdir,open,openat,openat2",
+                    "-e", "trace=" + ",".join(TRACED_CALLS),
                     "-o", f"/dev/fd/{write_fd}", "--", *command,
                 ], cwd=workspace, env=env, pass_fds=(write_fd,)) as process:
                     writer.close()
