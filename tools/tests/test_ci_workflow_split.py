@@ -275,12 +275,13 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("--workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook", build)
         self.assertIn("--test tree_parity --test blocks_grammar_order --no-run", build)
         self.assertIn("tools.ci_text_artifacts", build)
-        self.assertEqual(jobs["text-fixtures"]["strategy"]["matrix"]["part"], [1, 2, 3, 4])
-        for name in ("text-parity", "text-blocks", "text-fixtures"):
-            self.assertIn("text-programs", jobs[name]["needs"])
-            self.assertFalse(any("cargo " in str(step.get("run", "")) for step in jobs[name]["steps"]))
+        checks = jobs["text-checks"]
+        self.assertEqual(checks["strategy"]["matrix"]["check"],
+                         ["parity", "blocks", "fixtures-1", "fixtures-2", "fixtures-3", "fixtures-4"])
+        self.assertIn("text-programs", checks["needs"])
+        self.assertFalse(any("cargo " in str(step.get("run", "")) for step in checks["steps"]))
         result = jobs["text-checks-result"]
-        self.assertEqual(set(result["needs"]), {"text-programs", "text-parity", "text-blocks", "text-fixtures"})
+        self.assertEqual(set(result["needs"]), {"text-programs", "text-checks"})
         self.assertEqual(result["if"], "${{ always() }}")
         self.assertIn("cargo tree --locked -p jbotci", self.test_workflow)
         self.assertIn(
@@ -295,6 +296,30 @@ class CiWorkflowSplitTests(unittest.TestCase):
             ".github-cache/home/.dx",
         ):
             self.assertNotIn(removed, self.test_workflow)
+
+    def test_text_matrix_dispatches_each_check_and_rejects_unknown(self) -> None:
+        job = yaml.safe_load(self.test_workflow)["jobs"]["text-checks"]
+        command = next(step["run"] for step in job["steps"] if step.get("name") == "Run text check")
+        with tempfile.TemporaryDirectory() as temporary:
+            programs = Path(temporary) / "text-programs"
+            programs.mkdir()
+            for program in ("tree_parity", "blocks_grammar_order", "xtask-full"):
+                executable = programs / program
+                executable.write_text('#!/bin/sh\nprintf "%s\\n" "$(basename "$0") $*"\n')
+                executable.chmod(0o755)
+            for check, expected in (
+                ("parity", "tree_parity --ignored --nocapture"),
+                ("blocks", "blocks_grammar_order --ignored --nocapture"),
+                *((f"fixtures-{i}", f"xtask-full fixture-test --profile all --part {i} --parts 4") for i in range(1, 5)),
+            ):
+                result = subprocess.run(["bash", "-e", "-c", command], cwd=REPOSITORY_ROOT,
+                                        env={**os.environ, "RUNNER_TEMP": temporary, "CHECK": check},
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+            result = subprocess.run(["bash", "-e", "-c", command], cwd=REPOSITORY_ROOT,
+                                    env={**os.environ, "RUNNER_TEMP": temporary, "CHECK": "fixtures-5"},
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_render_bundle_probes_staged_public_directory_before_archive(self) -> None:
         build_bundle = self.render_workflow.split("  build-bundle:\n", 1)[1].split(
@@ -438,9 +463,8 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertEqual(
             {name: job["needs"] for name, job in jobs.items() if "needs" in job},
             {"cli-release-tool": "build-image", "cargo-test": "build-image", "text-programs": "build-image",
-             "text-parity": ["build-image", "text-programs"], "text-blocks": ["build-image", "text-programs"],
-             "text-fixtures": ["build-image", "text-programs"],
-             "text-checks-result": ["text-programs", "text-parity", "text-blocks", "text-fixtures"]},
+             "text-checks": ["build-image", "text-programs"],
+             "text-checks-result": ["text-programs", "text-checks"]},
         )
         for name in ("cli-release-tool", "cargo-test", "text-programs"):
             with self.subTest(job=name):

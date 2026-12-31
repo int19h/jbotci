@@ -269,7 +269,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       JBOTCI_GIT_COMMIT: ${{ github.sha }}
       JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
-      NODE_VERSION: 24.14.0
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
       # the 16 GB runner twice and exited 137 while compiling `jbotci-syntax`.
       CARGO_BUILD_JOBS: 1
@@ -359,54 +358,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  text-parity:
-    name: Text checks (parity)
-    needs: [build-image, text-programs]
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ needs.build-image.outputs.image }}
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - name: Download text check programs
-        uses: actions/download-artifact@v4
-        with:
-          name: text-check-programs
-          path: ${{ runner.temp }}
-      - name: Extract text check programs
-        run: |
-          mkdir -p "${RUNNER_TEMP}/text-programs"
-          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
-      - name: Run Text checks (parity)
-        run: cd xtask-full && "${RUNNER_TEMP}/text-programs/tree_parity" --ignored --nocapture
-
-  text-blocks:
-    name: Text checks (blocks)
-    needs: [build-image, text-programs]
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ needs.build-image.outputs.image }}
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - name: Download text check programs
-        uses: actions/download-artifact@v4
-        with:
-          name: text-check-programs
-          path: ${{ runner.temp }}
-      - name: Extract text check programs
-        run: |
-          mkdir -p "${RUNNER_TEMP}/text-programs"
-          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
-      - name: Run Text checks (blocks)
-        run: cd xtask-full && "${RUNNER_TEMP}/text-programs/blocks_grammar_order" --ignored --nocapture
-
-  text-fixtures:
-    name: Text checks (fixtures ${{ matrix.part }})
+  text-checks:
+    name: Text checks (${{ matrix.check }})
     needs: [build-image, text-programs]
     runs-on: ubuntu-latest
     container:
@@ -414,7 +367,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        check: [parity, blocks, fixtures-1, fixtures-2, fixtures-3, fixtures-4]
     steps:
       - name: Check out source
         uses: actions/checkout@v6
@@ -429,24 +382,27 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/text-programs"
           tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
-      - name: Run Text checks (fixtures ${{ matrix.part }})
+      - name: Run text check
+        env:
+          CHECK: ${{ matrix.check }}
         run: |
-          "${RUNNER_TEMP}/text-programs/xtask-full" fixture-test --profile all --part ${{ matrix.part }} --parts 4
+          case "$CHECK" in
+            parity) cd xtask-full; "${RUNNER_TEMP}/text-programs/tree_parity" --ignored --nocapture ;;
+            blocks) cd xtask-full; "${RUNNER_TEMP}/text-programs/blocks_grammar_order" --ignored --nocapture ;;
+            fixtures-[1-4]) "${RUNNER_TEMP}/text-programs/xtask-full" fixture-test --profile all --part "${CHECK#fixtures-}" --parts 4 ;;
+            *) echo "Unknown text check: $CHECK" >&2; exit 1 ;;
+          esac
 
   text-checks-result:
     name: Text checks result
     if: ${{ always() }}
-    needs: [text-programs, text-parity, text-blocks, text-fixtures]
+    needs: [text-programs, text-checks]
     runs-on: ubuntu-latest
     steps:
       - name: Require all text checks
         env:
           PROGRAMS: ${{ needs.text-programs.result }}
-          PARITY: ${{ needs.text-parity.result }}
-          BLOCKS: ${{ needs.text-blocks.result }}
-          FIXTURES: ${{ needs.text-fixtures.result }}
+          CHECKS: ${{ needs.text-checks.result }}
         run: |
           test "$PROGRAMS" = success
-          test "$PARITY" = success
-          test "$BLOCKS" = success
-          test "$FIXTURES" = success
+          test "$CHECKS" = success
