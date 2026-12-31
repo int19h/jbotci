@@ -5,13 +5,13 @@
 // come back as a successful JSON response carrying `result.status == "error"`.
 // Nothing restores the Wasm instance after such a throw, so the worker reports
 // it as fatal and the client retires that worker instead of returning it to the
-// idle pool. Embedding failures are ordinary application outcomes and must stay
-// non-fatal, so the shared client keys the behaviour off an explicit protocol
-// flag rather than off `ok: false`.
+// idle pool. Both workers use an explicit flag so that ordinary errors leave
+// the worker available.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fixture } from "./embedding-model-fixture.mjs";
 
 globalThis.location = { href: "https://example.invalid/app/" };
 globalThis.JBOTCI_WEB_BOOTSTRAP = {
@@ -402,13 +402,18 @@ class EmbeddingModuleWorker {
     this.mode = mode;
     embeddingWorkers.push(this);
     const bridgeId = `embeddingBridge${embeddingWorkers.length}${Math.random().toString(16).slice(2)}`;
-    globalThis[bridgeId] = (message) => {
+    const receive = (message) => {
       this.sent.push(message);
       if (this.terminated) {
         return;
       }
       this.onmessage?.({ data: message });
     };
+    if (mode.open) {
+      this.chain = mode.open(receive).then(worker => { this.module = worker; });
+      return;
+    }
+    globalThis[bridgeId] = receive;
     const moduleText = `const self = { postMessage(message) { globalThis[${JSON.stringify(bridgeId)}](message); }, location: { href: "https://fixture.invalid/embedding-worker.js" } };
 ${embeddingWorkerSource}
 ${embeddingHarness(mode)}
@@ -659,3 +664,47 @@ test("an ordinary model fetch keeps the worker and the next request retries ther
     restore();
   }
 });
+
+for (const [stage, fault, fatal] of [
+  ["embed", "GPU device lost", true],
+  ["score", new Error("GPU readback failed"), true],
+  ["query", new WebAssembly.RuntimeError("unreachable"), true],
+  ["query", new RangeError("stack overflow"), true],
+  ["run", new Error("session aborted"), true],
+  ["query", new Error("bad input"), false],
+  ["query", new DOMException("cancelled", "AbortError"), false],
+  ["score", new DOMException("device lost", "AbortError"), true],
+  ["tokenize", new WebAssembly.RuntimeError("trap"), true],
+  ["tokenize", new Error("bad token"), false],
+]) {
+  test(`warm search handles ${stage} failure: ${fault}`, async () => {
+    const restore = useEmbeddingWorkers();
+    try {
+      const f = await fixture({ gpu: stage !== "run" && stage !== "tokenize" });
+      embeddingModes.push(f, f, f);
+      const client = embeddingClient();
+      const search = () => client.request("search", embeddingSearchPayload());
+      const first = await search();
+      assert.deepEqual(first.hits, [{ id: 0, score: 1 }]);
+      f.passive();
+      f.hooks[stage] = () => { throw fault; };
+      await assert.rejects(search(), error => error === (fault.message ?? fault));
+      f.passive([]);
+      assert.equal(embeddingWorkers.length, 1);
+      assert.equal(embeddingWorkers[0].terminated, fatal);
+      const repeat = stage === "embed";
+      if (repeat) {
+        await assert.rejects(search(), error => error === (fault.message ?? fault));
+        assert.equal(embeddingWorkers.length, 2);
+        assert.equal(embeddingWorkers[1].terminated, true);
+        f.passive();
+      }
+      delete f.hooks[stage];
+      assert.deepEqual(await search(), first);
+      assert.equal(embeddingWorkers.length, repeat ? 3 : fatal ? 2 : 1);
+      f.passive(fatal ? f.manifestUrls : []);
+    } finally {
+      restore();
+    }
+  });
+}

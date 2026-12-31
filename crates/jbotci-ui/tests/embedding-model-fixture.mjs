@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { Database, corpus, hash, install } from "./embedding-store.mjs";
 
 const workerUrl = new URL("../assets/embedding-worker.js", import.meta.url);
-const source = (await readFile(workerUrl, "utf8")).replaceAll("import.meta.url", JSON.stringify(workerUrl.href));
+const source = "const self = {};\n" + (await readFile(workerUrl, "utf8"))
+  .replaceAll("import.meta.url", JSON.stringify(workerUrl.href));
 const serviceWorker = (await readFile(new URL("../../../xtask-common/src/service_worker.rs", import.meta.url), "utf8"))
   .split('r#"')[1].split('"#;')[0].replace("__CACHE_VERSION_JSON__", '"new"').replace("__PRECACHE_PATHS_JSON__", "[]");
 const cacheName = "jbotci-f2llm-models-v1";
@@ -29,18 +30,19 @@ function spec(size) {
 
 // Replace inference and the browser environment. The worker opens the actual files.
 const harness = `
-export async function start(db, catalog, selected, gpu, api) {
-  dbPromise = Promise.resolve(db);
+let indexedDB;
+export async function start(database, catalog, selected, gpu, api) {
+  indexedDB = database;
+  configureWorkerContext = async () => {};
   modelCatalog = catalog;
   selectedModelKey = selected;
   hasUsableWebGpu = async () => gpu;
   await resolveActiveModel(false);
   f2llmRuntimeModule = async () => api;
   ortModule = async () => ({ InferenceSession: { create: api.create } });
-  F2LlmOnnxWasmRuntime.prototype.embedTexts = api.embedTexts;
   logWarn = () => {};
 }
-export { removeSelectedModel, search, setup, status, corpusIdentityFromCorpus };
+export { self, removeSelectedModel, search, setup, status, corpusIdentityFromCorpus };
 `;
 let serial = 0;
 export async function fixture({ size = 80, gpu = false, local = false, legacy = false, record = true, kind } = {}) {
@@ -93,7 +95,6 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
       }, async delete(request) { mutations.push("delete " + request.url); entries.delete(request.url); } };
     },
   };
-  globalThis.self = { postMessage() {} };
   globalThis.location = { href: "https://fixture.invalid/" };
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { storage: {
     persist() { mutations.push("persist"); return Promise.resolve(false); },
@@ -116,12 +117,44 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
     dictionaryHash: "vlacku-en-0", cllHash: "cukta-cll-0",
     dictionary: [{ id: 0, input: "dictionary", inputHash: "vlacku-en-0" }],
     cll: [{ id: 0, input: "CLL", inputHash: "cukta-cll-0" }] };
-  async function open() {
+  const connections = [];
+  const database = {
+    open() {
+      const result = {
+        close() { this.closed = true; },
+        transaction(...args) {
+          if (this.closed) throw new DOMException("closed", "InvalidStateError");
+          return db.transaction(...args);
+        },
+      };
+      connections.push(result);
+      const request = { result };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  };
+  async function open(postMessage) {
     const module = await import("data:text/javascript;base64," + Buffer.from(source + harness).toString("base64") + "#" + ++serial);
+    module.self.postMessage = postMessage ?? (() => {});
     const api = {
-      jbotciF2LlmQueryInput: text => text || null,
-      jbotciF2LlmTokenizerLoad: () => ({}),
-      create: async data => { opens.push(hash(data)); return {}; },
+      jbotciF2LlmQueryInput: text => { hooks.query?.(); return text || null; },
+      jbotciF2LlmTokenizerLoad: () => ({
+        tokenWindows(text) {
+          queries.push(text);
+          hooks.tokenize?.();
+          return [[1]];
+        },
+      }),
+      async create(data) {
+        opens.push(hash(data));
+        return {
+          inputNames: [],
+          async run() {
+            await hooks.run?.();
+            return { embedding: { data: [1, 0], dims: [1, 2] } };
+          },
+        };
+      },
       async embedTexts(texts) {
         queries.push(...texts);
         await hooks.embed?.(texts);
@@ -140,12 +173,18 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
             }
           }
         } catch { throw new Error("Rust converted the callback failure to text"); }
-        return { embedTexts: api.embedTexts, scoreF16Vectors: async () => [1] };
+        return { embedTexts: api.embedTexts, scoreF16Vectors: async () => { await hooks.score?.(); return [1]; } };
       },
     };
-    await module.start(db, { models, wasmFallbackModelKey: keys[80], defaultDesktopModelKey: keys[330] }, keys[size], gpu, api);
+    await module.start(database, { models, wasmFallbackModelKey: keys[80], defaultDesktopModelKey: keys[330] }, keys[size], gpu, api);
     const identity = module.corpusIdentityFromCorpus(doc);
-    return { module, search: (id = ids[0], filters = []) => module.search(identity, id, "query", 1, JSON.stringify(filters), false),
+    return {
+      module,
+      deliver(data) {
+        const payload = { ...data.payload, corpusIdentityJson: identity };
+        return module.self.onmessage({ data: { ...data, payload } });
+      },
+      search: (id = ids[0], filters = []) => module.search(identity, id, "query", 1, JSON.stringify(filters), false),
       status: (active = false) => module.status(identity, active),
       setup: () => module.setup(JSON.stringify(doc), packRoot, false) };
   }
@@ -184,6 +223,6 @@ export async function fixture({ size = 80, gpu = false, local = false, legacy = 
     await done;
     assert.deepEqual(deleted, names.slice(0, 2));
   }
-  return { db, key, open, activate, passive, reset, hooks, storage, entries, requests, reads, mutations, queries,
+  return { db, connections, key, open, activate, passive, reset, hooks, storage, entries, requests, reads, mutations, queries,
     opens, payload, artifact, fallback, paths, manifestUrls, modelKey, catalog: "GET " + packRoot + "/catalog.json" };
 }

@@ -352,3 +352,37 @@ for (const name of ["SecurityError", "InvalidStateError"]) {
     }
   });
 }
+
+for (const event of ["close", "versionchange", "transaction", "clear"]) {
+  test(`warm search reopens IndexedDB after ${event}`, async () => {
+    const f = await fixture();
+    const w = await f.open();
+    hit(await w.search());
+    f.passive();
+    const old = f.connections.at(-1);
+    const before = f.connections.length;
+    if (event === "versionchange") {
+      old.onversionchange?.();
+      assert.equal(old.closed, true);
+    } else {
+      old.close();
+      if (event === "transaction") {
+        await assert.rejects(w.search(), { name: "InvalidStateError" });
+      } else {
+        old.onclose?.();
+      }
+    }
+    assert.equal(f.connections.length, before);
+    if (event === "clear") {
+      f.entries.clear();
+      for (const map of f.db.maps.values()) map.clear();
+      await refuse(f, w, "not-installed", []);
+    } else {
+      hit(await w.search());
+      old.onclose?.();
+      hit(await w.search());
+    }
+    assert.equal(f.connections.length, before + 1);
+    f.passive([]);
+  });
+}

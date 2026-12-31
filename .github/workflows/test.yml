@@ -158,6 +158,14 @@ jobs:
       - name: Run Node tool tests
         run: node --test 'tools/tests/*.mjs'
 
+      - name: Test semantic search workers
+        run: >-
+          node --test
+          crates/jbotci-ui/tests/embedding-worker.test.mjs
+          crates/jbotci-ui/tests/embedding-model-storage.test.mjs
+          crates/jbotci-ui/tests/embedding-corpus-reuse.test.mjs
+          crates/jbotci-ui/tests/worker-client.test.mjs
+
       - name: Mark the start of Cargo work
         run: python3 -m tools.cargo_inputs begin
 

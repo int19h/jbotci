@@ -389,7 +389,8 @@ ortModule = async () => ({
       return {
         async release() {
           releases += 1;
-          throw new Error("release failed");
+          if (releases === 1) throw new Error("release failed");
+          throw new WebAssembly.RuntimeError("release trapped");
         },
       };
     },
@@ -408,6 +409,8 @@ export function loadOnce() {
     return true;
   });
   assert.equal(worker.releaseCount(), 1);
+  await assert.rejects(worker.loadOnce(), { message: "quota", fatal: true });
+  assert.equal(worker.releaseCount(), 2);
 });
 
 test("a failed WebGPU publication releases the unpublished handle once", async () => {
