@@ -10,9 +10,12 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTUP_HOME: /usr/local/rustup
+
 concurrency:
   group: test-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   cli-release-tool:
@@ -60,6 +63,9 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-cache
         run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_vendored_locks tools.tests.test_process_tables tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
 
+      - name: Test text artifact selection
+        run: python3 -m unittest tools.tests.test_ci_text_artifacts -v
+
       - name: Test Cargo advisory tooling
         run: python3 -m unittest tools.tests.test_cargo_advisories -v
 
@@ -96,7 +102,6 @@ jobs:
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
       # the 16 GB runner twice and exited 137 while compiling `jbotci-syntax`.
       CARGO_BUILD_JOBS: 1
-      RUSTUP_HOME: /usr/local/rustup
     steps:
       - name: Require the resolved build image
         if: needs.build-image.result != 'success' || needs.build-image.outputs.image == ''
@@ -219,15 +224,6 @@ jobs:
             "${test_binary}"
           done < "${RUNNER_TEMP}/memory-probe-tests.txt"
 
-      - name: Check strict and recovered fixture output parity
-        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p xtask-full --test tree_parity -- --ignored --nocapture
-
-      - name: Check blocks, tree, and direct JSON grammar order across fixture corpus
-        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p xtask-full --test blocks_grammar_order -- --ignored --nocapture
-
-      - name: Run fixture tests
-        run: python3 -m tools.cargo_inputs trace -- cargo run -r --locked -p xtask-full -- fixture-test --profile all
-
       - name: Assert native application graphs contain no wgpu
         run: |
           cargo tree --locked -p jbotci > "${RUNNER_TEMP}/jbotci-native-tree.txt"
@@ -261,3 +257,196 @@ jobs:
         with:
           path: ${{ env.CARGO_TARGET_DIR }}
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
+
+  text-programs:
+    name: Text check programs
+    needs: build-image
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.build-image.outputs.image }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      JBOTCI_GIT_COMMIT: ${{ github.sha }}
+      JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
+      NODE_VERSION: 24.14.0
+      # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
+      # the 16 GB runner twice and exited 137 while compiling `jbotci-syntax`.
+      CARGO_BUILD_JOBS: 1
+    steps:
+      - name: Require the resolved build image
+        if: needs.build-image.result != 'success' || needs.build-image.outputs.image == ''
+        run: |
+          echo "::error::The build image could not be resolved."
+          exit 1
+      - name: Set the input session path
+        shell: bash
+        run: printf 'JBOTCI_INPUT_SESSION=%s/cargo-inputs\n' "${RUNNER_TEMP}" >> "${GITHUB_ENV}"
+
+      - name: Set container build paths
+        shell: bash
+        run: |
+          {
+            printf 'CARGO_HOME=%s/cargo-home\n' "${RUNNER_TEMP}"
+            printf 'CARGO_TARGET_DIR=%s/cargo-target/test\n' "${RUNNER_TEMP}"
+            printf 'GIT_CONFIG_GLOBAL=%s/jbotci-gitconfig\n' "${RUNNER_TEMP}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates clang cmake curl git libclang-dev pkg-config python3 strace zstd python3-yaml
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Trust the checked-out repositories
+        shell: bash
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}/vendor/cll"
+          git -C "${GITHUB_WORKSPACE}" ls-files --recurse-submodules -z > /dev/null
+          for repository in "${GITHUB_WORKSPACE}" "${GITHUB_WORKSPACE}/vendor/cll"; do
+            git -C "${repository}" rev-parse --verify HEAD
+            git -C "${repository}" rev-parse --git-path HEAD
+            git -C "${repository}" rev-parse --git-common-dir
+            git -C "${repository}" config --show-origin --list > /dev/null
+          done
+
+      - name: Mark the start of Cargo work
+        run: python3 -m tools.cargo_inputs begin
+
+      - name: Identify the build environment
+        id: build-environment
+        run: python3 -m tools.cargo_cache_identity identity "${JBOTCI_BUILD_IMAGE_DIGEST}"
+
+      - name: Restore cargo home cache
+        id: cargo-home-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.CARGO_HOME }}
+          key: jbotci-cargo-home-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/vendor/annotate-snippets/Cargo.lock') }}
+          restore-keys: |
+            jbotci-cargo-home-${{ runner.os }}-
+
+      - name: Restore test target cache
+        id: target-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.CARGO_TARGET_DIR }}
+          key: jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-
+            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-
+
+      - name: Check restored unit inputs
+        run: python3 -m tools.cargo_inputs restore
+
+      - name: Build text check programs
+        run: |
+          python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook --test tree_parity --test blocks_grammar_order --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/text-programs.jsonl"
+          python3 -m tools.ci_text_artifacts "${RUNNER_TEMP}/text-programs.jsonl" "${RUNNER_TEMP}/text-programs"
+          tar -C "${RUNNER_TEMP}/text-programs" -cf "${RUNNER_TEMP}/text-programs.tar" xtask-full tree_parity blocks_grammar_order
+
+      - name: Upload text check programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: text-check-programs
+          path: ${{ runner.temp }}/text-programs.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  text-parity:
+    name: Text checks (parity)
+    needs: [build-image, text-programs]
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.build-image.outputs.image }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Download text check programs
+        uses: actions/download-artifact@v4
+        with:
+          name: text-check-programs
+          path: ${{ runner.temp }}
+      - name: Extract text check programs
+        run: |
+          mkdir -p "${RUNNER_TEMP}/text-programs"
+          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
+      - name: Run Text checks (parity)
+        run: cd xtask-full && "${RUNNER_TEMP}/text-programs/tree_parity" --ignored --nocapture
+
+  text-blocks:
+    name: Text checks (blocks)
+    needs: [build-image, text-programs]
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.build-image.outputs.image }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Download text check programs
+        uses: actions/download-artifact@v4
+        with:
+          name: text-check-programs
+          path: ${{ runner.temp }}
+      - name: Extract text check programs
+        run: |
+          mkdir -p "${RUNNER_TEMP}/text-programs"
+          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
+      - name: Run Text checks (blocks)
+        run: cd xtask-full && "${RUNNER_TEMP}/text-programs/blocks_grammar_order" --ignored --nocapture
+
+  text-fixtures:
+    name: Text checks (fixtures ${{ matrix.part }})
+    needs: [build-image, text-programs]
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.build-image.outputs.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Download text check programs
+        uses: actions/download-artifact@v4
+        with:
+          name: text-check-programs
+          path: ${{ runner.temp }}
+      - name: Extract text check programs
+        run: |
+          mkdir -p "${RUNNER_TEMP}/text-programs"
+          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
+      - name: Run Text checks (fixtures ${{ matrix.part }})
+        run: |
+          "${RUNNER_TEMP}/text-programs/xtask-full" fixture-test --profile all --part ${{ matrix.part }} --parts 4
+
+  text-checks-result:
+    name: Text checks result
+    if: ${{ always() }}
+    needs: [text-programs, text-parity, text-blocks, text-fixtures]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all text checks
+        env:
+          PROGRAMS: ${{ needs.text-programs.result }}
+          PARITY: ${{ needs.text-parity.result }}
+          BLOCKS: ${{ needs.text-blocks.result }}
+          FIXTURES: ${{ needs.text-fixtures.result }}
+        run: |
+          test "$PROGRAMS" = success
+          test "$PARITY" = success
+          test "$BLOCKS" = success
+          test "$FIXTURES" = success
