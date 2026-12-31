@@ -427,6 +427,16 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertTrue(all("success()" in step["if"] and "github.event_name != 'pull_request'" in step["if"] for step in saves))
         for name in ("text-programs", "text-checks"):
             self.assertFalse(any(str(step.get("uses", "")).startswith("actions/cache/save@") for step in jobs[name]["steps"]))
+        for workflow, name, condition in (
+            (self.test_workflow, "test", "success() && github.event_name != 'pull_request'"),
+            (self.render_workflow, "render", "success()"),
+        ):
+            self.assertIn(
+                f"      - name: Save {name} target cache\n"
+                f"        if: ${{{{ {condition} }}}}\n"
+                "        uses: actions/cache/save@v5\n",
+                workflow,
+            )
 
     def test_target_cache_keys_exclude_earlier_designs(self) -> None:
         for workflow, name in (
