@@ -10,12 +10,68 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
-        "crates/jbotci-output/src/mekso/greek.rs:GreekShort::Simple",
-        "The variant accepts any cmavo as a short form.",
+        "crates/jbotci-output/src/mekso/letters.rs:Base::Latin",
+        "The alphabet enum lists each allowed letter.",
     ),
     (
-        "crates/jbotci-output/src/mekso/greek.rs:GreekShort::Bu",
-        "The variant accepts any cmavo before bu.",
+        "crates/jbotci-output/src/mekso/letters.rs:Base::Greek",
+        "The alphabet enum lists each allowed letter.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Base::Cyrillic",
+        "The alphabet enum lists each allowed letter.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Base::Hebrew",
+        "The alphabet enum lists each allowed letter.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Assignment::Letter",
+        "The table can assign any member of this closed set.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Assignment::Mark",
+        "The table can assign any member of this closed set.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Key::By",
+        "The lookup accepts any cmavo and rejects unassigned keys.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Key::Bu",
+        "The lookup accepts any cmavo and rejects unassigned keys.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Key::Name",
+        "The lookup compares the exact phonemes and rejects unknown spellings.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Key::Gismu",
+        "The lookup compares the exact phonemes and rejects unknown spellings.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Stem::Simple",
+        "The base or join defines the available letters. Cased checks the case.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Stem::Joined",
+        "The base or join defines the available letters. Cased checks the case.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Letter::Single",
+        "Cased checks the letter and its case.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Continuation::Letter",
+        "Any validated letter can follow the first letter.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Item::Letter",
+        "This view borrows a validated letter or copies a decimal digit from a name.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/letters.rs:Item::Digit",
+        "This view borrows a validated letter or copies a decimal digit from a name.",
     ),
     (
         "crates/jbotci-cll/src/reading.rs:Mode::Fragment",

@@ -30,6 +30,7 @@ use jbotci_morphology::{Cmavo, WordLikeData};
 use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
+use super::letters::*;
 use crate::budget::{ByteLimit, RequestOutput};
 use crate::mekso::model::{MeksoExprData, MeksoRunData};
 use crate::mekso::{
@@ -1807,7 +1808,22 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             let Some(words) = this.frame_words(frame) else {
                 return;
             };
-            let parsed = parse_letter_string(node).map(|text| identifier(text, false, words));
+            let parsed = parse_letter_string(node).map(|series| {
+                let spelling = this.occurrences[words.start..words.end]
+                    .iter()
+                    .flat_map(|o| &o.leaves)
+                    .map(|leaf| leaf.text.clone())
+                    .collect();
+                new!(MeksoExpr::Identifier {
+                    name: new!(Name {
+                        first: series.first.unwrap(),
+                        rest: series.rest,
+                        spelling
+                    }),
+                    upright: false,
+                    words
+                })
+            });
             let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
                 return;
             };
@@ -3750,11 +3766,16 @@ fn supplied_numeral(text: String) -> MeksoExpr {
     })
 }
 
-#[requires(!text.is_empty())]
-#[ensures(ret.words() == Some(words))]
-fn identifier(text: String, upright: bool, words: WordSpan) -> MeksoExpr {
+#[requires(true)]
+#[ensures(ret.words()==Some(words))]
+fn identifier(base: Base, upright: bool, words: WordSpan) -> MeksoExpr {
+    let value = Cased::simple(base, false);
     new!(MeksoExpr::Identifier {
-        text,
+        name: new!(Name {
+            first: new!(Letter::Single(value)),
+            rest: Vec::new(),
+            spelling: vec![value.glyph().to_string()]
+        }),
         upright,
         words
     })
@@ -4091,19 +4112,19 @@ fn parse_unsigned_pa(
     let all = token_words(first, 0..items.len());
     let part = |range: std::ops::Range<usize>| token_words(first, range);
     match items {
-        [Cmavo::Pai] => return Some(identifier("π".to_owned(), false, all)),
-        [Cmavo::Teho] => return Some(identifier("e".to_owned(), true, all)),
-        [Cmavo::Kaho] => return Some(identifier("i".to_owned(), true, all)),
+        [Cmavo::Pai] => return Some(identifier(Base::Greek(Greek::Pi), false, all)),
+        [Cmavo::Teho] => return Some(identifier(Base::Latin(Latin::E), true, all)),
+        [Cmavo::Kaho] => return Some(identifier(Base::Latin(Latin::I), true, all)),
         [Cmavo::Cihi] => return Some(operator_symbol("∞", all)),
         [Cmavo::Cihi, Cmavo::No] => {
             return Some(new!(MeksoExpr::Index {
                 kind: IndexKind::Subscript,
-                base: Box::new(identifier("ℵ".to_owned(), false, part(0..1))),
+                base: Box::new(identifier(Base::Aleph, false, part(0..1))),
                 index: Box::new(numeral("0".to_owned(), part(1..2))),
                 words: all,
             }));
         }
-        [Cmavo::Fihu] => return Some(identifier("φ".to_owned(), false, all)),
+        [Cmavo::Fihu] => return Some(identifier(Base::Greek(Greek::Phi), false, all)),
         _ => {}
     }
     if let [
@@ -4378,8 +4399,8 @@ fn fraction_groups(items: &[Cmavo]) -> Option<String> {
 /// shift. Decimal digits may follow the letters. Anything else keeps the
 /// words.
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
+#[ensures(ret.as_ref().is_none_or(|series| series.first.is_some()))]
+fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<LetterSeries> {
     let mut series = LetterSeries::default();
     series.letter(&node.first_letter)?;
     for continuation in &node.continuations {
@@ -4400,7 +4421,8 @@ fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
 #[invariant(true)]
 #[derive(Default)]
 struct LetterSeries {
-    output: String,
+    first: Option<Letter>,
+    rest: Vec<Continuation>,
     upper_shift: bool,
     shift_pending: bool,
     greek: bool,
@@ -4411,7 +4433,7 @@ impl LetterSeries {
     /// One lerfu word: a shift word, or a basic letter with an optional
     /// `tau`.
     #[requires(true)]
-    #[ensures(ret.is_some() -> self.output.len() >= old(self.output.len()))]
+    #[ensures(ret.is_some() -> self.rest.len() >= old(self.rest.len()))]
     fn letter(&mut self, token: &model::LetterTokensSyntax) -> Option<()> {
         let (simple, toggle) = match token {
             model::LetterTokensSyntax::SimpleLerfuWord(simple) => (simple, false),
@@ -4454,130 +4476,75 @@ impl LetterSeries {
             }
             _ => {}
         }
-        let greek = greek_letter_token(&simple.0, self.greek);
-        let upper = self.upper_shift != toggle;
-        let letter = if let Some(letter) = greek {
-            if upper { letter.upper } else { letter.lower }
+        let alphabet = if self.greek {
+            Alphabet::Greek
         } else {
-            if self.greek {
-                return None;
-            }
-            let letter = basic_letter_token(&simple.0)?;
-            if upper {
-                letter.to_ascii_uppercase()
-            } else {
-                letter.to_ascii_lowercase()
-            }
+            Alphabet::Latin
         };
+        let Assignment::Letter(base) = assignment(&simple.0, alphabet)? else {
+            return None;
+        };
+        if !matches!(base, Base::Latin(_) | Base::Greek(_) | Base::Apostrophe)
+            || matches!(base, Base::Latin(Latin::Thorn | Latin::Edh))
+        {
+            return None;
+        }
+        let letter = new!(Letter::Single(Cased::simple(
+            base,
+            self.upper_shift != toggle
+        )));
         self.shift_pending = false;
         self.alphabet_pending = false;
-        self.output.push(letter);
+        if self.first.is_none() {
+            self.first = Some(letter);
+        } else {
+            self.rest.push(new!(Continuation::Letter(letter)));
+        }
         Some(())
     }
 
     /// One decimal digit after the letters. It ends the series, so a shift
     /// without a target fails, and the case resets.
     #[requires(true)]
-    #[ensures(ret.is_some() -> !self.upper_shift && self.output.len() == old(self.output.len()) + 1)]
+    #[ensures(ret.is_some() -> !self.upper_shift && self.rest.len() == old(self.rest.len()) + 1)]
     fn digit(&mut self, token: &Token) -> Option<()> {
         if self.shift_pending || self.alphabet_pending {
             return None;
         }
         self.greek = false;
-        self.output.push(Digit::of(&token.cmavo()?)?.decimal()?);
+        self.rest.push(new!(Continuation::Digit(
+            Digit::of(&token.cmavo()?)?.decimal()?
+        )));
         self.upper_shift = false;
         Some(())
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-    fn finish(self) -> Option<String> {
-        (!self.output.is_empty() && !self.shift_pending && !self.alphabet_pending)
-            .then_some(self.output)
+    #[ensures(ret.as_ref().is_none_or(|series| series.first.is_some()))]
+    fn finish(self) -> Option<LetterSeries> {
+        (self.first.is_some() && !self.shift_pending && !self.alphabet_pending).then_some(self)
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn greek_letter_token(token: &Token, shifted: bool) -> Option<&'static super::greek::GreekLetter> {
-    use super::greek::{GREEK, GreekShort};
-    let (word, bu) = match token.core_word().as_data() {
-        data!(WordLike::PlainWord(word)) => (word, false),
-        data!(WordLike::LerfuWord { base, .. }) => {
-            let data!(WordLike::PlainWord(word)) = base.as_data() else {
-                return None;
-            };
-            (word, true)
-        }
-        _ => return None,
+fn assignment(token: &Token, alphabet: Alphabet) -> Option<Assignment> {
+    use jbotci_morphology::WordKind;
+    let data!(WordLike::LerfuWord { base, .. }) = token.core_word().as_data() else {
+        let data!(WordLike::PlainWord(word)) = token.core_word().as_data() else {
+            return None;
+        };
+        return lookup(alphabet, Key::By(word.cmavo()?));
     };
-    if bu && word.kind() == jbotci_morphology::WordKind::Cmevla {
-        let phonemes = word.phonemes_ref()?;
-        return GREEK.iter().find(|letter| {
-            phonemes.as_str() == letter.name || phonemes.as_str() == letter.explicit_name
-        });
-    }
-    if !shifted {
+    let data!(WordLike::PlainWord(word)) = base.as_data() else {
         return None;
-    }
-    GREEK.iter().find(|letter| match letter.short {
-        GreekShort::Simple(cmavo) => !bu && word.cmavo() == Some(cmavo),
-        GreekShort::Bu(cmavo) => bu && word.cmavo() == Some(cmavo),
-        GreekShort::FullName => false,
-    })
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|letter| letter == '\'' || letter.is_ascii_lowercase()))]
-fn basic_letter_token(token: &Token) -> Option<char> {
-    match token.core_word().as_data() {
-        data!(WordLike::PlainWord(word)) => basic_letter(word.cmavo()?),
-        data!(WordLike::LerfuWord { base, .. }) => {
-            let data!(WordLike::PlainWord(base)) = base.as_data() else {
-                return None;
-            };
-            Some(match base.cmavo()? {
-                Cmavo::A => 'a',
-                Cmavo::E => 'e',
-                Cmavo::I => 'i',
-                Cmavo::O => 'o',
-                Cmavo::U => 'u',
-                // `.ybu` is the letter y (§17.2).
-                Cmavo::Y => 'y',
-                Cmavo::Ky => 'q',
-                Cmavo::Vy => 'w',
-                Cmavo::Yhy => 'h',
-                _ => return None,
-            })
-        }
+    };
+    match word.kind() {
+        WordKind::Cmavo => lookup(alphabet, Key::Bu(word.cmavo()?)),
+        WordKind::Cmevla => lookup(alphabet, Key::Name(word.phonemes_ref()?.as_str())),
+        WordKind::Gismu => lookup(alphabet, Key::Gismu(word.phonemes_ref()?.as_str())),
         _ => None,
     }
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|letter| letter == '\'' || letter.is_ascii_lowercase()))]
-fn basic_letter(word: Cmavo) -> Option<char> {
-    Some(match word {
-        Cmavo::By => 'b',
-        Cmavo::Cy => 'c',
-        Cmavo::Dy => 'd',
-        Cmavo::Fy => 'f',
-        Cmavo::Gy => 'g',
-        Cmavo::Jy => 'j',
-        Cmavo::Ky => 'k',
-        Cmavo::Ly => 'l',
-        Cmavo::My => 'm',
-        Cmavo::Ny => 'n',
-        Cmavo::Py => 'p',
-        Cmavo::Ry => 'r',
-        Cmavo::Sy => 's',
-        Cmavo::Ty => 't',
-        Cmavo::Vy => 'v',
-        Cmavo::Xy => 'x',
-        Cmavo::Zy => 'z',
-        Cmavo::Yhy => '\'',
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -4628,14 +4595,14 @@ mod tests {
     fn expected_mathml_body(expression: &MeksoExpr, output: &mut String) {
         match expression.as_data() {
             data!(MeksoExpr::Numeral { text, .. }) => expected_text_element("mn", "", text, output),
-            data!(MeksoExpr::Identifier { text, upright, .. }) => expected_text_element(
+            data!(MeksoExpr::Identifier { name, upright, .. }) => expected_text_element(
                 "mi",
                 if *upright {
                     " mathvariant=\"normal\""
                 } else {
                     ""
                 },
-                text,
+                &name.text(),
                 output,
             ),
             data!(MeksoExpr::Literal { parts, .. }) => {
@@ -5567,7 +5534,9 @@ mod tests {
     fn outline_into(expression: &MeksoExpr, output: &mut String) {
         let (name, children): (String, Vec<&MeksoExpr>) = match expression.as_data() {
             data!(MeksoExpr::Numeral { text, .. }) => (format!("num {text}"), Vec::new()),
-            data!(MeksoExpr::Identifier { text, .. }) => (format!("id {text}"), Vec::new()),
+            data!(MeksoExpr::Identifier { name, .. }) => {
+                (format!("id {}", name.text()), Vec::new())
+            }
             data!(MeksoExpr::Literal { parts, .. }) => {
                 (format!("text {}", parts.join("|")), Vec::new())
             }
@@ -5768,9 +5737,8 @@ mod tests {
     #[ensures(!ret.is_empty())]
     fn reading(expression: &MeksoExpr) -> String {
         match expression.as_data() {
-            data!(MeksoExpr::Identifier { text, .. }) | data!(MeksoExpr::Numeral { text, .. }) => {
-                text.clone()
-            }
+            data!(MeksoExpr::Identifier { name, .. }) => name.text(),
+            data!(MeksoExpr::Numeral { text, .. }) => text.clone(),
             data!(MeksoExpr::Group { body, .. }) => reading(body),
             data!(MeksoExpr::Chain { first, links, .. }) => {
                 links.iter().fold(reading(first), |left, link| {

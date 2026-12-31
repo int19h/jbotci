@@ -8,6 +8,7 @@ use jbotci_github_markdown::{
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 
+use super::letters::*;
 use super::model::{MeksoExprData, MeksoRunData};
 use super::presentation::{PresentationWriter, Slot, present};
 use super::{
@@ -92,8 +93,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
         }
         match node.as_data() {
             data!(MeksoExpr::Numeral { text, .. }) => write_tex_numeral(text, output),
-            data!(MeksoExpr::Identifier { text, upright, .. }) => {
-                write_tex_identifier(text, *upright, self.ascii, output)
+            data!(MeksoExpr::Identifier { name, upright, .. }) => {
+                write_tex_identifier(name, *upright, self.ascii, output)
             }
             data!(MeksoExpr::Literal { parts, .. }) => {
                 write_tex_literal(literal_characters(parts), output)
@@ -215,7 +216,7 @@ fn group_tex(kind: GroupKind, height: u8) -> (&'static str, &'static str) {
 fn bare_script_base(base: &MeksoExpr) -> bool {
     matches!(
         base.as_data(),
-        data!(MeksoExpr::Identifier { text, .. }) if text.chars().count() == 1
+        data!(MeksoExpr::Identifier { name, .. }) if name.rest.is_empty()
     ) || matches!(base.as_data(), data!(MeksoExpr::Numeral { text, .. }) if text.chars().count() == 1)
         || matches!(base.as_data(), data!(MeksoExpr::Group { .. }))
         || matches!(base.as_data(), data!(MeksoExpr::Operator { text, .. }) if text.chars().count() == 1)
@@ -354,69 +355,61 @@ fn write_tex_hexadecimal_run(run: &mut String, output: &mut impl Write) -> io::R
     Ok(())
 }
 
-#[requires(!text.is_empty()
-    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'ℵ') || super::greek::GREEK.iter().any(|letter| character == letter.lower || character == letter.upper)))]
+#[requires(true)]
 #[ensures(true)]
 fn write_tex_identifier(
-    text: &str,
+    name: &Name,
     upright: bool,
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    if text.chars().any(|character| {
-        super::greek::GREEK
-            .iter()
-            .any(|letter| character == letter.lower || character == letter.upper)
+    let multiple = !name.rest.is_empty();
+    let mut greek = false;
+    let mut apostrophe = false;
+    for item in name.items().filter_map(|i| match i {
+        Item::Letter(l) => Some(l),
+        _ => None,
     }) {
-        let multiple = text.chars().count() > 1;
-        if multiple {
-            output.write_all(b"\\mathrm{")?;
+        if let LetterData::Single(x) = item.as_data() {
+            greek |= matches!(x.stem, Stem::Simple(Base::Greek(_)));
+            apostrophe |= x.stem == Stem::Simple(Base::Apostrophe);
         }
-        for character in text.chars() {
-            if character == '\'' {
-                output.write_all(b"\\text{'}")?;
+    }
+    if apostrophe && !greek {
+        return write_tex_literal(name.text().chars(), output);
+    }
+    if multiple || upright {
+        output.write_all(b"\\mathrm{")?;
+    }
+    for item in name.items() {
+        let value = match item {
+            Item::Digit(d) => {
+                write!(output, "{d}")?;
                 continue;
             }
-            if ascii && character == 'ℵ' {
-                output.write_all(b"{\\aleph}")?;
-                continue;
-            }
-            if ascii {
-                if let Some(letter) = super::greek::GREEK
-                    .iter()
-                    .find(|letter| character == letter.lower || character == letter.upper)
-                {
-                    let tex = if character == letter.lower {
-                        letter.lower_tex
-                    } else {
-                        letter.upper_tex
-                    };
-                    if multiple {
-                        write!(output, "{{{tex}}}")?;
-                    } else {
-                        output.write_all(tex.as_bytes())?;
-                    }
-                    continue;
+            Item::Letter(l) => l,
+        };
+        let LetterData::Single(x) = value.as_data() else {
+            unreachable!()
+        };
+        match x.stem {
+            Stem::Simple(Base::Greek(g)) if ascii => {
+                let tex = g.tex(x.upper);
+                if multiple {
+                    write!(output, "{{{tex}}}")?;
+                } else {
+                    output.write_all(tex.as_bytes())?;
                 }
             }
-            write!(output, "{character}")?;
+            Stem::Simple(Base::Aleph) if ascii => output.write_all(b"\\aleph")?,
+            Stem::Simple(Base::Apostrophe) => output.write_all(b"\\text{'}")?,
+            _ => write!(output, "{}", x.glyph())?,
         }
-        if multiple {
-            output.write_all(b"}")?;
-        }
-        return Ok(());
     }
-    match text {
-        "π" if ascii => output.write_all(b"\\pi"),
-        "φ" if ascii => output.write_all(b"\\varphi"),
-        "ℵ" if ascii => output.write_all(b"\\aleph"),
-        "π" | "φ" | "ℵ" => output.write_all(text.as_bytes()),
-        "e" | "i" if upright => write!(output, "\\mathrm{{{text}}}"),
-        // The apostrophe letter would be a prime in math mode, also alone.
-        _ if text.contains('\'') => write_tex_literal(text.chars(), output),
-        _ if text.chars().count() == 1 => output.write_all(text.as_bytes()),
-        _ => write!(output, "\\mathrm{{{text}}}"),
+    if multiple || upright {
+        output.write_all(b"}")?;
     }
+    Ok(())
 }
 
 /// The characters of literal words, separated by single spaces.
@@ -1006,13 +999,13 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             data!(MeksoExpr::Numeral { text, .. }) => {
                 self.sink.token(MathmlTag::Mn, MathmlText::Plain(text))
             }
-            data!(MeksoExpr::Identifier { text, upright, .. }) => self.sink.token(
+            data!(MeksoExpr::Identifier { name, upright, .. }) => self.sink.token(
                 if *upright {
                     MathmlTag::MiUpright
                 } else {
                     MathmlTag::Mi
                 },
-                MathmlText::Plain(text),
+                MathmlText::Plain(&name.text()),
             ),
             data!(MeksoExpr::Literal { parts, .. }) => {
                 self.sink.token(MathmlTag::Mtext, MathmlText::Words(parts))
@@ -1376,7 +1369,8 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             data!(MeksoExpr::Numeral { text, .. }) => {
                 output.write_all(text.replace('\u{202f}', " ").as_bytes())
             }
-            data!(MeksoExpr::Identifier { text, upright, .. }) => {
+            data!(MeksoExpr::Identifier { name, upright, .. }) => {
+                let text = name.text();
                 let mut characters = text.chars();
                 match (characters.next(), characters.next()) {
                     (Some(character), None) if !upright => write!(
@@ -1514,9 +1508,49 @@ pub(super) mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn identifier(text: &str, at: usize) -> MeksoExpr {
+    pub(crate) fn identifier(text: &str, at: usize) -> MeksoExpr {
+        let mut letters = text.chars().map(|c| {
+            let base = match c {
+                'ℵ' => Base::Aleph,
+                'a' => Base::Latin(Latin::A),
+                'b' => Base::Latin(Latin::B),
+                'f' => Base::Latin(Latin::F),
+                'x' => Base::Latin(Latin::X),
+                'y' => Base::Latin(Latin::Y),
+                'α' | 'Α' => Base::Greek(Greek::Alpha),
+                'β' | 'Β' => Base::Greek(Greek::Beta),
+                'γ' | 'Γ' => Base::Greek(Greek::Gamma),
+                'δ' | 'Δ' => Base::Greek(Greek::Delta),
+                'ε' | 'Ε' => Base::Greek(Greek::Epsilon),
+                'ζ' | 'Ζ' => Base::Greek(Greek::Zeta),
+                'η' | 'Η' => Base::Greek(Greek::Eta),
+                'θ' | 'Θ' => Base::Greek(Greek::Theta),
+                'ι' | 'Ι' => Base::Greek(Greek::Iota),
+                'κ' | 'Κ' => Base::Greek(Greek::Kappa),
+                'λ' | 'Λ' => Base::Greek(Greek::Lambda),
+                'μ' | 'Μ' => Base::Greek(Greek::Mu),
+                'ν' | 'Ν' => Base::Greek(Greek::Nu),
+                'ξ' | 'Ξ' => Base::Greek(Greek::Xi),
+                'ο' | 'Ο' => Base::Greek(Greek::Omicron),
+                'π' | 'Π' => Base::Greek(Greek::Pi),
+                'ρ' | 'Ρ' => Base::Greek(Greek::Rho),
+                'σ' | 'Σ' => Base::Greek(Greek::Sigma),
+                'τ' | 'Τ' => Base::Greek(Greek::Tau),
+                'υ' | 'Υ' => Base::Greek(Greek::Upsilon),
+                'φ' | 'Φ' => Base::Greek(Greek::Phi),
+                'χ' | 'Χ' => Base::Greek(Greek::Chi),
+                'ψ' | 'Ψ' => Base::Greek(Greek::Psi),
+                'ω' | 'Ω' => Base::Greek(Greek::Omega),
+                _ => panic!("unexpected test letter {c}"),
+            };
+            new!(Letter::Single(Cased::simple(base, c.is_uppercase())))
+        });
         new!(MeksoExpr::Identifier {
-            text: text.to_owned(),
+            name: new!(Name {
+                first: letters.next().unwrap(),
+                rest: letters.map(|l| new!(Continuation::Letter(l))).collect(),
+                spelling: vec![text.to_owned()]
+            }),
             upright: false,
             words: words(at, at + 1),
         })
