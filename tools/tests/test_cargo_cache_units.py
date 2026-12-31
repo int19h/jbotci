@@ -584,6 +584,103 @@ class CargoUnitTests(unittest.TestCase):
         self.assertGreaterEqual(events[-1]["errors"], 1)
         self.assertIn("incomplete-processes", [event["event"] for event in events])
 
+    def test_signal_only_exit_before_clone_result(self) -> None:
+        # Native strace order from #1501. The first clone ends on one line,
+        # so the journal has no interrupted-fork entry. Its unknown result
+        # still competes with the second clone. No PID changes hands.
+        _, events = self._parse([
+            "10 clone(child_stack=0x1000, flags=CLONE_VFORK|SIGCHLD) = ?",
+            "10 +++ killed by SIGKILL +++",
+            "20 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_KILLED, si_pid=10, si_status=SIGKILL} ---",
+            "3 +++ exited with 0 +++",
+            "20 clone(child_stack=0x1000, flags=CLONE_VFORK|SIGCHLD <unfinished ...>",
+            "2 --- SIGUSR1 {si_signo=SIGUSR1, si_code=SI_TKILL, si_pid=2<order>, si_uid=501} ---",
+            "2 +++ killed by SIGUSR1 +++",
+            "20 <... clone resumed>)     = 2<order>",
+        ], preset=self._reuse_owners)
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertEqual([e["pid"] for e in events if e["event"] == "unattributed-exit"], [3, 2])
+        self.assertNotIn("interrupted-fork", self._names(events))
+
+    def test_late_clone_after_interrupted_child_operations(self) -> None:
+        # A fork with no result can still account for a child. A signal or a
+        # call cut short by exit needs no owner. A completed read still does.
+        prefix = [
+            "10 fork() = ?",
+            "10 +++ killed by SIGKILL +++",
+            "20 clone3({flags=CLONE_THREAD}, 88 <unfinished ...>",
+        ]
+        tail = [
+            "2 +++ killed by SIGKILL +++",
+            "20 <... clone3 resumed> => {parent_tid=[0]}, 88) = 2",
+        ]
+        for lines in (
+            ["2 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER} ---"],
+            ['2 openat(AT_FDCWD, "/source/input", O_RDONLY) = ?'],
+            ['2 open("/source/input", O_RDONLY <unfinished ...>', "2 <... open resumed>) = ?"],
+            ['2 openat2(AT_FDCWD, "/source/input", {flags=O_RDONLY}, 24) = ? ERESTARTSYS (Interrupted)'],
+            ['2 chdir("/source") = ?'],
+            ["2 clone3({flags=SIGCHLD}, 88) = ?"],
+            ["2 fork() = -1 EAGAIN (Resource temporarily unavailable)"],
+        ):
+            for read in (False, True):
+                with self.subTest(lines=lines, read=read):
+                    opened = ['2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>'] if read else []
+                    _, events = self._parse([*prefix, *opened, *lines, *tail], preset=self._reuse_owners)
+                    self.assertEqual(self._open_units(events), [])
+                    self.assertEqual(events[-1]["errors"] > 0, read)
+                    self.assertEqual("unbound-clone" in self._names(events), read)
+
+    def test_late_clone_replays_a_read_before_a_signal(self) -> None:
+        _, events = self._parse([
+            "10 fork( <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "2 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER} ---",
+            "2 +++ killed by SIGTERM +++",
+            "10 <... fork resumed>) = 2",
+        ], preset=self._reuse_owners)
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(self._open_units(events), [("/source/input", "unit-ten")])
+
+    def test_indistinguishable_exits_need_an_owner_only_for_input(self) -> None:
+        for read_at in (None, 1, 2):
+            with self.subTest(read_at=read_at):
+                lines = ["10 fork( <unfinished ...>", "20 fork( <unfinished ...>"]
+                for generation in (1, 2):
+                    if read_at == generation:
+                        lines.append('2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>')
+                    lines.append("2 +++ exited with 0 +++")
+                lines.extend(["10 <... fork resumed>) = 2", "20 <... fork resumed>) = 2"])
+                _, events = self._parse(lines, preset=self._reuse_owners)
+                self.assertEqual(self._open_units(events), [])
+                self.assertEqual(events[-1]["errors"] > 0, read_at is not None)
+
+    def test_new_clone_after_exit_keeps_the_older_read_for_its_parent(self) -> None:
+        _, events = self._parse([
+            "10 fork( <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old", O_RDONLY) = 3</source/old>',
+            "2 +++ exited with 0 +++",
+            "20 fork() = 2",
+            '2 openat(AT_FDCWD, "/source/new", O_RDONLY) = 3</source/new>',
+            "10 <... fork resumed>) = 2",
+            "2 +++ exited with 0 +++",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [("/source/new", "unit-twenty"), ("/source/old", "unit-ten")])
+        self.assertEqual(events[-1]["errors"], 0)
+
+    def test_old_exit_cannot_block_a_later_deferred_read(self) -> None:
+        _, events = self._parse([
+            "2 +++ exited with 0 +++",
+            "10 fork( <unfinished ...>",
+            "20 fork( <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "2 +++ exited with 0 +++",
+            "10 <... fork resumed>) = 2",
+            "20 <... fork resumed>) = 3",
+        ], preset=self._reuse_owners)
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(self._open_units(events), [("/source/input", "unit-ten")])
+
     def test_clone_result_adopts_only_one_eligible_generation(self) -> None:
         # A clone result may replay a buffer only when line order names one
         # generation and one creator. Issue #1166.
@@ -615,10 +712,17 @@ class CargoUnitTests(unittest.TestCase):
         }
         for name, lines in orders.items():
             with self.subTest(order=name):
-                _parser, events = self._parse(lines, preset=self._reuse_owners)
+                parser, events = self._parse(lines, preset=self._reuse_owners)
                 self.assertEqual(self._open_units(events), [])
                 self.assertGreaterEqual(events[-1]["errors"], 1)
-                self.assertIn("unbound-clone", [event["event"] for event in events])
+                if name == "new-parent-after-exit":
+                    # The new call cannot own the earlier read. That read
+                    # alone fails the run, and the new child has its own unit.
+                    self.assertEqual(events[-2]["retired"], [2])
+                    self.assertNotIn("unbound-clone", self._names(events))
+                    self.assertEqual(parser.processes[2].unit, "unit-twenty")
+                else:
+                    self.assertIn("unbound-clone", self._names(events))
 
     def test_live_generation_adopts_the_clone_that_returns_its_pid(self) -> None:
         # Two clone calls are open when the child starts. The child is still
@@ -1291,8 +1395,8 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual([event["pid"] for event in exits], [8245])
         self.assertEqual(exits[0]["unfinished_events"], ["clone"])
 
-        # Same invariant when the buffered child opened a file (buffer_closed,
-        # not unattributed-exit) before dying in clone(<unfinished ...>.
+        # The same rule applies if the child opens a file before it dies
+        # in clone. Its read still needs an owner.
         parser, events = self._parse([
             "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
             '100 openat(AT_FDCWD, "/source/hundred-input", O_RDONLY) = 3</source/hundred-input>',
