@@ -2440,7 +2440,10 @@ fn gentufa_mekso_presentation_view(
                     // the open popup must then close, not show the new one.
                     let pair_key = format!("{result_serial}-{index}");
                     let formula_key = pair_key.clone();
-                    let formula = page_find_searchable_math(linear.clone(), move || {
+                    // The direction marks separate Hebrew runs on screen.
+                    // A search can cross either edge of a run.
+                    let search = linear.replace('\u{200e}', "");
+                    let formula = page_find_searchable_math(search, move || {
                         // A browser that lays out no MathML shows the linear
                         // spelling instead. Each mount asks the probe again.
                         let math = if MEKSO_MATHML_SUPPORT() == Some(false) {

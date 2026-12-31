@@ -298,11 +298,7 @@ mod tests {
     fn root_index_order_follows_the_writer() {
         let words = |start, end| new!(WordSpan { start, end });
         let root = new!(MeksoExpr::Root {
-            radicand: Box::new(new!(MeksoExpr::Identifier {
-                text: "x".to_owned(),
-                upright: false,
-                words: words(0, 1),
-            })),
+            radicand: Box::new(crate::mekso::render::tests::identifier("x", 0)),
             index: Some(Box::new(new!(MeksoExpr::Numeral {
                 text: "3".to_owned(),
                 origin: NotationOrigin::Written { words: words(2, 3) },

@@ -3,7 +3,7 @@
   --lojban-font: "Crisa", "Noto Sans", "STIX Two Math", Verdana, sans-serif;
   /* STIX Two Text has no OpenType MATH table. With it first, Chromium and Safari
      draw no root sign and do not stretch parentheses, so STIX Two Math comes first. */
-  --math-font: "STIX Two Math", "STIX Two Text", "Noto Sans", "Crisa", math, serif;
+  --math-font: "STIX Two Math", "Noto Sans Hebrew", "STIX Two Text", "Noto Sans", "Crisa", math, serif;
   /* Diagnostic codes are normal text, not math. They keep STIX Two Text first. */
   --diagnostic-code-font: "STIX Two Text", "STIX Two Math", "Noto Sans", "Crisa", math, serif;
   --math-symbol-font: "STIX Two Math", "Noto Sans", "Crisa", Verdana, sans-serif;
@@ -1531,6 +1531,7 @@ body::-webkit-scrollbar-thumb:hover,
 /* The baseline of this block is the baseline of its text line. Firefox puts
    the baseline of a bare <math> flex item 1.5px to 8px too low. */
 .parse-page .mekso-math {
+  font-family: var(--math-font);
   display: block;
   flex: none;
 }

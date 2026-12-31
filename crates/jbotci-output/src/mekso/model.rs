@@ -254,9 +254,7 @@ pub struct MeksoDocument {
 #[invariant(::Numeral { text, .. } => !text.is_empty()
     && text.chars().all(|character| matches!(character, '0'..='9' | 'A'..='F' | '.' | '?' | '\u{202f}')),
     "digits, a radix point, question slots and narrow thousands gaps")]
-#[invariant(::Identifier { text, .. } => !text.is_empty()
-    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'π' | 'φ' | 'ℵ')),
-    "letters, digits, the apostrophe letter and the named constants")]
+#[invariant(::Identifier {name,upright,..} => !*upright || (name.rest.is_empty() && matches!(name.first.as_data(), super::letters::LetterData::Single(x) if matches!(x.glyph(),'e'|'i'))), "only the constants e and i use upright type")]
 #[invariant(::Literal { parts, .. } => !parts.is_empty() && parts.iter().all(|part| literal_part_is_valid(part)))]
 #[invariant(::Operator { text, .. } => !text.is_empty())]
 #[invariant(::Row { items, words } => items.len() >= 2 && nest(*words, items))]
@@ -291,7 +289,7 @@ pub enum MeksoExpr {
         origin: NotationOrigin,
     },
     Identifier {
-        text: String,
+        name: super::letters::Name,
         upright: bool,
         words: WordSpan,
     },

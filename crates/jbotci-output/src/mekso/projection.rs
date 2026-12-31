@@ -30,6 +30,7 @@ use jbotci_morphology::{Cmavo, WordLikeData};
 use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
+use super::letters::*;
 use crate::budget::{ByteLimit, RequestOutput};
 use crate::mekso::model::{MeksoExprData, MeksoRunData};
 use crate::mekso::{
@@ -484,6 +485,7 @@ struct Projection<'o> {
     error: Option<OutputError>,
     mode: Mode,
     values: Vec<Value>,
+    inside_letters: bool,
     /// The current candidate cannot become one formula.
     failed: bool,
     /// The first failure of the current candidate was interleaving: compact
@@ -572,6 +574,7 @@ impl<'o> Projection<'o> {
             error: None,
             mode: Mode::Plain,
             values: Vec::new(),
+            inside_letters: false,
             failed: false,
             interleaved: false,
             reuse_prose: false,
@@ -1791,6 +1794,11 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
+        // A nested string supplies a compound, never a second formula.
+        // Consume its tokens here. The letter walker resolves it once.
+        if self.inside_letters {
+            return model::walk::letter_string(self, node);
+        }
         if self.mode == Mode::Plain {
             let allowed = self.math_depth > 0;
             return self.visit_role(EntryRole::LetterString, allowed, node, |this| {
@@ -1799,7 +1807,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         self.in_role(EntryRole::LetterString, |this| {
             let frame = this.frame();
+            this.inside_letters = true;
             model::walk::letter_string(this, node);
+            this.inside_letters = false;
             if !this.building() {
                 return;
             }
@@ -1807,7 +1817,24 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             let Some(words) = this.frame_words(frame) else {
                 return;
             };
-            let parsed = parse_letter_string(node).map(|text| identifier(text, false, words));
+            let parsed = LetterSeries::read(node)
+                .filter(|s| s.marks.is_empty())
+                .map(|series| {
+                    let spelling = this.occurrences[words.start..words.end]
+                        .iter()
+                        .flat_map(|o| &o.leaves)
+                        .map(|leaf| leaf.text.clone())
+                        .collect();
+                    new!(MeksoExpr::Identifier {
+                        name: new!(Name {
+                            first: series.first.unwrap(),
+                            rest: series.rest,
+                            spelling
+                        }),
+                        upright: false,
+                        words
+                    })
+                });
             let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
                 return;
             };
@@ -3750,11 +3777,16 @@ fn supplied_numeral(text: String) -> MeksoExpr {
     })
 }
 
-#[requires(!text.is_empty())]
-#[ensures(ret.words() == Some(words))]
-fn identifier(text: String, upright: bool, words: WordSpan) -> MeksoExpr {
+#[requires(true)]
+#[ensures(ret.words()==Some(words))]
+fn identifier(base: Base, upright: bool, words: WordSpan) -> MeksoExpr {
+    let value = Cased::simple(base, false);
     new!(MeksoExpr::Identifier {
-        text,
+        name: new!(Name {
+            first: new!(Letter::Single(value)),
+            rest: Vec::new(),
+            spelling: vec![value.glyph().to_string()]
+        }),
         upright,
         words
     })
@@ -4091,19 +4123,19 @@ fn parse_unsigned_pa(
     let all = token_words(first, 0..items.len());
     let part = |range: std::ops::Range<usize>| token_words(first, range);
     match items {
-        [Cmavo::Pai] => return Some(identifier("π".to_owned(), false, all)),
-        [Cmavo::Teho] => return Some(identifier("e".to_owned(), true, all)),
-        [Cmavo::Kaho] => return Some(identifier("i".to_owned(), true, all)),
+        [Cmavo::Pai] => return Some(identifier(Base::Greek(Greek::Pi), false, all)),
+        [Cmavo::Teho] => return Some(identifier(Base::Latin(Latin::E), true, all)),
+        [Cmavo::Kaho] => return Some(identifier(Base::Latin(Latin::I), true, all)),
         [Cmavo::Cihi] => return Some(operator_symbol("∞", all)),
         [Cmavo::Cihi, Cmavo::No] => {
             return Some(new!(MeksoExpr::Index {
                 kind: IndexKind::Subscript,
-                base: Box::new(identifier("ℵ".to_owned(), false, part(0..1))),
+                base: Box::new(identifier(Base::Aleph, false, part(0..1))),
                 index: Box::new(numeral("0".to_owned(), part(1..2))),
                 words: all,
             }));
         }
-        [Cmavo::Fihu] => return Some(identifier("φ".to_owned(), false, all)),
+        [Cmavo::Fihu] => return Some(identifier(Base::Greek(Greek::Phi), false, all)),
         _ => {}
     }
     if let [
@@ -4370,147 +4402,293 @@ fn fraction_groups(items: &[Cmavo]) -> Option<String> {
 
 /// A letter string as one identifier (§2.1, CLL §17.3). `ga'e` and `to'a`
 /// shift the following letters of an uninterrupted series up or down. A
-/// shift needs a letter target before a digit, another shift or the end of
-/// the string, and a digit ends the series, so the case resets to lower.
-/// `tau` is a LAU word: it forms one lerfu word with the basic letter after
-/// it and changes the case of that letter only, relative to the active
-/// shift. Decimal digits may follow the letters. Anything else keeps the
-/// words.
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
-    let mut series = LetterSeries::default();
-    series.letter(&node.first_letter)?;
-    for continuation in &node.continuations {
-        match &**continuation {
-            model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
-                series.letter(&part.0)?;
-            }
-            model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
-                series.digit(&part.0)?;
-            }
-        }
-    }
-    series.finish()
-}
-
-/// The state of a letter string while it is read: the text so far, the
-/// active case shift, and whether that shift still needs a letter target.
+/// shift needs a letter target before a digit, a replacement in the same
+/// category, or the end of the string. A case shift and an alphabet shift
+/// can both target the same letter. A digit resets both categories.
+/// Each TEI opens a fresh string. Its letters never consume a pending
+/// shift in the parent. Only the result at FOI can do that.
 #[invariant(true)]
 #[derive(Default)]
 struct LetterSeries {
-    output: String,
-    upper_shift: bool,
-    shift_pending: bool,
+    first: Option<Letter>,
+    rest: Vec<Continuation>,
+    marks: Vec<Mark>,
+    alphabet: Option<Alphabet>,
+    upper: Option<bool>,
+    case_pending: bool,
+    alphabet_pending: bool,
+    implicit_latin: bool,
+    explicit_case: bool,
+    invalid: bool,
+}
+
+impl<'tree> model::TreeWalker<'tree> for LetterSeries {
+    #[requires(true)]
+    #[ensures(old(self.invalid) -> self.invalid)]
+    fn walk_letter_tokens(&mut self, node: &'tree model::LetterTokensSyntax) {
+        if !self.invalid && self.letter(node).is_none() {
+            self.invalid = true;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.invalid) -> self.invalid)]
+    fn walk_letter_string_pa_continuation(
+        &mut self,
+        node: &'tree model::LetterStringPaContinuationSyntax,
+    ) {
+        if !self.invalid && self.digit(&node.0).is_none() {
+            self.invalid = true;
+        }
+    }
 }
 
 impl LetterSeries {
-    /// One lerfu word: a shift word, or a basic letter with an optional
-    /// `tau`.
     #[requires(true)]
-    #[ensures(ret.is_some() -> self.output.len() >= old(self.output.len()))]
+    #[ensures(ret.as_ref().is_none_or(|s|s.first.is_some() && !s.invalid && !s.case_pending && !s.alphabet_pending))]
+    fn read(node: &model::LetterStringSyntax) -> Option<Self> {
+        let mut series = Self::default();
+        model::walk::letter_string(&mut series, node);
+        (!series.invalid
+            && series.first.is_some()
+            && !series.case_pending
+            && !series.alphabet_pending)
+            .then_some(series)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() -> self.rest.len()>=old(self.rest.len()))]
     fn letter(&mut self, token: &model::LetterTokensSyntax) -> Option<()> {
-        let (simple, toggle) = match token {
-            model::LetterTokensSyntax::SimpleLerfuWord(simple) => (simple, false),
-            model::LetterTokensSyntax::LauLerfuWord(part)
-                if matches!(part.lau.cmavo(), Some(Cmavo::Tau)) =>
-            {
-                let model::LetterTokensSyntax::SimpleLerfuWord(simple) = &*part.letter else {
-                    return None;
-                };
-                (simple, true)
-            }
-            _ => return None,
+        use model::LetterTokensSyntax::*;
+        let (word, toggle) = match token {
+            LauLerfuWord(part) if part.lau.cmavo() == Some(Cmavo::Tau) => (&*part.letter, true),
+            _ => (token, false),
         };
-        match simple.0.cmavo() {
-            // `tau` applies to one basic letter, never to a shift word. A
-            // second shift before a target displaces the first one.
-            Some(Cmavo::Gahe | Cmavo::Toha) if toggle || self.shift_pending => return None,
-            Some(shift @ (Cmavo::Gahe | Cmavo::Toha)) => {
-                self.upper_shift = shift == Cmavo::Gahe;
-                self.shift_pending = true;
-                return Some(());
+        let upper = self.upper.unwrap_or(false) != toggle;
+        let alphabet = self.alphabet.unwrap_or_default();
+        let letter = match word {
+            LauLerfuWord(_) => return None,
+            TeiLerfuWord(part) => {
+                let inner = Self::read(&part.letters)?;
+                if alphabet != Alphabet::Latin && inner.implicit_latin {
+                    return None;
+                }
+                self.implicit_latin |= self.alphabet.is_none() && inner.implicit_latin;
+                self.explicit_case |= inner.explicit_case;
+                inner.compound((toggle || self.upper.is_some()).then_some(upper))?
             }
-            _ => {}
-        }
-        let letter = basic_letter_token(&simple.0)?;
-        self.shift_pending = false;
-        self.output.push(if self.upper_shift != toggle {
-            letter.to_ascii_uppercase()
+            SimpleLerfuWord(simple) => {
+                match simple.0.cmavo() {
+                    Some(shift @ (Cmavo::Gahe | Cmavo::Toha)) => {
+                        if toggle || self.case_pending {
+                            return None;
+                        }
+                        self.upper = Some(shift == Cmavo::Gahe);
+                        self.case_pending = true;
+                        return Some(());
+                    }
+                    Some(shift @ (Cmavo::Geho | Cmavo::Loha | Cmavo::Ruho | Cmavo::Jeho)) => {
+                        if toggle || self.alphabet_pending {
+                            return None;
+                        }
+                        self.alphabet = Some(match shift {
+                            Cmavo::Geho => Alphabet::Greek,
+                            Cmavo::Ruho => Alphabet::Cyrillic,
+                            Cmavo::Jeho => Alphabet::Hebrew,
+                            _ => Alphabet::Latin,
+                        });
+                        self.alphabet_pending = true;
+                        return Some(());
+                    }
+                    Some(Cmavo::Naha) => {
+                        if toggle || self.case_pending || self.alphabet_pending {
+                            return None;
+                        }
+                        self.upper = Some(false);
+                        self.alphabet = Some(Alphabet::Latin);
+                        self.case_pending = true;
+                        self.alphabet_pending = true;
+                        return Some(());
+                    }
+                    _ => {}
+                }
+                match assignment(&simple.0, alphabet)? {
+                    Assignment::Mark(mark) => {
+                        if toggle || self.case_pending || self.marks.len() == 3 {
+                            return None;
+                        }
+                        self.alphabet_pending = false;
+                        self.marks.push(mark);
+                        return Some(());
+                    }
+                    Assignment::Letter(base) => {
+                        self.implicit_latin |= self.alphabet.is_none()
+                            && matches!(base, Base::Latin(_) | Base::Apostrophe);
+                        new!(Letter::Single(Cased::simple(base, upper)))
+                    }
+                }
+            }
+        };
+        self.explicit_case |= toggle || self.upper.is_some();
+        self.case_pending = false;
+        self.alphabet_pending = false;
+        if self.first.is_none() {
+            self.first = Some(letter);
         } else {
-            letter.to_ascii_lowercase()
-        });
+            self.rest.push(new!(Continuation::Letter(letter)));
+        }
         Some(())
     }
 
-    /// One decimal digit after the letters. It ends the series, so a shift
-    /// without a target fails, and the case resets.
     #[requires(true)]
-    #[ensures(ret.is_some() -> !self.upper_shift && self.output.len() == old(self.output.len()) + 1)]
+    #[ensures(ret.is_some() -> self.upper.is_none() && self.alphabet.is_none())]
     fn digit(&mut self, token: &Token) -> Option<()> {
-        if self.shift_pending {
+        if self.first.is_none() || self.case_pending || self.alphabet_pending {
             return None;
         }
-        self.output.push(Digit::of(&token.cmavo()?)?.decimal()?);
-        self.upper_shift = false;
+        self.rest.push(new!(Continuation::Digit(
+            Digit::of(&token.cmavo()?)?.decimal()?
+        )));
+        self.alphabet = None;
+        self.upper = None;
         Some(())
     }
 
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-    fn finish(self) -> Option<String> {
-        (!self.output.is_empty() && !self.shift_pending).then_some(self.output)
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|letter| letter == '\'' || letter.is_ascii_lowercase()))]
-fn basic_letter_token(token: &Token) -> Option<char> {
-    match token.core_word().as_data() {
-        data!(WordLike::PlainWord(word)) => basic_letter(word.cmavo()?),
-        data!(WordLike::LerfuWord { base, .. }) => {
-            let data!(WordLike::PlainWord(base)) = base.as_data() else {
+    #[requires(self.first.is_some())]
+    #[ensures(true)]
+    fn compound(mut self, outer: Option<bool>) -> Option<Letter> {
+        let first = self.first.take()?.into_data();
+        if self.rest.is_empty() {
+            let base = match first {
+                LetterData::Single(base) if !self.marks.is_empty() => base,
+                LetterData::Marked { base, marks } if !self.marks.is_empty() => {
+                    self.marks.extend(marks);
+                    base
+                }
+                _ => return None,
+            };
+            self.marks.sort_unstable_by_key(|m| m.position());
+            let base = apply_case(base, self.explicit_case, outer)?;
+            return try_new!(Letter::Marked {
+                base,
+                marks: self.marks
+            })
+            .ok();
+        }
+        if !self.marks.is_empty() {
+            return None;
+        }
+        let LetterData::Single(first) = first else {
+            return None;
+        };
+        let mut group = vec![first];
+        for part in self.rest {
+            let ContinuationData::Letter(letter) = part.into_data() else {
                 return None;
             };
-            Some(match base.cmavo()? {
-                Cmavo::A => 'a',
-                Cmavo::E => 'e',
-                Cmavo::I => 'i',
-                Cmavo::O => 'o',
-                Cmavo::U => 'u',
-                // `.ybu` is the letter y (§17.2).
-                Cmavo::Y => 'y',
-                _ => return None,
-            })
+            let LetterData::Single(base) = letter.into_data() else {
+                return None;
+            };
+            group.push(base);
         }
-        _ => None,
+        if let [a, b] = group.as_slice()
+            && let (Stem::Simple(Base::Latin(left)), Stem::Simple(Base::Latin(right))) =
+                (a.stem, b.stem)
+        {
+            let join = match (left, right) {
+                (Latin::F, Latin::I) => Some(Join::Fi),
+                (Latin::A, Latin::E) => Some(Join::Ae),
+                (Latin::I, Latin::J) => Some(Join::Ij),
+                (Latin::S, Latin::Z) => Some(Join::Eszett),
+                _ => None,
+            };
+            if let Some(join) = join {
+                if a.upper != b.upper {
+                    return None;
+                }
+                let base = try_new!(Cased {
+                    stem: Stem::Joined(join),
+                    upper: a.upper
+                })
+                .ok()?;
+                return Some(new!(Letter::Single(apply_case(
+                    base,
+                    self.explicit_case,
+                    outer
+                )?)));
+            }
+        }
+        if outer == Some(true) {
+            return None;
+        }
+        Some(new!(Letter::Group(group)))
     }
 }
 
 #[requires(true)]
-#[ensures(ret.is_none_or(|letter| letter == '\'' || letter.is_ascii_lowercase()))]
-fn basic_letter(word: Cmavo) -> Option<char> {
-    Some(match word {
-        Cmavo::By => 'b',
-        Cmavo::Cy => 'c',
-        Cmavo::Dy => 'd',
-        Cmavo::Fy => 'f',
-        Cmavo::Gy => 'g',
-        Cmavo::Jy => 'j',
-        Cmavo::Ky => 'k',
-        Cmavo::Ly => 'l',
-        Cmavo::My => 'm',
-        Cmavo::Ny => 'n',
-        Cmavo::Py => 'p',
-        Cmavo::Ry => 'r',
-        Cmavo::Sy => 's',
-        Cmavo::Ty => 't',
-        Cmavo::Vy => 'v',
-        Cmavo::Xy => 'x',
-        Cmavo::Zy => 'z',
-        Cmavo::Yhy => '\'',
-        _ => return None,
+#[ensures(ret.is_none_or(|x|x.stem==base.stem))]
+fn apply_case(base: Cased, explicit: bool, outer: Option<bool>) -> Option<Cased> {
+    let Some(upper) = outer else {
+        return Some(base);
+    };
+    if matches!(base.stem, Stem::Simple(Base::Hebrew(_))) {
+        return Some(base);
+    }
+    if explicit && base.upper != upper {
+        return None;
+    }
+    try_new!(Cased {
+        stem: base.stem,
+        upper
     })
+    .ok()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assignment(token: &Token, alphabet: Alphabet) -> Option<Assignment> {
+    use jbotci_morphology::WordKind;
+    let data!(WordLike::LerfuWord { base, .. }) = token.core_word().as_data() else {
+        let data!(WordLike::PlainWord(word)) = token.core_word().as_data() else {
+            return None;
+        };
+        return lookup(alphabet, Key::By(word.cmavo()?));
+    };
+    let data!(WordLike::PlainWord(word)) = base.as_data() else {
+        return None;
+    };
+    match word.kind() {
+        WordKind::Cmavo => lookup(alphabet, Key::Bu(word.cmavo()?)),
+        WordKind::Cmevla => {
+            use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark, is_vowel};
+            let phonemes = word.phonemes_ref()?;
+            let text = phonemes.as_str();
+            // Preserve required stress first (e.g. daGEC). Morphology already
+            // marks glides, so neither glides nor y count toward CLL 3.9 stress.
+            lookup(alphabet, Key::Name(text)).or_else(|| {
+                let mut nuclei = text
+                    .chars()
+                    .rev()
+                    .filter(|&c| is_vowel(c) || matches!(c, 'á' | 'é' | 'í' | 'ó' | 'ú'));
+                let last = nuclei.next()?;
+                let default = match nuclei.next() {
+                    Some(penult) if is_vowel(last) => penult,
+                    None => last,
+                    _ => return None,
+                };
+                if is_vowel(default) || !nuclei.all(is_vowel) || text.contains('ý') {
+                    return None;
+                }
+                let plain = phonemes.render(PhonemeRenderOptions {
+                    mark_stress: StressMark::None,
+                    mark_glides: GlideMark::Breve,
+                });
+                lookup(alphabet, Key::Name(&plain))
+            })
+        }
+        WordKind::Gismu => lookup(alphabet, Key::Gismu(word.phonemes_ref()?.as_str())),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -4561,14 +4739,14 @@ mod tests {
     fn expected_mathml_body(expression: &MeksoExpr, output: &mut String) {
         match expression.as_data() {
             data!(MeksoExpr::Numeral { text, .. }) => expected_text_element("mn", "", text, output),
-            data!(MeksoExpr::Identifier { text, upright, .. }) => expected_text_element(
+            data!(MeksoExpr::Identifier { name, upright, .. }) => expected_text_element(
                 "mi",
                 if *upright {
                     " mathvariant=\"normal\""
                 } else {
                     ""
                 },
-                text,
+                &name.mathml_text(),
                 output,
             ),
             data!(MeksoExpr::Literal { parts, .. }) => {
@@ -5500,7 +5678,9 @@ mod tests {
     fn outline_into(expression: &MeksoExpr, output: &mut String) {
         let (name, children): (String, Vec<&MeksoExpr>) = match expression.as_data() {
             data!(MeksoExpr::Numeral { text, .. }) => (format!("num {text}"), Vec::new()),
-            data!(MeksoExpr::Identifier { text, .. }) => (format!("id {text}"), Vec::new()),
+            data!(MeksoExpr::Identifier { name, .. }) => {
+                (format!("id {}", name.text()), Vec::new())
+            }
             data!(MeksoExpr::Literal { parts, .. }) => {
                 (format!("text {}", parts.join("|")), Vec::new())
             }
@@ -5701,9 +5881,8 @@ mod tests {
     #[ensures(!ret.is_empty())]
     fn reading(expression: &MeksoExpr) -> String {
         match expression.as_data() {
-            data!(MeksoExpr::Identifier { text, .. }) | data!(MeksoExpr::Numeral { text, .. }) => {
-                text.clone()
-            }
+            data!(MeksoExpr::Identifier { name, .. }) => name.text(),
+            data!(MeksoExpr::Numeral { text, .. }) => text.clone(),
             data!(MeksoExpr::Group { body, .. }) => reading(body),
             data!(MeksoExpr::Chain { first, links, .. }) => {
                 links.iter().fold(reading(first), |left, link| {
@@ -7158,11 +7337,175 @@ mod tests {
         String::from_utf8(output).expect("UTF-8")
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_letter_examples() {
+        for (source, expected) in [
+            ("li .alfas. bu su'i by.", "li $`α+b`$"),
+            ("li ge'o .abu su'i by.", "li $`α+b`$"),
+            ("li ge'o .abu su'i ge'o by.", "li $`α+β`$"),
+            ("li ge'o ga'e gy.", "li $`Γ`$"),
+            ("li ga'e ge'o gy.", "li $`Γ`$"),
+            ("li ga'e .gamas. bu", "li $`Γ`$"),
+            ("li ma'o ge'o ly. boi xy.", "li $`λ(x)`$"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_table_full_and_short_forms() {
+        for (name, short, lower, upper) in [
+            ("alfas", ".abu", 'α', 'Α'),
+            ("betas", "by", 'β', 'Β'),
+            ("gamas", "gy", 'γ', 'Γ'),
+            ("deltas", "dy", 'δ', 'Δ'),
+            ("Epsilon", ".ebu", 'ε', 'Ε'),
+            ("zetas", "zy", 'ζ', 'Ζ'),
+            ("etas", ".e'ebu", 'η', 'Η'),
+            ("tetas", "ty bu", 'θ', 'Θ'),
+            ("iotas", ".ibu", 'ι', 'Ι'),
+            ("kapas", "ky", 'κ', 'Κ'),
+            ("lamdas", "ly", 'λ', 'Λ'),
+            ("mus", "my", 'μ', 'Μ'),
+            ("nus", "ny", 'ν', 'Ν'),
+            ("ksis", ".ksis. bu", 'ξ', 'Ξ'),
+            ("Omikron", ".obu", 'ο', 'Ο'),
+            ("pis", "py", 'π', 'Π'),
+            ("ros", "ry", 'ρ', 'Ρ'),
+            ("sigmas", "sy", 'σ', 'Σ'),
+            ("taus", "ty", 'τ', 'Τ'),
+            ("Upsilon", ".ubu", 'υ', 'Υ'),
+            ("fis", "py bu", 'φ', 'Φ'),
+            ("xis", "ky bu", 'χ', 'Χ'),
+            ("psis", ".psis. bu", 'ψ', 'Ψ'),
+            ("omegas", ".o'obu", 'ω', 'Ω'),
+        ] {
+            for (prefix, body, expected) in [
+                ("", format!(".{name}. bu"), lower),
+                ("ga'e ", format!(".{name}. bu"), upper),
+                ("ge'o ", short.to_owned(), lower),
+                ("ge'o ga'e ", short.to_owned(), upper),
+            ] {
+                let source = format!("li {prefix}{body}");
+                assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_names_with_explicit_stress() {
+        for (name, expected) in [
+            ("ALfas", 'α'),
+            ("BEtas", 'β'),
+            ("GAMas", 'γ'),
+            ("DELtas", 'δ'),
+            ("Epsilon", 'ε'),
+            ("ZEtas", 'ζ'),
+            ("Etas", 'η'),
+            ("TEtas", 'θ'),
+            ("iOtas", 'ι'),
+            ("KApas", 'κ'),
+            ("LAMdas", 'λ'),
+            ("MUs", 'μ'),
+            ("NUs", 'ν'),
+            ("KSIs", 'ξ'),
+            ("Omikron", 'ο'),
+            ("PIs", 'π'),
+            ("ROs", 'ρ'),
+            ("SIGmas", 'σ'),
+            ("TAus", 'τ'),
+            ("Upsilon", 'υ'),
+            ("FIs", 'φ'),
+            ("XIs", 'χ'),
+            ("PSIs", 'ψ'),
+            ("omEgas", 'ω'),
+        ] {
+            let source = format!("li .{name}. bu");
+            assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_shifts_and_unknown_letters() {
+        assert!(!render("li .alFAS. bu").contains('α'));
+        for (source, expected) in [
+            ("li ge'o .abu lo'a by", "li $`\\mathrm{αb}`$"),
+            ("li ge'o ga'e gy lo'a by", "li $`\\mathrm{ΓB}`$"),
+            ("li ge'o ga'e gy na'a by", "li $`\\mathrm{Γb}`$"),
+            ("li tau .alfas. bu", "li $`Α`$"),
+            ("li ge'o tau gy", "li $`Γ`$"),
+            ("li ga'e tau .gamas. bu", "li $`γ`$"),
+            ("li .Épsilon. bu", "li $`ε`$"),
+            ("li .ALfas. bu", "li $`α`$"),
+            ("li .iOtas. bu", "li $`ι`$"),
+            ("li .TAus. bu", "li $`τ`$"),
+            ("li .omEgas. bu", "li $`ω`$"),
+            ("li ge'o cy", "li $`\\text{ge'o cy}`$"),
+            ("li ge'o .abu cy", "li $`\\text{ge'o .a bu cy}`$"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn latin_letters_with_bu() {
+        for source in ["li ge'o vy.bu", "li ge'o .y'y.bu"] {
+            assert!(render(source).contains("\\text{"), "{source}");
+        }
+        for (source, expected) in [
+            ("li ky.bu", "li $`q`$"),
+            ("li vy.bu", "li $`w`$"),
+            ("li .y'y.bu", "li $`h`$"),
+            ("li ga'e ky.bu vy.bu .y'y.bu", "li $`\\mathrm{QWH}`$"),
+            ("li tau ky.bu", "li $`Q`$"),
+            ("li ga'e ky.bu to'a ky.bu", "li $`\\mathrm{Qq}`$"),
+            ("li ky.bu .ubu .abu cy. ky.", "li $`\\mathrm{quack}`$"),
+            ("li ge'o ky.bu", "li $`χ`$"),
+            ("li ge'o ky.bu lo'a ky.bu", "li $`\\mathrm{χq}`$"),
+            ("li ge'o ky.bu na'a vy.bu", "li $`\\mathrm{χw}`$"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
     /// Numbers and letters of §2.1. A digit is decimal or A to F, and each
     /// rule decides which it takes. An ordinary numeral has at most one
     /// point, and its fractional side needs a written digit. A letter shift
     /// needs a letter target, a digit resets the case, and `tau` changes one
     /// letter. Any failure keeps every word of the label.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn letter_scope_and_compounds() {
+        for (body, glyphs) in [
+            ("ru'o jdari bu .iubu .ybu", "ъюы"),
+            ("ga'e je'o by. lo'a by. na'a by.", "בBb"),
+            ("tei je'o by. .ibu foi by.", "בִb"),
+            ("tei tei .abu .ebu foi .akut. bu foi", "ǽ"),
+            ("tei .bet. bu .daGEC. bu .xirik. bu foi", "בִּ"),
+            ("tei xykycydy foi", "xkcd"),
+            ("ru'o jy. re jy.", "ж2j"),
+            ("ga'e je'o tau by. lo'a xy.", "בX"),
+            ("ge'o tei lo'a .abu .ebu foi by.", "æβ"),
+        ] {
+            let source = format!("li {body}");
+            assert!(
+                formula_mathml(&source)[0].contains(&format!("<mi>{glyphs}</mi>")),
+                "{source}"
+            );
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -7504,6 +7847,358 @@ mod tests {
         ] {
             let source = format!("li {body}");
             assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+        }
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compound_writers() {
+        for (body, mathml, linear) in [
+            ("je'o by. re", "ב\u{200e}2", "\u{200e}ב\u{200e}2"),
+            (
+                "je'o by. re .alef. bu",
+                "ב\u{200e}2א",
+                "\u{200e}ב\u{200e}2\u{200e}א\u{200e}",
+            ),
+            (
+                "je'o by. gy. re lo'a xy.",
+                "בג\u{200e}2x",
+                "\u{200e}בג\u{200e}2x",
+            ),
+            (
+                "tei je'o by. gy. foi re",
+                "בג\u{200e}2",
+                "\u{200e}בג\u{200e}2",
+            ),
+            (
+                "tei je'o by. .ibu foi re",
+                "בִ\u{200e}2",
+                "\u{200e}בִ\u{200e}2",
+            ),
+        ] {
+            let source = format!("li {body}");
+            assert!(
+                formula_mathml(&source)[0].contains(&format!("<mi>{mathml}</mi>")),
+                "{source}"
+            );
+            assert_eq!(linear_formula(&source), linear);
+        }
+
+        for (body, tex) in [
+            ("je'o by. re", r"\mathrm{\text{ב}2}"),
+            ("je'o by. re .alef. bu", r"\mathrm{\text{ב}2\text{א}}"),
+            ("je'o by. gy. re lo'a xy.", r"\mathrm{\text{בג}2x}"),
+            ("tei cy. .sedilas. bu .akut. bu foi", r"\text{ḉ}"),
+            ("tei .ebu .sedilas. bu .brevis. bu foi", r"\text{ḝ}"),
+            (
+                "xy. tei cy. .sedilas. bu .akut. bu foi",
+                r"\mathrm{x\text{ḉ}}",
+            ),
+            (
+                "xy. tei .abu .ogonek. bu .akut. bu foi",
+                r"\text{xy tei .a bu .ogonek. bu .akut. bu foi}",
+            ),
+            ("ty.bu", r"\text{þ}"),
+            ("dy.bu", r"\text{ð}"),
+            ("ru'o jy.", r"\text{ж}"),
+            (".jivet. bu", r"\text{ж}"),
+            ("je'o by.", r"\text{ב}"),
+            (".bet. bu", r"\text{ב}"),
+            ("tei xy. .makron. bu foi", r"\bar{x}"),
+            ("tei .akut. bu .ebu foi", r"\acute{e}"),
+            ("tei .abu .ebu foi", r"\text{æ}"),
+            ("ga'e tei .abu .ebu foi", r"\text{Æ}"),
+            ("tei sy. zy. foi", r"\text{ß}"),
+            ("tei .vav. bu .curuk. bu foi", r"\text{וּ}"),
+            ("tei .bet. bu .daGEC. bu foi", r"\text{בּ}"),
+            ("tei .daseias. bu .alfas. bu foi", r"\text{ἁ}"),
+            ("ma'o tau tei .ebu .akut. bu foi boi xy.", r"\acute{E}(x)"),
+            ("tei xy. .makron. bu foi xi re", r"{\bar{x}}_{2}"),
+            (
+                "tei .ebu .akut.bu foi ty. tei .akut.bu .ebu foi",
+                r"\mathrm{\acute{e}t\acute{e}}",
+            ),
+            ("tei .ibu .akut. bu foi", r"\acute{\imath}"),
+            ("tei jy. .akut. bu foi", r"\acute{\jmath}"),
+            ("je'o cy. ly. vy. my.", r"\mathrm{\text{שלומ}}"),
+            ("tei xykycydy foi", r"\mathrm{xkcd}"),
+        ] {
+            let source = format!("li {body}");
+            let expected = format!("li $`{tex}`$");
+            assert_eq!(render(&source), expected, "{source}");
+            assert_eq!(render_recovered(&source, false), expected, "{source}");
+        }
+        for (source, expected) in [
+            (
+                "li xy. tei cy. .sedilas. bu .akut. bu foi",
+                r"\text{xy tei cy .sedilas. bu .akut. bu foi}",
+            ),
+            ("li ru'o jy.", r"\text{ru'o jy}"),
+            ("li ma'o ru'o jy. boi xy.", r"\text{ru'o jy}(x)"),
+            ("li tei xy. .makron. bu foi xi re", r"{\bar{x}}_{2}"),
+            ("li tei .ibu .akut. bu foi", r"\acute{\imath}"),
+            ("li tei jy. .akut. bu foi", r"\acute{\jmath}"),
+        ] {
+            let document = project(source, acceptance_options());
+            let mut output = Vec::new();
+            for run in &document.runs {
+                if let data!(MeksoRun::Formula { expression, .. }) = run.as_data() {
+                    crate::mekso::write_tex_body_with_ascii(expression, true, &mut output).unwrap();
+                }
+            }
+            assert_eq!(String::from_utf8(output).unwrap(), expected, "{source}");
+        }
+        assert_eq!(
+            linear_formula("li je'o cy. ly. vy. my."),
+            "\u{200e}שלומ\u{200e}"
+        );
+        assert_eq!(linear_formula("li tei xy. .makron. bu foi"), "x\u{304}");
+    }
+
+    #[requires(!body.is_empty() && !expected.is_empty())]
+    #[ensures(true)]
+    fn assert_name(body: &str, expected: &str) {
+        let source = format!("li {body}");
+        let document = project(&source, acceptance_options());
+        let mut formulas = document.runs.iter().filter_map(|r| match r.as_data() {
+            data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+            _ => None,
+        });
+        let expr = formulas.next().expect("formula");
+        assert!(formulas.next().is_none(), "{source}");
+        let data!(MeksoExpr::Identifier { name, .. }) = expr.as_data() else {
+            panic!("{source}: {expr:?}")
+        };
+        assert_eq!(name.text(), expected, "{source}");
+        let json = serde_json::to_string(&document).unwrap();
+        assert_eq!(
+            document,
+            serde_json::from_str::<MeksoDocument>(&json).unwrap(),
+            "{source}"
+        );
+        assert_eq!(
+            render(&source),
+            render_recovered(&source, false),
+            "{source}"
+        );
+        let math = formula_mathml(&source);
+        assert!(
+            math[0].contains(&format!("<mi>{expected}</mi>")),
+            "{source}: {math:?}"
+        );
+    }
+
+    // The spellings and glyphs come from the rows of CLL 17.17 and 17.18.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cyrillic_and_hebrew_tables() {
+        for (shift, full, short, lower, upper) in [
+            ("ru'o", ".az. bu", ".abu", "а", "А"),
+            ("ru'o", ".buk. bu", "by.", "б", "Б"),
+            ("ru'o", ".ved. bu", "vy.", "в", "В"),
+            ("ru'o", ".glagol. bu", "gy.", "г", "Г"),
+            ("ru'o", ".dobr. bu", "dy.", "д", "Д"),
+            ("ru'o", ".iest. bu", ".ebu", "е", "Е"),
+            ("ru'o", ".jivet. bu", "jy.", "ж", "Ж"),
+            ("ru'o", ".zemlis. bu", "zy.", "з", "З"),
+            ("ru'o", ".ijes. bu", ".ibu", "и", "И"),
+            ("ru'o", ".itord. bu", ".itord. bu", "й", "Й"),
+            ("ru'o", ".kak. bu", "ky.", "к", "К"),
+            ("ru'o", ".liiud. bu", "ly.", "л", "Л"),
+            ("ru'o", ".myslit. bu", "my.", "м", "М"),
+            ("ru'o", ".nac. bu", "ny.", "н", "Н"),
+            ("ru'o", ".on. bu", ".obu", "о", "О"),
+            ("ru'o", ".pokois. bu", "py.", "п", "П"),
+            ("ru'o", ".rtsis. bu", "ry.", "р", "Р"),
+            ("ru'o", ".slov. bu", "sy.", "с", "С"),
+            ("ru'o", ".tyverd. bu", "ty.", "т", "Т"),
+            ("ru'o", ".uk. bu", ".ubu", "у", "У"),
+            ("ru'o", ".frt. bu", "fy.", "ф", "Ф"),
+            ("ru'o", ".xer. bu", "xy.", "х", "Х"),
+            ("ru'o", ".tsis. bu", ".tsys. bu", "ц", "Ц"),
+            ("ru'o", ".tcrv. bu", ".tcys. bu", "ч", "Ч"),
+            ("ru'o", ".cas. bu", "cy.", "ш", "Ш"),
+            ("ru'o", ".ctas. bu", ".ctcys. bu", "щ", "Щ"),
+            ("ru'o", ".ier. bu", "jdari bu", "ъ", "Ъ"),
+            ("ru'o", ".ierys. bu", ".ybu", "ы", "Ы"),
+            ("ru'o", ".ierik. bu", "ranti bu", "ь", "Ь"),
+            ("ru'o", ".ecarn. bu", ".ecarn. bu", "э", "Э"),
+            ("ru'o", ".ius. bu", ".iubu", "ю", "Ю"),
+            ("ru'o", ".ias. bu", ".iabu", "я", "Я"),
+            ("je'o", ".alef. bu", ".alef. bu", "א", "א"),
+            ("je'o", ".bet. bu", "by.", "ב", "ב"),
+            ("je'o", ".gimel. bu", "gy.", "ג", "ג"),
+            ("je'o", ".daled. bu", "dy.", "ד", "ד"),
+            ("je'o", ".xex. bu", ".y'y.", "ה", "ה"),
+            ("je'o", ".vav. bu", "vy.", "ו", "ו"),
+            ("je'o", ".zaiin. bu", "zy.", "ז", "ז"),
+            ("je'o", ".xet. bu", "xy. bu", "ח", "ח"),
+            ("je'o", ".tet. bu", "ty. bu", "ט", "ט"),
+            ("je'o", ".iud. bu", ".iud. bu", "י", "י"),
+            ("je'o", ".kaf. bu", "ky.", "כ", "כ"),
+            ("je'o", ".lamed. bu", "ly.", "ל", "ל"),
+            ("je'o", ".mem. bu", "my.", "מ", "מ"),
+            ("je'o", ".nun. bu", "ny.", "נ", "נ"),
+            ("je'o", ".samex. bu", ".samex. bu", "ס", "ס"),
+            ("je'o", ".aiin. bu", ".aiin. bu", "ע", "ע"),
+            ("je'o", ".pex. bu", "py.", "פ", "פ"),
+            ("je'o", ".tsadik. bu", ".tsadik. bu", "צ", "צ"),
+            ("je'o", ".kuf. bu", "ky. bu", "ק", "ק"),
+            ("je'o", ".rec. bu", "ry.", "ר", "ר"),
+            ("je'o", ".cin. bu", "cy.", "ש", "ש"),
+            ("je'o", ".taf. bu", "ty.", "ת", "ת"),
+        ] {
+            for (prefix, expected) in [("", lower), ("ga'e ", upper), ("tau ", upper)] {
+                assert_name(&format!("{prefix}{full}"), expected);
+                assert_name(&format!("{shift} {prefix}{short}"), expected);
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn marks_and_joins() {
+        for (body, lower, upper) in [
+            ("tei .vav. bu .daGEC. bu foi", "וּ", "וּ"),
+            ("tei je'o vy. .daGEC. bu foi", "וּ", "וּ"),
+            ("tei .vav. bu .xirik. bu foi", "וִ", "וִ"),
+            ("tei je'o vy. .ibu foi", "וִ", "וִ"),
+            ("tei .vav. bu .tseirex. bu foi", "וֵ", "וֵ"),
+            ("tei je'o vy. .eibu foi", "וֵ", "וֵ"),
+            ("tei .vav. bu .seGOL. bu foi", "וֶ", "וֶ"),
+            ("tei je'o vy. .ebu foi", "וֶ", "וֶ"),
+            ("tei .vav. bu .kubuts. bu foi", "וֻ", "וֻ"),
+            ("tei je'o vy. .ubu foi", "וֻ", "וֻ"),
+            ("tei .vav. bu .kamats. bu foi", "וָ", "וָ"),
+            ("tei je'o vy. .abu foi", "וָ", "וָ"),
+            ("tei .vav. bu .patax. bu foi", "וַ", "וַ"),
+            ("tei je'o vy. .a'abu foi", "וַ", "וַ"),
+            ("tei .vav. bu .cyVAS. bu foi", "וְ", "וְ"),
+            ("tei je'o vy. .ybu foi", "וְ", "וְ"),
+            ("tei .vav. bu .xolem. bu foi", "וֹ", "וֹ"),
+            ("tei je'o vy. .obu foi", "וֹ", "וֹ"),
+            ("tei .vav. bu .curuk. bu foi", "וּ", "וּ"),
+            ("tei je'o vy. .u'ubu foi", "וּ", "וּ"),
+            ("tei .daseias. bu .alfas. bu foi", "ἁ", "Ἁ"),
+            ("tei ge'o .abu .y'y. foi", "ἁ", "Ἁ"),
+            ("tei .psiles. bu .alfas. bu foi", "ἀ", "Ἀ"),
+            ("tei ge'o .abu xutla bu foi", "ἀ", "Ἀ"),
+            ("tei .abu .akut. bu foi", "á", "Á"),
+            ("tei .abu .pritygal. bu foi", "á", "Á"),
+            ("tei .abu .grav. bu foi", "à", "À"),
+            ("tei .abu .zulgal. bu foi", "à", "À"),
+            ("tei .abu .cirkumfleks. bu foi", "â", "Â"),
+            ("tei .abu .midgal. bu foi", "â", "Â"),
+            ("tei .abu .tildes. bu foi", "ã", "Ã"),
+            ("tei .abu .makron. bu foi", "ā", "Ā"),
+            ("tei .abu .brevis. bu foi", "ă", "Ă"),
+            ("tei .abu .gapmoc. bu foi", "ȧ", "Ȧ"),
+            ("tei .abu .relmoc. bu foi", "ä", "Ä"),
+            ("tei .abu .gapyjin. bu foi", "å", "Å"),
+            ("tei .abu .sedilas. bu foi", "a̧", "A̧"),
+            ("tei .abu .re'akut. bu foi", "a̋", "A̋"),
+            ("tei .abu .ogonek. bu foi", "ą", "Ą"),
+            ("tei .abu .xatcek. bu foi", "ǎ", "Ǎ"),
+            ("tei .abu .ebu foi", "æ", "Æ"),
+            ("tei .ibu jy. foi", "ĳ", "Ĳ"),
+            ("tei sy. zy. foi", "ß", "ẞ"),
+            ("ty.bu", "þ", "Þ"),
+            ("dy.bu", "ð", "Ð"),
+        ] {
+            assert_name(body, lower);
+            assert_name(&format!("ga'e {body}"), upper);
+            assert_name(&format!("ga'e tau {body}"), lower);
+        }
+        assert_name("tei fy. ibu foi", "ﬁ");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn alphabet_collisions_and_undefined_compounds() {
+        for (body, expected) in [
+            (".JIvet. bu", "ж"),
+            (".Alef. bu", "א"),
+            ("tei .ebu .Akut. bu foi", "é"),
+            ("tei .bet. bu .XIrik. bu foi", "בִ"),
+            ("tei .daSEias. bu .alfas. bu foi", "ἁ"),
+            ("tei .abu .PRItygal. bu foi", "á"),
+            (".LIiud. bu", "л"),
+            ("je'o ty.bu ky.bu .y'y.", "טקה"),
+            ("ge'o ty.bu ky.bu", "θχ"),
+            ("ru'o .tsys. bu .tcys. bu .ctcys. bu", "цчщ"),
+            ("je'o .alfas. bu .deltas. bu .az. bu", "αδа"),
+            ("tei ly. ly. foi", "ll"),
+            ("tei cy. .y'y.bu foi", "ch"),
+            ("tei .abu .ebu foi .ibu", "æi"),
+            ("tei .abu .ebu .ibu foi", "aei"),
+            ("tei .abu .akut. bu .ogonek. bu foi", "ą\u{301}"),
+            ("tei .bet. bu .xirik. bu .daGEC. bu foi", "בִּ"),
+            ("tei .alfas. bu .psiles. bu foi", "ἀ"),
+        ] {
+            assert_name(body, expected);
+        }
+        for body in [
+            "by. .jivEt. bu",
+            "tei .ebu .akUt. bu foi",
+            ".alEf. bu",
+            ".epsIlon. bu",
+            "tei .bet. bu .DAgec. bu foi",
+            "tei .bet. bu .SEgol. bu foi",
+            "tei .bet. bu .cyvas. bu foi",
+            "je'o tei by. .ibu foi",
+            "by. .akut. bu",
+            "tei .bet. bu .dagec. bu foi",
+            "tei .abu .ebu .akut. bu foi",
+            "tei xy. .akut. bu .makron. bu foi",
+            "tei .bet. bu .curuk. bu foi",
+            "tei .curuk. bu foi",
+            "tei .abu .xirik. bu foi",
+            "tei .abu .psiles. bu foi",
+            "tei .abu re foi",
+            "tei ga'e .abu to'a .ebu foi",
+            "ga'e tei fy. .ibu foi",
+            "ga'e tei ly. ly. foi",
+            "ga'e tei to'a xy. .akut. bu foi",
+            "ru'o ty.bu",
+            "ru'o ky.bu",
+            "ru'o .y'y.",
+            "ge'o .ybu",
+            "je'o .ybu",
+            ".tsys. bu",
+            "jo'o by.",
+            "zai by. cy.",
+            "ce'a by. cy.",
+            "lau by.",
+            "se'e pa",
+            "tau tau by.",
+            "tau ga'e by.",
+            "ru'o re by.",
+            "je'o by. ru'o",
+            "by. .abubu",
+        ] {
+            let source = format!("li {body}");
+            let doc = project(&source, acceptance_options());
+            let mut formulas = doc.runs.iter().filter_map(|r| match r.as_data() {
+                data!(MeksoRun::Formula { expression, .. }) => Some(expression),
+                _ => None,
+            });
+            assert!(
+                matches!(
+                    formulas.next().map(MeksoExpr::as_data),
+                    Some(data!(MeksoExpr::Literal { .. }))
+                ),
+                "{source}: {}",
+                render(&source)
+            );
+            assert!(formulas.next().is_none(), "{source}");
+            assert_eq!(
+                render(&source),
+                render_recovered(&source, false),
+                "{source}"
+            );
         }
     }
 }

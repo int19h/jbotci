@@ -1,5 +1,6 @@
 //! Typed mathematical notation projected from the gentufa syntax tree.
 
+pub mod letters;
 mod model;
 mod presentation;
 mod projection;
