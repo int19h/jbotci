@@ -370,6 +370,10 @@ fn write_tex_identifier(
         Item::Letter(l) => Some(l),
         _ => None,
     }) {
+        if !matches!(item.as_data(),LetterData::Single(x) if matches!(x.stem,Stem::Simple(Base::Latin(_) | Base::Greek(_) | Base::Apostrophe | Base::Aleph)) && !matches!(x.stem,Stem::Simple(Base::Latin(Latin::Thorn|Latin::Edh))))
+        {
+            return write_tex_literal(literal_characters(&name.spelling), output);
+        }
         if let LetterData::Single(x) = item.as_data() {
             greek |= matches!(x.stem, Stem::Simple(Base::Greek(_)));
             apostrophe |= x.stem == Stem::Simple(Base::Apostrophe);

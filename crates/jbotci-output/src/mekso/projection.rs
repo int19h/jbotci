@@ -485,6 +485,7 @@ struct Projection<'o> {
     error: Option<OutputError>,
     mode: Mode,
     values: Vec<Value>,
+    inside_letters: bool,
     /// The current candidate cannot become one formula.
     failed: bool,
     /// The first failure of the current candidate was interleaving: compact
@@ -573,6 +574,7 @@ impl<'o> Projection<'o> {
             error: None,
             mode: Mode::Plain,
             values: Vec::new(),
+            inside_letters: false,
             failed: false,
             interleaved: false,
             reuse_prose: false,
@@ -1792,6 +1794,11 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
+        // A nested string supplies a compound, never a second formula.
+        // Consume its tokens here. The letter walker resolves it once.
+        if self.inside_letters {
+            return model::walk::letter_string(self, node);
+        }
         if self.mode == Mode::Plain {
             let allowed = self.math_depth > 0;
             return self.visit_role(EntryRole::LetterString, allowed, node, |this| {
@@ -1800,7 +1807,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         self.in_role(EntryRole::LetterString, |this| {
             let frame = this.frame();
+            this.inside_letters = true;
             model::walk::letter_string(this, node);
+            this.inside_letters = false;
             if !this.building() {
                 return;
             }
@@ -1808,22 +1817,24 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             let Some(words) = this.frame_words(frame) else {
                 return;
             };
-            let parsed = parse_letter_string(node).map(|series| {
-                let spelling = this.occurrences[words.start..words.end]
-                    .iter()
-                    .flat_map(|o| &o.leaves)
-                    .map(|leaf| leaf.text.clone())
-                    .collect();
-                new!(MeksoExpr::Identifier {
-                    name: new!(Name {
-                        first: series.first.unwrap(),
-                        rest: series.rest,
-                        spelling
-                    }),
-                    upright: false,
-                    words
-                })
-            });
+            let parsed = LetterSeries::read(node)
+                .filter(|s| s.marks.is_empty())
+                .map(|series| {
+                    let spelling = this.occurrences[words.start..words.end]
+                        .iter()
+                        .flat_map(|o| &o.leaves)
+                        .map(|leaf| leaf.text.clone())
+                        .collect();
+                    new!(MeksoExpr::Identifier {
+                        name: new!(Name {
+                            first: series.first.unwrap(),
+                            rest: series.rest,
+                            spelling
+                        }),
+                        upright: false,
+                        words
+                    })
+                });
             let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
                 return;
             };
@@ -4394,106 +4405,132 @@ fn fraction_groups(items: &[Cmavo]) -> Option<String> {
 /// shift needs a letter target before a digit, a replacement in the same
 /// category, or the end of the string. A case shift and an alphabet shift
 /// can both target the same letter. A digit resets both categories.
-/// `tau` is a LAU word: it forms one lerfu word with the basic letter after
-/// it and changes the case of that letter only, relative to the active
-/// shift. Decimal digits may follow the letters. Anything else keeps the
-/// words.
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|series| series.first.is_some()))]
-fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<LetterSeries> {
-    let mut series = LetterSeries::default();
-    series.letter(&node.first_letter)?;
-    for continuation in &node.continuations {
-        match &**continuation {
-            model::LetterStringContinuationSyntax::LetterStringLerfuContinuation(part) => {
-                series.letter(&part.0)?;
-            }
-            model::LetterStringContinuationSyntax::LetterStringPaContinuation(part) => {
-                series.digit(&part.0)?;
-            }
-        }
-    }
-    series.finish()
-}
-
-/// The state of a letter string while it is read: the text so far, the
-/// active case and alphabet shifts, and whether each still needs a target.
+/// Each TEI opens a fresh string. Its letters never consume a pending
+/// shift in the parent. Only the result at FOI can do that.
 #[invariant(true)]
 #[derive(Default)]
 struct LetterSeries {
     first: Option<Letter>,
     rest: Vec<Continuation>,
-    upper_shift: bool,
-    shift_pending: bool,
-    greek: bool,
+    marks: Vec<Mark>,
+    alphabet: Option<Alphabet>,
+    upper: Option<bool>,
+    case_pending: bool,
     alphabet_pending: bool,
+    implicit_latin: bool,
+    explicit_case: bool,
+    invalid: bool,
+}
+
+impl<'tree> model::TreeWalker<'tree> for LetterSeries {
+    #[requires(true)]
+    #[ensures(old(self.invalid) -> self.invalid)]
+    fn walk_letter_tokens(&mut self, node: &'tree model::LetterTokensSyntax) {
+        if !self.invalid && self.letter(node).is_none() {
+            self.invalid = true;
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.invalid) -> self.invalid)]
+    fn walk_letter_string_pa_continuation(
+        &mut self,
+        node: &'tree model::LetterStringPaContinuationSyntax,
+    ) {
+        if !self.invalid && self.digit(&node.0).is_none() {
+            self.invalid = true;
+        }
+    }
 }
 
 impl LetterSeries {
-    /// One lerfu word: a shift word, or a basic letter with an optional
-    /// `tau`.
     #[requires(true)]
-    #[ensures(ret.is_some() -> self.rest.len() >= old(self.rest.len()))]
+    #[ensures(ret.as_ref().is_none_or(|s|s.first.is_some() && !s.invalid && !s.case_pending && !s.alphabet_pending))]
+    fn read(node: &model::LetterStringSyntax) -> Option<Self> {
+        let mut series = Self::default();
+        model::walk::letter_string(&mut series, node);
+        (!series.invalid
+            && series.first.is_some()
+            && !series.case_pending
+            && !series.alphabet_pending)
+            .then_some(series)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() -> self.rest.len()>=old(self.rest.len()))]
     fn letter(&mut self, token: &model::LetterTokensSyntax) -> Option<()> {
-        let (simple, toggle) = match token {
-            model::LetterTokensSyntax::SimpleLerfuWord(simple) => (simple, false),
-            model::LetterTokensSyntax::LauLerfuWord(part)
-                if matches!(part.lau.cmavo(), Some(Cmavo::Tau)) =>
-            {
-                let model::LetterTokensSyntax::SimpleLerfuWord(simple) = &*part.letter else {
-                    return None;
-                };
-                (simple, true)
-            }
-            _ => return None,
+        use model::LetterTokensSyntax::*;
+        let (word, toggle) = match token {
+            LauLerfuWord(part) if part.lau.cmavo() == Some(Cmavo::Tau) => (&*part.letter, true),
+            _ => (token, false),
         };
-        match simple.0.cmavo() {
-            Some(shift @ (Cmavo::Gahe | Cmavo::Toha)) => {
-                if toggle || self.shift_pending {
+        let upper = self.upper.unwrap_or(false) != toggle;
+        let alphabet = self.alphabet.unwrap_or_default();
+        let letter = match word {
+            LauLerfuWord(_) => return None,
+            TeiLerfuWord(part) => {
+                let inner = Self::read(&part.letters)?;
+                if alphabet != Alphabet::Latin && inner.implicit_latin {
                     return None;
                 }
-                self.upper_shift = shift == Cmavo::Gahe;
-                self.shift_pending = true;
-                return Some(());
+                self.implicit_latin |= self.alphabet.is_none() && inner.implicit_latin;
+                self.explicit_case |= inner.explicit_case;
+                inner.compound((toggle || self.upper.is_some()).then_some(upper))?
             }
-            Some(shift @ (Cmavo::Geho | Cmavo::Loha)) => {
-                if toggle || self.alphabet_pending {
-                    return None;
+            SimpleLerfuWord(simple) => {
+                match simple.0.cmavo() {
+                    Some(shift @ (Cmavo::Gahe | Cmavo::Toha)) => {
+                        if toggle || self.case_pending {
+                            return None;
+                        }
+                        self.upper = Some(shift == Cmavo::Gahe);
+                        self.case_pending = true;
+                        return Some(());
+                    }
+                    Some(shift @ (Cmavo::Geho | Cmavo::Loha | Cmavo::Ruho | Cmavo::Jeho)) => {
+                        if toggle || self.alphabet_pending {
+                            return None;
+                        }
+                        self.alphabet = Some(match shift {
+                            Cmavo::Geho => Alphabet::Greek,
+                            Cmavo::Ruho => Alphabet::Cyrillic,
+                            Cmavo::Jeho => Alphabet::Hebrew,
+                            _ => Alphabet::Latin,
+                        });
+                        self.alphabet_pending = true;
+                        return Some(());
+                    }
+                    Some(Cmavo::Naha) => {
+                        if toggle || self.case_pending || self.alphabet_pending {
+                            return None;
+                        }
+                        self.upper = Some(false);
+                        self.alphabet = Some(Alphabet::Latin);
+                        self.case_pending = true;
+                        self.alphabet_pending = true;
+                        return Some(());
+                    }
+                    _ => {}
                 }
-                self.greek = shift == Cmavo::Geho;
-                self.alphabet_pending = true;
-                return Some(());
-            }
-            Some(Cmavo::Naha) => {
-                if toggle || self.shift_pending || self.alphabet_pending {
-                    return None;
+                match assignment(&simple.0, alphabet)? {
+                    Assignment::Mark(mark) => {
+                        if toggle || self.case_pending || self.marks.len() == 3 {
+                            return None;
+                        }
+                        self.alphabet_pending = false;
+                        self.marks.push(mark);
+                        return Some(());
+                    }
+                    Assignment::Letter(base) => {
+                        self.implicit_latin |= self.alphabet.is_none()
+                            && matches!(base, Base::Latin(_) | Base::Apostrophe);
+                        new!(Letter::Single(Cased::simple(base, upper)))
+                    }
                 }
-                self.upper_shift = false;
-                self.greek = false;
-                self.shift_pending = true;
-                self.alphabet_pending = true;
-                return Some(());
             }
-            _ => {}
-        }
-        let alphabet = if self.greek {
-            Alphabet::Greek
-        } else {
-            Alphabet::Latin
         };
-        let Assignment::Letter(base) = assignment(&simple.0, alphabet)? else {
-            return None;
-        };
-        if !matches!(base, Base::Latin(_) | Base::Greek(_) | Base::Apostrophe)
-            || matches!(base, Base::Latin(Latin::Thorn | Latin::Edh))
-        {
-            return None;
-        }
-        let letter = new!(Letter::Single(Cased::simple(
-            base,
-            self.upper_shift != toggle
-        )));
-        self.shift_pending = false;
+        self.explicit_case |= toggle || self.upper.is_some();
+        self.case_pending = false;
         self.alphabet_pending = false;
         if self.first.is_none() {
             self.first = Some(letter);
@@ -4503,27 +4540,108 @@ impl LetterSeries {
         Some(())
     }
 
-    /// One decimal digit after the letters. It ends the series, so a shift
-    /// without a target fails, and the case resets.
     #[requires(true)]
-    #[ensures(ret.is_some() -> !self.upper_shift && self.rest.len() == old(self.rest.len()) + 1)]
+    #[ensures(ret.is_some() -> self.upper.is_none() && self.alphabet.is_none())]
     fn digit(&mut self, token: &Token) -> Option<()> {
-        if self.shift_pending || self.alphabet_pending {
+        if self.first.is_none() || self.case_pending || self.alphabet_pending {
             return None;
         }
-        self.greek = false;
         self.rest.push(new!(Continuation::Digit(
             Digit::of(&token.cmavo()?)?.decimal()?
         )));
-        self.upper_shift = false;
+        self.alphabet = None;
+        self.upper = None;
         Some(())
     }
 
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|series| series.first.is_some()))]
-    fn finish(self) -> Option<LetterSeries> {
-        (self.first.is_some() && !self.shift_pending && !self.alphabet_pending).then_some(self)
+    #[requires(self.first.is_some())]
+    #[ensures(true)]
+    fn compound(mut self, outer: Option<bool>) -> Option<Letter> {
+        let first = self.first.take()?.into_data();
+        if self.rest.is_empty() {
+            let base = match first {
+                LetterData::Single(base) if !self.marks.is_empty() => base,
+                LetterData::Marked { base, marks } if !self.marks.is_empty() => {
+                    self.marks.extend(marks);
+                    base
+                }
+                _ => return None,
+            };
+            self.marks.sort_unstable_by_key(|m| m.position());
+            let base = apply_case(base, self.explicit_case, outer)?;
+            return try_new!(Letter::Marked {
+                base,
+                marks: self.marks
+            })
+            .ok();
+        }
+        if !self.marks.is_empty() {
+            return None;
+        }
+        let LetterData::Single(first) = first else {
+            return None;
+        };
+        let mut group = vec![first];
+        for part in self.rest {
+            let ContinuationData::Letter(letter) = part.into_data() else {
+                return None;
+            };
+            let LetterData::Single(base) = letter.into_data() else {
+                return None;
+            };
+            group.push(base);
+        }
+        if let [a, b] = group.as_slice()
+            && let (Stem::Simple(Base::Latin(left)), Stem::Simple(Base::Latin(right))) =
+                (a.stem, b.stem)
+        {
+            let join = match (left, right) {
+                (Latin::F, Latin::I) => Some(Join::Fi),
+                (Latin::A, Latin::E) => Some(Join::Ae),
+                (Latin::I, Latin::J) => Some(Join::Ij),
+                (Latin::S, Latin::Z) => Some(Join::Eszett),
+                _ => None,
+            };
+            if let Some(join) = join {
+                if a.upper != b.upper {
+                    return None;
+                }
+                let base = try_new!(Cased {
+                    stem: Stem::Joined(join),
+                    upper: a.upper
+                })
+                .ok()?;
+                return Some(new!(Letter::Single(apply_case(
+                    base,
+                    self.explicit_case,
+                    outer
+                )?)));
+            }
+        }
+        if outer == Some(true) {
+            return None;
+        }
+        Some(new!(Letter::Group(group)))
     }
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|x|x.stem==base.stem))]
+fn apply_case(base: Cased, explicit: bool, outer: Option<bool>) -> Option<Cased> {
+    let Some(upper) = outer else {
+        return Some(base);
+    };
+    if matches!(base.stem, Stem::Simple(Base::Hebrew(_))) {
+        return Some(base);
+    }
+    if explicit && base.upper != upper {
+        return None;
+    }
+    try_new!(Cased {
+        stem: base.stem,
+        upper
+    })
+    .ok()
 }
 
 #[requires(true)]
@@ -7339,6 +7457,29 @@ mod tests {
     /// point, and its fractional side needs a written digit. A letter shift
     /// needs a letter target, a digit resets the case, and `tau` changes one
     /// letter. Any failure keeps every word of the label.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn letter_scope_and_compounds() {
+        for (body, glyphs) in [
+            ("ru'o jdari bu .iubu .ybu", "ъюы"),
+            ("ga'e je'o by. lo'a by. na'a by.", "בBb"),
+            ("tei je'o by. .ibu foi by.", "בִb"),
+            ("tei tei .abu .ebu foi .akut. bu foi", "ǽ"),
+            ("tei .bet. bu .daGEC. bu .xirik. bu foi", "בִּ"),
+            ("tei xykycydy foi", "xkcd"),
+            ("ru'o jy. re jy.", "ж2j"),
+            ("ga'e je'o tau by. lo'a xy.", "בX"),
+            ("ge'o tei lo'a .abu .ebu foi by.", "æβ"),
+        ] {
+            let source = format!("li {body}");
+            assert!(
+                formula_mathml(&source)[0].contains(&format!("<mi>{glyphs}</mi>")),
+                "{source}"
+            );
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
