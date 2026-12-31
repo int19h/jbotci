@@ -19,7 +19,6 @@ pub(super) fn NativeModal(
             class,
             aria_label: label,
             aria_describedby: description_id,
-            oncancel: move |_| on_dismiss.call(()),
             onmounted: move |_| {
                 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
                 spawn(async move {
@@ -28,9 +27,18 @@ pub(super) fn NativeModal(
                         const dialog = Array.from(jbotciShell.querySelectorAll('dialog'))
                             .find(element => element.id === {id});
                         if (dialog && !dialog.open) {{
-                            dialog.addEventListener('close', () => {{
-                                if (dialog.isConnected) dialog.querySelector('[data-modal-dismiss]')?.click();
-                            }}, {{ once: true }});
+                            let notified = false;
+                            const notify = () => {{
+                                if (!notified && dialog.isConnected) {{
+                                    notified = true;
+                                    dialog.querySelector('[data-modal-dismiss]')?.click();
+                                }}
+                            }};
+                            dialog.addEventListener('cancel', () => {{
+                                dialog.close();
+                                notify();
+                            }});
+                            dialog.addEventListener('close', notify, {{ once: true }});
                             dialog.showModal();
                         }}
                         return null;

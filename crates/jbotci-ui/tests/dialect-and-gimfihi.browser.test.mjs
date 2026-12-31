@@ -338,8 +338,14 @@ test("IPA reference keeps keyboard focus inside the modal", { skip: !baseUrl }, 
       assert.equal(await inside(), true);
     }
     await close.focus();
+    await dialog.evaluate((element) => {
+      window.__nativeCloseEvents = [];
+      for (const name of ["cancel", "close"]) element.addEventListener(name, () => window.__nativeCloseEvents.push(name));
+    });
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => window.__nativeCloseEvents.includes("close"));
+    assert.deepEqual(await page.evaluate(() => window.__nativeCloseEvents), ["cancel", "close"]);
     await page.waitForFunction(() => document.activeElement?.id === "gimfihi-ipa-help-trigger");
     await page.keyboard.press("Enter");
     await dialog.waitFor();

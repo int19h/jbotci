@@ -425,8 +425,14 @@ test("Remove dialog keeps keyboard focus and returns it on close", { skip: !base
       await page.keyboard.press("Tab");
       assert.equal(await dialog.evaluate((element) => document.activeElement === document.body || element.contains(document.activeElement)), true);
       await cancel.focus();
+      await dialog.evaluate((element) => {
+        window.__nativeCloseEvents = [];
+        for (const name of ["cancel", "close"]) element.addEventListener(name, () => window.__nativeCloseEvents.push(name));
+      });
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => window.__nativeCloseEvents.includes("close"));
+      assert.deepEqual(await page.evaluate(() => window.__nativeCloseEvents), ["cancel", "close"]);
       await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Remove");
       assert.equal(await focused(opener), true);
       await page.keyboard.press("Enter");
