@@ -420,9 +420,28 @@ test("Remove dialog keeps keyboard focus and returns it on close", { skip: !base
       await page.keyboard.press("Tab");
       await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
       await page.keyboard.press("Enter");
-      await waitCall(page, { type: "remove", after: entry.index + 1 });
-      await page.waitForFunction(() => document.activeElement?.closest(".settings-progress-row"));
+      const first = await waitCall(page, { type: "remove", after: entry.index + 1 });
+      const status = page.locator("#settings-embedding-status");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-embedding-status");
+      assert.match(await status.getAttribute("aria-label"), /Semantic search status:/);
       assert.equal(await opener.isDisabled(), true);
+      await release(page, first.index, { value: statusValue("not-installed", "absent", "absent", { removed: "F2LLM v2 330M", webGpuAvailable: true }) });
+      await page.getByText(REMOVED_LARGE, { exact: true }).waitFor();
+      assert.equal(await focused(status), true);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
+      await page.keyboard.press("Enter");
+      const second = await waitCall(page, { type: "remove", after: first.index + 1 });
+      await page.waitForFunction(() => document.activeElement?.id === "settings-embedding-status");
+      await release(page, second.index, { error: "Removal interrupted." });
+      const follow = await waitCall(page, { type: "status", after: second.index + 1, setupActive: false });
+      await release(page, follow.index, { value: readyValue("verified-current", "verified-current") });
+      await page.getByText("Removal interrupted.", { exact: true }).waitFor();
+      assert.equal(await focused(status), true);
     } finally { await context.close(); }
   });
 

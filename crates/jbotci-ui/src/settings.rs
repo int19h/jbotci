@@ -712,6 +712,7 @@ pub(super) fn embedding_settings_view(
         ])
     };
     let select_key = state.selected_model_key.clone();
+    let status_label = format!("Semantic search status: {}. {}", state.status, state.detail);
     let mut children = vec![
         page_find_wrap(page_find_text("Semantic search"), |children| {
             rsx! { h2 { {children} } }
@@ -763,7 +764,7 @@ pub(super) fn embedding_settings_view(
                 kv("Model", &state.model_size),
                 kv("Index", &state.index_size),
             ]),
-            |children| rsx! { div { class: "settings-kv-grid", {children} } },
+            move |children| rsx! { div { id: "settings-embedding-status", tabindex: "-1", aria_label: "{status_label}", class: "settings-kv-grid", {children} } },
         ),
         page_find_wrap(page_find_text(state.detail.as_str()), |children| {
             rsx! { p { class: "settings-help-text", {children} } }
@@ -969,7 +970,7 @@ pub(super) fn dispatch_embedding_settings_action(
             let key = embedding_settings.peek().selected_model_key.clone();
             remove_selected_embedding_model(embedding_settings, activity, &key);
             if embedding_settings.peek().is_busy() {
-                schedule_modal_focus("settings-remove-progress");
+                schedule_modal_focus("settings-embedding-status");
             }
         }
     }
@@ -1110,7 +1111,7 @@ pub(super) fn embedding_progress_view(state: &EmbeddingSettingsState) -> PageFin
                 rsx! { span { class: "settings-progress-label", {children} } }
             }),
         ]),
-        |children| rsx! { div { id: "settings-remove-progress", tabindex: "-1", class: "settings-progress-row", {children} } },
+        |children| rsx! { div { class: "settings-progress-row", {children} } },
     )
 }
 

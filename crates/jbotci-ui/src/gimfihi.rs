@@ -505,7 +505,9 @@ pub(super) async fn focus_modal_element_scheduled(element_id: &'static str) {
 #[ensures(true)]
 pub(super) async fn focus_modal_element_scheduled(element_id: &'static str) {
     let id = serde_json::to_string(element_id).expect("element ID is serializable");
-    let script = format!("document.getElementById({id})?.focus(); return null;");
+    let script = format!(
+        "Array.from(jbotciShell.querySelectorAll('[id]')).find(element => element.id === {id})?.focus(); return null;"
+    );
     let _ = eval_in_app_shell(&script).await;
 }
 
