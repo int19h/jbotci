@@ -4370,8 +4370,9 @@ fn fraction_groups(items: &[Cmavo]) -> Option<String> {
 
 /// A letter string as one identifier (§2.1, CLL §17.3). `ga'e` and `to'a`
 /// shift the following letters of an uninterrupted series up or down. A
-/// shift needs a letter target before a digit, another shift or the end of
-/// the string, and a digit ends the series, so the case resets to lower.
+/// shift needs a letter target before a digit, a replacement in the same
+/// category, or the end of the string. A case shift and an alphabet shift
+/// can both target the same letter. A digit resets both categories.
 /// `tau` is a LAU word: it forms one lerfu word with the basic letter after
 /// it and changes the case of that letter only, relative to the active
 /// shift. Decimal digits may follow the letters. Anything else keeps the
@@ -4395,7 +4396,7 @@ fn parse_letter_string(node: &model::LetterStringSyntax) -> Option<String> {
 }
 
 /// The state of a letter string while it is read: the text so far, the
-/// active case shift, and whether that shift still needs a letter target.
+/// active case and alphabet shifts, and whether each still needs a target.
 #[invariant(true)]
 #[derive(Default)]
 struct LetterSeries {
@@ -7280,6 +7281,41 @@ mod tests {
                 let source = format!("li {prefix}{body}");
                 assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
             }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_names_with_explicit_stress() {
+        for (name, expected) in [
+            ("ALfas", 'α'),
+            ("BEtas", 'β'),
+            ("GAMas", 'γ'),
+            ("DELtas", 'δ'),
+            ("Epsilon", 'ε'),
+            ("ZEtas", 'ζ'),
+            ("Etas", 'η'),
+            ("TEtas", 'θ'),
+            ("iOtas", 'ι'),
+            ("KApas", 'κ'),
+            ("LAMdas", 'λ'),
+            ("MUs", 'μ'),
+            ("NUs", 'ν'),
+            ("KSIs", 'ξ'),
+            ("Omikron", 'ο'),
+            ("PIs", 'π'),
+            ("ROs", 'ρ'),
+            ("SIGmas", 'σ'),
+            ("TAus", 'τ'),
+            ("Upsilon", 'υ'),
+            ("FIs", 'φ'),
+            ("XIs", 'χ'),
+            ("PSIs", 'ψ'),
+            ("omEgas", 'ω'),
+        ] {
+            let source = format!("li .{name}. bu");
+            assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
         }
     }
 
