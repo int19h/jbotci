@@ -6248,8 +6248,7 @@ fn render_vlacku_jvozba_pane_probe(open: bool) -> Element {
             },
         ],
     });
-    let drag = use_signal(|| None);
-    render_vlacku_jvozba_pane(pane, drag, GentufaOrthography::Latin)
+    render_vlacku_jvozba_pane(pane, GentufaOrthography::Latin)
 }
 
 #[test]
