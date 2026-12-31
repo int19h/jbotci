@@ -13,10 +13,11 @@ pub(super) enum GreekShort {
     FullName,
 }
 
-#[invariant(!name.is_empty() && lower != upper && !lower_tex.is_empty() && !upper_tex.is_empty())]
+#[invariant(!name.is_empty() && lower != upper && !explicit_name.is_empty() && !lower_tex.is_empty() && !upper_tex.is_empty())]
 #[derive(Clone, Copy)]
 pub(super) struct GreekLetter {
     pub name: &'static str,
+    pub explicit_name: &'static str,
     pub lower: char,
     pub upper: char,
     pub short: GreekShort,
@@ -30,6 +31,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
     vec![
         new!(GreekLetter {
             name: "alfas",
+            explicit_name: "álfas",
             lower: 'α',
             upper: 'Α',
             short: GreekShort::Bu(A),
@@ -38,6 +40,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "betas",
+            explicit_name: "bétas",
             lower: 'β',
             upper: 'Β',
             short: GreekShort::Simple(By),
@@ -46,6 +49,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "gamas",
+            explicit_name: "gámas",
             lower: 'γ',
             upper: 'Γ',
             short: GreekShort::Simple(Gy),
@@ -54,6 +58,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "deltas",
+            explicit_name: "déltas",
             lower: 'δ',
             upper: 'Δ',
             short: GreekShort::Simple(Dy),
@@ -62,6 +67,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "épsilon",
+            explicit_name: "épsilon",
             lower: 'ε',
             upper: 'Ε',
             short: GreekShort::Bu(E),
@@ -70,6 +76,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "zetas",
+            explicit_name: "zétas",
             lower: 'ζ',
             upper: 'Ζ',
             short: GreekShort::Simple(Zy),
@@ -78,6 +85,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "etas",
+            explicit_name: "étas",
             lower: 'η',
             upper: 'Η',
             short: GreekShort::Bu(Ehe),
@@ -86,6 +94,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "tetas",
+            explicit_name: "tétas",
             lower: 'θ',
             upper: 'Θ',
             short: GreekShort::Bu(Ty),
@@ -94,6 +103,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "ĭotas",
+            explicit_name: "ĭótas",
             lower: 'ι',
             upper: 'Ι',
             short: GreekShort::Bu(I),
@@ -102,6 +112,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "kapas",
+            explicit_name: "kápas",
             lower: 'κ',
             upper: 'Κ',
             short: GreekShort::Simple(Ky),
@@ -110,6 +121,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "lamdas",
+            explicit_name: "lámdas",
             lower: 'λ',
             upper: 'Λ',
             short: GreekShort::Simple(Ly),
@@ -118,6 +130,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "mus",
+            explicit_name: "mús",
             lower: 'μ',
             upper: 'Μ',
             short: GreekShort::Simple(My),
@@ -126,6 +139,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "nus",
+            explicit_name: "nús",
             lower: 'ν',
             upper: 'Ν',
             short: GreekShort::Simple(Ny),
@@ -134,6 +148,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "ksis",
+            explicit_name: "ksís",
             lower: 'ξ',
             upper: 'Ξ',
             short: GreekShort::FullName,
@@ -142,6 +157,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "ómikron",
+            explicit_name: "ómikron",
             lower: 'ο',
             upper: 'Ο',
             short: GreekShort::Bu(O),
@@ -150,6 +166,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "pis",
+            explicit_name: "pís",
             lower: 'π',
             upper: 'Π',
             short: GreekShort::Simple(Py),
@@ -158,6 +175,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "ros",
+            explicit_name: "rós",
             lower: 'ρ',
             upper: 'Ρ',
             short: GreekShort::Simple(Ry),
@@ -166,6 +184,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "sigmas",
+            explicit_name: "sígmas",
             lower: 'σ',
             upper: 'Σ',
             short: GreekShort::Simple(Sy),
@@ -174,6 +193,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "taŭs",
+            explicit_name: "táŭs",
             lower: 'τ',
             upper: 'Τ',
             short: GreekShort::Simple(Ty),
@@ -182,6 +202,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "úpsilon",
+            explicit_name: "úpsilon",
             lower: 'υ',
             upper: 'Υ',
             short: GreekShort::Bu(U),
@@ -190,6 +211,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "fis",
+            explicit_name: "fís",
             lower: 'φ',
             upper: 'Φ',
             short: GreekShort::Bu(Py),
@@ -198,6 +220,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "xis",
+            explicit_name: "xís",
             lower: 'χ',
             upper: 'Χ',
             short: GreekShort::Bu(Ky),
@@ -206,6 +229,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "psis",
+            explicit_name: "psís",
             lower: 'ψ',
             upper: 'Ψ',
             short: GreekShort::FullName,
@@ -214,6 +238,7 @@ pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
         }),
         new!(GreekLetter {
             name: "omegas",
+            explicit_name: "omégas",
             lower: 'ω',
             upper: 'Ω',
             short: GreekShort::Bu(Oho),
