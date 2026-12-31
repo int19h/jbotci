@@ -290,7 +290,7 @@ pub(super) fn render_gimfihi_ipa_help_modal(ipa_help_open: Signal<bool>) -> Elem
                         set_gimfihi_ipa_help_open(ipa_help_open, false);
                     } else if key == Key::Tab {
                         event.prevent_default();
-                        schedule_gimfihi_ipa_help_focus(GIMFIHI_IPA_HELP_CLOSE_ID);
+                        schedule_modal_focus(GIMFIHI_IPA_HELP_CLOSE_ID);
                     }
                 },
                 header { class: "gimfihi-ipa-help-header",
@@ -473,21 +473,21 @@ pub(super) fn set_gimfihi_ipa_help_open(mut ipa_help_open: Signal<bool>, open: b
     } else {
         GIMFIHI_IPA_HELP_TRIGGER_ID
     };
-    schedule_gimfihi_ipa_help_focus(focus_target);
+    schedule_modal_focus(focus_target);
 }
 
-#[requires(element_id == GIMFIHI_IPA_HELP_TRIGGER_ID || element_id == GIMFIHI_IPA_HELP_CLOSE_ID)]
+#[requires(!element_id.is_empty())]
 #[ensures(true)]
-pub(super) fn schedule_gimfihi_ipa_help_focus(element_id: &'static str) {
+pub(super) fn schedule_modal_focus(element_id: &'static str) {
     platform::schedule_visual_measure_task(move || async move {
-        focus_gimfihi_ipa_help_element_scheduled(element_id).await;
+        focus_modal_element_scheduled(element_id).await;
     });
 }
 
 #[cfg(target_arch = "wasm32")]
-#[requires(element_id == GIMFIHI_IPA_HELP_TRIGGER_ID || element_id == GIMFIHI_IPA_HELP_CLOSE_ID)]
+#[requires(!element_id.is_empty())]
 #[ensures(true)]
-pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'static str) {
+pub(super) async fn focus_modal_element_scheduled(element_id: &'static str) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -501,21 +501,18 @@ pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'stati
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-#[requires(element_id == GIMFIHI_IPA_HELP_TRIGGER_ID || element_id == GIMFIHI_IPA_HELP_CLOSE_ID)]
+#[requires(!element_id.is_empty())]
 #[ensures(true)]
-pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'static str) {
-    let script = if element_id == GIMFIHI_IPA_HELP_TRIGGER_ID {
-        r##"jbotciShell.querySelector("#gimfihi-ipa-help-trigger")?.focus(); return null;"##
-    } else {
-        r##"jbotciShell.querySelector("#gimfihi-ipa-help-close")?.focus(); return null;"##
-    };
-    let _ = eval_in_app_shell(script).await;
+pub(super) async fn focus_modal_element_scheduled(element_id: &'static str) {
+    let id = serde_json::to_string(element_id).expect("element ID is serializable");
+    let script = format!("document.getElementById({id})?.focus(); return null;");
+    let _ = eval_in_app_shell(&script).await;
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
-#[requires(element_id == GIMFIHI_IPA_HELP_TRIGGER_ID || element_id == GIMFIHI_IPA_HELP_CLOSE_ID)]
+#[requires(!element_id.is_empty())]
 #[ensures(true)]
-pub(super) async fn focus_gimfihi_ipa_help_element_scheduled(element_id: &'static str) {
+pub(super) async fn focus_modal_element_scheduled(element_id: &'static str) {
     let _ = element_id;
 }
 

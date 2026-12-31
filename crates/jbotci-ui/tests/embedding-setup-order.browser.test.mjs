@@ -375,9 +375,62 @@ async function fireDisabled(page, selector) {
   });
 }
 
+test("Remove dialog keeps keyboard focus and returns it on close", { skip: !baseUrl }, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    const { context, page, entry } = await openSettings(browser);
+    try {
+      const opener = page.locator(".embeddings-settings .settings-actions").first()
+        .getByRole("button", { name: "Remove", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Remove embedding model" });
+      const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+      const remove = dialog.getByRole("button", { name: "Remove", exact: true });
+      const focused = (locator) => locator.evaluate((element) => element === document.activeElement);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Cancel");
+      assert.equal(await focused(cancel), true);
+      await page.keyboard.press("Shift+Tab");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
+      assert.equal(await focused(remove), true);
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
+      assert.equal(await focused(cancel), true);
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
+      assert.equal(await focused(remove), true);
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
+      assert.equal(await focused(cancel), true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Remove");
+      assert.equal(await focused(opener), true);
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Cancel");
+      await page.keyboard.press("Enter");
+      await dialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Remove");
+      assert.equal(await focused(opener), true);
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Cancel");
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
+      await page.keyboard.press("Enter");
+      await waitCall(page, { type: "remove", after: entry.index + 1 });
+      await page.waitForFunction(() => document.activeElement?.closest(".settings-progress-row"));
+      assert.equal(await opener.isDisabled(), true);
+    } finally { await context.close(); }
+  });
+
+
 test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
+
 
   await t.test("model files override partial success and clear on selection", async () => {
     const { context, page, entry } = await openSettings(browser, { modelKey: MODEL_330, holdEntry: true });

@@ -787,18 +787,24 @@ pub(super) fn embedding_settings_view(
                 settings_action_button_view(
                     "Download",
                     "settings-action-button",
+                    "settings-download",
+                    None,
                     locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Download)),
                 ),
                 settings_action_button_view(
                     "Update",
                     "settings-action-button",
+                    "settings-update",
+                    None,
                     locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Update)),
                 ),
                 settings_action_button_view(
                     "Remove",
                     "settings-action-button danger",
+                    "settings-remove",
+                    None,
                     locked,
                     move || embedding_action.call(new!(EmbeddingSettingsAction::OpenRemove)),
                 ),
@@ -842,12 +848,16 @@ pub(super) fn embedding_remove_confirmation_view(
                     settings_action_button_view(
                         "Cancel",
                         "settings-action-button",
+                        "settings-remove-cancel",
+                        Some("settings-remove-confirm"),
                         locked,
                         move || embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     ),
                     settings_action_button_view(
                         "Remove",
                         "settings-action-button danger",
+                        "settings-remove-confirm",
+                        Some("settings-remove-cancel"),
                         locked,
                         move || embedding_action.call(new!(EmbeddingSettingsAction::ConfirmRemove)),
                     ),
@@ -855,13 +865,19 @@ pub(super) fn embedding_remove_confirmation_view(
                 |children| rsx! { div { class: "settings-actions", {children} } },
             ),
         ]),
-        |children| {
+        move |children| {
             rsx! {
                 div {
                     class: "settings-confirmation-popout",
                     role: "dialog",
                     aria_modal: "true",
                     aria_label: "Remove embedding model",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove));
+                        }
+                    },
                     div { class: "settings-confirmation-card", {children} }
                 }
             }
@@ -869,11 +885,13 @@ pub(super) fn embedding_remove_confirmation_view(
     )
 }
 
-#[requires(!label.is_empty() && !class_name.is_empty())]
+#[requires(!label.is_empty() && !class_name.is_empty() && !id.is_empty())]
 #[ensures(true)]
 pub(super) fn settings_action_button_view(
     label: &'static str,
     class_name: &'static str,
+    id: &'static str,
+    tab_target: Option<&'static str>,
     disabled: bool,
     action: impl Fn() + Clone + 'static,
 ) -> PageFindNode {
@@ -882,8 +900,17 @@ pub(super) fn settings_action_button_view(
         rsx! {
             button {
                 class: class_name,
+                id,
                 r#type: "button",
                 disabled,
+                onkeydown: move |event| {
+                    if event.key() == Key::Tab {
+                        if let Some(target) = tab_target {
+                            event.prevent_default();
+                            schedule_modal_focus(target);
+                        }
+                    }
+                },
                 onclick: move |_| action(),
                 {children}
             }
@@ -926,6 +953,7 @@ pub(super) fn dispatch_embedding_settings_action(
                     return;
                 }
                 state.remove_confirmation_open = true;
+                schedule_modal_focus("settings-remove-cancel");
             });
         }
         data!(EmbeddingSettingsAction::CancelRemove) => {
@@ -934,11 +962,15 @@ pub(super) fn dispatch_embedding_settings_action(
                     return;
                 }
                 state.remove_confirmation_open = false;
+                schedule_modal_focus("settings-remove");
             });
         }
         data!(EmbeddingSettingsAction::ConfirmRemove) => {
             let key = embedding_settings.peek().selected_model_key.clone();
             remove_selected_embedding_model(embedding_settings, activity, &key);
+            if embedding_settings.peek().is_busy() {
+                schedule_modal_focus("settings-remove-progress");
+            }
         }
     }
 }
@@ -1078,7 +1110,7 @@ pub(super) fn embedding_progress_view(state: &EmbeddingSettingsState) -> PageFin
                 rsx! { span { class: "settings-progress-label", {children} } }
             }),
         ]),
-        |children| rsx! { div { class: "settings-progress-row", {children} } },
+        |children| rsx! { div { id: "settings-remove-progress", tabindex: "-1", class: "settings-progress-row", {children} } },
     )
 }
 
