@@ -1585,15 +1585,29 @@ test("real worker reports denied site data before recommending setup", { skip: !
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
         if (message?.type === "setup") window.setupCalls++;
+        if (message?.payload?.modelCatalog && ["status", "search"].includes(message.type)) {
+          const receive = event => {
+            if (event.data.id !== message.id) return;
+            this.removeEventListener("message", receive);
+            window.embeddingReply = event.data;
+          };
+          this.addEventListener("message", receive);
+        }
         return post.call(this, message, ...rest);
       };
     });
     const page = await context.newPage();
     for (const [path, selector] of [[DICTIONARY_PATH, ".dictionary-empty"], [CLL_PATH, ".cll-search-message"]]) {
       await page.goto(origin + basePath + path);
+      await page.waitForFunction(() => window.embeddingReply, null, { timeout: STARTUP_WAIT });
+      const reply = await page.evaluate(() => window.embeddingReply);
+      assert.equal(reply.value?.error?.reason, "unavailable", JSON.stringify(reply));
       await assertNotice(page, selector, BLOCKED, "Settings");
     }
     await page.goto(origin + basePath + "/settings");
+    await page.waitForFunction(() => window.embeddingReply, null, { timeout: STARTUP_WAIT });
+    const reply = await page.evaluate(() => window.embeddingReply);
+    assert.equal(reply.value?.modelFiles?.state, "unavailable", JSON.stringify(reply));
     await page.getByText(BLOCKED_DETAIL, { exact: true }).waitFor();
     const actions = page.locator(".embeddings-settings .settings-actions").first();
     for (const label of ["Download", "Update"]) {
