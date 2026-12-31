@@ -355,7 +355,7 @@ fn write_tex_hexadecimal_run(run: &mut String, output: &mut impl Write) -> io::R
 }
 
 #[requires(!text.is_empty()
-    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'π' | 'φ' | 'ℵ')))]
+    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'ℵ') || super::greek::GREEK.iter().any(|letter| character == letter.lower || character == letter.upper)))]
 #[ensures(true)]
 fn write_tex_identifier(
     text: &str,
@@ -363,6 +363,49 @@ fn write_tex_identifier(
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
+    if text.chars().any(|character| {
+        super::greek::GREEK
+            .iter()
+            .any(|letter| character == letter.lower || character == letter.upper)
+    }) {
+        let multiple = text.chars().count() > 1;
+        if multiple {
+            output.write_all(b"\\mathrm{")?;
+        }
+        for character in text.chars() {
+            if character == '\'' {
+                output.write_all(b"\\text{'}")?;
+                continue;
+            }
+            if ascii && character == 'ℵ' {
+                output.write_all(b"{\\aleph}")?;
+                continue;
+            }
+            if ascii {
+                if let Some(letter) = super::greek::GREEK
+                    .iter()
+                    .find(|letter| character == letter.lower || character == letter.upper)
+                {
+                    let tex = if character == letter.lower {
+                        letter.lower_tex
+                    } else {
+                        letter.upper_tex
+                    };
+                    if multiple {
+                        write!(output, "{{{tex}}}")?;
+                    } else {
+                        output.write_all(tex.as_bytes())?;
+                    }
+                    continue;
+                }
+            }
+            write!(output, "{character}")?;
+        }
+        if multiple {
+            output.write_all(b"}")?;
+        }
+        return Ok(());
+    }
     match text {
         "π" if ascii => output.write_all(b"\\pi"),
         "φ" if ascii => output.write_all(b"\\varphi"),
@@ -1728,6 +1771,81 @@ pub(super) mod tests {
         let mut output = Vec::new();
         write_tex_body_with_ascii(&expression, true, &mut output).expect("ASCII TeX");
         assert_eq!(output, b"\\infty");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_identifier_formats() {
+        for (text, expected) in [
+            ("α", "\\alpha"),
+            ("β", "\\beta"),
+            ("γ", "\\gamma"),
+            ("δ", "\\delta"),
+            ("ε", "\\epsilon"),
+            ("ζ", "\\zeta"),
+            ("η", "\\eta"),
+            ("θ", "\\theta"),
+            ("ι", "\\iota"),
+            ("κ", "\\kappa"),
+            ("λ", "\\lambda"),
+            ("μ", "\\mu"),
+            ("ν", "\\nu"),
+            ("ξ", "\\xi"),
+            ("ο", "o"),
+            ("π", "\\pi"),
+            ("ρ", "\\rho"),
+            ("σ", "\\sigma"),
+            ("τ", "\\tau"),
+            ("υ", "\\upsilon"),
+            ("φ", "\\varphi"),
+            ("χ", "\\chi"),
+            ("ψ", "\\psi"),
+            ("ω", "\\omega"),
+            ("Α", "A"),
+            ("Β", "B"),
+            ("Γ", "\\Gamma"),
+            ("Δ", "\\Delta"),
+            ("Ε", "E"),
+            ("Ζ", "Z"),
+            ("Η", "H"),
+            ("Θ", "\\Theta"),
+            ("Ι", "I"),
+            ("Κ", "K"),
+            ("Λ", "\\Lambda"),
+            ("Μ", "M"),
+            ("Ν", "N"),
+            ("Ξ", "\\Xi"),
+            ("Ο", "O"),
+            ("Π", "\\Pi"),
+            ("Ρ", "P"),
+            ("Σ", "\\Sigma"),
+            ("Τ", "T"),
+            ("Υ", "\\Upsilon"),
+            ("Φ", "\\Phi"),
+            ("Χ", "X"),
+            ("Ψ", "\\Psi"),
+            ("Ω", "\\Omega"),
+        ] {
+            let mut output = Vec::new();
+            write_tex_body_with_ascii(&identifier(text, 0), true, &mut output).unwrap();
+            assert_eq!(output, expected.as_bytes(), "{text}");
+        }
+        let expression = identifier("αb", 0);
+        let mut output = Vec::new();
+        write_tex_body_with_ascii(&expression, true, &mut output).unwrap();
+        assert_eq!(output, b"\\mathrm{{\\alpha}b}");
+        output.clear();
+        write_inline_mathml(&expression, Indentation::compact(), &mut output).unwrap();
+        assert!(String::from_utf8(output).unwrap().contains("<mi>αb</mi>"));
+        let mut output = Vec::new();
+        write_mekso_linear(&expression, &mut output).unwrap();
+        assert_eq!(output, "αb".as_bytes());
+        let json = serde_json::to_string(&expression).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MeksoExpr>(&json).unwrap(),
+            expression
+        );
     }
 
     #[test]
