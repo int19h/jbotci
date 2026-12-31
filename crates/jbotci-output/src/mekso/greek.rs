@@ -1,9 +1,8 @@
 //! The assignments in CLL 17.16.
 
-use std::sync::LazyLock;
-
 use bityzba::{invariant, new};
 use jbotci_morphology::Cmavo;
+use jbotci_process_table::ProcessTable;
 
 #[invariant(::Simple(..) => true)]
 #[invariant(::Bu(..) => true)]
@@ -27,7 +26,7 @@ pub(super) struct GreekLetter {
 
 use Cmavo::*;
 
-pub(super) static GREEK: LazyLock<Vec<GreekLetter>> = LazyLock::new(|| {
+pub(super) static GREEK: ProcessTable<Vec<GreekLetter>> = ProcessTable::new(|| {
     vec![
         new!(GreekLetter {
             name: "alfas",
