@@ -577,14 +577,25 @@ test("gimfihi closes row errors after Back to a partial preset", { skip: !baseUr
   }
 });
 
-test("gimfihi closes row errors after Back from a refused Generate with no prior result", { skip: !baseUrl }, async (t) => {
+test("gimfihi leaves the page on Back from a refused Generate and clears the alert on Forward", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
-  const opened = await openPage(browser, "/gimfihi");
+  const opened = await openPage(browser, "/settings");
   const { context, page, traps } = opened;
   const languages = page.locator("input.gimfihi-lang-input");
   const words = page.locator("input.gimfihi-word-input");
   try {
+    await page.locator(".settings-page").waitFor({ timeout: 120000 });
+    await page.evaluate(() => {
+      window.__incompleteInputStartDocument = true;
+      const link = document.createElement("a");
+      link.id = "incomplete-input-gimfihi-link";
+      link.href = "/gimfihi";
+      link.textContent = "Open gimfihi";
+      document.body.appendChild(link);
+    });
+    await page.locator("#incomplete-input-gimfihi-link").click();
+    await page.waitForFunction(() => !window.__incompleteInputStartDocument, null, { timeout: 60000 });
     await languages.first().waitFor({ timeout: 120000 });
     await page.waitForFunction(
       () => location.href.includes("preset=1995") && location.href.includes("source="),
@@ -594,15 +605,22 @@ test("gimfihi closes row errors after Back from a refused Generate with no prior
     assert.equal(await languages.count(), 6);
     assert.equal(await languages.first().inputValue(), "cmn");
     assert.equal(await words.first().inputValue(), "");
-    await languages.first().fill("Old English");
+    await languages.first().click();
+    await languages.first().press("ControlOrMeta+a");
+    await languages.first().press("Backspace");
+    await languages.first().pressSequentially("Old English");
     await page.locator("button.gimfihi-generate-button").click();
     await rowAlerts(page).filter({ hasText: languageAlert("old english") }).waitFor();
     await page.goBack();
+    await page.waitForFunction(() => location.pathname === "/settings", null, { timeout: 30000 });
+    await page.locator(".settings-page").waitFor({ timeout: 30000 });
+    await page.goForward();
     await page.waitForFunction(
       () => {
         const wordInputs = [...document.querySelectorAll("input.gimfihi-word-input")];
         const langInputs = [...document.querySelectorAll("input.gimfihi-lang-input")];
         return (
+          location.pathname === "/gimfihi" &&
           wordInputs.length === 6 &&
           wordInputs.every((input) => input.value === "") &&
           langInputs[0] &&
