@@ -1601,13 +1601,20 @@ pub(super) fn render_orthography_switch(
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 const DIALECT_EDITOR_SCROLL_CONTROLLER: &str = r#"(() => {
+    const shells = window[Symbol.for('jbotci.shellControllers')] ??= new Map();
+    let controllers = shells.get(jbotciShellKey);
+    if (!controllers) {
+        controllers = new Map();
+        shells.set(jbotciShellKey, controllers);
+    }
     if (jbotciShell.__jbotciDialectEditorSync) {
         jbotciShell.__jbotciDialectEditorSync();
         return;
     }
+    let disposed = false;
     const root = jbotciShell instanceof Document ? jbotciShell.documentElement : jbotciShell;
     const syncWrap = (wrap) => {
-        if (!wrap || !wrap.isConnected) { return; }
+        if (disposed || !wrap || !wrap.isConnected) { return; }
         const ta = wrap.querySelector('textarea');
         const pre = wrap.querySelector('pre');
         if (!ta || !pre) { return; }
@@ -1629,6 +1636,7 @@ const DIALECT_EDITOR_SCROLL_CONTROLLER: &str = r#"(() => {
     const observed = new WeakSet();
     const resizeObserver = typeof ResizeObserver === 'function'
         ? new ResizeObserver((entries) => {
+            if (disposed) { return; }
             for (const entry of entries) {
                 const wrap = entry.target.closest('[data-dialect-editor]');
                 if (wrap) { syncWrap(wrap); }
@@ -1636,7 +1644,7 @@ const DIALECT_EDITOR_SCROLL_CONTROLLER: &str = r#"(() => {
         })
         : null;
     const attach = (wrap) => {
-        if (!wrap || !wrap.isConnected) { return; }
+        if (disposed || !wrap || !wrap.isConnected) { return; }
         const ta = wrap.querySelector('textarea');
         const pre = wrap.querySelector('pre');
         if (resizeObserver) {
@@ -1646,18 +1654,22 @@ const DIALECT_EDITOR_SCROLL_CONTROLLER: &str = r#"(() => {
         syncWrap(wrap);
     };
     const syncAll = () => {
+        if (disposed) { return; }
         jbotciShell.querySelectorAll('[data-dialect-editor]').forEach(attach);
     };
     // scroll does not bubble, so capture it on jbotciShell for every dialect editor.
-    jbotciShell.addEventListener('scroll', (event) => {
+    const onScroll = (event) => {
+        if (disposed) { return; }
         const target = event.target;
         if (!(target instanceof HTMLTextAreaElement)) { return; }
         const wrap = target.closest('[data-dialect-editor]');
         if (wrap) { syncWrap(wrap); }
-    }, true);
+    };
+    jbotciShell.addEventListener('scroll', onScroll, true);
     // Re-apply offsets after content or DOM mutations so a copy that grew or
     // shrank after input, paste, picker change, or dialect switch never stays clamped.
     const mutationObserver = new MutationObserver((records) => {
+        if (disposed) { return; }
         const dirty = new Set();
         let scan = false;
         for (const record of records) {
@@ -1681,9 +1693,30 @@ const DIALECT_EDITOR_SCROLL_CONTROLLER: &str = r#"(() => {
         mutationObserver.observe(root, { childList: true, characterData: true, subtree: true });
     }
     window.addEventListener('resize', syncAll);
-    if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(syncAll);
+    const fontsReady = document.fonts?.ready;
+    const fontsTarget = fontsReady ? new EventTarget() : null;
+    const onFontsSettled = () => { syncAll(); };
+    if (fontsTarget) {
+        fontsTarget.addEventListener('settled', onFontsSettled, { once: true });
+        const settle = fontsTarget.dispatchEvent.bind(fontsTarget, new Event('settled'));
+        fontsReady.then(settle, settle);
     }
+    const dispose = () => {
+        if (disposed) { return; }
+        disposed = true;
+        jbotciShell.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', syncAll);
+        mutationObserver.disconnect();
+        if (resizeObserver) { resizeObserver.disconnect(); }
+        if (fontsTarget) { fontsTarget.removeEventListener('settled', onFontsSettled); }
+        if (jbotciShell.__jbotciDialectEditorSync === syncAll) {
+            delete jbotciShell.__jbotciDialectEditorSync;
+        }
+        if (controllers.get('dialect-editor-scroll') === dispose) {
+            controllers.delete('dialect-editor-scroll');
+        }
+    };
+    controllers.set('dialect-editor-scroll', dispose);
     jbotciShell.__jbotciDialectEditorSync = syncAll;
     syncAll();
 })();"#;
@@ -4462,7 +4495,10 @@ pub(super) fn use_shell_dom_handlers(
     let handlers = use_hook(|| Rc::new(std::cell::RefCell::new(None::<ShellDomHandlers>)));
     use_drop({
         let handlers = handlers.clone();
-        move || drop(handlers.borrow_mut().take())
+        move || {
+            drop(handlers.borrow_mut().take());
+            super::browser_dom::dispose_shell_controllers();
+        }
     });
 
     let tooltip_pointer = use_callback(|event| position_dictionary_tooltip_from_event(&event));
@@ -4617,6 +4653,7 @@ pub(super) fn use_shell_dom_handlers(
 ) -> impl FnMut() {
     let layout_slot = use_desktop_bridge_slot();
     let tooltip_slot = use_desktop_bridge_slot();
+    use_drop(move || super::desktop_dom::dispose_shell_controllers(mount));
     let overlay_pending = use_hook(|| Rc::new(Cell::new(false)));
     move || {
         let overlay_pending = overlay_pending.clone();
