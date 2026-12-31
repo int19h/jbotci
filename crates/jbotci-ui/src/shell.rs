@@ -369,7 +369,6 @@ pub(super) fn AppShell() -> Element {
     let mut last_page_find_route = use_signal(move || initial_last_page_find_route);
     let jvozba_pane = use_signal(load_vlacku_jvozba_pane_state);
     let jvozba_available = use_signal(vlacku_jvozba_available);
-    let jvozba_drag = use_signal(|| None::<VlackuJvozbaDragState>);
     let initial_input_text = initial_gentufa_input_text;
     let initial_parsed_text = initial_gentufa_parsed_text;
     let initial_dialect = initial_gentufa_dialect.clone();
@@ -475,7 +474,6 @@ pub(super) fn AppShell() -> Element {
         vlacku_controls,
         jvozba_pane,
         jvozba_available,
-        jvozba_drag,
         gimfihi_draft_state,
         gimfihi_committed_state,
         gimfihi_result,
@@ -1908,7 +1906,6 @@ pub(super) struct RoutePageSignals {
     pub(super) vlacku_controls: VlackuControlsState,
     pub(super) jvozba_pane: Signal<VlackuJvozbaPaneState>,
     pub(super) jvozba_available: Signal<bool>,
-    pub(super) jvozba_drag: Signal<Option<VlackuJvozbaDragState>>,
     pub(super) gimfihi_draft_state: Signal<GimfihiWebState>,
     pub(super) gimfihi_committed_state: Signal<GimfihiWebState>,
     pub(super) gimfihi_result: Signal<GimfihiAsyncResultState>,
@@ -1952,7 +1949,6 @@ pub(super) fn route_find_view(
                 jvozba_available: pages.jvozba_available,
                 pending_cukta_scroll: pages.pending_cukta_scroll,
             },
-            pages.jvozba_drag,
             base_path,
             orthography,
             pages.load_more.call(()),
