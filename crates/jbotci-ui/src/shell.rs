@@ -875,13 +875,13 @@ pub(super) fn AppShell() -> Element {
             schedule_vlacku_url_push(vlacku_push_route, &vlacku_url_route_location, &state, None);
         }
     });
+    let gimfihi_url_navigator = navigator();
     let gimfihi_url_route_location = current_route_location.clone();
-    let gimfihi_url_history = app_history.clone();
     use_effect(move || {
         if *route.read() == AppRoute::Gimfihi {
             let state = gimfihi_committed_state.read().clone();
-            push_gimfihi_url(
-                gimfihi_url_history.clone(),
+            sync_gimfihi_url(
+                gimfihi_url_navigator,
                 pending_local_route_writes,
                 &gimfihi_url_route_location,
                 &state,
