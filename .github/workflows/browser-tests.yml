@@ -26,8 +26,8 @@ env:
   PLAYWRIGHT_VERSION: 1.65.1
 
 jobs:
-  browser-tests:
-    name: Browser tests (Chromium)
+  browser-build:
+    name: Build browser tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -44,7 +44,6 @@ jobs:
           {
             printf 'CARGO_TARGET_DIR=%s/cargo-target/browser-tests\n' "${RUNNER_TEMP}"
             printf 'BROWSER_TOOLS_DIR=%s/browser-tools\n' "${RUNNER_TEMP}"
-            printf 'PLAYWRIGHT_DIR=%s/playwright\n' "${RUNNER_TEMP}"
           } >> "${GITHUB_ENV}"
 
       - name: Check out source
@@ -102,14 +101,6 @@ jobs:
           "${bin_dir}/dx" --version
           "${bin_dir}/wasm-bindgen" --version
 
-      - name: Install pinned Playwright and Chromium
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "${PLAYWRIGHT_DIR}"
-          npm install --no-save --prefix "${PLAYWRIGHT_DIR}" "playwright-core@${PLAYWRIGHT_VERSION}"
-          "${PLAYWRIGHT_DIR}/node_modules/.bin/playwright-core" install --with-deps chromium
-
       - name: Build debug web app
         shell: bash
         run: |
@@ -143,12 +134,89 @@ jobs:
             --out-dir "${public_dir}/lifecycle" \
             "${CARGO_TARGET_DIR}/wasm32-unknown-unknown/wasm-dev/examples/browser_lifecycle.wasm"
 
-      - name: Run browser tests in Chromium
+      - name: Archive browser app and harnesses
+        run: |
+          tar --dereference -C "${CARGO_TARGET_DIR}/dx/jbotci-app/debug/web/public" -cf "${RUNNER_TEMP}/browser-public.tar" .
+
+      - name: Upload browser app and harnesses
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-public
+          path: ${{ runner.temp }}/browser-public.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  browser-checks:
+    name: Browser tests (part ${{ matrix.part }})
+    needs: browser-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Set browser paths
+        shell: bash
+        run: |
+          {
+            printf 'BROWSER_PUBLIC=%s/browser-public\n' "${RUNNER_TEMP}"
+            printf 'PLAYWRIGHT_DIR=%s/playwright\n' "${RUNNER_TEMP}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pinned Playwright and Chromium
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "${PLAYWRIGHT_DIR}"
+          npm install --no-save --prefix "${PLAYWRIGHT_DIR}" "playwright-core@${PLAYWRIGHT_VERSION}"
+          "${PLAYWRIGHT_DIR}/node_modules/.bin/playwright-core" install --with-deps chromium
+
+      - name: Download browser app and harnesses
+        uses: actions/download-artifact@v4
+        with:
+          name: browser-public
+          path: ${{ runner.temp }}
+
+      - name: Extract browser app and harnesses
+        run: |
+          mkdir -p "${BROWSER_PUBLIC}"
+          tar -C "${BROWSER_PUBLIC}" -xf "${RUNNER_TEMP}/browser-public.tar"
+
+      - name: Run browser tests in Chromium
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
           python3 tools/browser_tests.py \
-            --public-dir "${CARGO_TARGET_DIR}/dx/jbotci-app/debug/web/public" \
+            --public-dir "${BROWSER_PUBLIC}" \
             --browser chromium \
             --playwright-module "${PLAYWRIGHT_DIR}/node_modules/playwright-core" \
-            --concurrency 2
+            --concurrency 2 \
+            --part "${PART}" --parts 6
+
+  browser-result:
+    name: Browser tests (Chromium)
+    if: ${{ always() }}
+    needs: [browser-build, browser-checks]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all browser checks
+        env:
+          BUILD: ${{ needs.browser-build.result }}
+          CHECKS: ${{ needs.browser-checks.result }}
+        run: |
+          test "$BUILD" = success
+          test "$CHECKS" = success

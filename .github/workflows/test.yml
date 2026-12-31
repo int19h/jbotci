@@ -12,6 +12,7 @@ permissions:
 
 env:
   RUSTUP_HOME: /usr/local/rustup
+  NODE_VERSION: 24.14.0
 
 concurrency:
   group: test-${{ github.ref }}
@@ -63,8 +64,8 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-cache
         run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_vendored_locks tools.tests.test_process_tables tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
 
-      - name: Test text artifact selection
-        run: python3 -m unittest tools.tests.test_ci_text_artifacts -v
+      - name: Test check artifact selection
+        run: python3 -m unittest tools.tests.test_ci_text_artifacts tools.tests.test_ci_normal_artifacts -v
 
       - name: Test Cargo advisory tooling
         run: python3 -m unittest tools.tests.test_cargo_advisories -v
@@ -98,7 +99,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       JBOTCI_GIT_COMMIT: ${{ github.sha }}
       JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
-      NODE_VERSION: 24.14.0
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
       # the 16 GB runner twice and exited 137 while compiling `jbotci-syntax`.
       CARGO_BUILD_JOBS: 1
@@ -187,8 +187,17 @@ jobs:
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore
 
+      # Keep the complete workspace units in the cache, including the tests
+      # that run on other runners.
+      - name: Build workspace tests with import feature
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook --no-run
+
+      # These features are enabled only by the two excluded packages.
       - name: Run workspace tests with import feature
-        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook,jbotci-morphology/lujvo_search_counter,jbotci-morphology/cmevla_boundary_counter --tests --exclude jbotci-workspace --exclude jbotci-jvozba
+
+      - name: Run workspace doc tests
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook --doc
 
       # The memory probe tests check that a finished request owns no live
       # bytes (#1335). They need the memory_probe feature of jbotci-server,
@@ -243,14 +252,14 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target/vendor-annotate-snippets
         run: cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml
 
+      # Restores check unit inputs, and every test runs again on every run.
+      # A failed test in another job cannot make a cached unit incorrect.
       - name: Save cargo home cache
         if: ${{ success() && github.event_name != 'pull_request' && steps.cargo-home-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ env.CARGO_HOME }}
           key: ${{ steps.cargo-home-cache.outputs.cache-primary-key }}
-
-      # Save compiled artifacts only after the job succeeds.
       - name: Save test target cache
         if: ${{ success() && github.event_name != 'pull_request' }}
         uses: actions/cache/save@v5
@@ -259,7 +268,7 @@ jobs:
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
 
   text-programs:
-    name: Text check programs
+    name: Check programs
     needs: build-image
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -269,7 +278,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       JBOTCI_GIT_COMMIT: ${{ github.sha }}
       JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
-      NODE_VERSION: 24.14.0
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
       # the 16 GB runner twice and exited 137 while compiling `jbotci-syntax`.
       CARGO_BUILD_JOBS: 1
@@ -316,6 +324,13 @@ jobs:
             git -C "${repository}" config --show-origin --list > /dev/null
           done
 
+      # llama-cpp-sys-4 watches PATH. Cargo tests saves the cache, so this
+      # job needs the same PATH to reuse it.
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Mark the start of Cargo work
         run: python3 -m tools.cargo_inputs begin
 
@@ -345,13 +360,15 @@ jobs:
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore
 
-      - name: Build text check programs
+      - name: Build check programs
         run: |
-          python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook --test tree_parity --test blocks_grammar_order --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/text-programs.jsonl"
+          python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/text-programs.jsonl"
+          cargo metadata --locked --format-version 1 --no-deps > "${RUNNER_TEMP}/workspace-metadata.json"
           python3 -m tools.ci_text_artifacts "${RUNNER_TEMP}/text-programs.jsonl" "${RUNNER_TEMP}/text-programs"
-          tar -C "${RUNNER_TEMP}/text-programs" -cf "${RUNNER_TEMP}/text-programs.tar" xtask-full tree_parity blocks_grammar_order
+          python3 -m tools.ci_normal_artifacts "${RUNNER_TEMP}/text-programs.jsonl" "${RUNNER_TEMP}/workspace-metadata.json" "${RUNNER_TEMP}/text-programs/normal"
+          tar -C "${RUNNER_TEMP}/text-programs" -cf "${RUNNER_TEMP}/text-programs.tar" xtask-full tree_parity blocks_grammar_order normal
 
-      - name: Upload text check programs
+      - name: Upload check programs
         uses: actions/upload-artifact@v4
         with:
           name: text-check-programs
@@ -359,54 +376,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  text-parity:
-    name: Text checks (parity)
-    needs: [build-image, text-programs]
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ needs.build-image.outputs.image }}
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - name: Download text check programs
-        uses: actions/download-artifact@v4
-        with:
-          name: text-check-programs
-          path: ${{ runner.temp }}
-      - name: Extract text check programs
-        run: |
-          mkdir -p "${RUNNER_TEMP}/text-programs"
-          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
-      - name: Run Text checks (parity)
-        run: cd xtask-full && "${RUNNER_TEMP}/text-programs/tree_parity" --ignored --nocapture
-
-  text-blocks:
-    name: Text checks (blocks)
-    needs: [build-image, text-programs]
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ needs.build-image.outputs.image }}
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - name: Download text check programs
-        uses: actions/download-artifact@v4
-        with:
-          name: text-check-programs
-          path: ${{ runner.temp }}
-      - name: Extract text check programs
-        run: |
-          mkdir -p "${RUNNER_TEMP}/text-programs"
-          tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
-      - name: Run Text checks (blocks)
-        run: cd xtask-full && "${RUNNER_TEMP}/text-programs/blocks_grammar_order" --ignored --nocapture
-
-  text-fixtures:
-    name: Text checks (fixtures ${{ matrix.part }})
+  text-checks:
+    name: Checks (${{ matrix.check }})
     needs: [build-image, text-programs]
     runs-on: ubuntu-latest
     container:
@@ -414,39 +385,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        check: [parity, blocks, fixtures-1, fixtures-2, fixtures-3, fixtures-4, normal-workspace, normal-jvozba]
     steps:
       - name: Check out source
         uses: actions/checkout@v6
         with:
           submodules: recursive
-      - name: Download text check programs
+      - name: Download check programs
         uses: actions/download-artifact@v4
         with:
           name: text-check-programs
           path: ${{ runner.temp }}
-      - name: Extract text check programs
+      - name: Extract check programs
         run: |
           mkdir -p "${RUNNER_TEMP}/text-programs"
           tar -C "${RUNNER_TEMP}/text-programs" -xf "${RUNNER_TEMP}/text-programs.tar"
-      - name: Run Text checks (fixtures ${{ matrix.part }})
+      - name: Run check
+        env:
+          CHECK: ${{ matrix.check }}
         run: |
-          "${RUNNER_TEMP}/text-programs/xtask-full" fixture-test --profile all --part ${{ matrix.part }} --parts 4
+          case "$CHECK" in
+            parity) cd xtask-full; "${RUNNER_TEMP}/text-programs/tree_parity" --ignored --nocapture ;;
+            blocks) cd xtask-full; "${RUNNER_TEMP}/text-programs/blocks_grammar_order" --ignored --nocapture ;;
+            fixtures-[1-4]) "${RUNNER_TEMP}/text-programs/xtask-full" fixture-test --profile all --part "${CHECK#fixtures-}" --parts 4 ;;
+            normal-workspace|normal-jvozba)
+              group="${CHECK#normal-}"
+              if [ "$group" = jvozba ]; then cd crates/jbotci-jvozba; fi
+              found=false
+              for test_binary in "${RUNNER_TEMP}"/text-programs/normal/"$group"/*; do
+                [ -f "$test_binary" ] || continue
+                found=true
+                "$test_binary"
+              done
+              [ "$found" = true ] ;;
+            *) echo "Unknown text check: $CHECK" >&2; exit 1 ;;
+          esac
 
   text-checks-result:
-    name: Text checks result
+    name: Check results
     if: ${{ always() }}
-    needs: [text-programs, text-parity, text-blocks, text-fixtures]
+    needs: [text-programs, text-checks]
     runs-on: ubuntu-latest
     steps:
-      - name: Require all text checks
+      - name: Require all checks
         env:
           PROGRAMS: ${{ needs.text-programs.result }}
-          PARITY: ${{ needs.text-parity.result }}
-          BLOCKS: ${{ needs.text-blocks.result }}
-          FIXTURES: ${{ needs.text-fixtures.result }}
+          CHECKS: ${{ needs.text-checks.result }}
         run: |
           test "$PROGRAMS" = success
-          test "$PARITY" = success
-          test "$BLOCKS" = success
-          test "$FIXTURES" = success
+          test "$CHECKS" = success
