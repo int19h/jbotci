@@ -302,6 +302,51 @@ async function reopenSavedDialects(page, rows) {
   assert.deepEqual(await savedDialects(page), JSON.parse(storedDialects(rows)));
 }
 
+test("IPA reference keeps keyboard focus inside the modal", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openApp(browser, "/gimfihi");
+  try {
+    const opener = page.getByRole("button", { name: "Open IPA input quick reference" });
+    const dialog = page.getByRole("dialog", { name: "IPA input quick reference" });
+    const close = dialog.getByRole("button", { name: "Close IPA input quick reference" });
+    const inside = () => dialog.evaluate((el) => document.activeElement === document.body || el.contains(document.activeElement));
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === "gimfihi-ipa-help-close");
+    assert.equal(await dialog.evaluate((el) => el.matches(":modal")), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await inside(), true);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await inside(), true);
+    await dialog.getByText("Accepted symbols and classic-scoring reductions").click();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await inside(), true);
+    for (const shortcut of ["Control+f", "Meta+f"]) {
+      await page.keyboard.press(shortcut);
+      assert.equal(await inside(), true);
+    }
+    await close.focus();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.id === "gimfihi-ipa-help-trigger");
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    await close.click();
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.id === "gimfihi-ipa-help-trigger");
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    await page.locator(".gimfihi-ipa-help-backdrop").click({ position: { x: 5, y: 5 } });
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.id === "gimfihi-ipa-help-trigger");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a dialect rename stays on one row until Enter or blur", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());

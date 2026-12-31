@@ -2236,13 +2236,18 @@ pub(super) async fn refresh_embedding_settings(
 ) {
     let model_key = settings.peek().selected_model_key.clone();
     configure_embedding_model_key(&model_key);
-    match embedding_status_json(&model_key).await {
+    let result = embedding_status_json(&model_key).await;
+    let question_was_open = settings.peek().remove_confirmation_open;
+    match result {
         Ok(json) => {
             settings.with_mut(|state| accept_embedding_final(state, token, &json, None));
         }
         Err(error) => {
             settings.with_mut(|state| accept_embedding_error(state, token, "unavailable", error));
         }
+    }
+    if question_was_open && !settings.peek().remove_confirmation_open {
+        schedule_modal_focus("settings-embedding-status");
     }
 }
 

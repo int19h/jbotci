@@ -270,29 +270,19 @@ pub(super) fn render_gimfihi_controls(
 #[ensures(true)]
 pub(super) fn render_gimfihi_ipa_help_modal(ipa_help_open: Signal<bool>) -> Element {
     rsx! {
-        div { class: "gimfihi-ipa-help-overlay",
+        NativeModal {
+            id: GIMFIHI_IPA_HELP_DIALOG_ID,
+            class: "gimfihi-ipa-help-overlay",
+            label: "IPA input quick reference",
+            description_id: Some("gimfihi-ipa-help-fine-print"),
+            on_dismiss: move |_| set_gimfihi_ipa_help_open(ipa_help_open, false),
             div {
                 class: "gimfihi-ipa-help-backdrop",
                 aria_hidden: "true",
                 onclick: move |_| set_gimfihi_ipa_help_open(ipa_help_open, false),
             }
             section {
-                id: GIMFIHI_IPA_HELP_DIALOG_ID,
                 class: "gimfihi-ipa-help-dialog",
-                role: "dialog",
-                aria_modal: "true",
-                aria_labelledby: "gimfihi-ipa-help-title",
-                aria_describedby: "gimfihi-ipa-help-fine-print",
-                onkeydown: move |event| {
-                    let key = event.data().key();
-                    if key == Key::Escape {
-                        event.prevent_default();
-                        set_gimfihi_ipa_help_open(ipa_help_open, false);
-                    } else if key == Key::Tab {
-                        event.prevent_default();
-                        schedule_modal_focus(GIMFIHI_IPA_HELP_CLOSE_ID);
-                    }
-                },
                 header { class: "gimfihi-ipa-help-header",
                     div {
                         h2 { id: "gimfihi-ipa-help-title", "IPA input quick reference" }
@@ -468,12 +458,9 @@ pub(super) fn render_gimfihi_ipa_mapping_row(
 #[ensures(true)]
 pub(super) fn set_gimfihi_ipa_help_open(mut ipa_help_open: Signal<bool>, open: bool) {
     ipa_help_open.set(open);
-    let focus_target = if open {
-        GIMFIHI_IPA_HELP_CLOSE_ID
-    } else {
-        GIMFIHI_IPA_HELP_TRIGGER_ID
-    };
-    schedule_modal_focus(focus_target);
+    if !open {
+        schedule_modal_focus(GIMFIHI_IPA_HELP_TRIGGER_ID);
+    }
 }
 
 #[requires(!element_id.is_empty())]

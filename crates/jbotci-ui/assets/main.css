@@ -8025,3 +8025,20 @@ body::-webkit-scrollbar-thumb:hover,
 .dictionary-page.vlacku-page .dictionary-controls.vlacku-controls-probe .mode-toggle-subgroup {
   flex-wrap: nowrap;
 }
+
+/* Native dialogs use the existing full-screen overlay layout. */
+dialog.settings-confirmation-popout,
+dialog.gimfihi-ipa-help-overlay {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+}
+dialog.gimfihi-ipa-help-overlay { background: transparent; }
+dialog.settings-confirmation-popout:not([open]),
+dialog.gimfihi-ipa-help-overlay:not([open]) { display: none; }
+dialog.settings-confirmation-popout::backdrop,
+dialog.gimfihi-ipa-help-overlay::backdrop { background: transparent; }

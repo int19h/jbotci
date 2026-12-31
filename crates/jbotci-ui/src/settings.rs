@@ -789,7 +789,6 @@ pub(super) fn embedding_settings_view(
                     "Download",
                     "settings-action-button",
                     "settings-download",
-                    None,
                     locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Download)),
                 ),
@@ -797,7 +796,6 @@ pub(super) fn embedding_settings_view(
                     "Update",
                     "settings-action-button",
                     "settings-update",
-                    None,
                     locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Update)),
                 ),
@@ -805,7 +803,6 @@ pub(super) fn embedding_settings_view(
                     "Remove",
                     "settings-action-button danger",
                     "settings-remove",
-                    None,
                     locked,
                     move || embedding_action.call(new!(EmbeddingSettingsAction::OpenRemove)),
                 ),
@@ -850,7 +847,6 @@ pub(super) fn embedding_remove_confirmation_view(
                         "Cancel",
                         "settings-action-button",
                         "settings-remove-cancel",
-                        Some("settings-remove-confirm"),
                         locked,
                         move || embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     ),
@@ -858,7 +854,6 @@ pub(super) fn embedding_remove_confirmation_view(
                         "Remove",
                         "settings-action-button danger",
                         "settings-remove-confirm",
-                        Some("settings-remove-cancel"),
                         locked,
                         move || embedding_action.call(new!(EmbeddingSettingsAction::ConfirmRemove)),
                     ),
@@ -868,17 +863,12 @@ pub(super) fn embedding_remove_confirmation_view(
         ]),
         move |children| {
             rsx! {
-                div {
+                NativeModal {
+                    id: "settings-remove-dialog",
                     class: "settings-confirmation-popout",
-                    role: "dialog",
-                    aria_modal: "true",
-                    aria_label: "Remove embedding model",
-                    onkeydown: move |event| {
-                        if event.key() == Key::Escape {
-                            event.prevent_default();
-                            embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove));
-                        }
-                    },
+                    label: "Remove embedding model",
+                    description_id: None,
+                    on_dismiss: move |_| embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     div { class: "settings-confirmation-card", {children} }
                 }
             }
@@ -892,7 +882,6 @@ pub(super) fn settings_action_button_view(
     label: &'static str,
     class_name: &'static str,
     id: &'static str,
-    tab_target: Option<&'static str>,
     disabled: bool,
     action: impl Fn() + Clone + 'static,
 ) -> PageFindNode {
@@ -904,14 +893,7 @@ pub(super) fn settings_action_button_view(
                 id,
                 r#type: "button",
                 disabled,
-                onkeydown: move |event| {
-                    if event.key() == Key::Tab {
-                        if let Some(target) = tab_target {
-                            event.prevent_default();
-                            schedule_modal_focus(target);
-                        }
-                    }
-                },
+                autofocus: id == "settings-remove-cancel",
                 onclick: move |_| action(),
                 {children}
             }
@@ -954,7 +936,6 @@ pub(super) fn dispatch_embedding_settings_action(
                     return;
                 }
                 state.remove_confirmation_open = true;
-                schedule_modal_focus("settings-remove-cancel");
             });
         }
         data!(EmbeddingSettingsAction::CancelRemove) => {

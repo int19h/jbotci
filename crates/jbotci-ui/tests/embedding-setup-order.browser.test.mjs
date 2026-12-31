@@ -391,18 +391,30 @@ test("Remove dialog keeps keyboard focus and returns it on close", { skip: !base
       await dialog.waitFor();
       await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Cancel");
       assert.equal(await focused(cancel), true);
+      assert.equal(await dialog.evaluate((element) => element.matches(":modal")), true);
+      await dialog.locator("p").click();
       await page.keyboard.press("Shift+Tab");
+      assert.equal(await dialog.evaluate((element) => document.activeElement === document.body || element.contains(document.activeElement)), true);
+      for (const shortcut of ["Control+f", "Meta+f"]) {
+        await page.keyboard.press(shortcut);
+        assert.equal(await dialog.evaluate((element) => document.activeElement === document.body || element.contains(document.activeElement)), true);
+      }
+      await page.mouse.click(10, 10);
+      assert.equal(await dialog.isVisible(), true);
+      assert.equal(await dialog.evaluate((element) => document.activeElement === document.body || element.contains(document.activeElement)), true);
+      await cancel.focus();
+      await page.keyboard.press("Tab");
       await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
       assert.equal(await focused(remove), true);
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
       await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
       assert.equal(await focused(cancel), true);
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await dialog.evaluate((element) => document.activeElement === document.body || element.contains(document.activeElement)), true);
+      await remove.focus();
       await page.keyboard.press("Tab");
-      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-confirm");
-      assert.equal(await focused(remove), true);
-      await page.keyboard.press("Tab");
-      await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
-      assert.equal(await focused(cancel), true);
+      assert.equal(await dialog.evaluate((element) => document.activeElement === document.body || element.contains(document.activeElement)), true);
+      await cancel.focus();
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
       await page.waitForFunction(() => document.activeElement?.textContent.trim() === "Remove");
@@ -445,6 +457,55 @@ test("Remove dialog keeps keyboard focus and returns it on close", { skip: !base
     } finally { await context.close(); }
   });
 
+
+test("a failed status refresh dismisses the removal question onto status", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, entry } = await openSettings(browser, { holdEntry: true });
+  try {
+    const opener = page.locator(".embeddings-settings .settings-actions").first()
+      .getByRole("button", { name: "Remove", exact: true });
+    await page.waitForFunction(() => {
+      const button = document.querySelector("#settings-remove");
+      return button && !button.disabled;
+    });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Remove embedding model" });
+    await dialog.waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
+    await release(page, entry.index, { error: "Status refresh interrupted." });
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.id === "settings-embedding-status");
+    const status = page.getByRole("region", { name: /Status refresh interrupted/ });
+    assert.equal(await status.count(), 1);
+    assert.equal((await callsSince(page, entry.index + 1)).includes("remove"), false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a model fallback dismisses the removal question onto status", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, entry } = await openSettings(browser, { modelKey: MODEL_330, holdEntry: true });
+  try {
+    const opener = page.locator("#settings-remove");
+    await page.waitForFunction(() => document.querySelector("#settings-remove") && !document.querySelector("#settings-remove").disabled);
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Remove embedding model" });
+    await dialog.waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === "settings-remove-cancel");
+    await release(page, entry.index, { value: statusValue("not-installed", "absent", "absent", { webGpuAvailable: false, effectiveModelKey: MODEL_80 }) });
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.id === "settings-embedding-status");
+    assert.equal(await page.locator("select.settings-select").inputValue(), MODEL_80);
+    assert.equal((await callsSince(page, entry.index + 1)).includes("remove"), false);
+  } finally {
+    await context.close();
+  }
+});
 
 test("embedding setup replies stay in order", { skip: !baseUrl }, async (t) => {
   const browser = await launch();

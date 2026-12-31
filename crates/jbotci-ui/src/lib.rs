@@ -116,6 +116,8 @@ mod storage;
 use storage::*;
 mod settings;
 use settings::*;
+mod modal;
+use modal::*;
 mod gimfihi;
 use gimfihi::*;
 mod vlacku;
