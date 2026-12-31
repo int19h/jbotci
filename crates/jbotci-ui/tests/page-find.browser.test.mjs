@@ -1657,15 +1657,12 @@ const HOST_CASES = [
   {
     case: "settings-remove",
     run: async (host) => {
-      checkFound(await host.find("Parsing"), "Parsing", { count: 2, marks: [0, 1] });
-      const inDialog = await host.page.evaluate(() =>
-        Array.from(document.querySelectorAll("mark[data-page-find-match-index]"), (mark) => !!mark.closest(".settings-confirmation-card")),
-      );
-      assert.deepEqual(inDialog, [true, false]);
+      await host.page.keyboard.press("Control+f");
+      await host.settle();
+      assert.equal(await host.page.evaluate(() => !!document.activeElement.closest(".settings-confirmation-card")), true);
       await host.page.locator(".settings-confirmation-card button", { hasText: "Cancel" }).click();
-      await host.until(() => window.__pageFind.counter() === "1/1", null, "cancel closes the dialog");
-      const afterCancel = await host.page.evaluate(() => !!document.querySelector("mark[data-page-find-match-index]").closest(".settings-confirmation-card"));
-      assert.equal(afterCancel, false);
+      await host.until(() => !document.querySelector(".settings-confirmation-card"), null, "cancel closes the dialog");
+      checkFound(await host.find("Parsing"), "Parsing", { count: 1, marks: [0] });
     },
   },
   {

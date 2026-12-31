@@ -712,6 +712,7 @@ pub(super) fn embedding_settings_view(
         ])
     };
     let select_key = state.selected_model_key.clone();
+    let status_label = format!("Semantic search status: {}. {}", state.status, state.detail);
     let mut children = vec![
         page_find_wrap(page_find_text("Semantic search"), |children| {
             rsx! { h2 { {children} } }
@@ -763,7 +764,7 @@ pub(super) fn embedding_settings_view(
                 kv("Model", &state.model_size),
                 kv("Index", &state.index_size),
             ]),
-            |children| rsx! { div { class: "settings-kv-grid", {children} } },
+            move |children| rsx! { div { id: "settings-embedding-status", tabindex: "-1", role: "region", aria_label: "{status_label}", class: "settings-kv-grid", {children} } },
         ),
         page_find_wrap(page_find_text(state.detail.as_str()), |children| {
             rsx! { p { class: "settings-help-text", {children} } }
@@ -787,18 +788,21 @@ pub(super) fn embedding_settings_view(
                 settings_action_button_view(
                     "Download",
                     "settings-action-button",
+                    "settings-download",
                     locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Download)),
                 ),
                 settings_action_button_view(
                     "Update",
                     "settings-action-button",
+                    "settings-update",
                     locked || state.model_storage_blocked(),
                     move || embedding_action.call(new!(EmbeddingSettingsAction::Update)),
                 ),
                 settings_action_button_view(
                     "Remove",
                     "settings-action-button danger",
+                    "settings-remove",
                     locked,
                     move || embedding_action.call(new!(EmbeddingSettingsAction::OpenRemove)),
                 ),
@@ -842,12 +846,14 @@ pub(super) fn embedding_remove_confirmation_view(
                     settings_action_button_view(
                         "Cancel",
                         "settings-action-button",
+                        "settings-remove-cancel",
                         locked,
                         move || embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     ),
                     settings_action_button_view(
                         "Remove",
                         "settings-action-button danger",
+                        "settings-remove-confirm",
                         locked,
                         move || embedding_action.call(new!(EmbeddingSettingsAction::ConfirmRemove)),
                     ),
@@ -855,13 +861,14 @@ pub(super) fn embedding_remove_confirmation_view(
                 |children| rsx! { div { class: "settings-actions", {children} } },
             ),
         ]),
-        |children| {
+        move |children| {
             rsx! {
-                div {
+                NativeModal {
+                    id: "settings-remove-dialog",
                     class: "settings-confirmation-popout",
-                    role: "dialog",
-                    aria_modal: "true",
-                    aria_label: "Remove embedding model",
+                    label: "Remove embedding model",
+                    description_id: None,
+                    on_dismiss: move |_| embedding_action.call(new!(EmbeddingSettingsAction::CancelRemove)),
                     div { class: "settings-confirmation-card", {children} }
                 }
             }
@@ -869,11 +876,12 @@ pub(super) fn embedding_remove_confirmation_view(
     )
 }
 
-#[requires(!label.is_empty() && !class_name.is_empty())]
+#[requires(!label.is_empty() && !class_name.is_empty() && !id.is_empty())]
 #[ensures(true)]
 pub(super) fn settings_action_button_view(
     label: &'static str,
     class_name: &'static str,
+    id: &'static str,
     disabled: bool,
     action: impl Fn() + Clone + 'static,
 ) -> PageFindNode {
@@ -882,8 +890,10 @@ pub(super) fn settings_action_button_view(
         rsx! {
             button {
                 class: class_name,
+                id,
                 r#type: "button",
                 disabled,
+                autofocus: id == "settings-remove-cancel",
                 onclick: move |_| action(),
                 {children}
             }
@@ -934,11 +944,15 @@ pub(super) fn dispatch_embedding_settings_action(
                     return;
                 }
                 state.remove_confirmation_open = false;
+                schedule_modal_focus("settings-remove");
             });
         }
         data!(EmbeddingSettingsAction::ConfirmRemove) => {
             let key = embedding_settings.peek().selected_model_key.clone();
             remove_selected_embedding_model(embedding_settings, activity, &key);
+            if embedding_settings.peek().is_busy() {
+                schedule_modal_focus("settings-embedding-status");
+            }
         }
     }
 }
