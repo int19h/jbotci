@@ -694,6 +694,102 @@ fn vlacku_view_leaf_texts(
     submitted_dictionary_texts(result.state.clone(), result, orthography)
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_waiting_with_empty_result_shows_loading_and_hides_stale_notices() {
+    let stale_empty = vlacku_card_test_result().with_data(data! {
+        hidden_by_vote_filter: true,
+        cards: Vec::new(),
+    });
+    let texts = vlacku_view_texts_with_control(
+        VlackuWebState::default(),
+        &stale_empty,
+        GentufaOrthography::Latin,
+        LoadMore::default(),
+    );
+    assert_eq!(texts, vec!["Loading dictionary results.".to_owned()]);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_waiting_with_old_cards_keeps_cards_and_hides_notices_and_load_more() {
+    let stale_cards = vlacku_card_test_result();
+    let texts = vlacku_view_texts_with_control(
+        VlackuWebState::default(),
+        &stale_cards,
+        GentufaOrthography::Latin,
+        LoadMore::default(),
+    );
+    assert!(texts.iter().any(|text| text == "broda"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "fa'onai"), "{texts:?}");
+    for hidden in [
+        "Loading dictionary results.",
+        "Load more",
+        "semantic message",
+        "visible error",
+        "Show all entries",
+    ] {
+        assert!(
+            !texts.iter().any(|text| text == hidden),
+            "{hidden}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_current_result_shows_cards_notices_and_load_more() {
+    let current = vlacku_card_test_result();
+    let texts = vlacku_view_texts_with_control(
+        current.state.clone(),
+        &current,
+        GentufaOrthography::Latin,
+        LoadMore::test_control(),
+    );
+    for expected in [
+        "broda",
+        "fa'onai",
+        "Load more",
+        "semantic message",
+        "visible error",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "{expected}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "Loading dictionary results."),
+        "{texts:?}"
+    );
+
+    let vote_filtered = current.with_data(data! {
+        hidden_by_vote_filter: true,
+        cards: Vec::new(),
+    });
+    let filtered_texts = vlacku_view_texts_with_control(
+        vote_filtered.state.clone(),
+        &vote_filtered,
+        GentufaOrthography::Latin,
+        LoadMore::test_control(),
+    );
+    assert!(
+        filtered_texts.iter().any(|text| text == "Show all entries"),
+        "{filtered_texts:?}"
+    );
+    assert!(
+        !filtered_texts
+            .iter()
+            .any(|text| text == "Loading dictionary results."),
+        "{filtered_texts:?}"
+    );
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn submitted_dictionary_texts(
@@ -701,11 +797,21 @@ fn submitted_dictionary_texts(
     result: &VlackuWebResult,
     orthography: GentufaOrthography,
 ) -> Vec<String> {
+    vlacku_view_texts_with_control(state, result, orthography, LoadMore::test_control())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_view_texts_with_control(
+    state: VlackuWebState,
+    result: &VlackuWebResult,
+    orthography: GentufaOrthography,
+    load_more: LoadMore,
+) -> Vec<String> {
     let mut page = vlacku_test_result_state(result);
-    page.state = Some(state.clone());
+    page.state = Some(state);
     page_find_view_leaf_texts(move || {
         vlacku_page_view(
-            &state,
             &page,
             use_signal(|| VlackuDraftState::from_state(VlackuWebState::default())),
             use_signal(VlackuWebState::default),
@@ -713,7 +819,7 @@ fn submitted_dictionary_texts(
             use_signal(|| None),
             "",
             orthography,
-            LoadMore::test_control(),
+            load_more.clone(),
         )
     })
 }

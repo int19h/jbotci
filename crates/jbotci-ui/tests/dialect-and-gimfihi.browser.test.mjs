@@ -271,8 +271,9 @@ async function reopenSavedDialects(page, rows) {
   const settings = new URL("/settings", baseUrl).href;
   if (new URL(page.url()).pathname !== "/settings") {
     await page.goto(settings);
+  } else {
+    await page.reload();
   }
-  await page.reload();
   await customRows(page).nth(0).waitFor({ timeout: 120000 });
   assert.equal(await customRows(page).count(), rows.length);
   for (let index = 0; index < rows.length; index += 1) {
