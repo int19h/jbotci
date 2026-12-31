@@ -673,3 +673,14 @@ mod tests {
         );
     }
 }
+impl Letter {
+    #[requires(true)]
+    #[ensures(!ret.0.is_empty() && ret.1.len()<=3)]
+    pub(super) fn parts(&self) -> (&[Cased], &[Mark]) {
+        match self.as_data() {
+            LetterData::Single(x) => (std::slice::from_ref(x), &[]),
+            LetterData::Marked { base, marks } => (std::slice::from_ref(base), marks),
+            LetterData::Group(items) => (items, &[]),
+        }
+    }
+}

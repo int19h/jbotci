@@ -217,6 +217,7 @@ fn bare_script_base(base: &MeksoExpr) -> bool {
     matches!(
         base.as_data(),
         data!(MeksoExpr::Identifier { name, .. }) if name.rest.is_empty()
+        && matches!(name.first.as_data(),LetterData::Single(c) if matches!(c.stem,Stem::Simple(Base::Latin(_) | Base::Greek(_) | Base::Aleph)) && !matches!(c.stem,Stem::Simple(Base::Latin(Latin::Thorn|Latin::Edh))))
     ) || matches!(base.as_data(), data!(MeksoExpr::Numeral { text, .. }) if text.chars().count() == 1)
         || matches!(base.as_data(), data!(MeksoExpr::Group { .. }))
         || matches!(base.as_data(), data!(MeksoExpr::Operator { text, .. }) if text.chars().count() == 1)
@@ -363,57 +364,145 @@ fn write_tex_identifier(
     ascii: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let multiple = !name.rest.is_empty();
+    let multiple = !name.rest.is_empty() || matches!(name.first.as_data(), LetterData::Group(_));
     let mut greek = false;
     let mut apostrophe = false;
-    for item in name.items().filter_map(|i| match i {
-        Item::Letter(l) => Some(l),
-        _ => None,
-    }) {
-        if !matches!(item.as_data(),LetterData::Single(x) if matches!(x.stem,Stem::Simple(Base::Latin(_) | Base::Greek(_) | Base::Apostrophe | Base::Aleph)) && !matches!(x.stem,Stem::Simple(Base::Latin(Latin::Thorn|Latin::Edh))))
-        {
-            return write_tex_literal(literal_characters(&name.spelling), output);
-        }
-        if let LetterData::Single(x) = item.as_data() {
-            greek |= matches!(x.stem, Stem::Simple(Base::Greek(_)));
-            apostrophe |= x.stem == Stem::Simple(Base::Apostrophe);
+    let mut plain = true;
+    for item in name.items() {
+        let Item::Letter(letter) = item else { continue };
+        let (bases, marks) = letter.parts();
+        for base in bases {
+            greek |= matches!(base.stem, Stem::Simple(Base::Greek(_)));
+            apostrophe |= base.stem == Stem::Simple(Base::Apostrophe);
+            plain &= marks.is_empty()
+                && matches!(base.stem, Stem::Simple(Base::Latin(_) | Base::Apostrophe));
+            if tex_glyph(*base, marks, ascii).is_none() {
+                return write_tex_literal(literal_characters(&name.spelling), output);
+            }
         }
     }
-    if apostrophe && !greek {
+    if apostrophe && !greek && plain {
         return write_tex_literal(name.text().chars(), output);
     }
     if multiple || upright {
         output.write_all(b"\\mathrm{")?;
     }
+    let mut hebrew = false;
     for item in name.items() {
-        let value = match item {
+        let letter = match item {
             Item::Digit(d) => {
+                if hebrew {
+                    output.write_all(b"}")?;
+                    hebrew = false;
+                }
                 write!(output, "{d}")?;
                 continue;
             }
-            Item::Letter(l) => l,
+            Item::Letter(letter) => letter,
         };
-        let LetterData::Single(x) = value.as_data() else {
-            unreachable!()
-        };
-        match x.stem {
-            Stem::Simple(Base::Greek(g)) if ascii => {
-                let tex = g.tex(x.upper);
-                if multiple {
-                    write!(output, "{{{tex}}}")?;
-                } else {
-                    output.write_all(tex.as_bytes())?;
-                }
+        let (bases, marks) = letter.parts();
+        for base in bases {
+            let glyph = tex_glyph(*base, marks, ascii).expect("the first pass checked each glyph");
+            let next_hebrew = matches!(base.stem, Stem::Simple(Base::Hebrew(_)));
+            if hebrew && !next_hebrew {
+                output.write_all(b"}")?;
             }
-            Stem::Simple(Base::Aleph) if ascii => output.write_all(b"\\aleph")?,
-            Stem::Simple(Base::Apostrophe) => output.write_all(b"\\text{'}")?,
-            _ => write!(output, "{}", x.glyph())?,
+            if next_hebrew && !hebrew {
+                output.write_all(b"\\text{")?;
+            }
+            hebrew = next_hebrew;
+            if hebrew {
+                write!(output, "{glyph}")?;
+                continue;
+            }
+            let accent = marks.first().and_then(|m| tex_accent(*m));
+            if let Some(command) = accent {
+                write!(output, "{command}{{")?;
+            }
+            match base.stem {
+                Stem::Simple(Base::Greek(g)) if ascii => {
+                    let tex = g.tex(base.upper);
+                    if multiple && accent.is_none() {
+                        write!(output, "{{{tex}}}")?;
+                    } else {
+                        output.write_all(tex.as_bytes())?;
+                    }
+                }
+                Stem::Simple(Base::Aleph) if ascii => output.write_all(b"\\aleph")?,
+                Stem::Simple(Base::Apostrophe) => output.write_all(b"\\text{'}")?,
+                _ if accent.is_some() && glyph == 'i' => output.write_all(b"\\imath")?,
+                _ if accent.is_some() && glyph == 'j' => output.write_all(b"\\jmath")?,
+                _ if glyph.is_ascii_alphabetic()
+                    || matches!(base.stem, Stem::Simple(Base::Greek(_) | Base::Aleph))
+                        && (marks.is_empty() || accent.is_some()) =>
+                {
+                    write!(output, "{glyph}")?
+                }
+                _ => write!(output, "\\text{{{glyph}}}")?,
+            }
+            if accent.is_some() {
+                output.write_all(b"}")?;
+            }
         }
+    }
+    if hebrew {
+        output.write_all(b"}")?;
     }
     if multiple || upright {
         output.write_all(b"}")?;
     }
     Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|s|s.starts_with('\\')))]
+fn tex_accent(mark: Mark) -> Option<&'static str> {
+    use Mark::*;
+    Some(match mark {
+        Acute => "\\acute",
+        Grave => "\\grave",
+        Circumflex => "\\hat",
+        Tilde => "\\tilde",
+        Macron => "\\bar",
+        Breve => "\\breve",
+        Dot => "\\dot",
+        Diaeresis => "\\ddot",
+        Ring => "\\mathring",
+        Caron => "\\check",
+        _ => return None,
+    })
+}
+
+/// MathJax can separate a combining mark from its host in a text box.
+/// Use a single glyph there. Hebrew presentation forms decompose even
+/// under NFC, so compare their canonical decompositions explicitly.
+#[requires(marks.len()<=3)]
+#[ensures(ret.is_none_or(|c|!c.is_control()))]
+fn tex_glyph(base: Cased, marks: &[Mark], ascii: bool) -> Option<char> {
+    use unicode_normalization::UnicodeNormalization;
+    let glyph = base.glyph();
+    if ascii
+        && !glyph.is_ascii()
+        && !matches!(base.stem, Stem::Simple(Base::Greek(_) | Base::Aleph))
+    {
+        return None;
+    }
+    if marks.is_empty() {
+        return Some(glyph);
+    }
+    let chars = || std::iter::once(glyph).chain(marks.iter().map(|m| m.glyph()));
+    if matches!(base.stem, Stem::Simple(Base::Hebrew(_))) {
+        return ('\u{fb1d}'..='\u{fb4f}').find(|c| std::iter::once(*c).nfd().eq(chars().nfd()));
+    }
+    if marks.len() == 1 && tex_accent(marks[0]).is_some() {
+        return Some(glyph);
+    }
+    if ascii || marks.iter().any(|m| tex_accent(*m).is_some()) {
+        return None;
+    }
+    let mut normalized = chars().nfc();
+    let single = normalized.next()?;
+    normalized.next().is_none().then_some(single)
 }
 
 /// The characters of literal words, separated by single spaces.
@@ -1263,6 +1352,56 @@ struct LinearWriter<'o, W: Write> {
     output: &'o mut W,
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn write_linear_name(name: &Name, upright: bool, output: &mut impl Write) -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let italic =
+        !upright && name.rest.is_empty() && matches!(name.first.as_data(), LetterData::Single(_));
+    // Each Hebrew run reads right to left. The marks keep surrounding
+    // digits, operators and other operands in formula order.
+    let mut hebrew = false;
+    for item in name.items() {
+        let letter = match item {
+            Item::Digit(d) => {
+                if hebrew {
+                    write!(output, "\u{200e}")?;
+                    hebrew = false;
+                }
+                write!(output, "{d}")?;
+                continue;
+            }
+            Item::Letter(letter) => letter,
+        };
+        let (bases, marks) = letter.parts();
+        for base in bases {
+            let next = matches!(base.stem, Stem::Simple(Base::Hebrew(_)));
+            if hebrew != next {
+                write!(output, "\u{200e}")?;
+                hebrew = next;
+            }
+            if italic {
+                write!(
+                    output,
+                    "{}",
+                    crate::unicode_math::mathematical_italic_character(base.glyph())
+                )?;
+            } else {
+                for c in std::iter::once(base.glyph())
+                    .chain(marks.iter().map(|m| m.glyph()))
+                    .nfc()
+                {
+                    write!(output, "{c}")?;
+                }
+            }
+        }
+    }
+    if hebrew {
+        write!(output, "\u{200e}")?;
+    }
+    Ok(())
+}
+
 /// Whether a linear slot holds a digit string that becomes Unicode
 /// superscript or subscript digits.
 #[requires(true)]
@@ -1374,16 +1513,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
                 output.write_all(text.replace('\u{202f}', " ").as_bytes())
             }
             data!(MeksoExpr::Identifier { name, upright, .. }) => {
-                let text = name.text();
-                let mut characters = text.chars();
-                match (characters.next(), characters.next()) {
-                    (Some(character), None) if !upright => write!(
-                        output,
-                        "{}",
-                        crate::unicode_math::mathematical_italic_character(character)
-                    ),
-                    _ => output.write_all(text.as_bytes()),
-                }
+                write_linear_name(name, *upright, output)
             }
             data!(MeksoExpr::Literal { parts, .. }) => {
                 for (index, part) in parts.iter().enumerate() {

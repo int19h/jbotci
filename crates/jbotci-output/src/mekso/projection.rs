@@ -7433,7 +7433,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn latin_letters_with_bu() {
-        for source in ["li ge'o vy.bu", "li ge'o .y'y.bu", "li ty.bu", "li dy.bu"] {
+        for source in ["li ge'o vy.bu", "li ge'o .y'y.bu"] {
             assert!(render(source).contains("\\text{"), "{source}");
         }
         for (source, expected) in [
@@ -7822,5 +7822,62 @@ mod tests {
             let source = format!("li {body}");
             assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
         }
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compound_writers() {
+        for (body, tex) in [
+            ("ty.bu", r"\text{þ}"),
+            ("dy.bu", r"\text{ð}"),
+            ("ru'o jy.", r"\text{ж}"),
+            (".jivet. bu", r"\text{ж}"),
+            ("je'o by.", r"\text{ב}"),
+            (".bet. bu", r"\text{ב}"),
+            ("tei xy. .makron. bu foi", r"\bar{x}"),
+            ("tei .akut. bu .ebu foi", r"\acute{e}"),
+            ("tei .abu .ebu foi", r"\text{æ}"),
+            ("ga'e tei .abu .ebu foi", r"\text{Æ}"),
+            ("tei sy. zy. foi", r"\text{ß}"),
+            ("tei .vav. bu .curuk. bu foi", r"\text{וּ}"),
+            ("tei .bet. bu .daGEC. bu foi", r"\text{בּ}"),
+            ("tei .daseias. bu .alfas. bu foi", r"\text{ἁ}"),
+            ("ma'o tau tei .ebu .akut. bu foi boi xy.", r"\acute{E}(x)"),
+            ("tei xy. .makron. bu foi xi re", r"{\bar{x}}_{2}"),
+            (
+                "tei .ebu .akut.bu foi ty. tei .akut.bu .ebu foi",
+                r"\mathrm{\acute{e}t\acute{e}}",
+            ),
+            ("tei .ibu .akut. bu foi", r"\acute{\imath}"),
+            ("tei jy. .akut. bu foi", r"\acute{\jmath}"),
+            ("je'o cy. ly. vy. my.", r"\mathrm{\text{שלומ}}"),
+            ("tei xykycydy foi", r"\mathrm{xkcd}"),
+        ] {
+            let source = format!("li {body}");
+            let expected = format!("li $`{tex}`$");
+            assert_eq!(render(&source), expected, "{source}");
+            assert_eq!(render_recovered(&source, false), expected, "{source}");
+        }
+        for (source, expected) in [
+            ("li ru'o jy.", r"\text{ru'o jy}"),
+            ("li ma'o ru'o jy. boi xy.", r"\text{ru'o jy}(x)"),
+            ("li tei xy. .makron. bu foi xi re", r"{\bar{x}}_{2}"),
+            ("li tei .ibu .akut. bu foi", r"\acute{\imath}"),
+            ("li tei jy. .akut. bu foi", r"\acute{\jmath}"),
+        ] {
+            let document = project(source, acceptance_options());
+            let mut output = Vec::new();
+            for run in &document.runs {
+                if let data!(MeksoRun::Formula { expression, .. }) = run.as_data() {
+                    crate::mekso::write_tex_body_with_ascii(expression, true, &mut output).unwrap();
+                }
+            }
+            assert_eq!(String::from_utf8(output).unwrap(), expected, "{source}");
+        }
+        assert_eq!(
+            linear_formula("li je'o cy. ly. vy. my."),
+            "\u{200e}שלומ\u{200e}"
+        );
+        assert_eq!(linear_formula("li tei xy. .makron. bu foi"), "x\u{304}");
     }
 }
