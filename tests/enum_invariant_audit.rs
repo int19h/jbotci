@@ -10,6 +10,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-output/src/mekso/greek.rs:GreekShort::Simple",
+        "The variant accepts any cmavo as a short form.",
+    ),
+    (
+        "crates/jbotci-output/src/mekso/greek.rs:GreekShort::Bu",
+        "The variant accepts any cmavo before bu.",
+    ),
+    (
         "crates/jbotci-cll/src/reading.rs:Mode::Fragment",
         "A fragment selects a reading mode and carries no data.",
     ),

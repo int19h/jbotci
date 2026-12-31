@@ -255,7 +255,7 @@ pub struct MeksoDocument {
     && text.chars().all(|character| matches!(character, '0'..='9' | 'A'..='F' | '.' | '?' | '\u{202f}')),
     "digits, a radix point, question slots and narrow thousands gaps")]
 #[invariant(::Identifier { text, .. } => !text.is_empty()
-    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'π' | 'φ' | 'ℵ')),
+    && text.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '\'' | 'ℵ') || super::greek::GREEK.iter().any(|letter| character == letter.lower || character == letter.upper)),
     "letters, digits, the apostrophe letter and the named constants")]
 #[invariant(::Literal { parts, .. } => !parts.is_empty() && parts.iter().all(|part| literal_part_is_valid(part)))]
 #[invariant(::Operator { text, .. } => !text.is_empty())]

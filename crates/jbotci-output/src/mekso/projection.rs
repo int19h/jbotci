@@ -4402,6 +4402,8 @@ struct LetterSeries {
     output: String,
     upper_shift: bool,
     shift_pending: bool,
+    greek: bool,
+    alphabet_pending: bool,
 }
 
 impl LetterSeries {
@@ -4423,23 +4425,52 @@ impl LetterSeries {
             _ => return None,
         };
         match simple.0.cmavo() {
-            // `tau` applies to one basic letter, never to a shift word. A
-            // second shift before a target displaces the first one.
-            Some(Cmavo::Gahe | Cmavo::Toha) if toggle || self.shift_pending => return None,
             Some(shift @ (Cmavo::Gahe | Cmavo::Toha)) => {
+                if toggle || self.shift_pending {
+                    return None;
+                }
                 self.upper_shift = shift == Cmavo::Gahe;
                 self.shift_pending = true;
                 return Some(());
             }
+            Some(shift @ (Cmavo::Geho | Cmavo::Loha)) => {
+                if toggle || self.alphabet_pending {
+                    return None;
+                }
+                self.greek = shift == Cmavo::Geho;
+                self.alphabet_pending = true;
+                return Some(());
+            }
+            Some(Cmavo::Naha) => {
+                if toggle || self.shift_pending || self.alphabet_pending {
+                    return None;
+                }
+                self.upper_shift = false;
+                self.greek = false;
+                self.shift_pending = true;
+                self.alphabet_pending = true;
+                return Some(());
+            }
             _ => {}
         }
-        let letter = basic_letter_token(&simple.0)?;
-        self.shift_pending = false;
-        self.output.push(if self.upper_shift != toggle {
-            letter.to_ascii_uppercase()
+        let greek = greek_letter_token(&simple.0, self.greek);
+        let upper = self.upper_shift != toggle;
+        let letter = if let Some(letter) = greek {
+            if upper { letter.upper } else { letter.lower }
         } else {
-            letter.to_ascii_lowercase()
-        });
+            if self.greek {
+                return None;
+            }
+            let letter = basic_letter_token(&simple.0)?;
+            if upper {
+                letter.to_ascii_uppercase()
+            } else {
+                letter.to_ascii_lowercase()
+            }
+        };
+        self.shift_pending = false;
+        self.alphabet_pending = false;
+        self.output.push(letter);
         Some(())
     }
 
@@ -4448,9 +4479,10 @@ impl LetterSeries {
     #[requires(true)]
     #[ensures(ret.is_some() -> !self.upper_shift && self.output.len() == old(self.output.len()) + 1)]
     fn digit(&mut self, token: &Token) -> Option<()> {
-        if self.shift_pending {
+        if self.shift_pending || self.alphabet_pending {
             return None;
         }
+        self.greek = false;
         self.output.push(Digit::of(&token.cmavo()?)?.decimal()?);
         self.upper_shift = false;
         Some(())
@@ -4459,8 +4491,38 @@ impl LetterSeries {
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
     fn finish(self) -> Option<String> {
-        (!self.output.is_empty() && !self.shift_pending).then_some(self.output)
+        (!self.output.is_empty() && !self.shift_pending && !self.alphabet_pending)
+            .then_some(self.output)
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn greek_letter_token(token: &Token, shifted: bool) -> Option<&'static super::greek::GreekLetter> {
+    use super::greek::{GREEK, GreekShort};
+    let (word, bu) = match token.core_word().as_data() {
+        data!(WordLike::PlainWord(word)) => (word, false),
+        data!(WordLike::LerfuWord { base, .. }) => {
+            let data!(WordLike::PlainWord(word)) = base.as_data() else {
+                return None;
+            };
+            (word, true)
+        }
+        _ => return None,
+    };
+    if bu && word.kind() == jbotci_morphology::WordKind::Cmevla {
+        return GREEK
+            .iter()
+            .find(|letter| word.phonemes().as_str() == letter.name);
+    }
+    if !shifted {
+        return None;
+    }
+    GREEK.iter().find(|letter| match letter.short {
+        GreekShort::Simple(cmavo) => !bu && word.cmavo() == Some(cmavo),
+        GreekShort::Bu(cmavo) => bu && word.cmavo() == Some(cmavo),
+        GreekShort::FullName => false,
+    })
 }
 
 #[requires(true)]
@@ -4480,6 +4542,9 @@ fn basic_letter_token(token: &Token) -> Option<char> {
                 Cmavo::U => 'u',
                 // `.ybu` is the letter y (§17.2).
                 Cmavo::Y => 'y',
+                Cmavo::Ky => 'q',
+                Cmavo::Vy => 'w',
+                Cmavo::Yhy => 'h',
                 _ => return None,
             })
         }
@@ -7156,6 +7221,108 @@ mod tests {
         let mut output = Vec::new();
         append_mekso_markdown(&document, &mut output).expect("Markdown");
         String::from_utf8(output).expect("UTF-8")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_letter_examples() {
+        for (source, expected) in [
+            ("li .alfas. bu su'i by.", "li $`α+b`$"),
+            ("li ge'o .abu su'i by.", "li $`α+b`$"),
+            ("li ge'o .abu su'i ge'o by.", "li $`α+β`$"),
+            ("li ge'o ga'e gy.", "li $`Γ`$"),
+            ("li ga'e ge'o gy.", "li $`Γ`$"),
+            ("li ga'e .gamas. bu", "li $`Γ`$"),
+            ("li ma'o ge'o ly. boi xy.", "li $`λ(x)`$"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_table_full_and_short_forms() {
+        for (name, short, lower, upper) in [
+            ("alfas", ".abu", 'α', 'Α'),
+            ("betas", "by", 'β', 'Β'),
+            ("gamas", "gy", 'γ', 'Γ'),
+            ("deltas", "dy", 'δ', 'Δ'),
+            ("Epsilon", ".ebu", 'ε', 'Ε'),
+            ("zetas", "zy", 'ζ', 'Ζ'),
+            ("etas", ".e'ebu", 'η', 'Η'),
+            ("tetas", "ty bu", 'θ', 'Θ'),
+            ("iotas", ".ibu", 'ι', 'Ι'),
+            ("kapas", "ky", 'κ', 'Κ'),
+            ("lamdas", "ly", 'λ', 'Λ'),
+            ("mus", "my", 'μ', 'Μ'),
+            ("nus", "ny", 'ν', 'Ν'),
+            ("ksis", ".ksis. bu", 'ξ', 'Ξ'),
+            ("Omikron", ".obu", 'ο', 'Ο'),
+            ("pis", "py", 'π', 'Π'),
+            ("ros", "ry", 'ρ', 'Ρ'),
+            ("sigmas", "sy", 'σ', 'Σ'),
+            ("taus", "ty", 'τ', 'Τ'),
+            ("Upsilon", ".ubu", 'υ', 'Υ'),
+            ("fis", "py bu", 'φ', 'Φ'),
+            ("xis", "ky bu", 'χ', 'Χ'),
+            ("psis", ".psis. bu", 'ψ', 'Ψ'),
+            ("omegas", ".o'obu", 'ω', 'Ω'),
+        ] {
+            for (prefix, body, expected) in [
+                ("", format!(".{name}. bu"), lower),
+                ("ga'e ", format!(".{name}. bu"), upper),
+                ("ge'o ", short.to_owned(), lower),
+                ("ge'o ga'e ", short.to_owned(), upper),
+            ] {
+                let source = format!("li {prefix}{body}");
+                assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn greek_shifts_and_unknown_letters() {
+        assert!(!render("li .alFAS. bu").contains('α'));
+        for (source, expected) in [
+            ("li ge'o .abu lo'a by", "li $`\\mathrm{αb}`$"),
+            ("li ge'o ga'e gy lo'a by", "li $`\\mathrm{ΓB}`$"),
+            ("li ge'o ga'e gy na'a by", "li $`\\mathrm{Γb}`$"),
+            ("li tau .alfas. bu", "li $`Α`$"),
+            ("li ge'o tau gy", "li $`Γ`$"),
+            ("li ga'e tau .gamas. bu", "li $`γ`$"),
+            ("li .Épsilon. bu", "li $`ε`$"),
+            ("li ge'o cy", "li $`\\text{ge'o cy}`$"),
+            ("li ge'o .abu cy", "li $`\\text{ge'o .a bu cy}`$"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn latin_letters_with_bu() {
+        for source in ["li ge'o vy.bu", "li ge'o .y'y.bu", "li ty.bu", "li dy.bu"] {
+            assert!(render(source).contains("\\text{"), "{source}");
+        }
+        for (source, expected) in [
+            ("li ky.bu", "li $`q`$"),
+            ("li vy.bu", "li $`w`$"),
+            ("li .y'y.bu", "li $`h`$"),
+            ("li ga'e ky.bu vy.bu .y'y.bu", "li $`\\mathrm{QWH}`$"),
+            ("li tau ky.bu", "li $`Q`$"),
+            ("li ga'e ky.bu to'a ky.bu", "li $`\\mathrm{Qq}`$"),
+            ("li ky.bu .ubu .abu cy. ky.", "li $`\\mathrm{quack}`$"),
+            ("li ge'o ky.bu", "li $`χ`$"),
+            ("li ge'o ky.bu lo'a ky.bu", "li $`\\mathrm{χq}`$"),
+            ("li ge'o ky.bu na'a vy.bu", "li $`\\mathrm{χw}`$"),
+        ] {
+            assert_eq!(render(source), expected, "{source}");
+        }
     }
 
     /// Numbers and letters of §2.1. A digit is decimal or A to F, and each
