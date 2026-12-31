@@ -364,6 +364,8 @@ jobs:
         run: python3 -m tools.cargo_inputs restore
 
       - name: Build check programs
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
           python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook --no-run --message-format=json-render-diagnostics > "${RUNNER_TEMP}/text-programs.jsonl"
           cargo metadata --locked --format-version 1 --no-deps > "${RUNNER_TEMP}/workspace-metadata.json"
