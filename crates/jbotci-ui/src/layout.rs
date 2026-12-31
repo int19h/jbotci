@@ -4435,7 +4435,7 @@ pub(super) fn set_theme(settings: &mut Signal<UserSettings>, theme: ThemeMode) {
     let mut next = *settings.read();
     next.theme = theme;
     settings.set(next);
-    save_settings(&next);
+    storage_set("jbotci.theme", theme_class(theme));
 }
 
 #[requires(true)]
@@ -4447,7 +4447,7 @@ pub(super) fn set_orthography(
     let mut next = *settings.read();
     next.orthography = orthography;
     settings.set(next);
-    save_settings(&next);
+    storage_set("jbotci.script", orthography_class(orthography));
 }
 
 #[requires(true)]
@@ -4456,7 +4456,7 @@ pub(super) fn set_stress_mark(settings: &mut Signal<UserSettings>, stress: Stres
     let mut next = *settings.read();
     next.stress = stress;
     settings.set(next);
-    save_settings(&next);
+    storage_set("jbotci.output.stress", stress_mark_storage_value(stress));
 }
 
 #[requires(true)]
@@ -4465,7 +4465,7 @@ pub(super) fn set_glide_mark(settings: &mut Signal<UserSettings>, glides: GlideM
     let mut next = *settings.read();
     next.glides = glides;
     settings.set(next);
-    save_settings(&next);
+    storage_set("jbotci.output.glides", glide_mark_storage_value(glides));
 }
 
 #[requires(true)]
@@ -4474,7 +4474,7 @@ pub(super) fn set_error_context_depth(settings: &mut Signal<UserSettings>, depth
     let mut next = *settings.read();
     next.error_context_depth = depth;
     settings.set(next);
-    save_settings(&next);
+    storage_set("jbotci.parsing.error-context-depth", &depth.to_string());
 }
 
 #[requires(true)]

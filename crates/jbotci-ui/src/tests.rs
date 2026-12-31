@@ -10,6 +10,38 @@ const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn settings_changes_keep_other_tabs_values() {
+    const CHILD: &str = "JBOTCI_SETTINGS_TABS_CHILD";
+    const TEST: &str = "tests::settings_changes_keep_other_tabs_values";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut dom = VirtualDom::new(|| rsx! {});
+    dom.rebuild_in_place();
+    dom.in_scope(ScopeId::ROOT, || {
+        let mut first = Signal::new(UserSettings::default());
+        let mut second = Signal::new(UserSettings::default());
+        set_error_context_depth(&mut first, 7);
+        set_stress_mark(&mut second, StressMark::None);
+        assert_eq!(load_settings().error_context_depth, 7);
+        assert_eq!(load_settings().stress, StressMark::None);
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn gentufa_applies_saved_dialect_to_stressed_cmavo() {
     const CHILD: &str = "JBOTCI_UI_DIALECT_SETTINGS_CHILD";
     const TEST: &str = "tests::gentufa_applies_saved_dialect_to_stressed_cmavo";
