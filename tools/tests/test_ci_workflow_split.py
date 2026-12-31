@@ -367,17 +367,32 @@ class CiWorkflowSplitTests(unittest.TestCase):
         )
 
     def test_target_cache_saves_require_a_successful_job(self) -> None:
-        # A final save waits for all normal tests, including the separated programs.
+        # The moved normal tests must pass, but text checks do not gate the cache.
         jobs = yaml.safe_load(self.test_workflow)["jobs"]
         build = self.workflow_step_run("Build workspace tests with import feature")
         self.assertIn("--workspace", build)
         self.assertIn("--no-run", build)
         self.assertNotIn("--exclude", build)
         save = jobs["save-test-cache"]
-        self.assertEqual(set(save["needs"]), {"build-image", "cargo-test", "text-checks-result"})
+        self.assertEqual(set(save["needs"]), {"build-image", "cargo-test", "text-checks"})
         self.assertIn("needs.cargo-test.result == 'success'", save["if"])
-        self.assertIn("needs.text-checks-result.result == 'success'", save["if"])
+        self.assertNotIn("needs.text-checks.result", save["if"])
         self.assertIn("github.event_name != 'pull_request'", save["if"])
+        matrix = jobs["text-checks"]
+        mark = next(step for step in matrix["steps"] if step.get("name") == "Upload successful normal check")
+        self.assertEqual(mark["if"], "${{ success() && startsWith(matrix.check, 'normal-') }}")
+        require = next(step["run"] for step in save["steps"] if step.get("name") == "Require successful normal checks")
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "normal-check-passed"
+            folder.mkdir()
+            for present in ((), ("normal-workspace",), ("normal-jvozba",), ("normal-workspace", "normal-jvozba")):
+                for path in folder.iterdir():
+                    path.unlink()
+                for name in present:
+                    (folder / name).touch()
+                result = subprocess.run(["bash", "-e", "-c", require],
+                                        env={**os.environ, "RUNNER_TEMP": temporary}, check=False)
+                self.assertEqual(result.returncode == 0, len(present) == 2)
         for name in ("cargo-test", "text-programs", "text-checks"):
             self.assertFalse(any(str(step.get("uses", "")).startswith("actions/cache/save@") for step in jobs[name]["steps"]))
         save_steps = [step for step in save["steps"] if str(step.get("uses", "")).startswith("actions/cache/save@")]
@@ -481,7 +496,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
             {"cli-release-tool": "build-image", "cargo-test": "build-image", "text-programs": "build-image",
              "text-checks": ["build-image", "text-programs"],
              "text-checks-result": ["text-programs", "text-checks"],
-             "save-test-cache": ["build-image", "cargo-test", "text-checks-result"]},
+             "save-test-cache": ["build-image", "cargo-test", "text-checks"]},
         )
         for name in ("cli-release-tool", "cargo-test", "text-programs"):
             with self.subTest(job=name):

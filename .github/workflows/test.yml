@@ -414,6 +414,23 @@ jobs:
             *) echo "Unknown text check: $CHECK" >&2; exit 1 ;;
           esac
 
+      - name: Record successful normal check
+        if: ${{ success() && startsWith(matrix.check, 'normal-') }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/normal-check-passed"
+          touch "${RUNNER_TEMP}/normal-check-passed/${CHECK}"
+        env:
+          CHECK: ${{ matrix.check }}
+
+      - name: Upload successful normal check
+        if: ${{ success() && startsWith(matrix.check, 'normal-') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: normal-check-passed-${{ matrix.check }}
+          path: ${{ runner.temp }}/normal-check-passed/${{ matrix.check }}
+          retention-days: 1
+          if-no-files-found: error
+
   text-checks-result:
     name: Check results
     if: ${{ always() }}
@@ -430,8 +447,8 @@ jobs:
 
   save-test-cache:
     name: Save test cache
-    needs: [build-image, cargo-test, text-checks-result]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.cargo-test.result == 'success' && needs.text-checks-result.result == 'success' }}
+    needs: [build-image, cargo-test, text-checks]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.cargo-test.result == 'success' }}
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}
@@ -444,6 +461,18 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends zstd
+      # Text checks do not gate the cache. The markers require both moved
+      # normal test programs to pass before it is saved.
+      - name: Download normal check results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: normal-check-passed-*
+          path: ${{ runner.temp }}/normal-check-passed
+          merge-multiple: true
+      - name: Require successful normal checks
+        run: |
+          test -f "${RUNNER_TEMP}/normal-check-passed/normal-workspace"
+          test -f "${RUNNER_TEMP}/normal-check-passed/normal-jvozba"
       - name: Download caches from the test job
         uses: actions/download-artifact@v4
         with:
