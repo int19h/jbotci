@@ -17,9 +17,11 @@ def select_artifacts(stream, metadata, destination):
     for package_id, package in packages.items():
         group = PACKAGES[package["name"]]
         for target in package["targets"]:
-            if target["test"] and ("lib" in target["kind"] or "test" in target["kind"]):
+            if target["test"] and set(target["kind"]) & {"lib", "bin", "test", "example"}:
                 key = (package_id, target["name"], tuple(target["kind"]))
                 expected[key] = (group, target["name"])
+    if len(set(expected.values())) != len(expected):
+        raise ValueError("test targets have duplicate destination names")
     selected = {key: set() for key in expected}
     for line in stream:
         message = json.loads(line)
