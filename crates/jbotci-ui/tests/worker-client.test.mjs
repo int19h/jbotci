@@ -274,8 +274,15 @@ resolveActiveModel = async () => {
 };
 putMeta = async () => {};
 getMeta = async () => null;
+installationMetadata = async () => ({ pack: await getModelMeta("pack"), stored: null });
 deleteMeta = async () => {};
 loadRemotePackIfAvailable = async () => ({ loaded: true });
+const fixtureIdentity = { modelRevision: "rev", modelSha256: "${"ab".repeat(32)}" };
+describeModel = async () => ({ modelIdentity: fixtureIdentity });
+storageProblem = async () => null;
+storageOperation = async () => ({});
+installer = () => readStoredFile;
+readStoredFile = async () => new ArrayBuffer(4);
 `;
   // Replace the loader that ensureModel calls. The real ensureModel clears
   // modelLoadPromise after a rejection, so the next request can try again.
@@ -298,11 +305,8 @@ f2llmRuntimeModule = async () => ({
     return "query";
   },
 });
-loadF2LlmTokenizer = async () => ({
-  tokenizer: {},
-  modelIdentity: { modelRevision: "rev", modelSha256: "${"ab".repeat(32)}" },
-});
-loadOnnxModelBytes = async () => new ArrayBuffer(4);
+loadF2LlmTokenizer = async () => ({});
+
 ortModule = async () => ({
   InferenceSession: {
     async create() {
@@ -311,7 +315,7 @@ ortModule = async () => ({
     },
   },
 });
-getModelMeta = async (kind) => (kind === "pack" ? { modelKey: "test" } : null);
+getModelMeta = async (kind) => (kind === "pack" ? { modelKey: "test", modelIdentity: fixtureIdentity } : null);
 corpusState = async () => new VerifiedCorpus(
   corpusProofToken,
   { shards: [{ key: "blob" }] },
@@ -323,8 +327,8 @@ export function sessionCreateCount() {
 }
 export async function shareSessionLoad() {
   await configureWorkerContext({});
-  const left = ensureModel(false);
-  const right = ensureModel(false);
+  const left = ensureModel(false, { pack: await getModelMeta("pack") });
+  const right = ensureModel(false, { pack: await getModelMeta("pack") });
   const settled = await Promise.allSettled([left, right]);
   return {
     creates: sessionCreates,
@@ -338,11 +342,8 @@ export async function shareSessionLoad() {
   const fetchLoader = `
 let fetchStarts = 0;
 f2llmRuntimeModule = async () => ({});
-loadF2LlmTokenizer = async () => ({
-  tokenizer: {},
-  modelIdentity: { modelRevision: "rev", modelSha256: "${"ab".repeat(32)}" },
-});
-loadOnnxModelBytes = async () => {
+loadF2LlmTokenizer = async () => ({});
+readStoredFile = async () => {
   fetchStarts += 1;
   if (fetchStarts === 1) {
     throw new Error("offline");

@@ -2976,6 +2976,8 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
     assert!(!state.is_busy());
 
     let mut failed = EmbeddingSettingsState {
+        model_files: Some(ModelFileState::Unavailable),
+        last_setup_model_files: Some(ModelFileState::Unavailable),
         generation: 3,
         phase: EmbeddingSettingsPhase::ManualSetup,
         corpora: state.corpora.clone(),
@@ -2992,6 +2994,8 @@ fn embedding_run_owner_accepts_one_phase_and_rejects_stale_replies() {
         "offline".to_owned(),
     ));
     assert!(failed.corpora.is_empty());
+    assert_eq!(failed.model_files, None);
+    assert_eq!(failed.last_setup_model_files, None);
     assert_eq!(failed.status, "error");
     assert_eq!(failed.detail, "offline");
     assert_eq!(failed.phase, EmbeddingSettingsPhase::Idle);
@@ -3258,9 +3262,11 @@ fn semantic_search_surfaces_typed_worker_error_message() {
     })
     .to_string();
 
-    let (vlacku_hits, vlacku_message) = parse_vlacku_semantic_search_json(&json, false);
-    let (cukta_hits, cukta_message) = parse_cukta_semantic_search_json(&json, false);
+    let (vlacku_hits, vlacku_message, vlacku_failed) =
+        parse_vlacku_semantic_search_json(&json, false);
+    let (cukta_hits, cukta_message, cukta_failed) = parse_cukta_semantic_search_json(&json, false);
 
+    assert!(vlacku_failed && cukta_failed);
     assert!(vlacku_hits.is_empty());
     assert!(cukta_hits.is_empty());
     assert_eq!(
@@ -3268,6 +3274,12 @@ fn semantic_search_surfaces_typed_worker_error_message() {
         Some("Semantic search data is out of date. Open Settings and press Update.")
     );
     assert_eq!(cukta_message, vlacku_message);
+
+    for message in ["No matches found.", SEMANTIC_SEARCH_SETUP_MESSAGE] {
+        let empty = serde_json::json!({ "hits": [], "message": message }).to_string();
+        assert!(!parse_cukta_semantic_search_json(&empty, false).2);
+        assert!(!parse_vlacku_semantic_search_json(&empty, false).2);
+    }
 }
 
 #[test]
@@ -7150,7 +7162,8 @@ fn vlacku_empty_vote_filter_probe_reaches_the_typed_notice() {
         .copied()
         .expect("entry hidden by votes");
     let json = serde_json::json!({ "hits": [], "voteFilterProbe": { "id": index, "score": 0.9 }, "message": null }).to_string();
-    let (hits, message) = parse_vlacku_semantic_search_json(&json, false);
+    let (hits, message, failed) = parse_vlacku_semantic_search_json(&json, false);
+    assert!(!failed);
     assert_eq!(hits.len(), 1);
     let result = jbotci_web_core::build_vlacku_semantic_web_result_with_loading(
         &VlackuWebState {
@@ -8048,9 +8061,11 @@ fn native_semantic_search_distinguishes_stale_indexes_from_other_failures() {
             (false, SEMANTIC_SEARCH_UPDATE_MESSAGE),
             (true, SEMANTIC_SEARCH_DURING_SETUP_MESSAGE),
         ] {
-            let (book_hits, book_message) = parse_cukta_semantic_search_json(&book, during_setup);
-            let (dictionary_hits, dictionary_message) =
+            let (book_hits, book_message, book_failed) =
+                parse_cukta_semantic_search_json(&book, during_setup);
+            let (dictionary_hits, dictionary_message, dictionary_failed) =
                 parse_vlacku_semantic_search_json(&dictionary, during_setup);
+            assert!(book_failed && dictionary_failed);
             assert!(book_hits.is_empty());
             assert!(dictionary_hits.is_empty());
             assert_eq!(book_message.as_deref(), Some(expected));

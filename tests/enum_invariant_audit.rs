@@ -4110,6 +4110,38 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "This serialized UI state is a unit selector with no data to constrain.",
     ),
     (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::CheckError",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::Damaged",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::Missing",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::NotInstalled",
+        "The worker reports the absence of a pack with a unit tag carrying no data.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::Outdated",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::Quota",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::Ready",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ModelFileState::Unavailable",
+        "The worker sends this model file state as a unit tag with no payload to constrain.",
+    ),
+    (
         "crates/jbotci-ui/src/pane_scroll.rs:StartupScrollRequest::Gentufa",
         "the payload is the exact committed parser input, including empty text and implicit defaults; the visit checks the destination separately",
     ),
