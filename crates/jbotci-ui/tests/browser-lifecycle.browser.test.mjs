@@ -235,7 +235,31 @@ test("a shell releases its listeners and unfinished font work", { skip: !moduleU
       const fontListeners = new Set();
       const timers = new Set();
       const frames = new Set();
+      const activeMutationObservers = new Set();
+      const activeResizeObservers = new Set();
       let nextId = 1;
+      const NativeMutationObserver = window.MutationObserver;
+      window.MutationObserver = class extends NativeMutationObserver {
+        observe(...args) {
+          activeMutationObservers.add(this);
+          return super.observe(...args);
+        }
+        disconnect() {
+          activeMutationObservers.delete(this);
+          return super.disconnect();
+        }
+      };
+      const NativeResizeObserver = window.ResizeObserver;
+      window.ResizeObserver = class extends NativeResizeObserver {
+        observe(...args) {
+          activeResizeObservers.add(this);
+          return super.observe(...args);
+        }
+        disconnect() {
+          activeResizeObservers.delete(this);
+          return super.disconnect();
+        }
+      };
       const add = EventTarget.prototype.addEventListener;
       const remove = EventTarget.prototype.removeEventListener;
       EventTarget.prototype.addEventListener = function (name, callback, options) {
@@ -265,8 +289,21 @@ test("a shell releases its listeners and unfinished font work", { skip: !moduleU
         return id;
       };
       window.cancelAnimationFrame = (id) => frames.delete(id);
-      const countMounted = () => [shellListeners.size, fontListeners.size];
-      const countUnmounted = () => [shellListeners.size, fontListeners.size, timers.size, frames.size];
+      const countMounted = () => [
+        shellListeners.size,
+        fontListeners.size,
+        activeMutationObservers.size,
+        activeResizeObservers.size,
+      ];
+      const countUnmounted = () => [
+        shellListeners.size,
+        fontListeners.size,
+        timers.size,
+        frames.size,
+        activeMutationObservers.size,
+        activeResizeObservers.size,
+        Number(Boolean(document.__jbotciDialectEditorSync)),
+      ];
       const samples = [];
       for (let i = 0; i < 64; i++) {
         let settle;
@@ -284,7 +321,7 @@ test("a shell releases its listeners and unfinished font work", { skip: !moduleU
             lifecycle.pump();
             if (document.querySelector(".spa-shell") !== shell ||
                 !shell.classList.contains(dark ? "theme-night" : "theme-day") ||
-                shellListeners.size !== 9) {
+                shellListeners.size !== 12) {
               throw new Error(`Unexpected shell render ${update}`);
             }
           }
@@ -304,9 +341,9 @@ test("a shell releases its listeners and unfinished font work", { skip: !moduleU
     }, moduleUrl);
     assert.equal(mounts.length, 64);
     for (const [index, sample] of mounts.entries()) {
-      assert.deepEqual(sample.before, [9, 5], `mount ${index}`);
-      assert.deepEqual(sample.after, [9, 5], `resize on mount ${index}`);
-      assert.deepEqual(sample.unmounted, [0, 0, 0, 0], `drop on mount ${index}`);
+      assert.deepEqual(sample.before, [12, 5, 1, 2], `mount ${index}`);
+      assert.deepEqual(sample.after, [12, 5, 1, 2], `resize on mount ${index}`);
+      assert.deepEqual(sample.unmounted, [0, 0, 0, 0, 0, 0, 0], `drop on mount ${index}`);
     }
     assert.deepEqual(errors, []);
   } finally {
@@ -499,7 +536,7 @@ test("settled shell resize work grows with the number of events", { skip: !modul
       }
       return measurements;
     }, moduleUrl);
-    assert.deepEqual(measurements, [1, 16, 64, 256].map((n) => ({ jobs: 5 * n, waits: 11 * n, left: 0 })));
+    assert.deepEqual(measurements, [1, 16, 64, 256].map((n) => ({ jobs: 4 * n, waits: 10 * n, left: 0 })));
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

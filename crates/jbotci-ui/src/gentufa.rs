@@ -2767,7 +2767,14 @@ fn mekso_formula_mounted() {
 /// or without Find marks around a formula.
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 const MEKSO_CONTROLLER: &str = r#"(() => {
+    const shells = window[Symbol.for('jbotci.shellControllers')] ??= new Map();
+    let controllers = shells.get(jbotciShellKey);
+    if (!controllers) {
+        controllers = new Map();
+        shells.set(jbotciShellKey, controllers);
+    }
     if (jbotciShell.__jbotciMeksoController) { return; }
+    let disposed = false;
     jbotciShell.__jbotciMeksoController = true;
     const margin = 16;
     const gap = 5;
@@ -2910,6 +2917,7 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
     };
     const toggle = (pair) => (same(refresh(), pair) ? close(false) : show(pair));
     const copiedTimers = new WeakMap();
+    const activeCopiedTimers = new Set();
     const copied = (button) => {
         // Safari focuses no button on a click. The focus goes to the button,
         // so it stays in the popup and Escape still closes it. Safari counts
@@ -2920,14 +2928,23 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         button.classList.add('is-done');
         button.setAttribute('aria-label', 'Copied');
         button.title = 'Copied';
-        clearTimeout(copiedTimers.get(button));
-        copiedTimers.set(button, setTimeout(() => {
+        const existing = copiedTimers.get(button);
+        if (existing !== undefined) {
+            clearTimeout(existing);
+            activeCopiedTimers.delete(existing);
+        }
+        const timerId = setTimeout(() => {
+            activeCopiedTimers.delete(timerId);
+            if (disposed) { return; }
             button.classList.remove('is-done');
             button.setAttribute('aria-label', 'Copy');
             button.title = 'Copy';
-        }, 1400));
+        }, 1400);
+        activeCopiedTimers.add(timerId);
+        copiedTimers.set(button, timerId);
     };
-    jbotciShell.addEventListener('click', (event) => {
+    const onClick = (event) => {
+        if (disposed) { return; }
         const element = elementOf(event.target);
         const pair = element && pairOf(element);
         if (!pair) { return; }
@@ -2946,12 +2963,13 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         }
         const copy = element.closest('.mekso-copy');
         if (copy && pair.popup.contains(copy)) { copied(copy); }
-    });
-    jbotciShell.addEventListener('pointerdown', (event) => {
-        if (!refresh()) { return; }
+    };
+    const onPointerDown = (event) => {
+        if (disposed || !refresh()) { return; }
         if (!same(pairOf(event.target), open)) { close(false); }
-    });
-    jbotciShell.addEventListener('keydown', (event) => {
+    };
+    const onKeyDown = (event) => {
+        if (disposed) { return; }
         const element = elementOf(event.target);
         // A card handles its own keys.
         if (!element || element.closest('.bracket-dictionary-tooltip-external')) { return; }
@@ -2983,8 +3001,9 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
             select(pair, tabs[(tabs.indexOf(tab) + step) % tabs.length].dataset.meksoTab, true);
             reveal(pair);
         }
-    });
-    jbotciShell.addEventListener('copy', (event) => {
+    };
+    const onCopy = (event) => {
+        if (disposed) { return; }
         const selection = window.getSelection();
         if (!selection || selection.isCollapsed || selection.rangeCount === 0) { return; }
         const range = selection.getRangeAt(0);
@@ -3023,7 +3042,29 @@ const MEKSO_CONTROLLER: &str = r#"(() => {
         } else if (navigator.clipboard?.writeText) {
             navigator.clipboard.writeText(value);
         }
-    });
+    };
+    jbotciShell.addEventListener('click', onClick);
+    jbotciShell.addEventListener('pointerdown', onPointerDown);
+    jbotciShell.addEventListener('keydown', onKeyDown);
+    jbotciShell.addEventListener('copy', onCopy);
+    const dispose = () => {
+        if (disposed) { return; }
+        disposed = true;
+        open = null;
+        cancelAnimationFrame(frame);
+        frame = 0;
+        for (const timerId of activeCopiedTimers) { clearTimeout(timerId); }
+        activeCopiedTimers.clear();
+        jbotciShell.removeEventListener('click', onClick);
+        jbotciShell.removeEventListener('pointerdown', onPointerDown);
+        jbotciShell.removeEventListener('keydown', onKeyDown);
+        jbotciShell.removeEventListener('copy', onCopy);
+        delete jbotciShell.__jbotciMeksoController;
+        if (controllers.get('mekso') === dispose) {
+            controllers.delete('mekso');
+        }
+    };
+    controllers.set('mekso', dispose);
 })();"#;
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]

@@ -197,5 +197,22 @@ pub(super) fn spawn_after_timeout(milliseconds: i32, action: impl FnOnce() + 'st
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn eval_in_app_shell(script: &str) -> dioxus::document::Eval {
-    dioxus::document::eval(&format!("const jbotciShell = document;\n{script}"))
+    dioxus::document::eval(&format!(
+        "const jbotciShell = document;\nconst jbotciShellKey = \"web\";\n{script}"
+    ))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dispose_shell_controllers() {
+    let _ = Function::new_no_args(
+        r#"
+        const shells = window[Symbol.for("jbotci.shellControllers")];
+        const controllers = shells?.get("web");
+        if (!controllers) return;
+        shells.delete("web");
+        for (const dispose of [...controllers.values()]) dispose();
+        "#,
+    )
+    .call0(&JsValue::UNDEFINED);
 }
