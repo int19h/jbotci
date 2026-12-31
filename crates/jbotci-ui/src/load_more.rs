@@ -487,7 +487,7 @@ impl ListOwner {
     #[requires(true)]
     #[ensures(true)]
     fn search_error(self, req: &ListRequest, failed: bool, message: Option<&str>) -> bool {
-        if req.expand && (failed || message.and_then(semantic_notice_link).is_some()) {
+        if req.expand && failed {
             self.error(req.clone(), message.unwrap_or("Search failed.").to_owned());
             return true;
         }

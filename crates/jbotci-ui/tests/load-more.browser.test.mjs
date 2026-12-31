@@ -1595,3 +1595,55 @@ for (const [path, selector] of meanings) {
     assert.ok((await link.getAttribute("href")).endsWith("/settings"));
   });
 }
+
+for (const [path, selector] of meanings.slice(0, 2)) {
+  scenario("structured refusals stop before page dispatch " + path, async browser => {
+    const page = await initialMeaning(browser, path, selector);
+    const cards = page.locator(selector);
+    const original = await cards.allInnerTexts();
+    const url = page.url();
+    const button = page.locator("button.load-more-link");
+    const alert = page.locator(".load-more-error");
+    const requests = () => page.evaluate(() => window.__compute.requests.length);
+    const before = await requests();
+    let index = 1;
+    for (const [state, message] of [
+      ["check-error", "Could not check model files. offline"],
+      ["missing", "Download model and embeddings to use semantic search"],
+      ["damaged", "Semantic search data is out of date. Open Settings and press Update."],
+      ["unavailable", "This browser cannot store model files. See Settings."],
+      ["rejected", "offline"],
+    ]) {
+      await button.click();
+      await waitSearch(page, index);
+      await releaseSearch(page, index++, state === "rejected" ? { error: "offline" }
+        : { value: fileError({ state, cause: "offline" }) });
+      await alert.waitFor(WAIT);
+      assert.equal(await alert.innerText(), message);
+      assert.equal(await requests(), before);
+      assert.equal(page.url(), url);
+      assert.deepEqual(await cards.allInnerTexts(), original);
+      if (state === "check-error") {
+        assert.equal(await alert.locator("a").count(), 0);
+        const find = page.locator(".page-find-input");
+        await find.fill("offline");
+        await alert.locator(".page-find-hit").waitFor(WAIT);
+        await find.fill("");
+      }
+    }
+    const swapped = hits(21);
+    [swapped.value.hits[0], swapped.value.hits[1]] = [swapped.value.hits[1], swapped.value.hits[0]];
+    await button.click();
+    await waitSearch(page, index);
+    await releaseSearch(page, index++, swapped);
+    await alert.waitFor(WAIT);
+    assert.equal(await alert.innerText(), "Results changed. Search again.");
+    assert.equal(await requests(), before + 1);
+    await button.click();
+    await waitSearch(page, index);
+    await releaseSearch(page, index, hits(21));
+    await cards.nth(19).waitFor(WAIT);
+    assert.equal(await searchCount(page), index + 1);
+    assert.equal(await requests(), before + 2);
+  });
+}

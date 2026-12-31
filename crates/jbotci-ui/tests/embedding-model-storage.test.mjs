@@ -144,7 +144,7 @@ for (const mode of ["absent", "getter", "denied"]) {
     if (mode === "getter") Object.defineProperty(globalThis, "caches", { configurable: true, get: deny });
     if (mode === "denied") f.storage.has = f.storage.open = f.storage.match = async () => deny();
     const w = await f.open();
-    await refuse(f, w, "unavailable");
+    await refuse(f, w, "unavailable", []);
     f.db.maps.get("meta").clear();
     await refuse(f, w, "unavailable", []);
     await assert.rejects(w.setup(), error => error.modelFiles.state === "unavailable");
@@ -260,6 +260,8 @@ for (const mode of ["fresh", "removed", "getter", "open", "keys", "delete"]) {
       await refuse(f, w, "not-installed", []);
     } else {
       assert.equal(reply.modelFiles.state, "unavailable");
+      Object.defineProperty(globalThis, "caches", { configurable: true, value: f.storage });
+      assert.equal((await w.status()).modelFiles.state, "not-installed");
     }
   });
 }
@@ -274,3 +276,49 @@ test("Remove clears the legacy 80M installation even with blocked storage", asyn
   assert.equal(f.db.maps.get("meta").has("pack"), false);
   assert.equal(f.db.maps.get("meta").has("modelRuntime"), false);
 });
+
+for (const name of ["SecurityError", "NotAllowedError", "UnknownError", "InvalidStateError", "QuotaExceededError"]) {
+  test(`database ${name} preserves the distinction between denial and failure`, async () => {
+    const f = await fixture();
+    const w = await f.open();
+    const failure = new DOMException("database failure", name);
+    f.db.transaction = () => { throw failure; };
+    if (!["SecurityError", "NotAllowedError"].includes(name)) {
+      await assert.rejects(w.status(), failure);
+      for (const id of ids) await assert.rejects(w.search(id), failure);
+      if (name !== "UnknownError") return;
+      f.storage.has = async () => { throw new DOMException("denied", "SecurityError"); };
+    }
+    await refuse(f, w, "unavailable", []);
+  });
+}
+
+for (const id of ids) {
+  for (const condition of ["absent", "stale"]) {
+    test(`denied cache takes precedence over ${condition} ${id}`, async () => {
+      const f = await fixture({ gpu: true });
+      const w = await f.open();
+      const other = ids.find(key => key !== id);
+      hit(await w.search(other));
+      f.passive();
+      const identity = { inputHash: "new", inputFormatVersion: "format", corpora: Object.fromEntries(
+        ids.map(key => [key, { inputHash: key + (key === id ? "-1" : "-0"), rowCount: 1 }])) };
+      if (condition === "absent") delete f.db.maps.get("meta").get(f.key("pack")).corpora[id];
+      const has = f.storage.has;
+      f.storage.has = async () => { throw new DOMException("denied", "SecurityError"); };
+      const search = (worker, key) => worker.module.search(identity, key, "query", 1, "[]", false);
+      assert.equal((await search(w, id)).error.code, code.unavailable);
+      hit(await search(w, other));
+      const cold = await f.open();
+      assert.equal((await search(cold, other)).error.code, code.unavailable);
+      const denied = await w.module.status(identity);
+      assert.equal(denied.modelFiles.state, "unavailable");
+      assert.equal(denied.corpora[id], condition);
+      assert.equal(denied.corpora[other], "verified-current");
+      f.passive([]);
+      f.storage.has = has;
+      assert.equal((await w.module.status(identity)).modelFiles.state, "ready");
+      f.passive();
+    });
+  }
+}

@@ -279,6 +279,7 @@ deleteMeta = async () => {};
 loadRemotePackIfAvailable = async () => ({ loaded: true });
 const fixtureIdentity = { modelRevision: "rev", modelSha256: "${"ab".repeat(32)}" };
 describeModel = async () => ({ modelIdentity: fixtureIdentity });
+storageProblem = async () => null;
 storageOperation = async () => ({});
 installer = () => readStoredFile;
 readStoredFile = async () => new ArrayBuffer(4);

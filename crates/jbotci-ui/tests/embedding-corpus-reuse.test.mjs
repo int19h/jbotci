@@ -25,6 +25,7 @@ export function configureTestStore(db) {
   f2llmRuntimeModule = async () => ({ jbotciF2LlmQueryInput: value => value });
   ensureModel = async () => ({});
   installModel = () => ensureModel();
+  storageProblem = async () => null;
   checkModelFiles = async (_, pack) => ({ state: pack ? "ready" : "missing" });
   embedTexts = async () => [new Float32Array([1, 0])];
   isCustomWebGpuRuntime = () => false;
