@@ -151,3 +151,88 @@ fn only_the_current_stage_and_attempt_can_advance() {
         assert!(!other.accepts(&key, &sent));
     }
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn seeded_list_owner_follows_injected_waiting_and_highlight_states() {
+    #[allow(non_snake_case)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn SeededOwnerProbe() -> Element {
+        let mut route = use_signal(|| AppRoute::Vlacku);
+        let settings = use_signal(EmbeddingSettingsState::default);
+        let activity = use_signal(AsyncActivityState::default);
+        let dictionary = use_signal(VlackuWebState::default);
+        let dictionary_draft =
+            use_signal(|| VlackuDraftState::from_state(VlackuWebState::default()));
+        let mut words = use_signal(VlackuAsyncResultState::default);
+        let book = use_signal(CuktaWebState::default);
+        let book_draft = use_signal(CuktaWebState::default);
+        let chapter = use_signal(CuktaAsyncPageState::default);
+        let mut generation = use_signal(GimfihiWebState::default);
+        let mut candidates = use_signal(GimfihiAsyncResultState::default);
+        let lists = use_list_owner(
+            route,
+            "",
+            settings,
+            activity,
+            dictionary,
+            dictionary_draft,
+            words,
+            book,
+            book_draft,
+            chapter,
+            generation,
+            candidates,
+        );
+
+        let mut stale_words = VlackuAsyncResultState::default();
+        stale_words.state = Some(VlackuWebState {
+            query: "other".to_owned(),
+            ..VlackuWebState::default()
+        });
+        words.set(stale_words);
+        lists.seed_injected();
+        assert!(lists.control().waiting_for_replacement());
+
+        let mut ready_words = VlackuAsyncResultState::default();
+        ready_words.state = Some(VlackuWebState::default());
+        words.set(ready_words);
+        lists.seed_injected();
+        assert!(!lists.control().waiting_for_replacement());
+
+        let gimfihi_state = crate::page_find_fixtures::gimfihi_test_state(3, false);
+        let gimfihi_candidates = ["cacta", "cakta", "canta"]
+            .into_iter()
+            .map(|word| {
+                crate::page_find_fixtures::gimfihi_test_candidate(word, serde_json::json!([]))
+            })
+            .collect();
+        let gimfihi_result =
+            crate::page_find_fixtures::gimfihi_test_result(&gimfihi_state, 4, gimfihi_candidates);
+        route.set(AppRoute::Gimfihi);
+        generation.set(gimfihi_state);
+        candidates.set(gimfihi_result);
+        lists.seed_injected();
+        let control = lists.control();
+        assert!(!control.waiting_for_replacement());
+        control.select("cakta");
+        assert_eq!(generation.peek().highlight.as_deref(), Some("cakta"));
+        let highlighted: Vec<bool> = candidates
+            .peek()
+            .result
+            .output
+            .as_ref()
+            .expect("cached output")
+            .candidates
+            .iter()
+            .map(|item| item.highlighted)
+            .collect();
+        assert_eq!(highlighted, vec![false, true, false]);
+        rsx! {}
+    }
+
+    let mut dom = VirtualDom::new(SeededOwnerProbe);
+    dom.rebuild_in_place();
+}

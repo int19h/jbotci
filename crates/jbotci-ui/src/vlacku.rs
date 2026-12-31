@@ -2121,7 +2121,6 @@ impl VlackuCardSignals {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn vlacku_page_view(
-    committed_state: &VlackuWebState,
     result_state: &VlackuAsyncResultState,
     mut vlacku_draft_state: Signal<VlackuDraftState>,
     mut vlacku_committed_state: Signal<VlackuWebState>,
@@ -2133,46 +2132,58 @@ pub(super) fn vlacku_page_view(
 ) -> PageFindView {
     // The search normalizes the input. Only the owner knows whether
     // these cards belong to a previous submission.
-    let waiting = load_more.waiting_for_replacement();
-    let result = if waiting && result_state.result.cards.is_empty() {
-        vlacku_loading_result(committed_state, "Loading dictionary results.")
-    } else {
-        result_state.result.clone()
-    };
+    let result = &result_state.result;
     let mut children = Vec::new();
-    if let Some(info) = result.dictionary_info.clone() {
-        children.push(page_find_excluded(PageFindExclusion::Chrome, move || {
-            render_dictionary_info(&info)
-        }));
-    }
-    if !waiting && result.hidden_by_vote_filter {
-        children.push(page_find_wrap(
-            page_find_seq(vec![
-                page_find_text(vote_filter_empty_text(result.state.min_votes)),
-                page_find_excluded(PageFindExclusion::Chrome, || rsx! { " " }),
-                page_find_wrap(page_find_text("Show all entries"), move |children| {
-                    rsx! {
-                        button { class: "dictionary-empty-action", r#type: "button",
-                            onclick: move |_| set_vlacku_vote_filter(&mut vlacku_draft_state, &mut vlacku_committed_state, new!(jbotci_web_core::VlackuVoteFilter::Any)),
-                            {children}
-                        }
-                    }
-                }),
-            ]),
-            |children| rsx! { p { class: "dictionary-empty", {children} } },
-        ));
-    } else if !waiting && let Some(message) = &result.message {
-        children.push(semantic_search_message_view("dictionary-empty", message));
-    }
-    if !waiting {
-        children.extend(result.errors.iter().map(|error| {
-            page_find_wrap(page_find_text(error.as_str()), |children| {
-                rsx! { div { class: "spa-error dictionary-error", {children} } }
-            })
-        }));
+    let mut show_cards = false;
+    match (load_more.waiting_for_replacement(), result.cards.is_empty()) {
+        // Loading with no old cards: show only the loading notice.
+        (true, true) => {
+            children.push(semantic_search_message_view(
+                "dictionary-empty",
+                "Loading dictionary results.",
+            ));
+        }
+        // Old cards while waiting: keep the cards without stale notices,
+        // errors, or Load more until the replacement arrives.
+        (true, false) => {
+            show_cards = true;
+        }
+        // Current result: show all notices, errors, cards, and Load more.
+        (false, _) => {
+            if let Some(info) = result.dictionary_info.clone() {
+                children.push(page_find_excluded(PageFindExclusion::Chrome, move || {
+                    render_dictionary_info(&info)
+                }));
+            }
+            if result.hidden_by_vote_filter {
+                children.push(page_find_wrap(
+                    page_find_seq(vec![
+                        page_find_text(vote_filter_empty_text(result.state.min_votes)),
+                        page_find_excluded(PageFindExclusion::Chrome, || rsx! { " " }),
+                        page_find_wrap(page_find_text("Show all entries"), move |children| {
+                            rsx! {
+                                button { class: "dictionary-empty-action", r#type: "button",
+                                    onclick: move |_| set_vlacku_vote_filter(&mut vlacku_draft_state, &mut vlacku_committed_state, new!(jbotci_web_core::VlackuVoteFilter::Any)),
+                                    {children}
+                                }
+                            }
+                        }),
+                    ]),
+                    |children| rsx! { p { class: "dictionary-empty", {children} } },
+                ));
+            } else if let Some(message) = &result.message {
+                children.push(semantic_search_message_view("dictionary-empty", message));
+            }
+            children.extend(result.errors.iter().map(|error| {
+                page_find_wrap(page_find_text(error.as_str()), |children| {
+                    rsx! { div { class: "spa-error dictionary-error", {children} } }
+                })
+            }));
+            show_cards = !result.cards.is_empty();
+        }
     }
     let mut body = Vec::new();
-    if !result.cards.is_empty() {
+    if show_cards {
         body.push(page_find_wrap(
             page_find_seq(
                 result
