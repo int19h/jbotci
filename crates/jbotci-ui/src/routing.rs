@@ -188,6 +188,14 @@ pub(super) enum GentufaUrlHistoryAction {
     PushParse,
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GimfihiUrlHistoryAction {
+    NoWrite,
+    ReplaceCurrent,
+    Push,
+}
+
 #[invariant(*text_explicit || state.text.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GentufaUrlInputs {
@@ -1215,18 +1223,47 @@ pub(super) fn push_cukta_url(
     history.push(route_path_for_route(&target));
 }
 
+#[requires(current.app_route() == AppRoute::Gimfihi && target.app_route() == AppRoute::Gimfihi)]
+#[ensures((current.without_hash() == *target) == (ret == GimfihiUrlHistoryAction::NoWrite))]
+pub(super) fn gimfihi_url_history_action(
+    current: &JbotciRoute,
+    target: &JbotciRoute,
+) -> GimfihiUrlHistoryAction {
+    if current.without_hash() == *target {
+        return GimfihiUrlHistoryAction::NoWrite;
+    }
+    if let (WebRoute::Gimfihi(current_state), WebRoute::Gimfihi(target_state)) =
+        (&current.web_route, &target.web_route)
+        && jbotci_web_core::gimfihi_with_preset_rows(current_state) == *target_state
+    {
+        return GimfihiUrlHistoryAction::ReplaceCurrent;
+    }
+    GimfihiUrlHistoryAction::Push
+}
+
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn push_gimfihi_url(
-    history: Rc<dyn History>,
+pub(super) fn sync_gimfihi_url(
+    navigator: Navigator,
     mut pending_writes: Signal<PendingLocalRouteWrites>,
     current: &JbotciRoute,
     state: &GimfihiWebState,
 ) {
-    let target = JbotciRoute::from_web_route(WebRoute::Gimfihi(state.clone()), false);
-    if current.without_hash() == target {
+    if current.app_route() != AppRoute::Gimfihi {
         return;
     }
-    pending_writes.with_mut(|pending| pending.record(&target));
-    history.push(route_path_for_route(&target));
+    let target = JbotciRoute::from_web_route(WebRoute::Gimfihi(state.clone()), false);
+    match gimfihi_url_history_action(current, &target) {
+        GimfihiUrlHistoryAction::NoWrite => {}
+        GimfihiUrlHistoryAction::ReplaceCurrent => {
+            pending_writes.with_mut(|pending| pending.record(&target));
+            // Notify the router so it consumes this local replace before Back returns here.
+            let _ = navigator.replace(target);
+        }
+        GimfihiUrlHistoryAction::Push => {
+            pending_writes.with_mut(|pending| pending.record(&target));
+            // Notify the router so it consumes this local push before Back returns here.
+            let _ = navigator.push(target);
+        }
+    }
 }

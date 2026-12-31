@@ -8220,3 +8220,249 @@ fn gimfihi_fields_cache() {
         assert_ne!(gimfihi_generation_cache_key(&state), key);
     }
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_url_history_action_replaces_only_filled_preset_rows() {
+    for path in [
+        "/gimfihi",
+        "/gimfihi?preset=1995",
+        "/gimfihi?preset=1987",
+        "/gimfihi?preset=1995&shape=cvccv&scorer=phonetic",
+    ] {
+        let current = parse_test_route("", path);
+        let filled = initial_gimfihi_state(&current);
+        let target = JbotciRoute::from_web_route(WebRoute::Gimfihi(filled.clone()), false);
+        assert_eq!(
+            gimfihi_url_history_action(&current, &target),
+            GimfihiUrlHistoryAction::ReplaceCurrent,
+            "{path}"
+        );
+        if !path.contains("shape=") {
+            assert!(
+                filled.shapes.is_empty(),
+                "keep omitted shapes omitted for {path}"
+            );
+        }
+    }
+
+    for path in [
+        "/gimfihi?preset=",
+        "/gimfihi?preset=1995&source=cmn::mlatu",
+        "/gimfihi?preset=1995&source=cmn::&source=hin::&source=eng::&source=spa::&source=rus::&source=ara::",
+    ] {
+        let current = parse_test_route("", path);
+        let state = initial_gimfihi_state(&current);
+        let target = JbotciRoute::from_web_route(WebRoute::Gimfihi(state), false);
+        assert_eq!(
+            gimfihi_url_history_action(&current, &target),
+            GimfihiUrlHistoryAction::NoWrite,
+            "{path}"
+        );
+    }
+
+    let blank = parse_test_route("", "/gimfihi?preset=1995");
+    let blank_filled = initial_gimfihi_state(&blank);
+    let blank_filled_route =
+        JbotciRoute::from_web_route(WebRoute::Gimfihi(blank_filled.clone()), false);
+
+    let mut submitted = blank_filled;
+    submitted.sources[0].word = "mlatu".to_owned();
+    let submitted_route = JbotciRoute::from_web_route(WebRoute::Gimfihi(submitted.clone()), false);
+    assert_eq!(
+        gimfihi_url_history_action(&blank_filled_route, &submitted_route),
+        GimfihiUrlHistoryAction::Push
+    );
+
+    let highlighted = gimfihi_state_with_highlight(&submitted, "klato");
+    let highlighted_route = JbotciRoute::from_web_route(WebRoute::Gimfihi(highlighted), false);
+    assert_eq!(
+        gimfihi_url_history_action(&submitted_route, &highlighted_route),
+        GimfihiUrlHistoryAction::Push
+    );
+
+    let expanded = gimfihi_load_more_state(&submitted);
+    let expanded_route = JbotciRoute::from_web_route(WebRoute::Gimfihi(expanded), false);
+    assert_eq!(
+        gimfihi_url_history_action(&submitted_route, &expanded_route),
+        GimfihiUrlHistoryAction::Push
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_bare_preset_replaces_entry_and_keeps_back_forward_history() {
+    let navigator_slot = Rc::new(Cell::new(None::<Navigator>));
+    let gimfihi_slot = Rc::new(Cell::new(GimfihiTestSlot::default()));
+    let history: Rc<dyn History> = Rc::new(dioxus::history::MemoryHistory::with_initial_path(
+        "/settings",
+    ));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(navigator_slot.clone())
+        .with_root_context(gimfihi_slot.clone());
+    let settle = |dom: &mut VirtualDom| {
+        for _ in 0..12 {
+            dom.render_immediate_to_vec();
+        }
+    };
+    dom.rebuild_in_place();
+    settle(&mut dom);
+
+    let navigator = navigator_slot.get().expect("mounted navigator");
+    let mut committed = gimfihi_slot
+        .take()
+        .committed
+        .expect("mounted gimfihi committed state");
+
+    // Bare preset replaces the current visit with six blank rows and keeps shapes omitted.
+    for path in ["/gimfihi", "/gimfihi?preset=1995"] {
+        let target = parse_test_route("", path);
+        dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+        settle(&mut dom);
+        let replaced_url = history.current_route();
+        assert!(
+            replaced_url.contains("preset=1995"),
+            "{path}: {replaced_url}"
+        );
+        assert!(
+            replaced_url.contains("source=cmn%3A%3A"),
+            "{path}: {replaced_url}"
+        );
+        assert!(!replaced_url.contains("shape="), "{path}: {replaced_url}");
+
+        dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+        settle(&mut dom);
+        assert_eq!(
+            history.current_route(),
+            "/settings",
+            "one Back must leave {path}"
+        );
+
+        dom.in_scope(ScopeId::ROOT, || navigator.go_forward());
+        settle(&mut dom);
+        assert_eq!(history.current_route(), replaced_url);
+        let restored = committed.peek().clone();
+        assert_eq!(restored.sources.len(), 6);
+        assert!(restored.sources.iter().all(|row| row.word.is_empty()));
+        assert!(restored.shapes.is_empty());
+
+        // Return to /settings before the next case.
+        dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+        settle(&mut dom);
+        assert_eq!(history.current_route(), "/settings");
+    }
+
+    // Generate, Back twice, Forward twice preserves words, then highlight and Load more still push.
+    let target = parse_test_route("", "/gimfihi?preset=1995");
+    dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+    settle(&mut dom);
+    let blank_url = history.current_route();
+
+    let mut submitted = committed.peek().clone();
+    for (row, word) in submitted
+        .sources
+        .iter_mut()
+        .zip(["mlatu", "gato", "kat", "gato", "kot", "kat"])
+    {
+        row.word = word.to_owned();
+    }
+    let submitted = gimfihi_submission_state(&submitted);
+    dom.in_scope(ScopeId::ROOT, || committed.set(submitted.clone()));
+    settle(&mut dom);
+    let submitted_url = history.current_route();
+    assert!(
+        submitted_url.contains("source=cmn%3A%3Amlatu"),
+        "{submitted_url}"
+    );
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), blank_url);
+    assert!(
+        committed
+            .peek()
+            .sources
+            .iter()
+            .all(|row| row.word.is_empty())
+    );
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), "/settings");
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_forward());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), blank_url);
+    assert!(
+        committed
+            .peek()
+            .sources
+            .iter()
+            .all(|row| row.word.is_empty())
+    );
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_forward());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), submitted_url);
+    assert_eq!(committed.peek().sources[0].word, "mlatu");
+    assert_eq!(committed.peek().sources[5].word, "kat");
+
+    // Candidate selection and Load more still push history entries.
+    let highlighted = gimfihi_state_with_highlight(&committed.peek(), "klato");
+    dom.in_scope(ScopeId::ROOT, || committed.set(highlighted));
+    settle(&mut dom);
+    let highlighted_url = history.current_route();
+    assert!(
+        highlighted_url.contains("highlight=klato"),
+        "{highlighted_url}"
+    );
+
+    let expanded = gimfihi_load_more_state(&committed.peek());
+    dom.in_scope(ScopeId::ROOT, || committed.set(expanded));
+    settle(&mut dom);
+    let expanded_url = history.current_route();
+    assert!(expanded_url.contains("count=40"), "{expanded_url}");
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), highlighted_url);
+    assert_eq!(committed.peek().count, GIMFIHI_WEB_DEFAULT_COUNT);
+    assert_eq!(committed.peek().highlight.as_deref(), Some("klato"));
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), submitted_url);
+    assert_eq!(committed.peek().highlight, None);
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_forward());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), highlighted_url);
+    assert_eq!(committed.peek().highlight.as_deref(), Some("klato"));
+
+    dom.in_scope(ScopeId::ROOT, || navigator.go_forward());
+    settle(&mut dom);
+    assert_eq!(history.current_route(), expanded_url);
+    assert_eq!(committed.peek().count, 40);
+
+    // Custom empty preset and single-source partial preset add no visit.
+    for (path, expected_rows) in [
+        ("/gimfihi?preset=", 0usize),
+        ("/gimfihi?preset=1995&source=cmn::mlatu", 1usize),
+    ] {
+        let back_to = history.current_route();
+        let target = parse_test_route("", path);
+        dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+        settle(&mut dom);
+        assert_eq!(committed.peek().sources.len(), expected_rows, "{path}");
+        dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+        settle(&mut dom);
+        assert_eq!(
+            history.current_route(),
+            back_to,
+            "one Back must leave {path}"
+        );
+    }
+}
