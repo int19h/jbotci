@@ -112,10 +112,12 @@ pub(super) fn render_gimfihi_controls(
                             };
                             gimfihi_draft_state.set(next);
                         },
-                        option { value: "", "custom" }
+                        // Preset options are added after the select value is set on mount.
+                        option { value: "", selected: state.preset.is_none(), "custom" }
                         for option in preset_options.iter() {
                             option {
                                 value: "{option.value}",
+                                selected: option.selected,
                                 "{option.label}"
                             }
                         }
