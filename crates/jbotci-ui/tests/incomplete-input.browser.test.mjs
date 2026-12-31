@@ -412,7 +412,7 @@ test("gimfihi keeps a row error after Load more", { skip: !baseUrl }, async (t) 
   }
 });
 
-test("gimfihi moves an open weight error to the added row", { skip: !baseUrl }, async (t) => {
+test("gimfihi keeps a weight error through Add until repair", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
   const opened = await openPage(browser, "/gimfihi?preset=&source=eng:5:kat");
@@ -445,6 +445,14 @@ test("gimfihi moves an open weight error to the added row", { skip: !baseUrl }, 
     const firstRow = page.locator("tr.gimfihi-source-row").nth(0);
     const secondRow = page.locator("tr.gimfihi-source-row").nth(1);
     await secondRow.locator("input.gimfihi-lang-input").waitFor();
+    assert.equal(await weight.inputValue(), "");
+    assert.equal(await firstRow.locator(".gimfihi-weight-slider").isDisabled(), true);
+    await page.locator("button.gimfihi-generate-button").click();
+    assert.equal(await rowAlerts(page).count(), 1);
+    assert.equal(await rowAlerts(page).innerText(), weightAlert);
+    await weight.fill("5");
+    await weight.press("Tab");
+    await rowAlerts(page).filter({ hasText: languageAlert("") }).waitFor();
     assert.equal(await firstRow.locator("div.gimfihi-source-error[role=alert]").count(), 0);
     assert.equal((await secondRow.locator("div.gimfihi-source-error[role=alert]").innerText()).trim(), languageAlert(""));
     assert.equal(await gimfihiCount(page), beforeReject);
@@ -629,6 +637,230 @@ test("gimfihi keeps the empty cmn word alert after Generate on an unedited blank
     await rowAlerts(page).filter({ hasText: emptyCmnWordAlert }).waitFor();
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal((await rowAlerts(page).innerText()).trim(), emptyCmnWordAlert);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi refuses a colon in a language without changing the result", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps, languages } = await openFreshCustomGimfihi(browser);
+  try {
+    const candidate = page.locator(".gimfihi-candidate-button").first();
+    await candidate.waitFor({ timeout: 120000 });
+    const word = await candidate.innerText();
+    const url = page.url();
+    const sent = await gimfihiCount(page);
+    await languages.first().fill("eng:500");
+    await page.locator(".gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: languageAlert("eng:500") }).waitFor({ timeout: 5000 });
+    assert.equal(await rowAlerts(page).count(), 1);
+    assert.equal(await languages.first().inputValue(), "eng:500");
+    assert.equal(await candidate.innerText(), word);
+    assert.equal(page.url(), url);
+    assert.equal(await gimfihiCount(page), sent);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const scorer of ["classic", "phonetic"]) {
+  test(`gimfihi keeps IPA case with a warm ${scorer} cache`, { skip: !baseUrl }, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    const path = `/gimfihi?preset=&source=eng:500:%5Bk%C3%A6t%5D&source=spa:500:gato&scorer=${scorer}`;
+    const { context, page, traps } = await openPage(browser, path);
+    try {
+      const candidate = page.locator(".gimfihi-candidate-button").first();
+      await candidate.waitFor({ timeout: 120000 });
+      const winner = await candidate.innerText();
+      const url = page.url();
+      const sent = await gimfihiCount(page);
+      const word = page.locator(".gimfihi-word-input").first();
+      const generate = page.locator(".gimfihi-generate-button");
+      await word.fill("[Kæt]");
+      await rowAlerts(page).filter({ hasText: "K" }).waitFor();
+      await generate.click();
+      assert.equal(await word.inputValue(), "[Kæt]");
+      assert.equal(await rowAlerts(page).count(), 1);
+      assert.equal(await candidate.innerText(), winner);
+      assert.equal(page.url(), url);
+      assert.equal(await gimfihiCount(page), sent);
+      await word.fill("[kæt]");
+      await page.locator(".gimfihi-lang-input").first().fill(" ENG ");
+      await generate.click();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("source") === " ENG :500:[kæt]");
+      await candidate.waitFor();
+      assert.equal(await rowAlerts(page).count(), 0);
+      assert.equal(await gimfihiCount(page), sent);
+      await page.goto(new URL(path.replace("%5Bk", "%5BK"), baseUrl).href);
+      await rowAlerts(page).filter({ hasText: "K" }).waitFor({ timeout: 120000 });
+      await page.waitForFunction(() => window.__jbotciOutgoingWorkerMessages.gimfihi === 1);
+      await page.locator(".gimfihi-status", { hasText: "Loading" }).waitFor({ state: "hidden" });
+      assert.equal(await page.locator(".gimfihi-candidate-button").count(), 0);
+      assert.equal(await page.locator('[role="alert"]').count(), 1);
+      assertNoTraps(traps);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test("gimfihi leaves a missing custom weight blank on Add", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gimfihi?preset=&source=eng::kat");
+  try {
+    const weights = page.locator(".gimfihi-weight-number");
+    await weights.first().waitFor({ timeout: 120000 });
+    await page.waitForFunction(() => window.__jbotciOutgoingWorkerMessages.gimfihi === 1);
+    const url = page.url();
+    const generate = page.locator(".gimfihi-generate-button");
+    for (const add of [false, true]) {
+      if (add) await page.locator(".gimfihi-add-button").click();
+      assert.equal(await weights.first().inputValue(), "");
+      await generate.click();
+      await rowAlerts(page).filter({ hasText: weightAlert.replace("ang`", "eng`") }).waitFor();
+      assert.equal(await rowAlerts(page).count(), 1);
+    }
+    assert.equal(await weights.nth(1).inputValue(), "1");
+    await weights.first().fill("5");
+    await generate.click();
+    await rowAlerts(page).filter({ hasText: languageAlert("") }).waitFor();
+    assert.equal(await rowAlerts(page).count(), 1);
+    assert.equal(await gimfihiCount(page), 1);
+    assert.equal(page.url(), url);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+const completePreset =
+  "/gimfihi?preset=1995&source=cmn::mlatu&source=hin::gato&source=eng::kat&source=spa::gato&source=rus::kot&source=ara::kat";
+
+async function replaceByKeys(input, text) {
+  await input.press("Control+a");
+  await input.pressSequentially(text);
+}
+
+test("gimfihi keeps a cleared preset weight empty until blur", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, completePreset);
+  try {
+    const weight = page.locator(".gimfihi-weight-number").first();
+    await weight.waitFor({ timeout: 120000 });
+    assert.equal(await weight.inputValue(), "347");
+    await weight.press("End");
+    for (const expected of ["34", "3", ""]) {
+      await weight.press("Backspace");
+      assert.equal(await weight.inputValue(), expected);
+    }
+    await weight.pressSequentially("500");
+    assert.equal(await weight.inputValue(), "500");
+    await weight.press("Control+a");
+    await weight.press("Delete");
+    assert.equal(await weight.inputValue(), "");
+    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), "347");
+    await page.locator(".gimfihi-generate-button").click();
+    await page.waitForURL(/shape=/);
+    assert.equal(new URL(page.url()).searchParams.get("source"), "cmn::mlatu");
+
+    await replaceByKeys(weight, "8");
+    await weight.press("Backspace");
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelector(".gimfihi-weight-number").value === "347");
+    await replaceByKeys(weight, "500");
+    await page.locator(".gimfihi-weight-slider").first().press("ArrowRight");
+    assert.equal(await weight.inputValue(), "501");
+    await replaceByKeys(weight, "500");
+    await page.locator(".gimfihi-preset-control select").selectOption("evenly");
+    assert.equal(await weight.inputValue(), await page.locator(".gimfihi-weight-slider").first().inputValue());
+    assert.notEqual(await weight.inputValue(), "500");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi keeps an invalid explicit weight separate from an omitted one", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, completePreset);
+  try {
+    const weight = page.locator(".gimfihi-weight-number").first();
+    const slider = page.locator(".gimfihi-weight-slider").first();
+    const generate = page.locator(".gimfihi-generate-button");
+    await page.locator(".gimfihi-candidate-button").first().waitFor({ timeout: 120000 });
+    const sent = await gimfihiCount(page);
+    await replaceByKeys(weight, "0");
+    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), "0");
+    assert.ok(await slider.isDisabled());
+    await generate.click();
+    await rowAlerts(page).filter({ hasText: "source weight" }).waitFor();
+    assert.equal(await weight.inputValue(), "0");
+    assert.equal(await gimfihiCount(page), sent);
+    await replaceByKeys(weight, " 400 ");
+    await weight.press("Tab");
+    assert.equal(await weight.inputValue(), " 400 ");
+    assert.equal(await slider.inputValue(), "400");
+    await generate.click();
+    await page.waitForFunction(() => new URL(location.href).searchParams.get("source") === "cmn: 400 :mlatu");
+    assert.equal(await weight.inputValue(), " 400 ");
+    assert.equal(await rowAlerts(page).count(), 0);
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi shows the invalid weight from a link", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gimfihi?preset=&source=eng:0:kat");
+  try {
+    const weight = page.locator(".gimfihi-weight-number").first();
+    await weight.waitFor({ timeout: 120000 });
+    assert.equal(await weight.inputValue(), "0");
+    assert.ok(await page.locator(".gimfihi-weight-slider").first().isDisabled());
+    await page.locator(".gimfihi-generate-button").click();
+    await rowAlerts(page).filter({ hasText: "source weight" }).waitFor();
+    assert.equal(await weight.inputValue(), "0");
+    assertNoTraps(traps);
+  } finally {
+    await context.close();
+  }
+});
+
+test("gimfihi keeps keyboard edits and pasted text in all three fields", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page, traps } = await openPage(browser, "/gimfihi?preset=&source=eng:5:kat");
+  try {
+    for (const [field, text] of [["lang-input", " ENG "], ["word-input", "[Ka"], ["weight-number", " 007 "]]) {
+      const input = page.locator(".gimfihi-" + field).first();
+      await input.waitFor({ timeout: 120000 });
+      await replaceByKeys(input, "1");
+      await input.press("Backspace");
+      assert.equal(await input.inputValue(), "");
+      await input.pressSequentially(text);
+      assert.equal(await input.inputValue(), text);
+      await input.press("Control+a");
+      await input.press("Control+c");
+      await replaceByKeys(input, "2");
+      assert.equal(await input.inputValue(), "2");
+      await input.press("Control+a");
+      await input.press("Control+v");
+      assert.equal(await input.inputValue(), text);
+      await input.press("Tab");
+      assert.equal(await input.inputValue(), text);
+    }
     assertNoTraps(traps);
   } finally {
     await context.close();
