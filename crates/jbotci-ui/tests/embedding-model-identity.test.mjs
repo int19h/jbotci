@@ -6,7 +6,7 @@ globalThis.self = globalThis;
 globalThis.location = { href: "https://example.invalid/app/" };
 Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
 const {
-  loadOnnxModelBytes, loadF2LlmTokenizer, cachedFetchArrayBuffer, readModelArtifactIdentity, localVectorPackId,
+  describeModel, describeOnnx, installer, loadF2LlmTokenizer, readModelArtifactIdentity, localVectorPackId,
   modelArtifactSource, modelIdentityCompatibilityIssue, manifestCompatibilityIssue,
 } = await import("../assets/embedding-worker.js");
 const bytes = (text) => new TextEncoder().encode(text).buffer;
@@ -42,7 +42,7 @@ function installCache(t, cachedBytes, networkBytes = newModel, manifest = fallba
   const entries = new Map(cachedBytes === null ? [] : [[spec.wasmRuntime.onnxUrl, new Response(cachedBytes)]]);
   const counts = { modelFetches: 0, deletes: 0, puts: 0 };
   const previousCaches = globalThis.caches;
-  globalThis.caches = { open: async () => ({
+  globalThis.caches = { match: async request => entries.get(request.url)?.clone(), open: async () => ({
     match: async (request) => entries.get(request.url)?.clone(),
     delete: async (request) => { counts.deletes += 1; return entries.delete(request.url); },
     put: async (request, response) => { counts.puts += 1; entries.set(request.url, response.clone()); },
@@ -62,42 +62,39 @@ function installCache(t, cachedBytes, networkBytes = newModel, manifest = fallba
   return { counts, entries };
 }
 
-test("a stale cached ONNX file is evicted and replaced before use", async (t) => {
+async function installOnnx() {
+  const file = await describeOnnx(spec, identity);
+  return installer(await caches.open())(file);
+}
+
+test("setup replaces a stale ONNX file without deleting it first", async (t) => {
   const { counts, entries } = installCache(t, oldModel);
-  const loaded = await loadOnnxModelBytes(spec, identity);
+  const loaded = await installOnnx();
   assert.equal(digest(loaded), identity.modelSha256);
   assert.equal(digest(await entries.get(spec.wasmRuntime.onnxUrl).clone().arrayBuffer()), identity.modelSha256);
-  assert.deepEqual(counts, { modelFetches: 1, deletes: 1, puts: 1 });
-  await loadOnnxModelBytes(spec, identity);
+  assert.deepEqual(counts, { modelFetches: 1, deletes: 0, puts: 1 });
+  await installOnnx();
   assert.equal(counts.modelFetches, 1);
 });
 
 test("corrupt fetched ONNX bytes are rejected and never cached", async (t) => {
   const { counts, entries } = installCache(t, oldModel, oldModel);
-  await assert.rejects(loadOnnxModelBytes(spec, identity), /SHA-256 mismatch/);
-  assert.equal(entries.has(spec.wasmRuntime.onnxUrl), false);
-  assert.deepEqual(counts, { modelFetches: 1, deletes: 1, puts: 0 });
-});
-
-test("ONNX bytes are checked when CacheStorage is unavailable", async (t) => {
-  installCache(t, null, oldModel);
-  delete globalThis.caches;
-  await assert.rejects(cachedFetchArrayBuffer(spec, spec.wasmRuntime.onnxUrl, "model", identity.modelSha256), /SHA-256 mismatch/);
+  await assert.rejects(installOnnx(), /length mismatch|SHA-256 mismatch/);
+  assert.equal(digest(await entries.get(spec.wasmRuntime.onnxUrl).arrayBuffer()), digest(oldModel));
+  assert.deepEqual(counts, { modelFetches: 1, deletes: 0, puts: 0 });
 });
 
 test("a fallback manifest from another model is rejected before fetching weights", async (t) => {
   const { counts } = installCache(t, newModel, newModel, { ...fallbackManifest, model_sha256: digest(oldModel) });
-  await assert.rejects(loadOnnxModelBytes(spec, identity), /model_sha256 mismatch/);
+  await assert.rejects(installOnnx(), /model_sha256 mismatch/);
   assert.equal(counts.modelFetches, 0);
 });
 
 test("the query identity comes from the exact manifest bytes sent to Rust", async () => {
   const manifestBytes = bytes(JSON.stringify(artifactManifest));
-  const source = modelArtifactSource(spec, async () => manifestBytes);
-  assert.throws(() => source.identity(), /did not read/);
-  assert.equal(await source.fetchArrayBuffer("https://example.invalid/model/manifest.json"), manifestBytes);
-  assert.deepEqual(source.identity(), { ...identity, artifactManifestSha256: digest(manifestBytes) });
-  assert.equal(Object.isFrozen(source.identity()), true);
+  const { modelIdentity } = await readModelArtifactIdentity(manifestBytes, spec);
+  assert.deepEqual(modelIdentity, { ...identity, artifactManifestSha256: digest(manifestBytes) });
+  assert.equal(Object.isFrozen(modelIdentity), true);
   for (const field of ["source_revision", "q4_onnx_sha256", "tokenizer"]) {
     const invalid = { ...artifactManifest };
     delete invalid[field];
@@ -146,12 +143,6 @@ test("a new model artifact cannot overwrite the previous local pack's shards", a
   assert.throws(() => localVectorPackId("space", "same-corpus", {}), /artifact identity/);
 });
 
-test("a supplied digest is enforced even for a manifest-shaped URL", async (t) => {
-  installCache(t, null);
-  const url = new URL("manifest.json", spec.wasmRuntime.onnxUrl).href;
-  await assert.rejects(cachedFetchArrayBuffer(spec, url, "manifest", identity.modelSha256), /SHA-256 mismatch/);
-});
-
 const htmlPage = bytes("<html>Sign in to Wi-Fi</html>");
 const tokenizerJson = bytes('{"schema_version":1}');
 const chunkBytes = bytes("abc");
@@ -172,15 +163,17 @@ function webGpuManifest() {
     source_revision: identity.modelRevision,
     q4_onnx_sha256: identity.modelSha256,
     tokenizer: {
-      url: "tokenizer.json",
+      url: "tokenizer.json", byte_length: tokenizerJson.byteLength,
       canonical_json_sha256: digest(tokenizerJson),
     },
     tensors: {
-      weight: {
-        data: { chunks: [{ url: "weights/chunk.bin", sha256: digest(chunkBytes) }] },
-        qweight: { chunks: [{ url: "weights/qweight.bin", sha256: digest(chunkBytes) }] },
-        scales: { chunks: [{ url: "weights/scales.bin", sha256: digest(chunkBytes) }] },
-        zero_points: { chunks: [{ url: "weights/zero.bin", sha256: digest(chunkBytes) }] },
+      weight: { kind: "f32",
+        data: { byte_length: 3, chunks: [{ byte_offset: 0, byte_length: 3, url: "weights/chunk.bin", sha256: digest(chunkBytes) }] },
+      },
+      quantized: { kind: "q4_onnx_matmul",
+        qweight: { byte_length: 3, chunks: [{ byte_offset: 0, byte_length: 3, url: "weights/qweight.bin", sha256: digest(chunkBytes) }] },
+        scales: { byte_length: 3, chunks: [{ byte_offset: 0, byte_length: 3, url: "weights/scales.bin", sha256: digest(chunkBytes) }] },
+        zero_points: { byte_length: 3, chunks: [{ byte_offset: 0, byte_length: 3, url: "weights/zero.bin", sha256: digest(chunkBytes) }] },
       },
     },
   };
@@ -191,7 +184,7 @@ function scriptedArtifactCache(t, manifest, seeds = []) {
   const gets = new Map();
   const scripts = new Map();
   const previousCaches = globalThis.caches;
-  globalThis.caches = { open: async () => ({
+  globalThis.caches = { match: async request => entries.get(request.url)?.clone(), open: async () => ({
     match: async (request) => entries.get(request.url)?.clone(),
     delete: async (request) => entries.delete(request.url),
     put: async (request, response) => { entries.set(request.url, response.clone()); },
@@ -228,23 +221,24 @@ test("a rejected tokenizer or chunk is not reused from Cache Storage", async (t)
   assert.equal(htmlPage.byteLength, 29);
   const manifest = webGpuManifest();
   const cache = scriptedArtifactCache(t, manifest, [[unrelatedUrl, chunkBytes]]);
+  const plan = await describeModel(webSpec, "webgpu");
+  const read = installer(await caches.open());
   cache.pin(tokenizerUrl, [htmlPage, tokenizerJson]);
   const decoder = { jbotciF2LlmTokenizerLoad: (buffer) => new TextDecoder().decode(buffer) };
-  await assert.rejects(loadF2LlmTokenizer(webSpec, decoder), /SHA-256 mismatch/);
+  await assert.rejects(loadF2LlmTokenizer(webSpec, decoder, plan, read), /length mismatch|SHA-256 mismatch/);
   assert.equal(cache.entries.has(tokenizerUrl), false);
   assert.equal(cache.gets(tokenizerUrl), 1);
-  const loaded = await loadF2LlmTokenizer(webSpec, decoder);
-  assert.equal(loaded.tokenizer, '{"schema_version":1}');
+  const loaded = await loadF2LlmTokenizer(webSpec, decoder, plan, read);
+  assert.equal(loaded, '{"schema_version":1}');
   assert.equal(cache.gets(tokenizerUrl), 2);
-  await loadF2LlmTokenizer(webSpec, decoder);
+  await loadF2LlmTokenizer(webSpec, decoder, plan, read);
   assert.equal(cache.gets(tokenizerUrl), 2);
   assert.equal(digest(await cache.entries.get(tokenizerUrl).arrayBuffer()), digest(tokenizerJson));
 
   cache.pin(chunkUrl, [htmlPage, chunkBytes]);
-  const source = modelArtifactSource(webSpec, (url, label, expectedSha256 = null) =>
-    cachedFetchArrayBuffer(webSpec, url, label, expectedSha256));
+  const source = modelArtifactSource(plan, read);
   await source.fetchArrayBuffer(manifestUrl, "manifest");
-  await assert.rejects(source.fetchArrayBuffer(chunkUrl, "chunk"), /SHA-256 mismatch/);
+  await assert.rejects(source.fetchArrayBuffer(chunkUrl, "chunk"), /length mismatch|SHA-256 mismatch/);
   assert.equal(cache.entries.has(chunkUrl), false);
   assert.equal(cache.gets(chunkUrl), 1);
   assert.equal(digest(await source.fetchArrayBuffer(chunkUrl, "chunk")), digest(chunkBytes));
@@ -254,15 +248,13 @@ test("a rejected tokenizer or chunk is not reused from Cache Storage", async (t)
   for (const path of ["weights/qweight.bin", "weights/scales.bin", "weights/zero.bin"]) {
     const url = new URL(path, manifestUrl).href;
     cache.pin(url, [htmlPage, chunkBytes]);
-    await assert.rejects(source.fetchArrayBuffer(url, path), /SHA-256 mismatch/);
+    await assert.rejects(source.fetchArrayBuffer(url, path), /length mismatch|SHA-256 mismatch/);
     assert.equal(cache.entries.has(url), false);
     assert.equal(digest(await source.fetchArrayBuffer(url, path)), digest(chunkBytes));
     assert.equal(cache.gets(url), 2);
   }
-  await assert.rejects(
-    cachedFetchArrayBuffer(webSpec, chunkUrl, "chunk", "not-a-digest"),
-    /must be a lowercase SHA-256 digest/,
-  );
+  await assert.rejects(source.fetchArrayBuffer("https://example.invalid/other/manifest.json"), /Unknown model path/);
+  assert.equal(await source.fetchArrayBuffer(manifestUrl), plan.bytes);
   assert.equal(cache.gets(chunkUrl), 2);
   assert.equal(cache.entries.has(unrelatedUrl), true);
 
@@ -273,11 +265,11 @@ test("a rejected tokenizer or chunk is not reused from Cache Storage", async (t)
   ]);
   seeded.pin(tokenizerUrl, [tokenizerJson]);
   seeded.pin(chunkUrl, [chunkBytes]);
-  const seededLoad = await loadF2LlmTokenizer(webSpec, decoder);
-  assert.equal(seededLoad.tokenizer, '{"schema_version":1}');
+  const seededRead = installer(await caches.open());
+  const seededLoad = await loadF2LlmTokenizer(webSpec, decoder, plan, seededRead);
+  assert.equal(seededLoad, '{"schema_version":1}');
   assert.equal(seeded.gets(tokenizerUrl), 1);
-  const seededSource = modelArtifactSource(webSpec, (url, label, expectedSha256 = null) =>
-    cachedFetchArrayBuffer(webSpec, url, label, expectedSha256));
+  const seededSource = modelArtifactSource(plan, seededRead);
   await seededSource.fetchArrayBuffer(manifestUrl, "manifest");
   assert.equal(digest(await seededSource.fetchArrayBuffer(chunkUrl, "chunk")), digest(chunkBytes));
   assert.equal(seeded.gets(chunkUrl), 1);
