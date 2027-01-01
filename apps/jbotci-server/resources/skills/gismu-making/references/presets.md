@@ -1,6 +1,6 @@
 # `gimfihi` presets and weighting
 
-A **preset** fixes both the set of source languages and their relative weights,
+A **preset** fixes the set of source languages and supplies default weights,
 so you only have to supply the words. When you use a preset you must provide a
 source for **exactly** the languages it lists — no more, no fewer — or the call
 is rejected. The order of your sources does not matter (they are matched by
@@ -19,13 +19,13 @@ Language codes are ISO 639-3: `cmn` Mandarin, `eng` English, `spa` Spanish,
 | `ilmen8` | `cmn eng spa hin ara ben rus por` | Adds Bengali and Portuguese (eight). |
 | `ilmen12` | `cmn eng spa hin ara ben rus por msa jpn deu fra` | Twelve languages — the **recommended default** for a real coinage: the broadest, most current basis. |
 
-Weighting: every preset weights languages by the number of speakers (the `ilmen`
-presets factor in first- and second-language speakers and how many top languages
-to include). Heavier languages pull the result toward their word's sounds.
+Most presets weight languages by speaker counts; `evenly` gives each language
+the same weight. An explicit source weight replaces the preset weight. Call with
+`format: "json"` and read `resolved-sources[].weight` for the actual numbers.
 
 **Choosing:** default to `ilmen12` unless the user wants something narrower or
 asks for a specific basis. Use `evenly` or a year preset when you want the
-historical classic-six result, and `ilmen6`/`ilmen8` for a middle ground.
+classic six languages, and `ilmen6`/`ilmen8` for a middle ground.
 
 **Custom weights instead of a preset:** omit `preset` and give each source an
 explicit `weight` (1–999). Then you choose both the languages and their weights —
