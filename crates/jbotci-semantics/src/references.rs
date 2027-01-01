@@ -1233,7 +1233,7 @@ impl DiscourseReferences {
         index: &GeneratedSyntaxIndex<'tree>,
         places: &PlaceAnalysis,
         link_masks: &HashMap<SelbriPlaceFrameId, [u64; 4]>,
-        nonlogical: &HashSet<SelbriPlaceFrameId>,
+        nonlogical: &HashMap<SelbriPlaceFrameId, usize>,
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
@@ -1275,7 +1275,7 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_ids_by_frame: HashMap<SelbriPlaceFrameId, Vec<SumtiPlaceAssignmentId>>,
     assignment_ids_by_frame_slot:
         HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
-    nonlogical_joins: HashSet<SelbriPlaceFrameId>,
+    nonlogical_joins: HashMap<SelbriPlaceFrameId, usize>,
     link_masks: HashMap<SelbriPlaceFrameId, [u64; 4]>,
     // The generated walker returns (). Keep its first error for finish().
     error: Option<ReferenceAnalysisError>,
@@ -1295,7 +1295,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_ids_by_term: HashMap::new(),
             assignment_ids_by_frame: HashMap::new(),
             assignment_ids_by_frame_slot: HashMap::new(),
-            nonlogical_joins: HashSet::new(),
+            nonlogical_joins: HashMap::new(),
             link_masks: HashMap::new(),
             error: None,
             cancellation: cancellation.clone(),
@@ -1875,23 +1875,25 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if selbri.continuations.is_empty() {
             return leading;
         }
-        let mut logical = true;
+        // CLL §21.3.8 rule 134 groups from the left. Each JOIK
+        // absorbs the prefix through its right operand.
+        let mut opaque = 0;
         let mut branches = vec![leading];
         for continuation in &selbri.continuations {
             branches.push(match continuation.as_ref() {
                 generated::ConnectedSelbriContinuationSyntax::SimpleConnectedSelbriContinuation(
                     continuation,
                 ) => {
-                    logical &= matches!(
+                    if !matches!(
                         continuation.connective.as_ref(),
                         generated::SelbriAfterthoughtConnectiveSyntax::JekConnective(_)
-                    );
+                    ) { opaque = branches.len() + 1; }
                     self.analyze_bound_selbri(&continuation.trailing_selbri)
                 }
                 generated::ConnectedSelbriContinuationSyntax::GroupedConnectedSelbriContinuation(
                     continuation,
                 ) => {
-                    logical = false;
+                    opaque = branches.len() + 1;
                     if let Some(tense_modal) = continuation.tense_modal.as_deref() {
                         self.walk_node(tense_modal);
                     }
@@ -1914,8 +1916,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             None,
             propagation_connective_branches(branches),
         );
-        if !logical {
-            self.nonlogical_joins.insert(frame);
+        if opaque > 0 {
+            self.nonlogical_joins.insert(frame, opaque);
         }
         frame
     }
@@ -1992,7 +1994,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             tail.connective.as_ref(),
             generated::SelbriAfterthoughtConnectiveSyntax::JoikConnective(_)
         ) {
-            self.nonlogical_joins.insert(frame);
+            self.nonlogical_joins.insert(frame, 2);
         }
         frame
     }
@@ -2848,12 +2850,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if let PlaceFramePropagation::ConnectiveBranches { branches } =
             &self.frames[frame.0].propagation
         {
-            if self.nonlogical_joins.contains(&frame) {
-                return;
-            }
+            let branches = &branches[self
+                .nonlogical_joins
+                .get(&frame)
+                .copied()
+                .unwrap_or_default()..];
             let logical = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
             let start = self.assignments.len();
-            let branches = branches.clone();
+            let branches = branches.to_vec();
             let last = branches.last().copied();
             for branch in branches {
                 if logical {
@@ -4846,7 +4850,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     places: &'index PlaceAnalysis,
     link_masks: &'index HashMap<SelbriPlaceFrameId, [u64; 4]>,
-    nonlogical: &'index HashSet<SelbriPlaceFrameId>,
+    nonlogical: &'index HashMap<SelbriPlaceFrameId, usize>,
     bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
@@ -4885,7 +4889,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         index: &'index GeneratedSyntaxIndex<'tree>,
         places: &'index PlaceAnalysis,
         link_masks: &'index HashMap<SelbriPlaceFrameId, [u64; 4]>,
-        nonlogical: &'index HashSet<SelbriPlaceFrameId>,
+        nonlogical: &'index HashMap<SelbriPlaceFrameId, usize>,
         cancellation: &CancellationToken,
     ) -> Self {
         Self {
@@ -6781,9 +6785,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
                 &frame.propagation
             {
-                if self.nonlogical.contains(&place.frame) {
-                    continue;
-                }
+                let branches = &branches[self
+                    .nonlogical
+                    .get(&place.frame)
+                    .copied()
+                    .unwrap_or_default()..];
                 for (index, &branch) in branches.iter().enumerate().rev() {
                     let mut group = reading;
                     if logical
@@ -9717,6 +9723,23 @@ mod tests {
         ] {
             assert!(places_for(input).references.iter().any(|e| e.kind==ReferenceKind::PlaceSelection && matches!(&e.target,FixtureReferenceTarget::Unresolved{reason:r} if r==reason)),"{input}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn logical_sides_after_joik_keep_their_places() {
+        for input in [
+            "mi klama joi tavla je cadzu ti",
+            "mi ke klama joi tavla ke'e je cadzu ti",
+        ] {
+            assert_joined(input, "mi:cadzu1 ti:cadzu2");
+        }
+        assert_joined("mi klama je tavla joi cadzu ti", "");
+        assert_joined(
+            "mi klama joi tavla je cadzu je prami ti",
+            "mi:cadzu1 mi:prami1 ti:cadzu2? ti:prami2",
+        );
     }
 
     #[test]
