@@ -14,6 +14,8 @@ const HTTP_CACHE_RELOAD_PATHS = new Set([
   "assets/embedding-worker.js",
   "assets/model-catalog.js",
 ]);
+// Add the future server pages privacy, terms and support here when they ship.
+const SERVER_PATHS = ["mcp", "discord", "api", "api/"];
 const WASM_BINDGEN_STABLE_MODULE_ASSET_NAMES = new Set([
   "app-module-ready.js",
   "compute.js",
@@ -71,8 +73,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (isApiRequest(relativePath)) {
-    event.respondWith(networkOnlyJson(request));
+  if (SERVER_PATHS.some((path) => path.endsWith("/") ? relativePath.startsWith(path) : relativePath === path)) {
     return;
   }
 
@@ -108,10 +109,6 @@ function relativeScopedPath(url) {
     return null;
   }
   return url.pathname.slice(SCOPE_URL.pathname.length);
-}
-
-function isApiRequest(relativePath) {
-  return relativePath === "api" || relativePath.startsWith("api/");
 }
 
 function isEmbeddingAssetRequest(relativePath) {
@@ -169,22 +166,6 @@ async function networkFirst(request, cacheName, fallbackUrl, options = {}) {
       }
     }
     return offlineTextResponse();
-  }
-}
-
-async function networkOnlyJson(request) {
-  try {
-    return await fetch(request);
-  } catch (error) {
-    return new Response(JSON.stringify({
-      error: "offline",
-      message: "jbotci is offline and this API request is not cached.",
-    }), {
-      status: 503,
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-      },
-    });
   }
 }
 
