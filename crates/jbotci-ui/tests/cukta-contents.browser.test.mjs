@@ -69,30 +69,51 @@ test(`${engine}: a wide touch screen unpins and pins the contents`, { skip: !url
   const button = page.locator(".cll-sidebar-toggle");
   await visible(page, true);
   assert.equal(await button.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator(".cll-main").evaluate((el) => getComputedStyle(el, "::before").content), "none");
   await button.tap();
   await page.waitForFunction(() => document.querySelector(".cll-sidebar-toggle")?.getAttribute("aria-pressed") === "false", null, wait);
   await visible(page, true);
   await button.tap();
   await page.waitForFunction(() => document.querySelector(".cll-sidebar-toggle")?.getAttribute("aria-pressed") === "true", null, wait);
+  assert.equal(await page.locator(".cll-main").evaluate((el) => getComputedStyle(el, "::before").content), "none");
 });
 
-test(`${engine}: the touch button fits beside the heading`, { skip: !url }, async (t) => {
+test(`${engine}: the touch button does not cover page text or controls`, { skip: !url }, async (t) => {
   for (const width of [320, 393, 1024]) {
-    for (const colorScheme of ["light", "dark"]) {
-      const page = await open(t, { viewport: { width, height: 852 }, hasTouch: true, isMobile: true, colorScheme });
-      const button = page.locator(".cll-sidebar-toggle");
-      const heading = page.locator(".cll-section-content h1").first();
-      await heading.waitFor(wait);
-      const bounds = await button.boundingBox();
-      const text = await heading.boundingBox();
-      assert.ok(bounds.width >= 44 && bounds.height >= 44, JSON.stringify(bounds));
-      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, JSON.stringify(bounds));
-      const padding = await heading.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
-      assert.ok(text.x + padding >= bounds.x + bounds.width, JSON.stringify({ bounds, text, padding }));
-      if (process.env.JBOTCI_SCREENSHOTS_DIR) {
-        await page.screenshot({ path: `${process.env.JBOTCI_SCREENSHOTS_DIR}/cukta-${width}-${colorScheme}.png` });
-      }
-      await page.context().close();
+    const page = await open(t, { viewport: { width, height: 852 }, hasTouch: true, isMobile: true });
+    for (const path of ["cukta", "cukta/index", "cukta/search", "cukta/section/99.9"]) {
+      await page.goto(new URL(path, url.endsWith("/") ? url : url + "/").href);
+      await page.locator(".cll-sidebar-toggle").waitFor(wait);
+      await page.waitForFunction(() => {
+        const main = document.querySelector(".cll-main");
+        return main && main.textContent.trim() && !main.textContent.includes("Loading");
+      }, null, wait);
+      await page.locator(".cll-main").evaluate((main) => { main.scrollTop = 0; });
+      const overlaps = await page.evaluate(() => {
+        const main = document.querySelector(".cll-main");
+        const button = document.querySelector(".cll-sidebar-toggle").getBoundingClientRect();
+        const intersects = (r) => r.width > 0 && r.height > 0 && r.left < button.right &&
+          r.right > button.left && r.top < button.bottom && r.bottom > button.top;
+        const visible = (el) => {
+          const style = getComputedStyle(el);
+          return style.visibility === "visible" && style.display !== "none";
+        };
+        const hits = [];
+        const walk = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) {
+          const node = walk.currentNode;
+          if (!node.data.trim() || !visible(node.parentElement)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          if ([...range.getClientRects()].some(intersects)) hits.push(node.data.trim());
+        }
+        for (const el of main.querySelectorAll("input, button, select, textarea, a, [role=button]")) {
+          if (visible(el) && [...el.getClientRects()].some(intersects)) hits.push(el.outerHTML.slice(0, 160));
+        }
+        return hits;
+      });
+      assert.deepEqual(overlaps, [], `${path} at ${width}px`);
     }
+    await page.context().close();
   }
 });
