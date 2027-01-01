@@ -1923,6 +1923,7 @@ pub(super) fn cukta_main_view(
     base_path: &str,
     orthography: GentufaOrthography,
     load_more: LoadMore,
+    report: Option<super::problem_report::ProblemReport>,
 ) -> PageFindView {
     let context = CllViewContext {
         references: &page.references,
@@ -1968,6 +1969,7 @@ pub(super) fn cukta_main_view(
                 message.as_deref(),
                 *has_more,
                 load_more,
+                report,
             )
         }
         CuktaPageKind::MissingSection => {
@@ -1994,9 +1996,18 @@ pub(super) fn cukta_main_view(
                 },
             )
         }
+        CuktaPageKind::Loading { message } => page_find_wrap(
+            page_find_text(message.as_str()),
+            |children| rsx! { div { class: "spa-error", {children} } },
+        ),
         CuktaPageKind::Error { message } => {
-            page_find_wrap(page_find_text(message.as_str()), |children| {
-                rsx! { div { class: "spa-error", {children} } }
+            page_find_wrap(page_find_text(message.as_str()), move |children| {
+                let report = report.clone();
+                rsx! { div { class: "spa-error", {children}
+                    if cfg!(target_arch = "wasm32") {
+                        if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
+                    }
+                } }
             })
         }
     };
@@ -2298,6 +2309,7 @@ fn cukta_search_view(
     message: Option<&str>,
     has_more: bool,
     load_more: LoadMore,
+    report: Option<super::problem_report::ProblemReport>,
 ) -> PageFindNode {
     let committed_for_controls = committed.clone();
     let mut children = vec![page_find_excluded(PageFindExclusion::Control, move || {
@@ -2310,10 +2322,15 @@ fn cukta_search_view(
         }
     })];
     if let Some(message) = message {
-        children.push(semantic_search_message_view(
-            "dictionary-empty cll-search-message",
-            message,
-        ));
+        let notice = semantic_search_message_view("dictionary-empty cll-search-message", message);
+        children.push(page_find_wrap(notice, move |children| {
+            let report = report.clone();
+            rsx! { div { {children}
+                if cfg!(target_arch = "wasm32") {
+                    if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
+                }
+            } }
+        }));
     }
     children.push(page_find_wrap(
         page_find_seq(

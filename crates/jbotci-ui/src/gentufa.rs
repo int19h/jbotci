@@ -924,46 +924,58 @@ pub(super) fn render_block_reference_height_sizer(block: &GentufaBlock) -> Eleme
     }
 }
 
+#[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
-fn render_blocks_export_links(
-    export_layout: &GentufaBlocksLayout,
+#[component]
+fn BlocksExportLinks(
+    export_layout: GentufaBlocksLayout,
     export_show_glosses: bool,
     export_orthography: GentufaOrthography,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
+    report_template: Option<super::problem_report::ProblemReport>,
+    result_serial: GentufaResultSerial,
 ) -> Element {
+    let mut failure = use_signal(|| None::<(String, Option<super::problem_report::ProblemReport>)>);
+    use_effect(use_reactive((&result_serial,), move |_| failure.set(None)));
     let svg_layout = export_layout.clone();
     let png_layout = export_layout.clone();
-    let svg_activity = activity;
-    let png_activity = activity;
-    let svg_export_task = export_task;
-    let png_export_task = export_task;
+    let svg_report = report_template.clone();
     rsx! {
         span { class: "blocks-svg-link",
-            button {
-                class: "export-link",
-                r#type: "button",
+            button { class: "export-link", r#type: "button",
                 onclick: move |_| {
                     let layout = svg_layout.clone();
+                    let report = svg_report.clone();
+                    failure.set(None);
                     cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
-                    spawn_latest_tracked(svg_export_task, svg_activity, AsyncTaskKind::Export, async move {
-                        download_gentufa_blocks_svg(layout, export_show_glosses, export_orthography).await;
+                    spawn_latest_tracked(export_task, activity, AsyncTaskKind::Export, async move {
+                        if let Err(error) = download_gentufa_blocks_svg_result(layout, export_show_glosses, export_orthography).await {
+                            failure.set(Some((error.clone(), report.map(|report| report.with_data(data! { error: Some(error) })))));
+                        }
                     });
-                },
-                "SVG"
+                }, "SVG"
             }
-            button {
-                class: "export-link",
-                r#type: "button",
+            button { class: "export-link", r#type: "button",
                 onclick: move |_| {
                     let layout = png_layout.clone();
+                    let report = report_template.clone();
+                    failure.set(None);
                     cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
-                    spawn_latest_tracked(png_export_task, png_activity, AsyncTaskKind::Export, async move {
-                        download_gentufa_blocks_png(layout, export_show_glosses, export_orthography).await;
+                    spawn_latest_tracked(export_task, activity, AsyncTaskKind::Export, async move {
+                        if let Err(error) = download_gentufa_blocks_png_result(layout, export_show_glosses, export_orthography).await {
+                            failure.set(Some((error.clone(), report.map(|report| report.with_data(data! { error: Some(error) })))));
+                        }
                     });
-                },
-                "PNG"
+                }, "PNG"
+            }
+            if let Some((error, report)) = failure.read().clone() {
+                span { class: "spa-error", "{error}"
+                    if cfg!(target_arch = "wasm32") {
+                        if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
+                    }
+                }
             }
         }
     }
@@ -1139,26 +1151,6 @@ pub(super) fn reference_tooltip_host_class(
             reference_tooltip_matches_marker(marker, tooltip_open_state),
         )],
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) async fn download_gentufa_blocks_svg(
-    layout: GentufaBlocksLayout,
-    show_glosses: bool,
-    orthography: GentufaOrthography,
-) {
-    let _ = download_gentufa_blocks_svg_result(layout, show_glosses, orthography).await;
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) async fn download_gentufa_blocks_png(
-    layout: GentufaBlocksLayout,
-    show_glosses: bool,
-    orthography: GentufaOrthography,
-) {
-    let _ = download_gentufa_blocks_png_result(layout, show_glosses, orthography).await;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2185,6 +2177,8 @@ pub(super) fn gentufa_result_view(
     signals: GentufaResultSignals,
     values: GentufaResultValues,
     base_path: &str,
+    report: Option<super::problem_report::ProblemReport>,
+    route: Option<WebRoute>,
 ) -> PageFindView {
     let content = match result {
         GentufaWebResult::Blank => page_find_empty(),
@@ -2200,10 +2194,19 @@ pub(super) fn gentufa_result_view(
                 base_path,
                 values.orthography,
             ),
-            |children| rsx! { section { class: "result-section error-section", {children} } },
+            move |children| {
+                let report = report.clone();
+                rsx! { section { class: "result-section error-section", {children}
+                    if cfg!(target_arch = "wasm32") {
+                        if let Some(report) = report {
+                            super::problem_report::ProblemReportButton { report }
+                        }
+                    }
+                } }
+            },
         ),
         GentufaWebResult::Success(success) => {
-            gentufa_success_view(success, source, signals, values, base_path)
+            gentufa_success_view(success, source, signals, values, base_path, route)
         }
     };
     freeze_page_find_view(content)
@@ -2217,6 +2220,7 @@ fn gentufa_success_view(
     signals: GentufaResultSignals,
     values: GentufaResultValues,
     base_path: &str,
+    route: Option<WebRoute>,
 ) -> PageFindNode {
     let reference_hover = signals.reference_hover;
     let output = signals.output;
@@ -2272,6 +2276,10 @@ fn gentufa_success_view(
             reference_hover,
             signals.activity,
             signals.export_task,
+            values.result_serial,
+            route.as_ref().map(|route| {
+                super::problem_report::ProblemReport::failure(base_path, route, String::new())
+            }),
         ),
         GentufaWebViewMode::Tree => gentufa_tree_view(success, values.orthography, reference_hover),
     };
@@ -3258,6 +3266,8 @@ pub(super) fn gentufa_blocks_view(
     reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
+    result_serial: GentufaResultSerial,
+    report_template: Option<super::problem_report::ProblemReport>,
 ) -> PageFindNode {
     let layout = Rc::new(success.blocks_layout.clone());
     let column_count = layout.max_col.max(1);
@@ -3305,13 +3315,12 @@ pub(super) fn gentufa_blocks_view(
     let export_layout = layout.clone();
     let content = page_find_seq(vec![
         page_find_excluded(PageFindExclusion::Control, move || {
-            render_blocks_export_links(
-                &export_layout,
-                show_glosses,
-                orthography,
-                activity,
-                export_task,
-            )
+            rsx! { BlocksExportLinks {
+                export_layout: (*export_layout).clone(),
+                export_show_glosses: show_glosses,
+                export_orthography: orthography,
+                activity, export_task, report_template: report_template.clone(), result_serial,
+            } }
         }),
         page_find_wrap(page_find_seq(grid), move |children| {
             rsx! {

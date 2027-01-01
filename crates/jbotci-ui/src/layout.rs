@@ -2476,13 +2476,16 @@ pub(super) async fn load_vlacku_semantic_result(
     .await
     {
         Ok(json) => {
-            let (hits, message, failed) = parse_vlacku_semantic_search_json(&json, during_setup);
+            let value =
+                serde_json::from_str::<serde_json::Value>(&json).unwrap_or(serde_json::Value::Null);
+            let (hits, message, failed) = parse_vlacku_semantic_search_value(&value, during_setup);
             VlackuSemanticResultState {
                 state: Some(state),
                 hits,
                 message,
                 loading: false,
                 failed,
+                reportable: semantic_search_failure_is_reportable(&value),
             }
         }
         Err(error) => VlackuSemanticResultState {
@@ -2491,6 +2494,7 @@ pub(super) async fn load_vlacku_semantic_result(
             message: Some(error),
             loading: false,
             failed: true,
+            reportable: true,
         },
     }
 }
@@ -2526,13 +2530,16 @@ pub(super) async fn load_cukta_semantic_result(
     .await
     {
         Ok(json) => {
-            let (hits, message, failed) = parse_cukta_semantic_search_json(&json, during_setup);
+            let value =
+                serde_json::from_str::<serde_json::Value>(&json).unwrap_or(serde_json::Value::Null);
+            let (hits, message, failed) = parse_cukta_semantic_search_value(&value, during_setup);
             CuktaSemanticResultState {
                 state: Some(state),
                 hits,
                 message,
                 loading: false,
                 failed,
+                reportable: semantic_search_failure_is_reportable(&value),
             }
         }
         Err(error) => CuktaSemanticResultState {
@@ -2541,6 +2548,7 @@ pub(super) async fn load_cukta_semantic_result(
             message: Some(error),
             loading: false,
             failed: true,
+            reportable: true,
         },
     }
 }
@@ -2585,9 +2593,16 @@ pub(super) fn push_unique_filter(filters: &mut Vec<String>, filter: &str) {
 }
 
 #[requires(!message.is_empty())]
-#[ensures(matches!(ret.page_kind, CuktaPageKind::Error { .. }))]
+#[ensures(matches!(ret.page_kind, CuktaPageKind::Loading { .. }))]
 pub(super) fn cukta_loading_page_data(message: &str) -> CuktaPageData {
-    CuktaPageData::message(Vec::new(), message.to_owned())
+    new!(CuktaPageData {
+        toc: Vec::new(),
+        current_section_id: None,
+        page_kind: CuktaPageKind::Loading {
+            message: message.to_owned()
+        },
+        references: Default::default()
+    })
 }
 
 #[requires(!message.is_empty())]
@@ -2670,11 +2685,12 @@ pub(super) fn gentufa_async_error_state(
 pub(super) fn cukta_async_error_state(state: CuktaWebState, message: &str) -> CuktaAsyncPageState {
     CuktaAsyncPageState {
         state: Some(state),
-        page: cukta_loading_page_data(message),
+        page: CuktaPageData::message(Vec::new(), message.to_owned()),
         meta: None,
         loading: false,
         semantic_loading: false,
         semantic_failed: false,
+        semantic_reportable: false,
         error: Some(message.to_owned()),
     }
 }
@@ -2691,6 +2707,7 @@ pub(super) fn vlacku_async_error_state(
         meta: None,
         loading: false,
         semantic_failed: false,
+        semantic_reportable: false,
         error: Some(message.to_owned()),
     }
 }
@@ -4237,11 +4254,10 @@ pub(super) fn embedding_partial_ready_detail(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn parse_vlacku_semantic_search_json(
-    json: &str,
+pub(super) fn parse_vlacku_semantic_search_value(
+    value: &serde_json::Value,
     during_setup: bool,
 ) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
-    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
     let message = semantic_search_response_message(&value, during_setup);
     let probe = value.get("voteFilterProbe").filter(|_| {
         value
@@ -4271,11 +4287,10 @@ pub(super) fn parse_vlacku_semantic_search_json(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn parse_cukta_semantic_search_json(
-    json: &str,
+pub(super) fn parse_cukta_semantic_search_value(
+    value: &serde_json::Value,
     during_setup: bool,
 ) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
-    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
     let message = semantic_search_response_message(&value, during_setup);
     let hits = value
         .get("hits")
@@ -4296,12 +4311,10 @@ pub(super) fn parse_cukta_semantic_search_json(
     )
 }
 
+/// Resolve worker error codes and model-file states to the same setup status.
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|message| !message.is_empty()))]
-fn semantic_search_response_message(
-    value: &serde_json::Value,
-    during_setup: bool,
-) -> Option<String> {
+#[ensures(true)]
+fn semantic_search_response_code(value: &serde_json::Value) -> Option<&str> {
     let error = value.get("error");
     let code = error
         .and_then(|error| error.get("code"))
@@ -4309,7 +4322,7 @@ fn semantic_search_response_message(
     let reason = error
         .and_then(|error| error.get("reason"))
         .and_then(|reason| <ModelFileState as serde::Deserialize>::deserialize(reason).ok());
-    let code = match reason {
+    match reason {
         Some(ModelFileState::Unavailable) => Some(EMBEDDING_STORAGE_UNAVAILABLE_CODE),
         Some(ModelFileState::Missing | ModelFileState::NotInstalled) => {
             Some(EMBEDDING_PACK_ABSENT_CODE)
@@ -4318,7 +4331,32 @@ fn semantic_search_response_message(
             Some(EMBEDDING_INDEX_NEEDS_UPDATE_CODE)
         }
         _ => code,
-    };
+    }
+}
+
+/// A worker error is reportable unless it describes a known setup state.
+#[requires(true)]
+#[ensures(true)]
+fn semantic_search_failure_is_reportable(value: &serde_json::Value) -> bool {
+    value.get("error").is_some_and(serde_json::Value::is_object)
+        && !matches!(
+            semantic_search_response_code(value),
+            Some(
+                EMBEDDING_STORAGE_UNAVAILABLE_CODE
+                    | EMBEDDING_INDEX_NEEDS_UPDATE_CODE
+                    | EMBEDDING_PACK_ABSENT_CODE
+            )
+        )
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|message| !message.is_empty()))]
+fn semantic_search_response_message(
+    value: &serde_json::Value,
+    during_setup: bool,
+) -> Option<String> {
+    let error = value.get("error");
+    let code = semantic_search_response_code(value);
     let notice = match code {
         Some(EMBEDDING_STORAGE_UNAVAILABLE_CODE) => SEMANTIC_SEARCH_STORAGE_MESSAGE,
         Some(EMBEDDING_INDEX_NEEDS_UPDATE_CODE | EMBEDDING_PACK_ABSENT_CODE) if during_setup => {
@@ -7117,4 +7155,29 @@ pub(super) fn measure_vlacku_jvozba_item_height(index: usize) -> Option<usize> {
 #[ensures(true)]
 pub(super) fn measure_vlacku_jvozba_item_height(_index: usize) -> Option<usize> {
     None
+}
+
+#[cfg(test)]
+mod semantic_report_tests {
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn setup_states_are_not_reportable_worker_failures() {
+        for code in [
+            EMBEDDING_STORAGE_UNAVAILABLE_CODE,
+            EMBEDDING_INDEX_NEEDS_UPDATE_CODE,
+            EMBEDDING_PACK_ABSENT_CODE,
+        ] {
+            let value = serde_json::json!({"error": {"code": code}});
+            assert!(!semantic_search_failure_is_reportable(&value));
+        }
+        assert!(!semantic_search_failure_is_reportable(
+            &serde_json::json!({"hits": []})
+        ));
+        assert!(semantic_search_failure_is_reportable(
+            &serde_json::json!({"error": {"code": "worker-failed"}})
+        ));
+    }
 }

@@ -38,7 +38,7 @@ struct ListKey {
     model: SearchModel,
 }
 
-#[invariant(::Failed(reason) => !reason.is_empty())]
+#[invariant(::Failed { reason, .. } => !reason.is_empty())]
 #[invariant(::Hits => true)]
 #[invariant(::Page => true)]
 #[invariant(::Displayed => true)]
@@ -47,7 +47,7 @@ enum ListStage {
     Hits,
     Page,
     Displayed,
-    Failed(String),
+    Failed { reason: String, reportable: bool },
 }
 
 #[requires(true)]
@@ -80,7 +80,7 @@ fn larger_page(base: &WebRoute) -> Option<WebRoute> {
 
 #[invariant(*id > 0)]
 #[invariant(!matches!(stage.as_data(), data!(ListStage::Hits)) || needs_hits(&key.input))]
-#[invariant(!matches!(stage.as_data(), data!(ListStage::Failed(_))) || *expand)]
+#[invariant(!matches!(stage.as_data(), data!(ListStage::Failed { .. })) || *expand)]
 #[invariant(!matches!(stage.as_data(), data!(ListStage::Displayed)) || !*expand)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ListRequest {
@@ -94,7 +94,7 @@ impl ListRequest {
     #[requires(true)]
     #[ensures(ret == (self.expand && matches!(self.stage.as_data(), data!(ListStage::Hits) | data!(ListStage::Page))))]
     fn pending(&self) -> bool {
-        self.expand && !matches!(self.stage.as_data(), data!(ListStage::Failed(_)))
+        self.expand && !matches!(self.stage.as_data(), data!(ListStage::Failed { .. }))
     }
 
     #[requires(true)]
@@ -329,14 +329,18 @@ impl ListOwner {
                             req,
                             false,
                             move |owner, r, loaded: VlackuSemanticResultState| {
-                                if !owner.search_error(&r, loaded.failed, loaded.message.as_deref())
-                                {
+                                if !owner.search_error(
+                                    &r,
+                                    loaded.failed,
+                                    loaded.reportable,
+                                    loaded.message.as_deref(),
+                                ) {
                                     let request = vlacku_compute_request(
                                         &path,
                                         loaded.state.as_ref().unwrap(),
                                         &loaded,
                                     );
-                                    owner.compute(r, request, loaded.failed);
+                                    owner.compute(r, request, loaded.failed, loaded.reportable);
                                 }
                             },
                         );
@@ -357,6 +361,7 @@ impl ListOwner {
                             &VlackuSemanticResultState::default(),
                         ),
                         false,
+                        false,
                     ),
                     data!(SearchModel::Discovering) => {}
                 }
@@ -369,6 +374,7 @@ impl ListOwner {
                         page.loading = !pending || !shown;
                         page.semantic_loading = pending;
                         page.semantic_failed = false;
+                        page.semantic_reportable = false;
                         page.error = None;
                     });
                     if pending && !shown {
@@ -377,7 +383,7 @@ impl ListOwner {
                             &state,
                             &CuktaSemanticResultState::default(),
                         );
-                        self.compute(req.clone(), controls.request.clone(), false);
+                        self.compute(req.clone(), controls.request.clone(), false, false);
                     }
                 }
                 match key.model.as_data() {
@@ -390,13 +396,17 @@ impl ListOwner {
                             req,
                             false,
                             move |owner, r, loaded: CuktaSemanticResultState| {
-                                if !owner.search_error(&r, loaded.failed, loaded.message.as_deref())
-                                {
+                                if !owner.search_error(
+                                    &r,
+                                    loaded.failed,
+                                    loaded.reportable,
+                                    loaded.message.as_deref(),
+                                ) {
                                     let data!(CuktaComputePage {
                                         request,
                                         semantic_failed
                                     }) = cukta_compute_request(&path, &state, &loaded).into_data();
-                                    owner.compute(r, request, semantic_failed);
+                                    owner.compute(r, request, semantic_failed, loaded.reportable);
                                 }
                             },
                         );
@@ -414,6 +424,7 @@ impl ListOwner {
                         cukta_compute_request(&path, &state, &CuktaSemanticResultState::default())
                             .request
                             .clone(),
+                        false,
                         false,
                     ),
                     data!(SearchModel::Discovering) => {}
@@ -447,6 +458,7 @@ impl ListOwner {
                             base_path: path,
                             state,
                         },
+                        false,
                         false,
                     );
                 }
@@ -486,9 +498,21 @@ impl ListOwner {
 
     #[requires(true)]
     #[ensures(true)]
-    fn search_error(self, req: &ListRequest, failed: bool, message: Option<&str>) -> bool {
+    fn search_error(
+        mut self,
+        req: &ListRequest,
+        failed: bool,
+        reportable: bool,
+        message: Option<&str>,
+    ) -> bool {
         if req.expand && failed {
-            self.error(req.clone(), message.unwrap_or("Search failed.").to_owned());
+            let reason = message
+                .filter(|message| !message.is_empty())
+                .unwrap_or("Search failed.")
+                .to_owned();
+            self.current.set(Some(req.clone().with_data(
+                data! { stage: new!(ListStage::Failed { reason, reportable }) },
+            )));
             return true;
         }
         false
@@ -496,7 +520,13 @@ impl ListOwner {
 
     #[requires(true)]
     #[ensures(true)]
-    fn compute(mut self, mut req: ListRequest, request: WebComputeRequest, failed: bool) {
+    fn compute(
+        mut self,
+        mut req: ListRequest,
+        request: WebComputeRequest,
+        failed: bool,
+        reportable: bool,
+    ) {
         let controls = matches!(
             request,
             WebComputeRequest::CuktaSemanticPage { loading: true, .. }
@@ -516,7 +546,7 @@ impl ListOwner {
         self.sent.set(Some(request.clone()));
         cancel_compute_channel(channel);
         let reply = self.receiver(req, controls, move |owner, r, response| {
-            owner.publish(r, response, failed, controls)
+            owner.publish(r, response, failed, reportable, controls)
         });
         spawn_latest_tracked(self.page, self.activity, kind, async move {
             reply(compute_request(channel, request).await);
@@ -532,9 +562,9 @@ impl ListOwner {
             } else {
                 reason
             };
-            self.current.set(Some(
-                req.with_data(data! {stage: new!(ListStage::Failed(reason))}),
-            ));
+            self.current.set(Some(req.with_data(
+                data! {stage: new!(ListStage::Failed { reason, reportable: true })},
+            )));
             return;
         }
         match &req.key.input {
@@ -557,6 +587,7 @@ impl ListOwner {
         req: ListRequest,
         response: Result<WebComputeResponse, String>,
         semantic_failed: bool,
+        semantic_reportable: bool,
         controls: bool,
     ) {
         let response = match response {
@@ -598,6 +629,7 @@ impl ListOwner {
                     meta: Some(meta),
                     loading: false,
                     semantic_failed,
+                    semantic_reportable,
                     error: None,
                 });
                 if req.expand {
@@ -629,6 +661,10 @@ impl ListOwner {
                     results[..old.len()].clone_from_slice(old);
                     page = CuktaPageData::from_data(raw);
                 }
+                let worker_error = match &page.page_kind {
+                    CuktaPageKind::Error { message } => Some(message.clone()),
+                    _ => None,
+                };
                 self.chapter.set(CuktaAsyncPageState {
                     state: Some(state.clone()),
                     page,
@@ -636,7 +672,8 @@ impl ListOwner {
                     loading: false,
                     semantic_loading: controls,
                     semantic_failed,
-                    error: None,
+                    semantic_reportable,
+                    error: worker_error,
                 });
                 if controls {
                     return;
@@ -758,12 +795,13 @@ impl ListOwner {
         if !request.expand && request.stage != new!(ListStage::Displayed) {
             return LoadMore::default();
         }
+        let guard_key = key.clone();
         new!(LoadMore {
             guard: Some(Rc::new(move || {
                 let live = self.key()?;
                 let current = self.current.peek();
                 let r = current.as_ref()?;
-                (live == key
+                (live == guard_key
                     && r.key == live
                     && !r.pending()
                     && (r.expand || r.stage == new!(ListStage::Displayed)))
@@ -771,7 +809,22 @@ impl ListOwner {
             })),
             pending: request.pending(),
             failure: match request.stage.as_data() {
-                data!(ListStage::Failed(reason)) => Some(reason.clone()),
+                data!(ListStage::Failed { reason, .. }) => Some(reason.clone()),
+                _ => None,
+            },
+            failure_report: match request.stage.as_data() {
+                data!(ListStage::Failed {
+                    reason,
+                    reportable: true
+                }) => {
+                    let failed_route =
+                        larger_page(&key.input).expect("a failed expansion has a larger page");
+                    Some(super::problem_report::ProblemReport::failure(
+                        &self.path.read(),
+                        &failed_route,
+                        reason.clone(),
+                    ))
+                }
                 _ => None,
             },
         })
@@ -784,6 +837,7 @@ pub(super) struct LoadMore {
     guard: Option<Rc<dyn Fn() -> Option<ListOwner>>>,
     pending: bool,
     failure: Option<String>,
+    failure_report: Option<super::problem_report::ProblemReport>,
 }
 
 impl LoadMore {
@@ -836,7 +890,16 @@ impl LoadMore {
             },
         ));
         if let Some(error) = &self.failure {
-            children.push(load_more_error_view(error));
+            let notice = load_more_error_view(error);
+            let report = self.failure_report.clone();
+            children.push(page_find_wrap(notice, move |children| {
+                let report = report.clone();
+                rsx! { div { {children}
+                    if cfg!(target_arch = "wasm32") {
+                        if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
+                    }
+                } }
+            }));
         }
     }
 }
@@ -991,7 +1054,8 @@ impl LoadMore {
         new!(LoadMore {
             guard: Some(Rc::new(|| None)),
             pending: false,
-            failure: None
+            failure: None,
+            failure_report: None
         })
     }
 }

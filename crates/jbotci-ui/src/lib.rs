@@ -117,6 +117,7 @@ use storage::*;
 mod settings;
 use settings::*;
 mod modal;
+mod problem_report;
 use modal::*;
 mod gimfihi;
 use gimfihi::*;
@@ -1016,6 +1017,7 @@ struct VlackuSemanticResultState {
     message: Option<String>,
     loading: bool,
     failed: bool,
+    reportable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1026,6 +1028,7 @@ struct CuktaSemanticResultState {
     message: Option<String>,
     loading: bool,
     failed: bool,
+    reportable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1050,6 +1053,7 @@ struct CuktaAsyncPageState {
     loading: bool,
     semantic_loading: bool,
     semantic_failed: bool,
+    semantic_reportable: bool,
     error: Option<String>,
 }
 
@@ -1079,6 +1083,7 @@ struct VlackuAsyncResultState {
     meta: Option<PageMeta>,
     loading: bool,
     semantic_failed: bool,
+    semantic_reportable: bool,
     error: Option<String>,
 }
 
@@ -1212,6 +1217,7 @@ impl Default for CuktaAsyncPageState {
             loading: false,
             semantic_loading: false,
             semantic_failed: false,
+            semantic_reportable: false,
             error: None,
         }
     }
@@ -1228,6 +1234,7 @@ impl Default for VlackuAsyncResultState {
             meta: None,
             loading: false,
             semantic_failed: false,
+            semantic_reportable: false,
             error: None,
         }
     }
@@ -1291,6 +1298,7 @@ impl Default for VlackuSemanticResultState {
             message: None,
             loading: false,
             failed: false,
+            reportable: false,
         }
     }
 }
@@ -1305,6 +1313,7 @@ impl Default for CuktaSemanticResultState {
             message: None,
             loading: false,
             failed: false,
+            reportable: false,
         }
     }
 }

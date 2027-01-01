@@ -154,6 +154,8 @@ pub(crate) fn gentufa_test_view(
         },
         values,
         "",
+        None,
+        None,
     )
 }
 
@@ -1278,6 +1280,7 @@ pub(crate) fn cukta_test_page_texts(
             "",
             orthography,
             LoadMore::test_control(),
+            None,
         )
     })
 }
@@ -1300,6 +1303,7 @@ pub(crate) fn cukta_test_page_html(
             base_path,
             orthography,
             LoadMore::test_control(),
+            None,
         )
     })
     .0
@@ -1318,6 +1322,7 @@ fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
             "",
             GentufaOrthography::Latin,
             LoadMore::test_control(),
+            None,
         )
     });
     assert_marks_follow_index(&html, count);
