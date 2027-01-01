@@ -145,6 +145,10 @@ fn node_record(expression: &MeksoExpr) -> Value {
                 ("words", words_to_json(words)),
             ],
         ),
+        data!(MeksoExpr::Sum { words, .. }) => json("sum", [("words", words_to_json(words))]),
+        data!(MeksoExpr::Interval { words, .. }) => {
+            json("interval", [("words", words_to_json(words))])
+        }
         data!(MeksoExpr::Call {
             arguments,
             words,
@@ -248,7 +252,19 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
             body,
             ..
         }) => pending.extend([&**body, &**introducer]),
-        data!(MeksoExpr::NamedInfix {
+        data!(MeksoExpr::Sum {
+            body,
+            variable,
+            range,
+            ..
+        }) => pending.extend([&**range, &**variable, &**body]),
+        data!(MeksoExpr::Interval {
+            left,
+            operator,
+            right,
+            ..
+        })
+        | data!(MeksoExpr::NamedInfix {
             left,
             operator,
             right,
@@ -520,17 +536,38 @@ fn node_from_record(
                 words,
             })
         }
-        "named-infix" => {
+        "sum" => {
+            let words = words_field(object)?;
+            let body = Box::new(take_child(built)?);
+            let variable = Box::new(take_child(built)?);
+            let range = Box::new(take_child(built)?);
+            try_new!(MeksoExpr::Sum {
+                body,
+                variable,
+                range,
+                words
+            })
+        }
+        "interval" | "named-infix" => {
             let words = words_field(object)?;
             let left = Box::new(take_child(built)?);
             let operator = Box::new(take_child(built)?);
             let right = Box::new(take_child(built)?);
-            try_new!(MeksoExpr::NamedInfix {
-                left,
-                operator,
-                right,
-                words
-            })
+            if kind == "interval" {
+                try_new!(MeksoExpr::Interval {
+                    left,
+                    operator,
+                    right,
+                    words
+                })
+            } else {
+                try_new!(MeksoExpr::NamedInfix {
+                    left,
+                    operator,
+                    right,
+                    words
+                })
+            }
         }
         "named-group" => {
             let words = words_field(object)?;
