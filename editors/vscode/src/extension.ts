@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 
 import * as vscode from 'vscode';
+import { diagnosticMiddleware } from './diagnostics';
 import {
   type DocumentSelector,
   LanguageClient,
@@ -133,6 +134,8 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
   };
   const clientOptions: LanguageClientOptions = {
     documentSelector,
+    diagnosticPullOptions: { onChange: true },
+    middleware: { provideDiagnostics: diagnosticMiddleware(() => candidate) },
     initializationOptions: {
       inlays: configuration().get<InlayConfiguration>(
         INLAYS_SETTING,
