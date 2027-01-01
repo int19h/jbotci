@@ -1467,8 +1467,8 @@ impl MessagePayload {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn refusal(code: crate::error::ServerErrorCode) -> Self {
-        let text =
-            TextDisplay::new(None, code.message().to_owned()).expect("fixed refusal fits Discord");
+        let text = TextDisplay::new(None, crate::failure::message(code))
+            .expect("fixed refusal fits Discord");
         Self::new(
             vec1::Vec1::new(MessageComponent::TextDisplay(text)),
             Vec::new(),
