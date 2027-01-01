@@ -681,7 +681,7 @@ impl DiscordApi {
             .len();
         let followup = jbotci_output::budget::bounded_json_size(
             &json!({
-                "content": code.message(), "flags": FLAG_EPHEMERAL,
+                "content": crate::failure::message(code), "flags": FLAG_EPHEMERAL,
                 "allowed_mentions": { "parse": [] }, "attachments": [],
             }),
             unlimited,
@@ -719,7 +719,7 @@ impl DiscordApi {
         self.for_refusal(code).create_ephemeral_followup(
             application_id,
             token,
-            code.message(),
+            &crate::failure::message(code),
             None,
             timeout,
         )
