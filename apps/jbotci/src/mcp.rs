@@ -486,4 +486,28 @@ pub fn run_gimfihi(
     )
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn local_embedding_message(error: &jbotci_embeddings::EmbeddingError) -> &'static str {
+    use jbotci_embeddings::EmbeddingError;
+    match error {
+        EmbeddingError::Backend { .. } => {
+            "Local meaning search failed because the embedding backend failed."
+        }
+        EmbeddingError::Environment { .. }
+        | EmbeddingError::Io { .. }
+        | EmbeddingError::Json { .. }
+        | EmbeddingError::Http { .. }
+        | EmbeddingError::InvalidModel { .. }
+        | EmbeddingError::SearchIndex { .. }
+        | EmbeddingError::InvalidIndex { .. }
+        | EmbeddingError::MissingIndexFile { .. }
+        | EmbeddingError::UnsupportedModel { .. }
+        | EmbeddingError::SkipValidationRequiresPrecomputed
+        | EmbeddingError::SymlinkCopySource { .. }
+        | EmbeddingError::MissingCompatiblePack { .. }
+        | EmbeddingError::DimensionMismatch { .. } => stdio::MISSING_DATA,
+    }
+}
+
 pub(super) mod stdio;

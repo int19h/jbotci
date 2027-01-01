@@ -18,10 +18,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A job carries one validated ID and untrusted tool parameters.",
     ),
     (
-        "apps/jbotci/src/mcp/stdio.rs:Session",
-        "The state is represented by a closed enum.",
-    ),
-    (
         "apps/jbotci/src/mcp/stdio.rs:ToolReply",
         "The result is serialized with the request ID.",
     ),

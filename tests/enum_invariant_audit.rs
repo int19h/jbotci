@@ -38,10 +38,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Any input error kind can occur.",
     ),
     (
-        "apps/jbotci/src/mcp/stdio.rs:WorkerCommand::Run",
-        "The worker receives one queued job and its cancellation token.",
-    ),
-    (
         "crates/jbotci-dictionary/src/places.rs:AliasPlace::Several",
         "A name of several places has no number to restrict.",
     ),

@@ -6,32 +6,28 @@ use serde_json::Value;
 use std::io::{self, BufRead, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+enum Session {
     New,
     Initializing,
     Ready,
 }
 
 #[invariant(::Reply(_) => true)]
-#[invariant(::Tool { .. } => true)]
+#[invariant(::Tool(_) => true)]
 #[invariant(::Cancel(_) => true)]
 #[derive(Debug)]
 enum Action {
     Reply(Value),
-    Tool { id: Value, params: Option<Value> },
+    Tool(Job),
     Cancel(Value),
     None,
 }
 
-#[invariant(true)]
-struct Session {
-    state: State,
-}
 impl Session {
     #[requires(true)]
-    #[ensures(ret.state == State::New)]
+    #[ensures(ret == Session::New)]
     fn new() -> Self {
-        Self { state: State::New }
+        Self::New
     }
     #[requires(true)]
     #[ensures(true)]
@@ -87,8 +83,8 @@ impl Session {
                 }
                 return Action::None;
             }
-            if method == "notifications/initialized" && self.state == State::Initializing {
-                self.state = State::Ready;
+            if method == "notifications/initialized" && *self == Self::Initializing {
+                *self = Self::Ready;
             }
             return Action::None;
         }
@@ -101,11 +97,11 @@ impl Session {
             ));
         }
         if method == "initialize" {
-            if self.state != State::New {
+            if *self != Self::New {
                 return Action::Reply(json_rpc_error(id, -32600, "Already initialized"));
             }
-            self.state = State::Initializing;
-        } else if method != "ping" && self.state != State::Ready {
+            *self = Self::Initializing;
+        } else if method != "ping" && *self != Self::Ready {
             return Action::Reply(json_rpc_error(id, -32600, "Not initialized"));
         }
         let message: JsonRpcMessage = match serde_json::from_value(value) {
@@ -115,7 +111,7 @@ impl Session {
         let (_, action) = dispatch(message);
         match action {
             Dispatch::Immediate(result) => Action::Reply(json_rpc_success(id, result)),
-            Dispatch::Tool(params) => Action::Tool { id, params },
+            Dispatch::Tool(params) => Action::Tool(Job { id, params }),
             Dispatch::Resource(params) => {
                 let uri = params
                     .as_ref()
@@ -151,6 +147,7 @@ impl Session {
 }
 
 #[invariant(true)]
+#[derive(Debug)]
 struct Job {
     id: Value,
     params: Option<Value>,
@@ -259,21 +256,14 @@ enum Event {
     WorkerExit,
 }
 
-#[invariant(::Run { .. } => true)]
-enum WorkerCommand {
-    Run {
-        job: Job,
-        token: jbotci_interrupt::CancellationToken,
-    },
-}
-
 #[requires(true)]
 #[ensures(true)]
-fn drive<R, W, F>(mut reader: R, mut writer: W, mut run_tool: F) -> io::Result<()>
+fn drive<R, W, Factory, F>(mut reader: R, mut writer: W, factory: Factory) -> io::Result<()>
 where
     R: BufRead + Send + 'static,
     W: Write,
-    F: FnMut(Job, jbotci_interrupt::CancellationToken) -> io::Result<Vec<u8>> + Send + 'static,
+    Factory: FnOnce() -> F + Send + 'static,
+    F: FnMut(Job, jbotci_interrupt::CancellationToken) -> io::Result<Vec<u8>> + 'static,
 {
     use std::sync::mpsc;
     let (events, incoming) = mpsc::channel();
@@ -305,7 +295,8 @@ where
     let worker_events = events;
     let worker = std::thread::spawn(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            while let Ok(WorkerCommand::Run { job, token }) = commands.recv() {
+            let mut run_tool = factory();
+            while let Ok((job, token)) = commands.recv() {
                 match run_tool(job, token) {
                     Ok(bytes) => {
                         if worker_events.send(Event::Done(bytes)).is_err() {
@@ -329,8 +320,8 @@ where
         let write = match event {
             Event::Frame(frame) => match session.frame(&frame) {
                 Action::Reply(reply) => write_reply(&mut writer, &reply),
-                Action::Tool { id, params } => {
-                    queue.submit(Job { id, params });
+                Action::Tool(job) => {
+                    queue.submit(job);
                     Ok(())
                 }
                 Action::Cancel(id) => {
@@ -357,7 +348,7 @@ where
             break Err(error);
         }
         if let Some((job, token)) = queue.start() {
-            if work.send(WorkerCommand::Run { job, token }).is_err() {
+            if work.send((job, token)).is_err() {
                 break Err(io::Error::other("MCP worker stopped"));
             }
         }
@@ -370,7 +361,7 @@ where
 
 const MAX_REPLY: usize = 16 * 1024 * 1024;
 const TOO_LARGE: &str = "Result too large. Request less text, fewer results or a smaller diagram.";
-const MISSING_DATA: &str = "Local meaning search needs a compatible embedding model and index. To install them, run `jbotci setup --embedding` separately. Setup may download data. For a literal lookup use mode \"word\".";
+pub(super) const MISSING_DATA: &str = "Local meaning search needs a compatible embedding model and index. To install them, run `jbotci setup --embedding` separately. Setup may download data. For a literal lookup use mode \"word\".";
 
 #[invariant(true)]
 #[derive(serde::Serialize)]
@@ -404,21 +395,13 @@ fn encode_reply_with_limit<T: serde::Serialize>(
 
 #[requires(true)]
 #[ensures(true)]
-fn load_once<T>(service: &mut Option<T>, load: impl FnOnce() -> Option<T>) {
-    if service.is_none() {
-        *service = load();
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn prepare_model<T>(
     service: &mut Option<T>,
     token: &jbotci_interrupt::CancellationToken,
     load: impl FnOnce() -> Option<T>,
 ) -> bool {
-    if !token.is_cancelled() {
-        load_once(service, load);
+    if !token.is_cancelled() && service.is_none() {
+        *service = load();
     }
     !token.is_cancelled()
 }
@@ -477,10 +460,19 @@ fn execute_tool(
         ToolCall::Vlacku(request) => request.uses_semantic_search(),
         _ => false,
     };
+    let mut load_error = None;
     if semantic
-        && !prepare_model(service, &token, || {
-            crate::ToolEmbeddingSearchService::load(crate::DEFAULT_MODEL_KEY, None, None).ok()
-        })
+        && !prepare_model(
+            service,
+            &token,
+            || match crate::ToolEmbeddingSearchService::load(crate::DEFAULT_MODEL_KEY, None, None) {
+                Ok(service) => Some(service),
+                Err(error) => {
+                    load_error = Some(error);
+                    None
+                }
+            },
+        )
     {
         return Ok(Vec::new());
     }
@@ -489,7 +481,12 @@ fn execute_tool(
     }
     let mut context = match (semantic, service.as_mut()) {
         (true, Some(service)) => ToolExecutionContext::with_embedding_search(service),
-        (true, None) => ToolExecutionContext::embedding_search_unavailable(MISSING_DATA.to_owned()),
+        (true, None) => ToolExecutionContext::embedding_search_unavailable(
+            load_error
+                .as_ref()
+                .map_or(MISSING_DATA, super::local_embedding_message)
+                .to_owned(),
+        ),
         _ => ToolExecutionContext::stateless(),
     };
     let bytes = ByteLimit::new(MAX_REPLY - 1).unwrap();
@@ -524,7 +521,11 @@ fn execute_tool(
     let payload = match &result {
         Ok(output) => ToolPayloadView::Output(output),
         Err(error) => {
-            message = error.to_string();
+            message = error
+                .downcast_ref::<jbotci_embeddings::EmbeddingError>()
+                .map(super::local_embedding_message)
+                .map(str::to_owned)
+                .unwrap_or_else(|| error.to_string());
             ToolPayloadView::Error {
                 message: &message,
                 code: None,
@@ -550,20 +551,46 @@ fn execute_tool(
 #[ensures(true)]
 pub(crate) fn run() -> anyhow::Result<()> {
     std::panic::set_hook(Box::new(|_| {}));
-    thread_local! {
-        static SERVICE: std::cell::RefCell<Option<crate::ToolEmbeddingSearchService>> = const { std::cell::RefCell::new(None) };
-    }
-    drive(
-        io::BufReader::new(io::stdin()),
-        io::stdout(),
-        |job, token| SERVICE.with(|service| execute_tool(job, token, &mut service.borrow_mut())),
-    )
+    drive(io::BufReader::new(io::stdin()), io::stdout(), || {
+        let mut service = None;
+        move |job, token| execute_tool(job, token, &mut service)
+    })
     .map_err(|_| anyhow::anyhow!("MCP transport failed"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn local_embedding_errors_are_classified_without_exposing_details() {
+        use jbotci_embeddings::{EmbeddingError, SearchIndexFailure};
+        let missing = EmbeddingError::MissingIndexFile {
+            path: "private/items.json".into(),
+            description: "items".into(),
+        };
+        let stale = EmbeddingError::SearchIndex {
+            kind: SearchIndexFailure::Stale,
+            source: Box::new(EmbeddingError::InvalidIndex {
+                message: "fingerprint secret".into(),
+            }),
+        };
+        let backend = EmbeddingError::Backend {
+            message: "private backend detail".into(),
+        };
+        assert_eq!(
+            super::super::local_embedding_message(&missing),
+            MISSING_DATA
+        );
+        assert_eq!(super::super::local_embedding_message(&stale), MISSING_DATA);
+        assert_ne!(
+            super::super::local_embedding_message(&backend),
+            MISSING_DATA
+        );
+        assert!(!super::super::local_embedding_message(&backend).contains("private"));
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -619,15 +646,16 @@ mod tests {
     fn failed_model_load_is_retried_and_success_is_cached() {
         let mut service = None;
         let mut loads = 0;
-        load_once(&mut service, || {
+        let token = jbotci_interrupt::CancellationToken::never();
+        prepare_model(&mut service, &token, || {
             loads += 1;
             None::<u8>
         });
-        load_once(&mut service, || {
+        prepare_model(&mut service, &token, || {
             loads += 1;
             Some(7)
         });
-        load_once(&mut service, || {
+        prepare_model(&mut service, &token, || {
             loads += 1;
             Some(8)
         });
@@ -725,9 +753,7 @@ mod tests {
         let (started, starts) = mpsc::channel();
         let (observed, observations) = mpsc::channel();
         let runner = std::thread::spawn(move || {
-            drive(
-                io::BufReader::new(server_input),
-                server_output,
+            drive(io::BufReader::new(server_input), server_output, move || {
                 move |_, token| {
                     started.send(()).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
@@ -736,8 +762,8 @@ mod tests {
                     }
                     observed.send(token.is_cancelled()).unwrap();
                     Ok(Vec::new())
-                },
-            )
+                }
+            })
         });
         input
             .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}\n")
@@ -764,8 +790,8 @@ mod tests {
         drop(output);
         let (done, result) = mpsc::channel();
         std::thread::spawn(move || {
-            let outcome = drive(io::BufReader::new(server_input), server_output, |_, _| {
-                Ok(Vec::new())
+            let outcome = drive(io::BufReader::new(server_input), server_output, || {
+                |_, _| Ok(Vec::new())
             });
             done.send(outcome.is_ok()).unwrap();
         });
@@ -791,8 +817,8 @@ mod tests {
         let mut output = io::BufReader::new(output);
         let (done, result) = mpsc::channel();
         std::thread::spawn(move || {
-            let outcome = drive(io::BufReader::new(server_input), server_output, |_, _| {
-                Err(io::Error::other("failure"))
+            let outcome = drive(io::BufReader::new(server_input), server_output, || {
+                |_, _| Err(io::Error::other("failure"))
             });
             done.send(outcome.is_err()).unwrap();
         });
@@ -823,9 +849,7 @@ mod tests {
         let (release, released) = mpsc::channel();
         let (cancelled, cancellations) = mpsc::channel();
         let runner = std::thread::spawn(move || {
-            drive(
-                io::BufReader::new(server_input),
-                server_output,
+            drive(io::BufReader::new(server_input), server_output, move || {
                 move |job, token| {
                     started.send(job.id.clone()).unwrap();
                     if job.id == 1 {
@@ -837,8 +861,8 @@ mod tests {
                             .unwrap();
                     bytes.push(b'\n');
                     Ok(bytes)
-                },
-            )
+                }
+            })
         });
         let send = |input: &mut UnixStream, text: &str| {
             input.write_all(text.as_bytes()).unwrap();
