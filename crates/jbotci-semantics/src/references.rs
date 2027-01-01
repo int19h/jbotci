@@ -5,7 +5,7 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{Cmavo, Word, WordLike, WordLikeData};
 use jbotci_source::{SourceId, SourceSpan};
@@ -2448,7 +2448,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 source,
                 blocks_cursor,
             );
-            cursor.record_slot(slot);
         }
     }
 
@@ -2469,7 +2468,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 return;
             };
             self.add_assignment(cursor.frame, slot, argument_id, Some(term_id), source, true);
-            cursor.record_slot(slot);
         }
     }
 
@@ -2483,10 +2481,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if self.error.is_some() {
             return None;
         }
-        if let Some(slot) = explicit_slot {
-            return Some(slot);
-        }
-        match cursor.next_numbered_slot() {
+        match cursor.advance(explicit_slot) {
             Ok(slot) => Some(slot),
             Err(error) => {
                 self.error = Some(error);
@@ -2512,7 +2507,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         }
         if assigned_any {
             self.next_place_after_linked_arguments_by_frame
-                .insert(frame, cursor.next_place);
+                .insert(frame, cursor.position.next);
         }
     }
 
@@ -2596,7 +2591,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             AssignmentSource::LinkedSumti,
             generated_sumti_spine_cmavo(sumti) != Some(Cmavo::Cehu),
         );
-        cursor.record_slot(slot);
     }
 
     #[requires(true)]
@@ -2618,7 +2612,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             AssignmentSource::LinkedSumti,
             true,
         );
-        cursor.record_slot(slot);
     }
 
     #[requires(true)]
@@ -2820,7 +2813,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     /// start at x1, which belongs to the leading position even when it is empty.
     #[requires(true)]
     #[ensures(ret.len() == frames.len())]
-    #[ensures(ret.iter().all(|cursor| cursor.next_place >= NextPlace::SECOND))]
+    #[ensures(ret.iter().all(|cursor| cursor.position.next >= NextPlace::SECOND))]
     fn branch_tail_cursors(
         &self,
         frames: &[SelbriPlaceFrameId],
@@ -2835,7 +2828,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     }
 
     #[requires(true)]
-    #[ensures(ret.next_place >= start)]
+    #[ensures(ret.position.next >= start)]
     fn cursor_with_existing_assignments(
         &self,
         frame: SelbriPlaceFrameId,
@@ -4151,95 +4144,160 @@ impl NextPlace {
     }
 }
 
+#[invariant(filled[0] & 1 == 0)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlacePosition {
+    next: NextPlace,
+    filled: [u64; 4],
+}
+
+impl PlacePosition {
+    #[requires(true)]
+    #[ensures(ret.next == next && ret.filled == [0; 4])]
+    fn empty(next: NextPlace) -> Self {
+        new!(PlacePosition {
+            next,
+            filled: [0; 4]
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (self.filled[usize::from(place.get() / 64)] & (1u64 << (place.get() % 64)) != 0))]
+    fn contains(self, place: NonZeroU8) -> bool {
+        self.filled[usize::from(place.get() / 64)] & (1u64 << (place.get() % 64)) != 0
+    }
+
+    #[requires(true)]
+    #[ensures(ret >= self.next)]
+    #[ensures(!matches!(ret, NextPlace::Numbered(p) if self.contains(p)))]
+    #[expensive_ensures((1..=u8::MAX).filter_map(NonZeroU8::new).all(|p| {
+        let n = NextPlace::Numbered(p);
+        n < self.next || n >= ret || self.contains(p)
+    }))]
+    fn first_free(self) -> NextPlace {
+        let mut next = self.next;
+        while let NextPlace::Numbered(place) = next {
+            if !self.contains(place) {
+                break;
+            }
+            next = NextPlace::after(place);
+        }
+        next
+    }
+}
+
+#[invariant(match slot {
+    PlaceSlot::Numbered(place) => position.contains(*place) && position.next == NextPlace::after(*place),
+    _ => true,
+})]
+#[derive(Debug, Clone, Copy)]
+struct PlaceStep {
+    slot: PlaceSlot,
+    position: PlacePosition,
+}
+
+// CLL §9.3 permits a repeated FA. A modal or fai leaves the count alone
+// (CLL 9.26 and 9.83). A place question advances without claiming a place.
+#[requires(true)]
+#[ensures(match explicit {
+    Some(slot) => ret.is_some_and(|step| step.slot == slot),
+    None => ret.map_or(NextPlace::Exhausted, |step| match step.slot {
+        PlaceSlot::Numbered(p) => NextPlace::Numbered(p),
+        _ => unreachable!(),
+    }) == position.first_free(),
+})]
+#[ensures(ret.is_none_or(|step| match step.slot {
+    PlaceSlot::Numbered(p) => {
+        let mut bits = position.filled;
+        bits[usize::from(p.get() / 64)] |= 1u64 << (p.get() % 64);
+        step.position.filled == bits
+    }
+    PlaceSlot::Modal(_) | PlaceSlot::Fai => step.position == position,
+    PlaceSlot::PlaceQuestion => step.position.filled == position.filled &&
+        step.position.next == match position.next {
+            NextPlace::Numbered(p) => NextPlace::after(p),
+            NextPlace::Exhausted => NextPlace::Exhausted,
+        },
+}))]
+fn advance_place(position: PlacePosition, explicit: Option<PlaceSlot>) -> Option<PlaceStep> {
+    let slot = match explicit {
+        Some(slot) => slot,
+        None => match position.first_free() {
+            NextPlace::Numbered(p) => numbered_slot(p),
+            NextPlace::Exhausted => return None,
+        },
+    };
+    let mut data = position.into_data();
+    match slot {
+        PlaceSlot::Numbered(p) => {
+            data.filled[usize::from(p.get() / 64)] |= 1u64 << (p.get() % 64);
+            data.next = NextPlace::after(p);
+        }
+        PlaceSlot::PlaceQuestion => {
+            if let NextPlace::Numbered(p) = data.next {
+                data.next = NextPlace::after(p);
+            }
+        }
+        PlaceSlot::Modal(_) | PlaceSlot::Fai => {}
+    }
+    Some(new!(PlaceStep {
+        slot,
+        position: PlacePosition::from_data(data)
+    }))
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone)]
 struct PlaceCursor {
     frame: SelbriPlaceFrameId,
-    next_place: NextPlace,
-    filled_numbered: HashSet<NonZeroU8>,
+    position: PlacePosition,
 }
 
 impl PlaceCursor {
     #[requires(true)]
-    #[ensures(ret.next_place == start)]
+    #[ensures(ret.frame == frame && ret.position.next == start)]
     fn new_at(frame: SelbriPlaceFrameId, start: NextPlace) -> Self {
         Self {
             frame,
-            next_place: start,
-            filled_numbered: HashSet::new(),
+            position: PlacePosition::empty(start),
         }
     }
 
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|slot| slot.numbered_index().is_some()) || ret.is_err())]
-    #[ensures(ret.is_err() == matches!(self.next_place, NextPlace::Exhausted))]
-    fn next_numbered_slot(&mut self) -> Result<PlaceSlot, ReferenceAnalysisError> {
-        self.skip_filled_numbered_places();
-        match self.next_place {
-            NextPlace::Numbered(place) => Ok(numbered_slot(place)),
-            NextPlace::Exhausted => {
-                Err(ReferenceAnalysisError::NumberedPlaceExhausted { frame: self.frame })
-            }
-        }
+    #[ensures(ret.is_err() -> explicit.is_none() && self.position.first_free() == NextPlace::Exhausted)]
+    fn advance(
+        &mut self,
+        explicit: Option<PlaceSlot>,
+    ) -> Result<PlaceSlot, ReferenceAnalysisError> {
+        let step = advance_place(self.position, explicit)
+            .ok_or(ReferenceAnalysisError::NumberedPlaceExhausted { frame: self.frame })?;
+        self.position = step.position;
+        Ok(step.slot)
     }
 
     #[requires(true)]
-    #[ensures(self.next_place >= old(self.next_place))]
-    #[ensures(match self.next_place {
-        NextPlace::Numbered(place) => !self.filled_numbered.contains(&place),
-        NextPlace::Exhausted => true,
-    })]
-    fn skip_filled_numbered_places(&mut self) {
-        while let NextPlace::Numbered(place) = self.next_place {
-            if !self.filled_numbered.contains(&place) {
-                break;
-            }
-            self.next_place = NextPlace::after(place);
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(match slot {
-        PlaceSlot::Numbered(place) => self.filled_numbered.contains(&place)
-            && self.next_place == NextPlace::after(place),
-        PlaceSlot::Modal(_) | PlaceSlot::Fai => self.next_place == old(self.next_place),
-        PlaceSlot::PlaceQuestion => self.next_place >= old(self.next_place),
-    })]
-    fn record_slot(&mut self, slot: PlaceSlot) {
-        match slot {
-            PlaceSlot::Numbered(place) => {
-                self.filled_numbered.insert(place);
-                self.next_place = NextPlace::after(place);
-            }
-            PlaceSlot::Modal(_) | PlaceSlot::Fai => {}
-            PlaceSlot::PlaceQuestion => {
-                if let NextPlace::Numbered(place) = self.next_place {
-                    self.next_place = NextPlace::after(place);
-                }
-            }
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(self.next_place >= old(self.next_place))]
+    #[ensures(self.position.next >= old(self.position.next))]
     fn mark_filled_slot(&mut self, slot: PlaceSlot) {
-        if let PlaceSlot::Numbered(place) = slot {
-            self.filled_numbered.insert(place);
-            self.skip_filled_numbered_places();
+        if let PlaceSlot::Numbered(_) = slot {
+            let next = self.position.next;
+            self.advance(Some(slot)).expect("explicit place");
+            self.reset_next_place(next);
         }
     }
 
     #[requires(true)]
-    #[ensures(self.next_place >= next_place)]
-    fn reset_next_place(&mut self, next_place: NextPlace) {
-        self.next_place = next_place;
-        self.skip_filled_numbered_places();
+    #[ensures(self.position.next >= next)]
+    fn reset_next_place(&mut self, next: NextPlace) {
+        let position = self.position.with_data(data! { next: next });
+        self.position = position.with_data(data! { next: position.first_free() });
     }
 
     #[requires(true)]
-    #[ensures(self.next_place >= minimum)]
+    #[ensures(self.position.next >= minimum)]
     fn ensure_next_place_at_least(&mut self, minimum: NextPlace) {
-        self.next_place = self.next_place.max(minimum);
+        self.position = self
+            .position
+            .with_data(data! { next: self.position.next.max(minimum) });
     }
 }
 
@@ -7382,7 +7440,7 @@ fn next_generated_place_after_common_terms(
     for term in terms {
         advance_cursor_for_generated_term_shape(&mut cursor, term);
     }
-    cursor.next_place
+    cursor.position.next
 }
 
 #[requires(true)]
@@ -7536,7 +7594,7 @@ fn advance_cursor_for_generated_simple_term_shape(
         }
         GeneratedSimpleTermRef::PlaceTaggedSumtiTerm(term) => {
             if let Some(slot) = generated_fa_place_slot(&term.fa) {
-                cursor.record_slot(slot);
+                cursor.advance(Some(slot)).expect("explicit place");
             } else {
                 advance_cursor_for_generated_argument_term_shape(cursor);
             }
@@ -7548,7 +7606,9 @@ fn advance_cursor_for_generated_simple_term_shape(
             ) {
                 return;
             }
-            cursor.record_slot(modal_slot(None));
+            cursor
+                .advance(Some(modal_slot(None)))
+                .expect("explicit modal");
         }
         GeneratedSimpleTermRef::ForethoughtTermset(term) => {
             advance_cursor_for_generated_boxed_terms_shape(cursor, &term.terms);
@@ -7577,9 +7637,11 @@ where
 #[ensures(true)]
 fn advance_cursor_for_generated_argument_term_shape(cursor: &mut PlaceCursor) {
     // This pass summarizes the position. The assignment pass reports exhaustion.
-    cursor.skip_filled_numbered_places();
-    if let NextPlace::Numbered(place) = cursor.next_place {
-        cursor.record_slot(numbered_slot(place));
+    // Only the real pass reports exhaustion, with the frame that owns the term.
+    if cursor.advance(None).is_err() {
+        cursor.position = cursor
+            .position
+            .with_data(data! { next: NextPlace::Exhausted });
     }
 }
 
@@ -8377,6 +8439,41 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn place_transitions_preserve_order_and_holes() {
+        let start = PlacePosition::empty(NextPlace::FIRST);
+        let first = PlaceSlot::numbered(1);
+        let third = PlaceSlot::numbered(3);
+        let step = |p, slot| advance_place(p, slot).unwrap().position;
+        let backward = step(step(start, third), first);
+        let forward = step(step(start, first), third);
+        assert_eq!(backward.filled, forward.filled);
+        assert_eq!(backward.next, NextPlace::SECOND);
+        assert_eq!(
+            forward.next,
+            NextPlace::Numbered(NonZeroU8::new(4).unwrap())
+        );
+        assert_eq!(
+            advance_place(step(backward, None), None).unwrap().slot,
+            PlaceSlot::numbered(4).unwrap()
+        );
+        assert_eq!(step(backward, first), backward);
+        for slot in [modal_slot(None), PlaceSlot::Fai] {
+            assert_eq!(step(backward, Some(slot)), backward);
+        }
+        let question = step(backward, Some(PlaceSlot::PlaceQuestion));
+        assert_eq!(question.filled, backward.filled);
+        assert_eq!(
+            question.next,
+            NextPlace::Numbered(NonZeroU8::new(3).unwrap())
+        );
+        let end = step(start, PlaceSlot::numbered(u8::MAX));
+        assert!(advance_place(end, None).is_none());
+        assert_eq!(step(end, first).next, NextPlace::SECOND);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn numbered_place_boundary_probes_finish_within_the_deadline() {
         const CHILD_FLAG: &str = "JBOTCI_TEST_PLACE_BOUNDARY_CHILD";
         const PROBE_PASSED: i32 = 42;
@@ -8447,34 +8544,32 @@ mod tests {
         let below = NonZeroU8::new(u8::MAX - 1).unwrap();
         let exhausted = ReferenceAnalysisError::NumberedPlaceExhausted { frame };
         let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(below));
-        assert_eq!(cursor.next_numbered_slot(), Ok(numbered_slot(below)));
-        cursor.record_slot(numbered_slot(below));
-        assert_eq!(cursor.next_numbered_slot(), Ok(numbered_slot(maximum)));
-        cursor.record_slot(numbered_slot(maximum));
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted.clone()));
+        assert_eq!(cursor.advance(None), Ok(numbered_slot(below)));
+        assert_eq!(cursor.advance(None), Ok(numbered_slot(maximum)));
+        assert_eq!(cursor.advance(None), Err(exhausted.clone()));
         cursor.ensure_next_place_at_least(NextPlace::SECOND);
-        assert_eq!(cursor.next_place, NextPlace::Exhausted);
+        assert_eq!(cursor.position.next, NextPlace::Exhausted);
 
         cursor.reset_next_place(NextPlace::Numbered(below));
-        assert_eq!(cursor.next_place, NextPlace::Exhausted);
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted.clone()));
+        assert_eq!(cursor.position.next, NextPlace::Exhausted);
+        assert_eq!(cursor.advance(None), Err(exhausted.clone()));
         cursor.reset_next_place(NextPlace::FIRST);
-        assert_eq!(
-            cursor.next_numbered_slot(),
-            Ok(numbered_slot(NonZeroU8::MIN))
-        );
+        assert_eq!(cursor.advance(None), Ok(numbered_slot(NonZeroU8::MIN)));
 
         let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(below));
         cursor.mark_filled_slot(numbered_slot(below));
-        assert_eq!(cursor.next_numbered_slot(), Ok(numbered_slot(maximum)));
+        assert_eq!(cursor.advance(None), Ok(numbered_slot(maximum)));
         cursor.mark_filled_slot(numbered_slot(maximum));
-        assert_eq!(cursor.next_place, NextPlace::Exhausted);
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted.clone()));
+        assert_eq!(cursor.position.next, NextPlace::Exhausted);
+        assert_eq!(cursor.advance(None), Err(exhausted.clone()));
 
         // Exercise the selection loop with an occupied maximum that is not normalized yet.
         let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(maximum));
-        cursor.filled_numbered.insert(maximum);
-        assert_eq!(cursor.next_numbered_slot(), Err(exhausted));
+        cursor.advance(Some(numbered_slot(maximum))).unwrap();
+        cursor.position = cursor
+            .position
+            .with_data(data! { next: NextPlace::Numbered(maximum) });
+        assert_eq!(cursor.advance(None), Err(exhausted));
     }
 
     #[requires(true)]
