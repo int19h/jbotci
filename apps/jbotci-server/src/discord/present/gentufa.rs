@@ -352,6 +352,33 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn wordless_gentufa_has_a_discord_status() {
+        for text in ["y", "mi klama sa y"] {
+            let request = GentufaRequest {
+                text: SourceText::new(text).expect("text"),
+                dialect: None,
+                options: GentufaOptions::default(),
+            };
+            let result = parse_gentufa_indexed_for_web(
+                &jbotci_source::IndexedSource::borrowed(text),
+                &GentufaWebOptions::default(),
+            );
+            let rendered = render(
+                &GentufaOutcome {
+                    source: jbotci_source::IndexedSource::owned(std::sync::Arc::from(text)),
+                    result,
+                    diagram: None,
+                },
+                &request,
+            );
+            assert!(!rendered.status.text.is_empty());
+            assert!(rendered.body.iter().all(|body| !body.contains("Text {}")));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn fragment_texts_concatenate_to_the_plain_brackets() {
         for (text, show_elided) in [
             ("mi klama lo zarci", false),

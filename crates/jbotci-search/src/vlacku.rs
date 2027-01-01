@@ -1746,13 +1746,24 @@ fn cards_for_lujvo<'runtime>(
         )?,
         None => None,
     };
-    let exact_entries = if rejection.is_some() {
+    let mut exact_entries = if rejection.is_some() {
         dictionary
             .words_with_stored_spelling_cancellable(raw_query, &options.cancellation)?
             .collect::<Vec<_>>()
     } else {
         dictionary.lookup_words(&key).collect::<Vec<_>>()
     };
+    // A stream modifier can leave one dictionary word even when the
+    // original query is not itself a stored spelling. Use the same
+    // morphology-based lookup as Valsi, without changing multiword queries.
+    if exact_entries.is_empty()
+        && rejection.is_none()
+        && let Some(words) = raw_words.as_ref().filter(|words| words.words.len() == 1)
+        && let Some(entries) =
+            resolve_segmented_lookup(dictionary, &words.words, &options.cancellation)?
+    {
+        exact_entries = entries;
+    }
     let lujvo_options = options.clone().with_data(data! { decompose_lujvo: true });
     if !exact_entries.is_empty() {
         // A lujvo lookup is about the word's parts, so its own card shows them
@@ -7279,6 +7290,36 @@ prefix "x": []
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn lujvo_lookup_uses_the_word_left_by_stream_modifiers() {
+        let dictionary = jbotci_dictionary_data::english();
+        for (query, expected) in [
+            ("klama si gliban", "gliban"),
+            ("y gliban", "gliban"),
+            ("gliban fa'o", "gliban"),
+            ("mi klama si", "mi"),
+            ("klama fa'o", "klama"),
+            ("y klama", "klama"),
+        ] {
+            let result = search(
+                dictionary,
+                &[VlackuRequest::lujvo(query)],
+                &VlackuSearchOptions::default(),
+            );
+            assert_eq!(result.outcome, VlackuOutcome::Found, "{query}: {result:?}");
+            assert!(
+                result
+                    .cards
+                    .iter()
+                    .any(|card| card.word == expected && card.known),
+                "{query}: {:?}",
+                result.cards
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_lujvo_query_uses_the_same_dictionary_fallback() {
         let result = search(
             jbotci_dictionary_data::english(),
@@ -9899,13 +9940,7 @@ prefix "x": []
     fn dictionary_absent_card_after_a_stream_modifier_has_no_word_class_in_lujvo_mode() {
         let dictionary = jbotci_dictionary_data::english();
         let options = VlackuSearchOptions::default();
-        for query in [
-            "mi klama si",
-            "klama fa'o",
-            "y klama",
-            "klama mi sa blable",
-            "mi klama su blable",
-        ] {
+        for query in ["klama mi sa blable", "mi klama su blable"] {
             let result = search(dictionary, &[VlackuRequest::lujvo(query)], &options);
             assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
             let card = result
