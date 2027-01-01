@@ -9,6 +9,7 @@ pub(crate) fn run_cukta<WOut: Write, WErr: Write>(
     tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
     show_embedding_setup_hint: bool,
+    propagate_embedding_errors: bool,
 ) -> Result<CliStatus> {
     let render_limits = tool_render_limits(limits);
     validate_cukta_input(&input)?;
@@ -32,6 +33,15 @@ pub(crate) fn run_cukta<WOut: Write, WErr: Write>(
             ) {
                 Ok(output) => output,
                 Err(error) => {
+                    if propagate_embedding_errors
+                        && error
+                            .downcast_ref::<jbotci_embeddings::EmbeddingError>()
+                            .is_some()
+                        || propagate_embedding_errors
+                            && error.downcast_ref::<ToolEmbeddingLoadError>().is_some()
+                    {
+                        return Err(error);
+                    }
                     let message =
                         super::semantic_search_error_message(&error, show_embedding_setup_hint);
                     writeln!(stderr, "{message}")?;
@@ -81,12 +91,11 @@ fn run_semantic_cukta(
         && let Some(service) = context.embedding_search()?
     {
         return service
-            .semantic_cukta_output(chunks, query, CuktaSearchWindow::first(count), targets)
-            .map_err(|error| anyhow!(error.to_string()));
+            .cukta_output(chunks, query, CuktaSearchWindow::first(count), targets)
+            .map_err(anyhow::Error::new);
     }
-    let index_root = default_index_root().map_err(|error| anyhow!(error.to_string()))?;
-    let mut backend = load_backend_for_search(DEFAULT_MODEL_KEY, None)
-        .map_err(|error| anyhow!(error.to_string()))?;
+    let index_root = default_index_root()?;
+    let mut backend = load_backend_for_search(DEFAULT_MODEL_KEY, None)?;
     semantic_cukta_output(
         &mut backend,
         chunks,

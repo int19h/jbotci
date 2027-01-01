@@ -273,6 +273,7 @@ fn run_cli_command<WOut: Write, WErr: Write>(
         None,
         None,
         true,
+        false,
         PlaceNotation::Display,
         &jbotci_interrupt::CancellationToken::never(),
     )
@@ -294,6 +295,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
     mut tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
     show_embedding_setup_hint: bool,
+    propagate_embedding_errors: bool,
     place_notation: PlaceNotation,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
@@ -357,6 +359,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
                 tool_context.as_deref_mut(),
                 limits,
                 show_embedding_setup_hint,
+                propagate_embedding_errors,
                 cancellation,
             )
         }
@@ -371,6 +374,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
             tool_context.as_deref_mut(),
             limits,
             show_embedding_setup_hint,
+            propagate_embedding_errors,
         ),
         Command::Setup(input) => run_setup(input, stdout, progress_policy),
         Command::Lsp { .. } => bail!("lsp requires the process standard input/output streams"),
@@ -466,6 +470,7 @@ mod tests {
             None,
             None,
             true,
+            false,
             PlaceNotation::Display,
             &cancellation,
         )
@@ -568,6 +573,7 @@ mod tests {
             None,
             Some(&limits),
             false,
+            false,
             PlaceNotation::Display,
             &jbotci_interrupt::CancellationToken::never(),
         )
@@ -593,6 +599,7 @@ mod tests {
             Some(&stdin_text),
             None,
             Some(&tight_limits),
+            false,
             false,
             PlaceNotation::Display,
             &jbotci_interrupt::CancellationToken::never(),

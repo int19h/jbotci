@@ -109,7 +109,9 @@ impl fmt::Display for WorkError {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(crate::error::ServerErrorCode::from(self).message())
+        formatter.write_str(&crate::failure::message(
+            crate::error::ServerErrorCode::from(self),
+        ))
     }
 }
 
@@ -214,22 +216,25 @@ impl Lane {
         // job that finishes on time is not cancelled by this value going away.
         let source = jbotci_interrupt::CancellationSource::new();
         let token = source.token();
+        let failure_context = crate::failure::current();
         let handle = tokio::task::spawn_blocking(move || {
-            // The permit and whatever the caller tied to this work live
-            // exactly as long as the worker.
-            let _permit = permit;
-            let _keepalive = keepalive;
-            // The blocking pool has a queue of its own, and a caller that
-            // already gave up cannot be told about a late result. Starting
-            // expensive work here would only burn a worker, so check the
-            // deadline once more at the moment the job really starts. A job
-            // that has begun keeps the permit until it returns.
-            if Instant::now() >= deadline {
-                return None;
-            }
-            let value = job(token.clone());
-            trace_permit_release(&token, deadline);
-            Some(value)
+            crate::failure::in_worker(failure_context, move || {
+                // The permit and whatever the caller tied to this work live
+                // exactly as long as the worker.
+                let _permit = permit;
+                let _keepalive = keepalive;
+                // The blocking pool has a queue of its own, and a caller that
+                // already gave up cannot be told about a late result. Starting
+                // expensive work here would only burn a worker, so check the
+                // deadline once more at the moment the job really starts. A job
+                // that has begun keeps the permit until it returns.
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                let value = job(token.clone());
+                trace_permit_release(&token, deadline);
+                Some(value)
+            })
         });
         match tokio::time::timeout_at(deadline, handle).await {
             Ok(Ok(Some(value))) if Instant::now() < deadline => Ok(value),
@@ -1309,27 +1314,30 @@ where
     let flag = cancellation.source.clone();
     let cancellation_owner = std::sync::Arc::clone(cancellation);
     let worker_account = std::sync::Arc::clone(&account);
+    let failure_context = crate::failure::current();
     let handle = tokio::task::spawn_blocking(move || {
-        // Locals drop in reverse declaration order, and they drop before the
-        // closure's other captures. The admission is declared first, so a job
-        // that does not run drops its captures, and the slot is released,
-        // before the admission can take the final sample.
-        let admission = cancellation_owner;
-        let lease = lease;
-        let job = job;
-        if admission_error(&worker_account).is_some() {
-            return None;
-        }
-        if Instant::now() >= deadline {
-            let _ = stop_at_deadline(&flag, &worker_account);
-            return None;
-        }
-        let value = crate::memory::with_budget_scope(worker_account, job);
-        trace_permit_release(&token, deadline);
-        Some(AdmittedCompletion {
-            value,
-            _lease: lease,
-            _admission: admission,
+        crate::failure::in_worker(failure_context, move || {
+            // Locals drop in reverse declaration order, and they drop before the
+            // closure's other captures. The admission is declared first, so a job
+            // that does not run drops its captures, and the slot is released,
+            // before the admission can take the final sample.
+            let admission = cancellation_owner;
+            let lease = lease;
+            let job = job;
+            if admission_error(&worker_account).is_some() {
+                return None;
+            }
+            if Instant::now() >= deadline {
+                let _ = stop_at_deadline(&flag, &worker_account);
+                return None;
+            }
+            let value = crate::memory::with_budget_scope(worker_account, job);
+            trace_permit_release(&token, deadline);
+            Some(AdmittedCompletion {
+                value,
+                _lease: lease,
+                _admission: admission,
+            })
         })
     });
     match tokio::time::timeout_at(deadline, handle).await {
@@ -1351,7 +1359,13 @@ where
             if let Some(error) = admission_error(&account) {
                 return Err(error);
             }
-            eprintln!("server compute worker failed: {error}");
+            if !error.is_panic() {
+                crate::failure::log(
+                    crate::failure::current(),
+                    crate::failure::Cause::WorkerLost,
+                    None,
+                );
+            }
             Err(WorkError::Panicked {
                 lane: WorkLane::Compute,
             })
@@ -1377,15 +1391,24 @@ where
     if Instant::now() >= deadline {
         return Err(expiry);
     }
-    let handle = tokio::task::spawn_blocking(move || CompletedWork {
-        value: job(),
-        _lease: lease,
+    let failure_context = crate::failure::current();
+    let handle = tokio::task::spawn_blocking(move || {
+        crate::failure::in_worker(failure_context, move || CompletedWork {
+            value: job(),
+            _lease: lease,
+        })
     });
     match tokio::time::timeout_at(deadline, handle).await {
         Ok(Ok(completed)) if Instant::now() < deadline => Ok(completed.value),
         Ok(Ok(_)) | Err(_) => Err(expiry),
         Ok(Err(error)) => {
-            eprintln!("server canonical refusal worker failed: {error}");
+            if !error.is_panic() {
+                crate::failure::log(
+                    crate::failure::current(),
+                    crate::failure::Cause::WorkerLost,
+                    None,
+                );
+            }
             Err(WorkError::Panicked {
                 lane: WorkLane::Compute,
             })

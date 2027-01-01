@@ -509,9 +509,15 @@ fn response_for_code(
     code: ServerErrorCode,
     context: Option<AdmittedWorkContext>,
 ) -> axum::response::Response {
+    let failure_message = (code == ServerErrorCode::Failed).then(|| {
+        let failure = crate::failure::current();
+        crate::failure::log(failure.clone(), crate::failure::Cause::WorkerLost, None);
+        crate::failure::failure_text(failure.reference())
+    });
+    let message = failure_message.as_deref().unwrap_or_else(|| code.message());
     let body = match context {
-        Some(context) => owned_body(code.message().as_bytes().to_vec(), Some(context)),
-        None => axum::body::Body::from(code.message()),
+        Some(context) => owned_body(message.as_bytes().to_vec(), Some(context)),
+        None => axum::body::Body::from(message.to_owned()),
     };
     axum::http::Response::builder()
         .status(code.status())
@@ -542,7 +548,7 @@ impl ResponseStorage {
 
 #[invariant(context.as_ref().is_none_or(|context| {
     storage.as_bytes().len() <= context.execution.policy.response_bytes
-        || ServerErrorCode::ALL.iter().any(|code| code.message().as_bytes() == storage.as_bytes())
+        || is_canonical_refusal(storage.as_bytes())
 }))]
 struct ResponseBytes {
     // Fields drop in this order: the charged storage is freed before the
@@ -560,7 +566,7 @@ impl AsRef<[u8]> for ResponseBytes {
 
 #[requires(context.as_ref().is_none_or(|context| {
     bytes.len() <= context.execution.policy.response_bytes
-        || ServerErrorCode::ALL.iter().any(|code| code.message().as_bytes() == bytes.as_slice())
+        || is_canonical_refusal(bytes.as_slice())
 }))]
 #[ensures(true)]
 pub(crate) fn owned_body(bytes: Vec<u8>, context: Option<AdmittedWorkContext>) -> axum::body::Body {
@@ -568,6 +574,23 @@ pub(crate) fn owned_body(bytes: Vec<u8>, context: Option<AdmittedWorkContext>) -
         storage: ResponseStorage::Bytes(bytes),
         context,
     }))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_canonical_refusal(bytes: &[u8]) -> bool {
+    ServerErrorCode::ALL
+        .iter()
+        .any(|code| code.message().as_bytes() == bytes)
+        || bytes
+            .strip_prefix(b"The operation failed. Reference: ")
+            .and_then(|tail| tail.strip_suffix(b"."))
+            .is_some_and(|reference| {
+                reference.len() == 8
+                    && reference
+                        .iter()
+                        .all(|byte| crate::failure::REFERENCE_ALPHABET.contains(byte))
+            })
 }
 
 #[requires(true)]
@@ -633,7 +656,11 @@ pub(crate) fn json_response<T: serde::Serialize>(
             let code = if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
                 ServerErrorCode::OutputLimit
             } else {
-                eprintln!("JSON response encoding failed: {error}");
+                crate::failure::log(
+                    crate::failure::current(),
+                    crate::failure::Cause::EncodingFailed,
+                    None,
+                );
                 ServerErrorCode::Failed
             };
             response_for_code(code, context)
@@ -666,6 +693,9 @@ impl AdmittedWorkContext {
 #[ensures(true)]
 pub(crate) fn operation_error_code(error: &anyhow::Error) -> Option<ServerErrorCode> {
     for cause in error.chain() {
+        if let Some(error) = cause.downcast_ref::<WorkError>() {
+            return Some(ServerErrorCode::from(error));
+        }
         // A cancellation is the deadline, not a user error and not a crash.
         // The response stays the canonical deadline body and status.
         if cause
@@ -733,12 +763,6 @@ pub(crate) fn operation_error_code(error: &anyhow::Error) -> Option<ServerErrorC
         }
     }
     None
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(crate) fn operation_error_message(code: ServerErrorCode) -> &'static str {
-    code.message()
 }
 
 #[requires(true)]

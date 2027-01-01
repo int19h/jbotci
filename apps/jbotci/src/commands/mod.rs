@@ -23,10 +23,12 @@ pub(super) use vlatai::run_vlatai;
 #[bityzba::requires(true)]
 #[bityzba::ensures(true)]
 fn semantic_search_error_message(error: &anyhow::Error, show_setup_hint: bool) -> String {
-    if show_setup_hint
-        && let Some(jbotci_embeddings::EmbeddingError::InvalidIndex { message }) =
-            error.downcast_ref()
-    {
+    use jbotci_embeddings::EmbeddingError;
+    let underlying = match error.downcast_ref::<EmbeddingError>() {
+        Some(EmbeddingError::SearchIndex { source, .. }) => Some(source.as_ref()),
+        other => other,
+    };
+    if show_setup_hint && let Some(EmbeddingError::InvalidIndex { message }) = underlying {
         format!("{message}\nRun `jbotci setup --embedding`.")
     } else {
         error.to_string()
@@ -52,6 +54,16 @@ mod tests {
                 format!("{message}\nRun `jbotci setup --embedding`.")
             );
             assert_eq!(semantic_search_error_message(&error, false), message);
+            let wrapped = anyhow::Error::new(EmbeddingError::SearchIndex {
+                kind: jbotci_embeddings::SearchIndexFailure::Stale,
+                source: Box::new(EmbeddingError::InvalidIndex {
+                    message: message.clone(),
+                }),
+            });
+            assert_eq!(
+                semantic_search_error_message(&wrapped, true),
+                format!("{message}\nRun `jbotci setup --embedding`.")
+            );
         }
         let error = EmbeddingError::DimensionMismatch {
             expected: 4,

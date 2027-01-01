@@ -498,6 +498,26 @@ pub struct NativeEmbeddingSearchService {
     backend: NativeLlamaEmbeddingBackend,
 }
 
+/// Check the installed pack before starting an inference backend.
+#[requires(!model_key.is_empty())]
+#[ensures(true)]
+pub fn validate_native_search_pack(
+    index_root: &Path,
+    model_key: &str,
+) -> Result<(), EmbeddingError> {
+    let spec = crate::model_spec(model_key).ok_or_else(|| EmbeddingError::UnsupportedModel {
+        model_key: model_key.to_owned(),
+    })?;
+    crate::load_model_pack_for_search(index_root, &spec).map_err(|source| {
+        let kind = crate::search_index_failure_kind(&source);
+        EmbeddingError::SearchIndex {
+            kind,
+            source: Box::new(source),
+        }
+    })?;
+    Ok(())
+}
+
 impl NativeEmbeddingSearchService {
     #[requires(!model_key.is_empty())]
     #[ensures(ret.as_ref().is_ok_and(|service| service.model_key == model_key) || ret.is_err())]
@@ -507,11 +527,7 @@ impl NativeEmbeddingSearchService {
         index_dir: Option<PathBuf>,
     ) -> Result<Self, EmbeddingError> {
         let index_root = index_dir.map(Ok).unwrap_or_else(default_index_root)?;
-        let spec =
-            crate::model_spec(model_key).ok_or_else(|| EmbeddingError::UnsupportedModel {
-                model_key: model_key.to_owned(),
-            })?;
-        crate::load_model_pack_for_search(&index_root, &spec)?;
+        validate_native_search_pack(&index_root, model_key)?;
         let backend = load_backend_for_search(model_key, model_dir)?;
         Ok(Self {
             model_key: model_key.to_owned(),
