@@ -491,7 +491,7 @@ impl MeksoExpr {
             return None;
         }
         match letter.glyph() {
-            'π' | 'φ' | 'e' | 'A'..='F' => None,
+            'π' | 'φ' => None,
             glyph => Some(glyph),
         }
     }
