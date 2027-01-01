@@ -449,7 +449,7 @@ mod tests {
         );
         assert_eq!(
             format_notes_line_with_indexed_places("$c_2$", &place_map, GlyphStyle::Unicode),
-            "⟨1⟩"
+            "c₂"
         );
     }
 
@@ -617,7 +617,7 @@ mod tests {
             (
                 "$ b_1 = xa_{1}=g_1 $ ${x_3}$ $xa_1$",
                 "$xa_1$ $g_1$",
-                "⟨1⟩ ⟨1⟩",
+                "xa₁ ⟨1⟩",
             ),
         ];
         for (definition, notes, expected) in cases {
