@@ -5057,10 +5057,10 @@ name: lojban
 description: Interpret or write Lojban, check places and references, and look up or build words.
 ---
 For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.
-Parse the original in context and every final Lojban text. Only tree resolves references.
+Parse the original in context and every final Lojban text. Of the text formats, only tree shows places and references.
 For places without a sentence, parse a short example with ko'a, ko'e, ko'i, ko'o, ko'u as needed.
 Check diagnostics even with a tree. A fragment can parse. Report anything unchecked.
-Match each arrow to its predicate and number. Insert the argument at the matching x-number in the vlacku definition.
+For a numbered place such as b:x2, put the argument at the same x-number in the vlacku definition of that predicate. Other arrows link words, for example ri to its antecedent.
 Keep notes separate. Do not invent labels or assign slots to an unnumbered entry.
 For anaphora read [reference checks](references/checks.md) directly if possible. Never invoke this skill again to read a file.
 Check who wants or believes what. Do not assert an embedded event as fact.
@@ -5325,6 +5325,7 @@ Report unresolved links and distinguish a likely reading from a required one.
             if input == "mi klama kei" {
                 assert!(text.contains("error[syntax."), "{text}");
                 assert!(!text.contains("k:x"), "{text}");
+                assert!(!text.contains("k⟨"), "{text}");
             }
         }
     }
