@@ -81,13 +81,16 @@ test(`${engine}: a wide touch screen unpins and pins the contents`, { skip: !url
 test(`${engine}: the touch button does not cover page text or controls`, { skip: !url }, async (t) => {
   for (const width of [320, 393, 1024]) {
     const page = await open(t, { viewport: { width, height: 852 }, hasTouch: true, isMobile: true });
-    for (const path of ["cukta", "cukta/index", "cukta/search", "cukta/section/99.9"]) {
+    for (const path of ["cukta", "cukta/index", "cukta/search", "cukta/section/no-such-section"]) {
       await page.goto(new URL(path, url.endsWith("/") ? url : url + "/").href);
       await page.locator(".cll-sidebar-toggle").waitFor(wait);
       await page.waitForFunction(() => {
         const main = document.querySelector(".cll-main");
         return main && main.textContent.trim() && !main.textContent.includes("Loading");
       }, null, wait);
+      if (path.endsWith('no-such-section')) {
+        await page.getByText('CLL section not found.', { exact: true }).waitFor(wait);
+      }
       await page.locator(".cll-main").evaluate((main) => { main.scrollTop = 0; });
       const overlaps = await page.evaluate(() => {
         const main = document.querySelector(".cll-main");
@@ -114,6 +117,52 @@ test(`${engine}: the touch button does not cover page text or controls`, { skip:
       });
       assert.deepEqual(overlaps, [], `${path} at ${width}px`);
     }
+    await page.context().close();
+  }
+});
+
+test(`${engine}: pen contact toggles once in both event orders`, { skip: !url }, async (t) => {
+  for (const exitFirst of [true, false]) {
+    const page = await open(t, { viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
+    const button = page.locator('.cll-sidebar-toggle');
+    for (const initiallyOpen of [false, true]) {
+      await visible(page, initiallyOpen);
+      await button.dispatchEvent('pointerenter', { pointerType: 'pen', bubbles: true });
+      if (exitFirst) await button.dispatchEvent('pointerleave', { pointerType: 'pen', bubbles: true });
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      await button.dispatchEvent('click');
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      if (!exitFirst) await button.dispatchEvent('pointerleave', { pointerType: 'pen', bubbles: true });
+      await visible(page, !initiallyOpen);
+    }
+    await page.context().close();
+  }
+});
+
+test(`${engine}: open contents header clears the button`, { skip: !url }, async (t) => {
+  for (const viewport of [{ width: 320, height: 852 }, { width: 844, height: 390 }, { width: 1200, height: 900 }]) {
+    const page = await open(t, { viewport, hasTouch: true, isMobile: true });
+    const button = page.locator('.cll-sidebar-toggle');
+    if (viewport.width < 1100) await button.tap();
+    await visible(page, true);
+    const hits = await page.evaluate(() => {
+      const header = document.querySelector('.cll-toc-head');
+      const button = document.querySelector('.cll-sidebar-toggle').getBoundingClientRect();
+      const intersects = (r) => r.width > 0 && r.height > 0 && r.left < button.right && r.right > button.left && r.top < button.bottom && r.bottom > button.top;
+      const hits = [];
+      const walk = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const n = walk.currentNode;
+        if (!n.data.trim() || getComputedStyle(n.parentElement).visibility !== 'visible') continue;
+        const range = document.createRange(); range.selectNodeContents(n);
+        if ([...range.getClientRects()].some(intersects)) hits.push(n.data.trim());
+      }
+      for (const el of header.querySelectorAll('input, button, select, textarea, a')) {
+        if (el.getClientRects().length && getComputedStyle(el).visibility === 'visible' && [...el.getClientRects()].some(intersects)) hits.push(el.outerHTML.slice(0, 120));
+      }
+      return hits;
+    });
+    assert.deepEqual(hits, [], JSON.stringify(viewport));
     await page.context().close();
   }
 });

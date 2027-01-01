@@ -35,3 +35,35 @@ test(`${engine}: visible fields use at least 16px on touch screens`, { skip: !ur
     await context.close();
   }
 });
+
+test(`${engine}: text and visible copies keep the same metrics`, { skip: !url }, async (t) => {
+  const require = createRequire(import.meta.url);
+  const browser = await require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core")[engine].launch({ headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 320, height: 852 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const root = url.endsWith("/") ? url : url + "/";
+  await page.goto(new URL('settings', root).href);
+  await page.getByRole('button', { name: 'Add dialect', exact: true }).click();
+  const field = page.getByRole('textbox', { name: 'Dialect definition', exact: true });
+  await field.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.insertText('(cbm) '.repeat(90));
+  await page.waitForFunction(() => document.querySelector('.settings-dialect-definition-highlight')?.textContent.includes('(cbm)'));
+  const metrics = async (fieldSelector, copySelector) => page.evaluate(([fieldSelector, copySelector]) => {
+    const read = (el) => ({ font: getComputedStyle(el).fontSize, line: getComputedStyle(el).lineHeight, height: el.scrollHeight });
+    return [read(document.querySelector(fieldSelector)), read(document.querySelector(copySelector))];
+  }, [fieldSelector, copySelector]);
+  let [input, copy] = await metrics('textarea[aria-label="Dialect definition"]', '.settings-dialect-definition-highlight');
+  assert.deepEqual(input, copy);
+  await page.goto(new URL('gentufa', root).href);
+  const text = page.locator('#gentufa-text');
+  await text.waitFor();
+  await text.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.insertText('(cbm) '.repeat(90));
+  await page.waitForFunction(() => document.querySelector('.gentufa-text-sizer')?.textContent.includes('(cbm)'));
+  [input, copy] = await metrics('#gentufa-text', '.gentufa-text-sizer');
+  assert.deepEqual(input, copy);
+  await context.close();
+});
