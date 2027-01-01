@@ -2277,13 +2277,11 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         });
         self.push_reduced(
             words,
-            parenthesized(row(vec![
-                fence_interval(left),
-                new!(MeksoExpr::Space),
-                connective,
-                new!(MeksoExpr::Space),
-                written_parentheses(group, body),
-            ])),
+            linked_row(
+                Vec::new(),
+                left,
+                vec![(vec![connective], written_parentheses(group, body))],
+            ),
         );
     }
 
@@ -2305,16 +2303,21 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         let Some(mut children) = self.children(frame.base, 1 + node.0.links.len()) else {
             return;
         };
+        let first_is_null = children.starts_with_null();
         let Some(first) = children.expr() else {
             return self.fail();
         };
+        let second_is_null = children.starts_with_null();
         let Some(mut previous) = self.words_of(&first) else {
             return;
         };
-        // Only one plain afterthought BIhI between operands. BO, KE,
-        // forethought and compound links keep their explicit grouping.
+        // One plain afterthought interval or set link between operands.
+        // BO, KE, forethought and compound links keep their grouping.
         if let [link] = node.0.links.as_slice()
-            && plain_interval_link(&link.operand_connective)
+            && (plain_interval_link(&link.operand_connective)
+                || (!first_is_null
+                    && !second_is_null
+                    && plain_set_link(&link.operand_connective).is_some()))
             && matches!(
                 &*node.0.first,
                 model::BoundOrSimpleMeksoOperandSyntax::SimpleMeksoOperand(_)
@@ -2330,21 +2333,32 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             let Some(right_words) = self.words_of(&right) else {
                 return;
             };
-            let Some(operator) = self.literal(previous.end, right_words.start) else {
-                return;
+            let operator = if let Some(symbol) = plain_set_link(&link.operand_connective) {
+                operator_symbol(
+                    symbol,
+                    new!(WordSpan {
+                        start: previous.end,
+                        end: right_words.start
+                    }),
+                )
+            } else {
+                let Some(operator) = self.literal(previous.end, right_words.start) else {
+                    return;
+                };
+                operator
             };
             let Some(words) = self.frame_words(frame) else {
                 return;
             };
             self.push_expr(new!(MeksoExpr::Interval {
-                left: Box::new(first),
+                left: Box::new(fence_compound(first)),
                 operator: Box::new(operator),
-                right: Box::new(right),
+                right: Box::new(fence_compound(right)),
                 words,
             }));
             return;
         }
-        let mut items = vec![first];
+        let mut links = Vec::new();
         for _ in &node.0.links {
             // The connective words lie between two operands.
             let Some((operand, words)) = children
@@ -2356,16 +2370,13 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             let Some(connective) = self.literal(previous.end, words.start) else {
                 return;
             };
-            items.push(new!(MeksoExpr::Space));
-            items.push(connective);
-            items.push(new!(MeksoExpr::Space));
-            items.push(operand);
+            links.push((vec![connective], operand));
             previous = words;
         }
         let Some(words) = self.frame_words(frame) else {
             return;
         };
-        self.push_reduced(words, parenthesized(row(items)));
+        self.push_reduced(words, linked_row(Vec::new(), first, links));
     }
 
     #[requires(true)]
@@ -2398,15 +2409,7 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         };
         self.push_reduced(
             words,
-            parenthesized(row(vec![
-                left,
-                new!(MeksoExpr::Space),
-                connective,
-                new!(MeksoExpr::Space),
-                bo,
-                new!(MeksoExpr::Space),
-                right,
-            ])),
+            linked_row(Vec::new(), left, vec![(vec![connective, bo], right)]),
         );
     }
 
@@ -2886,8 +2889,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         let Some(words) = self.frame_words(frame) else {
             return;
         };
+        let null_place = children.values.len() == 1 && children.starts_with_null();
         match fold_postfix(children) {
-            Some(expression) => self.push_reduced(words, expression),
+            Some(expression) => self.push_operand(expression.with_words(words), null_place),
             None => self.fail(),
         }
     }
@@ -2910,8 +2914,9 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         let Some(words) = self.frame_words(frame) else {
             return;
         };
+        let null_place = children.values.len() == 1 && children.starts_with_null();
         match fold_postfix(children) {
-            Some(expression) => self.push_reduced(words, expression),
+            Some(expression) => self.push_operand(expression.with_words(words), null_place),
             None => self.fail(),
         }
     }
@@ -3664,11 +3669,18 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
 #[requires(true)]
 #[ensures(true)]
 fn fold_infix(mut children: Children) -> Option<MeksoExpr> {
+    let mut left_is_null = children.starts_with_null();
     let mut expression = children.expr()?;
     while children.values.len() > 0 {
         let operator = children.operator()?;
+        let right_is_null = children.starts_with_null();
         let right = children.expr()?;
-        expression = make_infix(expression, operator, right);
+        expression = if (left_is_null || right_is_null) && operator.kind == OperatorKind::Divide {
+            named_infix(expression, operator.into_data().word, right)
+        } else {
+            make_infix(expression, operator, right)
+        };
+        left_is_null = false;
     }
     Some(expression)
 }
@@ -3692,6 +3704,26 @@ fn plain_interval_link(link: &model::OperandConnectiveSyntax) -> bool {
     }
 }
 
+/// A single unconverted and unnegated set connective, recognized by token identity.
+#[requires(true)]
+#[ensures(true)]
+fn plain_set_link(link: &model::OperandConnectiveSyntax) -> Option<&'static str> {
+    let model::OperandConnectiveSyntax::JoikConnective(joik) = link else {
+        return None;
+    };
+    let model::JoikConnectiveSyntax::JoiConnective(part) = joik.as_ref() else {
+        return None;
+    };
+    if part.se.is_some() || part.nai.is_some() {
+        return None;
+    }
+    match part.joi.cmavo() {
+        Some(Cmavo::Johe) => Some("∪"),
+        Some(Cmavo::Kuha) => Some("∩"),
+        _ => None,
+    }
+}
+
 /// Adjacent operands or a further connective do not delimit a range.
 #[requires(true)]
 #[ensures(ret.words() == old(expression.words()))]
@@ -3707,10 +3739,18 @@ fn fence_interval(expression: MeksoExpr) -> MeksoExpr {
 #[requires(true)]
 #[ensures(true)]
 fn fold_postfix(mut children: Children) -> Option<MeksoExpr> {
+    let mut left_is_null = children.starts_with_null();
     let mut expression = children.expr()?;
     while children.values.len() > 0 {
+        let right_is_null = children.starts_with_null();
         let right = children.expr()?;
-        let operator = children.operator()?.into_display();
+        let operator = children.operator()?;
+        let operator = if (left_is_null || right_is_null) && operator.kind == OperatorKind::Divide {
+            operator.into_data().word
+        } else {
+            operator.into_display()
+        };
+        left_is_null = false;
         let words = span(&expression, &operator);
         expression = new!(MeksoExpr::Postfix {
             left: Box::new(fence_interval(expression)),
@@ -3726,14 +3766,23 @@ fn fold_postfix(mut children: Children) -> Option<MeksoExpr> {
 #[requires(true)]
 #[ensures(true)]
 fn reduce_call(mut children: Children) -> Option<MeksoExpr> {
-    let function = children.operator()?;
+    let mut function = children.operator()?;
     let empty_body = children.starts_with_null();
+    let mut has_null = false;
     let mut arguments = Vec::new();
     for value in children.values {
-        let (Value::Expr(argument) | Value::Null(argument)) = value else {
-            return None;
+        let argument = match value {
+            Value::Expr(argument) => argument,
+            Value::Null(argument) => {
+                has_null = true;
+                argument
+            }
+            _ => return None,
         };
         arguments.push(argument);
+    }
+    if has_null && function.kind == OperatorKind::Divide {
+        function = function.with_data(data! { kind: OperatorKind::Named });
     }
     if !empty_body
         && function.kind == OperatorKind::Sum
@@ -3773,15 +3822,32 @@ fn forethought(
     second_word: MeksoExpr,
     second: MeksoExpr,
 ) -> MeksoExpr {
-    parenthesized(row(vec![
-        first_word,
-        new!(MeksoExpr::Space),
-        fence_interval(first),
-        new!(MeksoExpr::Space),
-        second_word,
-        new!(MeksoExpr::Space),
-        fence_interval(second),
-    ]))
+    linked_row(vec![first_word], first, vec![(vec![second_word], second)])
+}
+
+/// Build a word-linked row while bounding every exposed operand.
+#[requires(first.words().is_some() && !links.is_empty())]
+#[ensures(ret.words().is_some())]
+fn linked_row(
+    prefix: Vec<MeksoExpr>,
+    first: MeksoExpr,
+    links: Vec<(Vec<MeksoExpr>, MeksoExpr)>,
+) -> MeksoExpr {
+    let mut items = Vec::new();
+    for word in prefix {
+        items.push(word);
+        items.push(new!(MeksoExpr::Space));
+    }
+    items.push(fence_compound(first));
+    for (words, operand) in links {
+        for word in words {
+            items.push(new!(MeksoExpr::Space));
+            items.push(word);
+        }
+        items.push(new!(MeksoExpr::Space));
+        items.push(fence_compound(operand));
+    }
+    parenthesized(row(items))
 }
 
 /// The items in order. A row stands for the words from its first item to its
@@ -3960,6 +4026,16 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
 fn chain(left: MeksoExpr, operator: HorizontalOperator, right: MeksoExpr) -> MeksoExpr {
     let level = operator.level();
     let words = span(&left, &right);
+    let left = if operator == HorizontalOperator::Ratio {
+        fence_compound(left)
+    } else {
+        left
+    };
+    let right = if operator == HorizontalOperator::Ratio {
+        fence_compound(right)
+    } else {
+        right
+    };
     let right = fence_chain_operand(right, level, true);
     match left.into_data() {
         data!(MeksoExpr::Chain {
@@ -4104,13 +4180,22 @@ fn named_infix(left: MeksoExpr, operator: MeksoExpr, right: MeksoExpr) -> MeksoE
 #[requires(true)]
 #[ensures(true)]
 fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
-    match expression.as_data() {
-        data!(MeksoExpr::Chain { .. })
-        | data!(MeksoExpr::Row { .. })
-        | data!(MeksoExpr::Interval { .. })
-        | data!(MeksoExpr::NamedInfix { .. })
-        | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
-        _ => expression,
+    if matches!(
+        expression.as_data(),
+        data!(MeksoExpr::Fraction {
+            kind: FractionKind::Division,
+            ..
+        })
+    ) {
+        new!(MeksoExpr::Group {
+            kind: GroupKind::LinearParentheses,
+            origin: NotationOrigin::Supplied,
+            body: Box::new(expression)
+        })
+    } else if super::model::infix_operand_needs_fence(&expression) {
+        parenthesized(expression)
+    } else {
+        expression
     }
 }
 
@@ -4895,11 +4980,16 @@ mod tests {
                 let (open, close) = match kind {
                     GroupKind::Parentheses => ("(", ")"),
                     GroupKind::Brackets => ("[", "]"),
+                    GroupKind::LinearParentheses => ("", ""),
                 };
                 output.push_str("<mrow>");
-                expected_text_element("mo", "", open, output);
+                if !open.is_empty() {
+                    expected_text_element("mo", "", open, output);
+                }
                 expected_mathml_body(body, output);
-                expected_text_element("mo", "", close, output);
+                if !close.is_empty() {
+                    expected_text_element("mo", "", close, output);
+                }
                 output.push_str("</mrow>");
             }
             data!(MeksoExpr::Signed { sign, body, .. }) => {
@@ -5596,6 +5686,698 @@ mod tests {
         }
     }
 
+    /// Exercise every unbounded expression shape on both sides of every link
+    /// structure. A stacked division needs the pair in linear text only.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn structural_link_operand_matrix() {
+        let word = |text: &str, at: usize| {
+            new!(MeksoExpr::Literal {
+                parts: vec![text.to_owned()],
+                words: new!(WordSpan {
+                    start: at,
+                    end: at + 1
+                }),
+            })
+        };
+        let number = |at: usize| {
+            numeral(
+                "2".to_owned(),
+                new!(WordSpan {
+                    start: at,
+                    end: at + 1
+                }),
+            )
+        };
+        let name = |at: usize| {
+            identifier(
+                Base::Latin(Latin::X),
+                false,
+                new!(WordSpan {
+                    start: at,
+                    end: at + 1
+                }),
+            )
+        };
+        let value = |kind: usize, at: usize| {
+            let words = new!(WordSpan {
+                start: at,
+                end: at + 3
+            });
+            match kind {
+                0 => new!(MeksoExpr::Prefix {
+                    operator: MeksoPrefix::LessThan,
+                    body: Box::new(number(at + 1)),
+                    words
+                }),
+                1 => new!(MeksoExpr::Signed {
+                    sign: MeksoNumberSign::Negative,
+                    body: Box::new(number(at + 1)),
+                    words
+                }),
+                2 => new!(MeksoExpr::Literal {
+                    parts: vec!["re".to_owned(), "ka'o".to_owned(), "ci".to_owned()],
+                    words
+                }),
+                3 => row(vec![
+                    number(at),
+                    new!(MeksoExpr::Space),
+                    word("ka'o", at + 1),
+                    new!(MeksoExpr::Space),
+                    number(at + 2),
+                ]),
+                4 | 5 => new!(MeksoExpr::Fraction {
+                    kind: if kind == 4 {
+                        FractionKind::Literal
+                    } else {
+                        FractionKind::Division
+                    },
+                    numerator: Box::new(number(at)),
+                    denominator: Box::new(number(at + 2)),
+                    words
+                }),
+                6 => new!(MeksoExpr::Repeat {
+                    prefix: Box::new(numeral(
+                        "0.".to_owned(),
+                        new!(WordSpan {
+                            start: at,
+                            end: at + 1
+                        })
+                    )),
+                    period: "3".to_owned(),
+                    words
+                }),
+                7 => chain(number(at), HorizontalOperator::Add, number(at + 2)),
+                8 => new!(MeksoExpr::Interval {
+                    left: Box::new(number(at)),
+                    operator: Box::new(word("bi'i", at + 1)),
+                    right: Box::new(number(at + 2)),
+                    words
+                }),
+                9 => named_infix(number(at), word("gei", at + 1), number(at + 2)),
+                10 => new!(MeksoExpr::Postfix {
+                    left: Box::new(number(at)),
+                    right: Box::new(number(at + 1)),
+                    operator: Box::new(word("su'i", at + 2)),
+                    words
+                }),
+                11 => new!(MeksoExpr::NamedGroup {
+                    introducer: Box::new(word("na'u", at)),
+                    body: Box::new(number(at + 1)),
+                    words
+                }),
+                12 => new!(MeksoExpr::Root {
+                    radicand: Box::new(number(at)),
+                    index: Some(Box::new(number(at + 2))),
+                    words
+                }),
+                13 | 14 => {
+                    let base =
+                        parenthesized(chain(number(at), HorizontalOperator::Add, number(at + 2)));
+                    let script = Box::new(number(at + 4));
+                    let words = new!(WordSpan {
+                        start: at,
+                        end: at + 5
+                    });
+                    if kind == 13 {
+                        new!(MeksoExpr::Power {
+                            base: Box::new(base),
+                            exponent: script,
+                            words
+                        })
+                    } else {
+                        new!(MeksoExpr::Index {
+                            kind: IndexKind::Subscript,
+                            base: Box::new(base),
+                            index: script,
+                            words
+                        })
+                    }
+                }
+                15 => new!(MeksoExpr::Sum {
+                    body: Box::new(parenthesized(number(at + 1))),
+                    variable: Box::new(name(at + 2)),
+                    range: Box::new(identifier(
+                        Base::Latin(Latin::Y),
+                        false,
+                        new!(WordSpan {
+                            start: at + 3,
+                            end: at + 4
+                        })
+                    )),
+                    words: new!(WordSpan {
+                        start: at,
+                        end: at + 4
+                    })
+                }),
+                _ => unreachable!(),
+            }
+        };
+        for kind in 0..16 {
+            for link in 0..9 {
+                for left in [true, false] {
+                    let target = value(kind, if left { 10 } else { 40 });
+                    let mut bare_linear = Vec::new();
+                    crate::mekso::write_mekso_linear(&target, &mut bare_linear).unwrap();
+                    let bare_linear = String::from_utf8(bare_linear).unwrap();
+                    let mut bare_tex = Vec::new();
+                    crate::mekso::write_tex_body(&target, &mut bare_tex).unwrap();
+                    let bare_tex = String::from_utf8(bare_tex)
+                        .unwrap()
+                        .replace("\\left", "")
+                        .replace("\\right", "");
+                    let mut bare_math = Vec::new();
+                    crate::mekso::write_inline_mathml(
+                        &target,
+                        crate::Indentation::compact(),
+                        &mut bare_math,
+                    )
+                    .unwrap();
+                    let bare_math = String::from_utf8(bare_math).unwrap();
+                    let inner = bare_math.strip_prefix("<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\">").unwrap().strip_suffix("</math>").unwrap();
+                    let first = if left { target.clone() } else { number(10) };
+                    let last = if left { number(40) } else { target };
+                    let make_group = |body: MeksoExpr| {
+                        let span = body.words().unwrap();
+                        written_parentheses(
+                            new!(WordSpan {
+                                start: span.start - 1,
+                                end: span.end + 1
+                            }),
+                            body,
+                        )
+                    };
+                    let written_target = link == 7 && !left;
+                    let expr = match link {
+                        0 | 1 => {
+                            let operator = if link == 0 {
+                                operator_symbol("∪", new!(WordSpan { start: 30, end: 31 }))
+                            } else {
+                                word("bi'i", 30)
+                            };
+                            let words = span(&first, &last);
+                            new!(MeksoExpr::Interval {
+                                left: Box::new(fence_compound(first)),
+                                operator: Box::new(operator),
+                                right: Box::new(fence_compound(last)),
+                                words
+                            })
+                        }
+                        2 => linked_row(
+                            Vec::new(),
+                            if left { first } else { word("tu'o", 10) },
+                            vec![(
+                                vec![word("jo'e", 30)],
+                                if left { word("tu'o", 40) } else { last },
+                            )],
+                        ),
+                        3 => linked_row(
+                            Vec::new(),
+                            first,
+                            vec![
+                                (vec![word("jo'e", 30)], last),
+                                (vec![word("jo'e", 50)], number(60)),
+                            ],
+                        ),
+                        4 => linked_row(
+                            Vec::new(),
+                            first,
+                            vec![(vec![word("se", 29), word("jo'e", 30)], last)],
+                        ),
+                        5 => linked_row(
+                            Vec::new(),
+                            first,
+                            vec![(vec![word("jo'e", 29), word("nai", 30)], last)],
+                        ),
+                        6 => linked_row(
+                            Vec::new(),
+                            first,
+                            vec![(vec![word("jo'e", 29), word("bo", 30)], last)],
+                        ),
+                        7 => linked_row(
+                            Vec::new(),
+                            first,
+                            vec![(vec![word("jo'e", 30)], make_group(last))],
+                        ),
+                        8 => linked_row(
+                            vec![word("jo'e gi", 1)],
+                            first,
+                            vec![(vec![word("gi", 30)], last)],
+                        ),
+                        _ => unreachable!(),
+                    };
+                    let mut linear = Vec::new();
+                    crate::mekso::write_mekso_linear(&expr, &mut linear).unwrap();
+                    let linear = String::from_utf8(linear).unwrap();
+                    assert!(
+                        linear.contains(&format!("({bare_linear})")),
+                        "{kind} {link} {left}: {linear}"
+                    );
+                    let mut tex = Vec::new();
+                    crate::mekso::write_tex_body(&expr, &mut tex).unwrap();
+                    let tex = String::from_utf8(tex)
+                        .unwrap()
+                        .replace("\\left", "")
+                        .replace("\\right", "");
+                    if kind == 5 && !written_target {
+                        assert!(
+                            tex.contains(&bare_tex) && !tex.contains(&format!("({bare_tex})")),
+                            "{kind} {link} {left}: {tex}"
+                        );
+                    } else {
+                        assert!(
+                            tex.contains(&format!("({bare_tex})")),
+                            "{kind} {link} {left}: {tex}"
+                        );
+                    }
+                    let mut math = Vec::new();
+                    crate::mekso::write_inline_mathml(
+                        &expr,
+                        crate::Indentation::compact(),
+                        &mut math,
+                    )
+                    .unwrap();
+                    let math = String::from_utf8(math).unwrap();
+                    let enclosed = format!("<mrow><mo>(</mo>{inner}<mo>)</mo></mrow>");
+                    if kind == 5 && !written_target {
+                        assert!(
+                            math.contains(inner) && !math.contains(&enclosed),
+                            "{kind} {link} {left}: {math}"
+                        );
+                    } else {
+                        assert!(math.contains(&enclosed), "{kind} {link} {left}: {math}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn link_operand_boundary_matrix() {
+        let operands = [
+            (
+                "me'i re",
+                "(<2)",
+                "(<2)",
+                "<mrow><mo>(</mo><mrow><mo>&lt;</mo><mn>2</mn></mrow><mo>)</mo></mrow>",
+            ),
+            (
+                "ni'u re",
+                "(−2)",
+                "(-2)",
+                "<mrow><mo>(</mo><mrow><mo>−</mo><mn>2</mn></mrow><mo>)</mo></mrow>",
+            ),
+            (
+                "re ka'o ci",
+                "(2 ka'o 3)",
+                r"(2\;\text{ka'o}\;3)",
+                "<mrow><mo>(</mo><mrow><mn>2</mn><mspace width=\"0.25em\"/><mtext>ka'o</mtext><mspace width=\"0.25em\"/><mn>3</mn></mrow><mo>)</mo></mrow>",
+            ),
+            (
+                "pa fi'u re",
+                "(1/2)",
+                "(1/2)",
+                "<mrow><mo>(</mo><mrow><mn>1</mn><mo>/</mo><mn>2</mn></mrow><mo>)</mo></mrow>",
+            ),
+            (
+                "no pi ra'e ci",
+                "(0.(3))",
+                r"(0.\overline{3})",
+                "<mrow><mo>(</mo><mrow><mn>0.</mn><mover accent=\"true\"><mn>3</mn><mo stretchy=\"true\">¯</mo></mover></mrow><mo>)</mo></mrow>",
+            ),
+            (
+                "ci pi pi re",
+                "(ci pi pi re)",
+                r"(\text{ci pi pi re})",
+                "<mrow><mo>(</mo><mtext>ci pi pi re</mtext><mo>)</mo></mrow>",
+            ),
+        ];
+        let cases = [
+            ("li {v} jo'e pa", "li {v} ∪ 1", 1),
+            ("li pa jo'e {v}", "li 1 ∪ {v}", 1),
+            ("li {v} bi'i pa", "li {v} bi'i 1", 1),
+            ("li pa bi'i {v}", "li 1 bi'i {v}", 1),
+            ("li {v} jo'e tu'o", "li ({v} jo'e tu'o)", 2),
+            ("li tu'o jo'e {v}", "li (tu'o jo'e {v})", 2),
+            ("li {v} jo'e pa jo'e ci", "li ({v} jo'e 1 jo'e 3)", 2),
+            ("li pa jo'e ci jo'e {v}", "li (1 jo'e 3 jo'e {v})", 2),
+            ("li {v} se jo'e pa", "li ({v} se jo'e 1)", 2),
+            ("li pa se jo'e {v}", "li (1 se jo'e {v})", 2),
+            ("li {v} jo'e nai pa", "li ({v} jo'e nai 1)", 2),
+            ("li pa jo'e nai {v}", "li (1 jo'e nai {v})", 2),
+            ("li {v} jo'e bo pa", "li ({v} jo'e bo 1)", 2),
+            ("li pa jo'e bo {v}", "li (1 jo'e bo {v})", 2),
+            ("li {v} jo'e ke pa ke'e", "li ({v} jo'e (1))", 3),
+            ("li pa jo'e ke {v} ke'e", "li (1 jo'e {v})", 2),
+            ("li jo'e gi {v} gi pa", "li (jo'e gi {v} gi 1)", 2),
+            ("li jo'e gi pa gi {v}", "li (jo'e gi 1 gi {v})", 2),
+        ];
+        for (spoken, linear_operand, tex_operand, math_operand) in operands {
+            for (input, expected, pairs) in cases {
+                let source = input.replace("{v}", spoken);
+                assert_eq!(
+                    render_linear(&source),
+                    expected.replace("{v}", linear_operand),
+                    "{source}"
+                );
+                let tex = render(&source);
+                assert!(tex.contains(tex_operand), "{source}: {tex}");
+                assert_eq!(tex.matches('(').count(), pairs, "{source}: {tex}");
+                let math = formula_mathml(&source).join("");
+                assert!(math.contains(math_operand), "{source}: {math}");
+                assert_eq!(
+                    math.matches("<mo>(</mo>").count(),
+                    pairs,
+                    "{source}: {math}"
+                );
+                assert_eq!(
+                    math.matches("<mo>)</mo>").count(),
+                    pairs,
+                    "{source}: {math}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_link_rows_keep_operand_scope() {
+        for (source, expected) in [
+            ("li me'i re jo'e tu'o", "li ((<2) jo'e tu'o)"),
+            ("li tu'o jo'e re ka'o ci", "li (tu'o jo'e (2 ka'o 3))"),
+            ("li me'i re jo'e re jo'e ci", "li ((<2) jo'e 2 jo'e 3)"),
+            ("li me'i re se jo'e ci", "li ((<2) se jo'e 3)"),
+            ("li me'i re jo'e nai ci", "li ((<2) jo'e nai 3)"),
+            ("li me'i re jo'e bo ci", "li ((<2) jo'e bo 3)"),
+            ("li me'i re jo'e ke ci ke'e", "li ((<2) jo'e (3))"),
+            ("li jo'e gi me'i re gi ci", "li (jo'e gi (<2) gi 3)"),
+            ("li pa jo'e nai me'i re", "li (1 jo'e nai (<2))"),
+            ("li pa se jo'e me'i re", "li (1 se jo'e (<2))"),
+            ("li pa jo'e bo me'i re", "li (1 jo'e bo (<2))"),
+            ("li pa jo'e ke me'i re ke'e", "li (1 jo'e (<2))"),
+            ("li jo'e gi pa gi me'i re", "li (jo'e gi 1 gi (<2))"),
+            ("li pa jo'e re jo'e me'i ci", "li (1 jo'e 2 jo'e (<3))"),
+            ("li tu'o jo'e me'i re", "li (tu'o jo'e (<2))"),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+            let tex = render(source);
+            assert!(
+                tex.contains("(<2)")
+                    || tex.contains("(<3)")
+                    || tex.contains(r"(2\;\text{ka'o}\;3)"),
+                "{source}: {tex}"
+            );
+            let math = formula_mathml(source).join("");
+            let pairs = if source == "li me'i re jo'e ke ci ke'e" {
+                3
+            } else {
+                2
+            };
+            assert_eq!(
+                math.matches("<mo>(</mo>").count(),
+                pairs,
+                "{source}: {math}"
+            );
+            assert_eq!(
+                math.matches("<mo>)</mo>").count(),
+                pairs,
+                "{source}: {math}"
+            );
+            assert!(
+                math.contains("<mo>(</mo><mrow><mo>&lt;</mo><mn>2</mn></mrow><mo>)</mo>")
+                    || math.contains("<mo>(</mo><mrow><mo>&lt;</mo><mn>3</mn></mrow><mo>)</mo>")
+                    || (math.contains("<mo>(</mo><mrow><mn>2</mn>")
+                        && math.contains("<mtext>ka'o</mtext>")),
+                "{source}: {math}"
+            );
+        }
+        let source = "li re fe'i ci gei vo";
+        assert_eq!(render_linear(source), "li (2 ÷ 3) gei 4");
+        let tex = render(source);
+        assert!(tex.contains(r"\frac{2}{3}\;\text{gei}"), "{tex}");
+        assert!(!tex.contains(r"\left(\frac"), "{tex}");
+        let math = formula_mathml(source).join("");
+        assert!(math.contains("<mfrac>"), "{math}");
+        assert!(!math.contains("<mo>(</mo>"), "{math}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn signed_sum_range_endpoints_remain_simple() {
+        for source in [
+            "li si'i xy. boi ky. vei ni'u pa bi'i ci ve'o",
+            "li si'i xy. boi ky. vei pa bi'i ni'u ci ve'o",
+        ] {
+            assert!(render_linear(source).contains('∑'), "{source}");
+            assert!(render(source).contains("\\sum"), "{source}");
+            assert!(formula_mathml(source).join("").contains('∑'), "{source}");
+        }
+        for source in [
+            "li si'i xy. boi ky. vei vei ni'u pa ve'o bi'i ci ve'o",
+            "li si'i xy. boi ky. vei pa bi'i vei ni'u ci ve'o ve'o",
+        ] {
+            assert!(!render_linear(source).contains('∑'), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn links_bound_each_compound_operand_in_every_format() {
+        for (source, expected, tex_fragment, left) in [
+            ("li me'i re jo'e ci", "li (<2) ∪ 3", r"(<2)\;\cup\;3", true),
+            ("li pa jo'e me'i re", "li 1 ∪ (<2)", r"1\;\cup\;(<2)", false),
+            ("li me'i re ku'a ci", "li (<2) ∩ 3", r"(<2)\;\cap\;3", true),
+            (
+                "li pa ku'a re ka'o ci",
+                "li 1 ∩ (2 ka'o 3)",
+                r"1\;\cap\;(2\;\text{ka'o}\;3)",
+                false,
+            ),
+            (
+                "li pa ka'o re jo'e ci",
+                "li (1 ka'o 2) ∪ 3",
+                r"(1\;\text{ka'o}\;2)\;\cup\;3",
+                true,
+            ),
+            (
+                "li pa jo'e re ka'o ci",
+                "li 1 ∪ (2 ka'o 3)",
+                r"1\;\cup\;(2\;\text{ka'o}\;3)",
+                false,
+            ),
+            ("li ni'u pa jo'e re", "li (−1) ∪ 2", r"(-1)\;\cup\;2", true),
+            ("li pa jo'e ni'u re", "li 1 ∪ (−2)", r"1\;\cup\;(-2)", false),
+            (
+                "li pa fi'u re jo'e ci",
+                "li (1/2) ∪ 3",
+                r"(1/2)\;\cup\;3",
+                true,
+            ),
+            (
+                "li pa jo'e re fi'u ci",
+                "li 1 ∪ (2/3)",
+                r"1\;\cup\;(2/3)",
+                false,
+            ),
+            (
+                "li vei me'i re ve'o jo'e ci",
+                "li (<2) ∪ 3",
+                r"(<2)\;\cup\;3",
+                true,
+            ),
+            (
+                "li me'i re bi'i ci",
+                "li (<2) bi'i 3",
+                r"(<2)\;\text{bi'i}\;3",
+                true,
+            ),
+            (
+                "li pa bi'o ni'u re",
+                "li 1 bi'o (−2)",
+                r"1\;\text{bi'o}\;(-2)",
+                false,
+            ),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+            let tex = render(source);
+            assert!(tex.contains(tex_fragment), "{source}: {tex}");
+            let math = formula_mathml(source).join("");
+            let document = roxmltree::Document::parse(&math).expect("MathML");
+            let row = document
+                .root_element()
+                .first_element_child()
+                .expect("link row");
+            let mut children = row
+                .children()
+                .filter(|node| node.is_element() && node.tag_name().name() != "mspace");
+            let operand = if left {
+                children.next()
+            } else {
+                children.next_back()
+            }
+            .expect("operand");
+            let mut ends = operand.children().filter(|node| node.is_element());
+            assert_eq!(
+                ends.next().and_then(|node| node.text()),
+                Some("("),
+                "{source}: {math}"
+            );
+            assert_eq!(
+                ends.next_back().and_then(|node| node.text()),
+                Some(")"),
+                "{source}: {math}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_link_and_division_operands_keep_their_words() {
+        for (source, word, symbol) in [
+            ("li tu'o jo'e xy.", "jo'e", '∪'),
+            ("li pa jo'e tu'o", "jo'e", '∪'),
+            ("li vei tu'o ve'o ku'a pa", "ku'a", '∩'),
+            ("li pa ku'a vei tu'o ve'o", "ku'a", '∩'),
+            ("li tu'o fe'i pa", "fe'i", '÷'),
+            ("li pa fe'i vei tu'o ve'o", "fe'i", '÷'),
+            ("li pe'o fe'i tu'o boi pa ku'e", "fe'i", '÷'),
+            ("li pe'o fe'i pa boi vei tu'o ve'o ku'e", "fe'i", '÷'),
+            ("li fu'a tu'o boi pa fe'i", "fe'i", '÷'),
+            ("li fu'a pa boi tu'o fe'i", "fe'i", '÷'),
+        ] {
+            let linear = render_linear(source);
+            assert!(
+                linear.contains(word) && !linear.contains(symbol),
+                "{source}: {linear}"
+            );
+            let tex = render(source);
+            assert!(tex.contains(word), "{source}: {tex}");
+            let sign = match symbol {
+                '∪' => "\\cup",
+                '∩' => "\\cap",
+                '÷' => "\\div",
+                _ => unreachable!(),
+            };
+            assert!(!tex.contains(sign), "{source}: {tex}");
+            let math = formula_mathml(source).join("");
+            assert!(
+                math.contains(word) && !math.contains(symbol),
+                "{source}: {math}"
+            );
+            if word == "fe'i" {
+                assert!(!math.contains("<mfrac>"), "{source}: {math}");
+            }
+        }
+        for source in [
+            "li si'i tu'o boi ky. vei pa bi'i re ve'o",
+            "li si'i vei tu'o ve'o ky. vei pa bi'i re ve'o",
+            "li si'i pa boi tu'o vei pa bi'i re ve'o",
+            "li si'i pa boi ky. vei tu'o ve'o",
+        ] {
+            assert!(!render_linear(source).contains('∑'), "{source}");
+            assert!(render(source).contains("si'i"), "{source}");
+            assert!(formula_mathml(source).join("").contains("si'i"), "{source}");
+        }
+        let literal = render_linear("li tu'o fi'u re");
+        assert!(literal.contains("tu'o") && literal.contains("fi'u") && !literal.contains('/'));
+        assert!(render("li tu'o fi'u re").contains("fi'u"));
+        assert!(formula_mathml("li tu'o fi'u re").join("").contains("fi'u"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn set_links_keep_grouping_in_surrounding_operations() {
+        for (source, expected) in [
+            ("li pa su'i re jo'e ci", "li 1 + (2 ∪ 3)"),
+            ("li pa jo'e re pi'i ci", "li (1 ∪ 2) × 3"),
+            ("li pa jo'e re te'a ci", "li (1 ∪ 2)³"),
+            ("li xy. boi xi vei pa jo'e re ve'o", "li 𝑥_(1 ∪ 2)"),
+            ("li pa jo'e re fe'a ci", "li (1 ∪ 2) fe'a 3"),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+            assert!(render(source).contains("\\cup"), "{source}");
+            assert!(
+                formula_mathml(source).join("").contains("<mo>∪</mo>"),
+                "{source}"
+            );
+        }
+        for source in [
+            "li ma'o fy te'u vei pa jo'e re ve'o",
+            "li vei pa jo'e re ve'o bi'i ci",
+            "vei pa jo'e re ve'o prenu cu klama",
+            "li si'i xy. boi ky. vei pa jo'e re ve'o",
+            "li si'i vei pa jo'e re ve'o ky. vei pa bi'i ci ve'o",
+        ] {
+            let text = render_linear(source);
+            assert!(text.contains('∪'), "{source}: {text}");
+            assert!(render(source).contains("\\cup"), "{source}");
+            assert!(
+                formula_mathml(source).join("").contains("<mo>∪</mo>"),
+                "{source}"
+            );
+        }
+        assert!(render_linear("li si'i vei pa jo'e re ve'o ky. vei pa bi'i ci ve'o").contains('∑'));
+        // A set is not a simple interval for the sum shortcut.
+        assert!(!render_linear("li si'i xy. boi ky. vei pa jo'e re ve'o").contains('∑'));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_set_links_use_mathematical_signs() {
+        for (source, linear, tex, symbol) in [
+            ("li xy. jo'e zy.", "li 𝑥 ∪ 𝑧", "\\cup", "∪"),
+            ("li xy. ku'a zy.", "li 𝑥 ∩ 𝑧", "\\cap", "∩"),
+        ] {
+            assert_eq!(render_linear(source), linear);
+            let document = project(source, acceptance_options());
+            let original = document
+                .runs
+                .iter()
+                .filter_map(|run| match run.as_data() {
+                    data!(MeksoRun::Formula { original, .. }) => Some(original),
+                    _ => None,
+                })
+                .flatten()
+                .flat_map(|word| word.leaves.iter())
+                .map(|leaf| leaf.text.as_str())
+                .collect::<Vec<_>>();
+            assert!(
+                original
+                    .iter()
+                    .any(|word| *word == if symbol == "∪" { "jo'e" } else { "ku'a" }),
+                "{source}: {original:?}"
+            );
+            assert!(render(source).contains(tex), "{source}");
+            assert!(
+                formula_mathml(source)
+                    .join("")
+                    .contains(&format!("<mo>{symbol}</mo>")),
+                "{source}"
+            );
+        }
+        for source in [
+            "li pa jo'e re jo'e ci",
+            "li pa se jo'e re",
+            "li pa jo'e nai re",
+            "li pa jo'e bo re",
+            "li pa jo'e ke re ke'e",
+            "li jo'e gi pa gi re",
+            "li pa joi re",
+        ] {
+            let text = render_linear(source);
+            assert!(!text.contains('∪'), "{source}: {text}");
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -5995,7 +6777,7 @@ mod tests {
     #[ensures(true)]
     fn renders_the_quadratic_formula_acceptance_case() {
         let source = "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu";
-        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ du li $`0`$ gi li $`x`$ du li $`\\frac{\\left(-b\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
+        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ du li $`0`$ gi li $`x`$ du li $`\\frac{\\left((-b)\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
         assert_eq!(render(source), expected);
     }
 
@@ -7075,7 +7857,7 @@ mod tests {
         assert_eq!(
             formula_outlines("li re fe'i ci gei vo"),
             [
-                "named-infix 1..6 (fraction 1..4 (num 2 1..2, num 3 3..4), text gei 4..5, num 4 5..6)"
+                "named-infix 1..6 (group 1..4 (fraction 1..4 (num 2 1..2, num 3 3..4)), text gei 4..5, num 4 5..6)"
             ]
         );
     }
