@@ -290,6 +290,7 @@ fn kind_to_json(kind: &GroupKind) -> Value {
     match kind {
         GroupKind::Parentheses => "parentheses",
         GroupKind::Brackets => "brackets",
+        GroupKind::LinearParentheses => "linear-parentheses",
     }
     .into()
 }
@@ -720,6 +721,7 @@ fn group_kind_field(object: &mut Map<String, Value>) -> Result<GroupKind, String
     match text_field(object, "group-kind")?.as_str() {
         "parentheses" => Ok(GroupKind::Parentheses),
         "brackets" => Ok(GroupKind::Brackets),
+        "linear-parentheses" => Ok(GroupKind::LinearParentheses),
         _ => Err("unknown group kind".to_owned()),
     }
 }
