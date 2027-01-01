@@ -6,6 +6,13 @@ use std::sync::Arc;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
+use jbotci_dictionary::{
+    LookupKey,
+    places::{
+        DefinitionPlaceMap, DefinitionPlaceSegmentData,
+        definition_place_segments_for_definition_line,
+    },
+};
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{Cmavo, Word, WordLike, WordLikeData};
 use jbotci_source::{SourceId, SourceSpan};
@@ -458,9 +465,40 @@ pub struct GeneratedReferenceAnalysis<'tree> {
     pub syntax_index: GeneratedSyntaxIndex<'tree>,
     pub place_analysis: PlaceAnalysis,
     pub discourse_references: DiscourseReferences,
+    link_masks: HashMap<SelbriPlaceFrameId, [u64; 4]>,
 }
 
 impl<'tree> GeneratedReferenceAnalysis<'tree> {
+    /// Return the dictionary number selected by exposed x1 of a single selbri.
+    /// A branch point or a missing place has no single dictionary number.
+    /// The lookup creates no argument or marker (CLL §5.7 and int19h/cll#658).
+    #[requires(true)]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|n| n.is_none()) || self.place_analysis.frame(frame).is_some())]
+    pub fn implicit_head_number(
+        &self,
+        frame: SelbriPlaceFrameId,
+    ) -> Result<Option<NonZeroU8>, ReferenceAnalysisError> {
+        let frames = self.place_analysis.frames();
+        if frame.0 >= frames.len() {
+            return Ok(None);
+        }
+        let mut place = FramePlace {
+            frame,
+            slot: numbered_slot(NonZeroU8::MIN),
+        };
+        while let Some(inner) = inner_place(frames, &self.link_masks, place)? {
+            place = inner;
+        }
+        let base = &frames[place.frame.0];
+        if !matches!(base.propagation, PlaceFramePropagation::None) {
+            return Ok(None);
+        }
+        let PlaceSlot::Numbered(rank) = place.slot else {
+            return Ok(None);
+        };
+        Ok(dictionary_place_available(&self.syntax_index, base, rank).then_some(rank))
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub fn analyze(
@@ -483,6 +521,91 @@ impl<'tree> GeneratedReferenceAnalysis<'tree> {
     }
 }
 
+// One step in the frame graph. Implicit heads use the same route as
+// written arguments, without adding an assignment to any frame.
+#[requires(place.frame.0 < frames.len())]
+#[ensures(ret.as_ref().is_ok_and(|inner|inner.is_none_or(|p|p.frame.0 < place.frame.0)) || ret.is_err())]
+fn inner_place(
+    frames: &[SelbriPlaceFrame],
+    link_masks: &HashMap<SelbriPlaceFrameId, [u64; 4]>,
+    place: FramePlace,
+) -> Result<Option<FramePlace>, ReferenceAnalysisError> {
+    let FramePlace { frame, mut slot } = place;
+    let inner = match &frames[frame.0].propagation {
+        PlaceFramePropagation::None | PlaceFramePropagation::ConnectiveBranches { .. } => {
+            return Ok(None);
+        }
+        PlaceFramePropagation::Forward { inner } => {
+            if let (PlaceSlot::Numbered(rank), Some(mask)) = (slot, link_masks.get(&frame)) {
+                let p = clear_place(mask, NonZeroU8::MIN, rank)
+                    .ok_or(ReferenceAnalysisError::NumberedPlaceExhausted { frame })?;
+                slot = numbered_slot(p);
+            }
+            *inner
+        }
+        PlaceFramePropagation::Conversion {
+            inner,
+            converted_place,
+        } => {
+            slot = convert_slot(slot, *converted_place);
+            *inner
+        }
+        PlaceFramePropagation::Jai { inner } => {
+            match slot {
+                PlaceSlot::Fai => slot = numbered_slot(NonZeroU8::MIN),
+                PlaceSlot::Numbered(p) if p.get() > 1 => {}
+                _ => return Ok(None),
+            }
+            *inner
+        }
+        PlaceFramePropagation::Compound { head, .. } => *head,
+        PlaceFramePropagation::Co { leading, .. } => *leading,
+    };
+    Ok(Some(FramePlace { frame: inner, slot }))
+}
+
+// Only a projection needs an arity check. Written arguments keep their
+// assignments even when the dictionary lists fewer places.
+#[requires(true)]
+#[ensures(true)]
+fn dictionary_place_available(
+    index: &GeneratedSyntaxIndex<'_>,
+    base: &SelbriPlaceFrame,
+    rank: NonZeroU8,
+) -> bool {
+    let Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(
+        generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit),
+    )) = index.node(base.node)
+    else {
+        return true;
+    };
+    let data!(WordLike::PlainWord(word)) = unit.0.value.core_word().as_data() else {
+        return true;
+    };
+    let key = LookupKey::from_stored(word.phonemes().as_str());
+    jbotci_dictionary_data::english()
+        .lookup_word(&key)
+        .and_then(|entry| declared_arity(entry.definition))
+        .is_none_or(|limit| usize::from(rank.get()) <= limit)
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|limit|limit>0))]
+fn declared_arity(definition: &str) -> Option<usize> {
+    let map = DefinitionPlaceMap::from_definition(definition);
+    let mut places = HashSet::new();
+    for line in definition.lines() {
+        for segment in definition_place_segments_for_definition_line(line, &map) {
+            if let data!(DefinitionPlaceSegment::Place(p)) = segment.as_data() {
+                places.insert(*p);
+            }
+        }
+    }
+    // Place numbers are positive. A gap leaves the row open.
+    let last = *places.iter().max()?;
+    (last == places.len()).then_some(last)
+}
+
 /// Index the tree and walk places and discourse references until `cancellation` is set.
 ///
 /// A set flag returns [`ReferenceAnalysisError::Interrupted`] and drops the
@@ -498,7 +621,18 @@ pub fn analyze_generated_references<'tree>(
         return Err(ReferenceAnalysisError::Interrupted);
     }
     let syntax_index = GeneratedSyntaxIndex::new(syntax, cancellation)?;
-    let place_analysis = PlaceAnalysis::analyze_generated(&syntax_index, syntax, cancellation)?;
+    if cancellation.is_cancelled_entry() {
+        return Err(ReferenceAnalysisError::Interrupted);
+    }
+    let mut builder = GeneratedPlaceAnalysisBuilder::new(&syntax_index, cancellation);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "semantics.place",
+        ));
+        GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
+    }
+    let link_masks = std::mem::take(&mut builder.link_masks);
+    let place_analysis = builder.finish()?;
     let discourse_references = DiscourseReferences::analyze_generated(
         &syntax_index,
         &place_analysis,
@@ -509,6 +643,7 @@ pub fn analyze_generated_references<'tree>(
         syntax_index,
         place_analysis,
         discourse_references,
+        link_masks,
     })
 }
 
@@ -526,26 +661,6 @@ pub struct PlaceAnalysis {
 }
 
 impl PlaceAnalysis {
-    #[requires(true)]
-    #[ensures(true)]
-    fn analyze_generated<'tree>(
-        index: &GeneratedSyntaxIndex<'tree>,
-        syntax: &'tree GeneratedTextSyntax,
-        cancellation: &CancellationToken,
-    ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled_entry() {
-            return Err(ReferenceAnalysisError::Interrupted);
-        }
-        let mut builder = GeneratedPlaceAnalysisBuilder::new(index, cancellation);
-        {
-            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-                "semantics.place",
-            ));
-            GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
-        }
-        builder.finish()
-    }
-
     #[requires(true)]
     #[ensures(true)]
     pub fn frames(&self) -> &[SelbriPlaceFrame] {
@@ -2698,7 +2813,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             }
             return;
         }
-        match self.inner_place(FramePlace { frame, slot }) {
+        match inner_place(&self.frames, &self.link_masks, FramePlace { frame, slot }) {
             Ok(Some(inner)) => {
                 self.add_assignment_recursive(inner.frame, inner.slot, sumti, term, source, visited)
             }
@@ -2707,46 +2822,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 self.error.get_or_insert(error);
             }
         }
-    }
-
-    // One step in the frame graph. Implicit heads use the same route as
-    // written arguments, without adding an assignment to any frame.
-    #[requires(place.frame.0 < self.frames.len())]
-    #[ensures(ret.as_ref().is_ok_and(|inner|inner.is_none_or(|p|p.frame.0 < place.frame.0)) || ret.is_err())]
-    fn inner_place(&self, place: FramePlace) -> Result<Option<FramePlace>, ReferenceAnalysisError> {
-        let FramePlace { frame, mut slot } = place;
-        let inner = match &self.frames[frame.0].propagation {
-            PlaceFramePropagation::None | PlaceFramePropagation::ConnectiveBranches { .. } => {
-                return Ok(None);
-            }
-            PlaceFramePropagation::Forward { inner } => {
-                if let (PlaceSlot::Numbered(rank), Some(mask)) = (slot, self.link_masks.get(&frame))
-                {
-                    let p = clear_place(mask, NonZeroU8::MIN, rank)
-                        .ok_or(ReferenceAnalysisError::NumberedPlaceExhausted { frame })?;
-                    slot = numbered_slot(p);
-                }
-                *inner
-            }
-            PlaceFramePropagation::Conversion {
-                inner,
-                converted_place,
-            } => {
-                slot = convert_slot(slot, *converted_place);
-                *inner
-            }
-            PlaceFramePropagation::Jai { inner } => {
-                match slot {
-                    PlaceSlot::Fai => slot = numbered_slot(NonZeroU8::MIN),
-                    PlaceSlot::Numbered(p) if p.get() > 1 => {}
-                    _ => return Ok(None),
-                }
-                *inner
-            }
-            PlaceFramePropagation::Compound { head, .. } => *head,
-            PlaceFramePropagation::Co { leading, .. } => *leading,
-        };
-        Ok(Some(FramePlace { frame: inner, slot }))
     }
 
     /// Cursors for the terms of each branch of a connected bridi tail. A branch's own terms
@@ -8874,49 +8949,35 @@ mod tests {
 
     #[requires(!input.is_empty() && !word.is_empty())]
     #[ensures(true)]
-    fn assert_implicit_head(input: &str, word: &str, expected: u8) {
+    fn assert_implicit_head(input: &str, word: &str, expected: Option<u8>) {
         let syntax = parse_generated_syntax(input);
-        let cancel = CancellationToken::never();
-        let index = GeneratedSyntaxIndex::new(&syntax, &cancel).unwrap();
-        let mut builder = GeneratedPlaceAnalysisBuilder::new(&index, &cancel);
-        GeneratedSyntaxTreeWalkable::walk_with(syntax.as_ref(), &mut builder);
-        assert!(builder.error.is_none());
-        let frame = builder
-            .frames
-            .iter()
-            .rev()
-            .find(|f| f.selbri.is_some())
-            .unwrap()
-            .id;
-        let mut place = FramePlace {
-            frame,
-            slot: numbered_slot(NonZeroU8::MIN),
-        };
-        while let Some(inner) = builder.inner_place(place).unwrap() {
-            place = inner;
-        }
-        let base = &builder.frames[place.frame.0];
+        let analysis =
+            GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+        let frames = analysis.place_analysis.frames();
+        let frame = frames.iter().rev().find(|f| f.selbri.is_some()).unwrap().id;
+        assert!(frames.iter().any(|f| f.kind == PlaceFrameKind::TanruUnit
+            && fixture_span_key_for_generated_node(&analysis.syntax_index, f.node)
+                == Some(nth_span_key(input, word, 0))));
         assert_eq!(
-            fixture_span_key_for_generated_node(&index, base.node),
-            Some(nth_span_key(input, word, 0)),
+            analysis.implicit_head_number(frame).unwrap(),
+            expected.map(|n| NonZeroU8::new(n).unwrap()),
             "{input}"
         );
-        assert_eq!(place.slot.numbered_index(), Some(expected), "{input}");
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn implicit_heads_follow_conversion_and_closed_lists() {
-        assert_implicit_head("lo citka be fa mi", "citka", 2);
-        assert_implicit_head("lo zdani be mi", "zdani", 1);
-        assert_implicit_head("lo se citka be mi", "citka", 2);
+        assert_implicit_head("lo citka be fa mi", "citka", Some(2));
+        assert_implicit_head("lo zdani be mi", "zdani", Some(1));
+        assert_implicit_head("lo se citka be mi", "citka", Some(2));
         for (input, linked, head) in [
             ("lo se ke klama be ta ke'e", 2, 3),
             ("lo te ke klama be ta ke'e", 2, 4),
             ("lo se ke klama be fi ta ke'e", 3, 2),
         ] {
-            assert_implicit_head(input, "klama", head);
+            assert_implicit_head(input, "klama", Some(head));
             assert_places(
                 input,
                 &places_for(input),
@@ -8987,6 +9048,207 @@ mod tests {
             "se klama",
             &[("mi", 1), ("ta", 2), ("ti", 3)],
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn implicit_heads_use_only_declared_dictionary_places() {
+        for (word, n) in [
+            ("klama", 5),
+            ("cadzu", 3),
+            ("tavla", 4),
+            ("prami", 2),
+            ("fasnu", 1),
+        ] {
+            let entry = jbotci_dictionary_data::english()
+                .lookup_word(&LookupKey::from_stored(word))
+                .unwrap();
+            assert_eq!(declared_arity(entry.definition), Some(n), "{word}");
+        }
+        assert_eq!(declared_arity(""), None);
+        assert_eq!(declared_arity("$x_1$ and $x_3$"), None);
+        assert_eq!(declared_arity("$x_1$ and $x_1$"), Some(1));
+        for (input, word, linked, head) in [
+            (
+                "lo ke klama be ta ke'e be fi ti",
+                "klama",
+                &[("ta", 2), ("ti", 4)][..],
+                Some(1),
+            ),
+            (
+                "lo klama be fa mi bei ta",
+                "klama",
+                &[("mi", 1), ("ta", 2)],
+                Some(3),
+            ),
+            (
+                "lo te klama be ta bei mi",
+                "klama",
+                &[("ta", 2), ("mi", 1)],
+                Some(3),
+            ),
+            ("re klama be ta", "klama", &[("ta", 2)], Some(1)),
+            ("coi klama be ta", "klama", &[("ta", 2)], Some(1)),
+            ("lo fasnu be fa ta", "fasnu", &[("ta", 1)], None),
+            ("lo se ke prami be ta ke'e", "prami", &[("ta", 2)], None),
+        ] {
+            assert_implicit_head(input, word, head);
+            assert_places(
+                input,
+                &places_for(input),
+                PlaceFrameKind::TanruUnit,
+                word,
+                linked,
+            );
+        }
+        let input = "mi fasnu be fa ta";
+        assert_places(
+            input,
+            &places_for(input),
+            PlaceFrameKind::TanruUnit,
+            "fasnu",
+            &[("mi", 2), ("ta", 1)],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn only_numbered_links_remove_places() {
+        for tag in ["fi'a", "fai", "bau"] {
+            let input = &format!("mi klama be {tag} ta be'o ti");
+            let p = places_for(input);
+            let frame = p
+                .frames
+                .iter()
+                .find(|f| f.kind == PlaceFrameKind::TanruUnit)
+                .unwrap()
+                .index;
+            let slot = |word| {
+                &p.assignments
+                    .iter()
+                    .find(|a| a.frame == frame && a.sumti == nth_span_key(input, word, 0))
+                    .unwrap()
+                    .slot
+            };
+            assert!(matches!(
+                (tag, slot("ta")),
+                ("fi'a", FixturePlaceSlot::PlaceQuestion)
+                    | ("fai", FixturePlaceSlot::Fai)
+                    | ("bau", FixturePlaceSlot::Modal { .. })
+            ));
+            assert_eq!(*slot("ti"), FixturePlaceSlot::Numbered { place: 2 });
+        }
+        let input = "mi klama be fa ku be'o ti";
+        assert_places(
+            input,
+            &places_for(input),
+            PlaceFrameKind::TanruUnit,
+            "klama",
+            &[("mi", 2), ("ku", 1), ("ti", 3)],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn jai_moves_the_exposed_first_place_to_fai() {
+        // CLL 9.83 applies to the row left by the link.
+        for (input, outer, inner) in [
+            (
+                "mi jai bau ke cusku be fa ta be'o ke'e do",
+                &[("mi", 1), ("do", 2)][..],
+                &[("ta", 1), ("do", 3)][..],
+            ),
+            (
+                "mi jai bau ke cusku be fa ta be'o ke'e do fai ti",
+                &[("mi", 1), ("do", 2)][..],
+                &[("ta", 1), ("do", 3), ("ti", 2)][..],
+            ),
+        ] {
+            let p = places_for(input);
+            assert_places(input, &p, PlaceFrameKind::TanruUnit, "cusku", inner);
+            let frame = p
+                .frames
+                .iter()
+                .find(|f| f.kind == PlaceFrameKind::JaiConverted)
+                .unwrap()
+                .index;
+            let slots = p
+                .assignments
+                .iter()
+                .filter(|a| a.frame == frame)
+                .collect::<Vec<_>>();
+            assert_eq!(slots.len(), inner.len());
+            for &(word, place) in outer {
+                assert!(slots.iter().any(|a| a.sumti == nth_span_key(input, word, 0)
+                    && a.slot == FixturePlaceSlot::Numbered { place }));
+            }
+            if slots.len() == 3 {
+                assert!(
+                    slots.iter().any(|a| a.sumti == nth_span_key(input, "ti", 0)
+                        && a.slot == FixturePlaceSlot::Fai)
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn co_counts_trailing_terms_on_the_reduced_modifier() {
+        // CLL §5.8, examples 5.78–79.
+        use PlaceFrameKind::TanruUnit;
+        for (input, head, expected) in [
+            (
+                "mi troci co klama be ta be'o fi ti",
+                "troci",
+                [("ta", 2), ("ti", 4)],
+            ),
+            (
+                "mi troci co klama be fa do be'o ti",
+                "troci",
+                [("do", 1), ("ti", 3)],
+            ),
+            (
+                "mi broda co klama be fi ta be'o do",
+                "broda",
+                [("ta", 3), ("do", 2)],
+            ),
+            (
+                "mi troci co klama be ta ti",
+                "troci",
+                [("ta", 2), ("ti", 3)],
+            ),
+            (
+                "mi troci co klama be fo ta be'o fe ti",
+                "troci",
+                [("ta", 4), ("ti", 2)],
+            ),
+        ] {
+            let p = places_for(input);
+            assert_places(input, &p, TanruUnit, head, &[("mi", 1)]);
+            assert_places(input, &p, TanruUnit, "klama", &expected);
+        }
+        let input = "mi prami do gi'e klama be ta co sutra";
+        let p = places_for(input);
+        assert_places(input, &p, TanruUnit, "prami", &[("mi", 1), ("do", 2)]);
+        assert_places(input, &p, TanruUnit, "klama", &[("mi", 1), ("ta", 2)]);
+        assert_places(input, &p, TanruUnit, "sutra", &[]);
+        // CLL §7.7 deletes the place of zi'o. Closing the list removes it once.
+        let input = "mi se pinxe be zi'o ti";
+        assert_places(
+            input,
+            &places_for(input),
+            TanruUnit,
+            "pinxe",
+            &[("mi", 2), ("zi'o", 1), ("ti", 3)],
+        );
+        let input = "ti klama be fa mi be'o zdani";
+        let p = places_for(input);
+        assert_places(input, &p, TanruUnit, "zdani", &[("ti", 1)]);
+        assert_places(input, &p, TanruUnit, "klama", &[("mi", 1)]);
     }
 
     /// NUhI children and following BEI links share the existing linked-argument cursor.
