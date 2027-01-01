@@ -4123,8 +4123,7 @@ mod tests {
         let instructions = initialize_json["result"]["instructions"]
             .as_str()
             .expect("server instructions");
-        assert!(instructions.contains("jbotci is a Lojban toolkit"));
-        assert!(instructions.contains("`gentufa` to parse a sentence's grammar"));
+        assert!(instructions.contains("always use gentufa with format tree and show-refs true"));
 
         let tools = post_json(
             app,
@@ -4174,7 +4173,7 @@ mod tests {
             .as_str()
             .expect("gentufa listing description");
         assert!(
-            gentufa_listing_desc.contains("except `png`, which returns diagnostics only"),
+            gentufa_listing_desc.contains("PNG returns only diagnostics on recovery"),
             "{gentufa_listing_desc}"
         );
         let gentufa_schema = tool_input_schema(tools_array, "gentufa");
@@ -4221,7 +4220,7 @@ mod tests {
             .as_str()
             .expect("show-refs description");
         assert!(
-            gentufa_refs_desc.contains("ignored for other formats"),
+            gentufa_refs_desc.contains("Ignored in all other formats"),
             "{gentufa_refs_desc}"
         );
         let gentufa_schema_text = serde_json::to_string(&gentufa_schema).expect("schema JSON");
@@ -5024,6 +5023,8 @@ mod tests {
         let contents = &read_json["result"]["contents"][0];
         assert_eq!(contents["uri"], uri);
         let text = contents["text"].as_str().expect("grammar text");
+        assert_eq!(text, include_str!("../resources/lojban-grammar.ebnf"));
+        assert_eq!(contents["mimeType"], "text/plain; charset=utf-8");
         // Spot-check that the real grammar made it through verbatim.
         assert!(
             text.contains("bridi-tail ="),
@@ -5045,6 +5046,159 @@ mod tests {
         .await;
         let unknown_json = response_json(unknown).await;
         assert_eq!(unknown_json["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_guidance_and_skill_resources() {
+        let skill_expected = r###"---
+name: lojban
+description: Interpret or write Lojban, check places and references, and look up or build words.
+---
+For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.
+Parse the original in context and every final Lojban text. Only tree resolves references.
+For places without a sentence, parse a short example with ko'a, ko'e, ko'i, ko'o, ko'u as needed.
+Check diagnostics even with a tree. A fragment can parse. Report anything unchecked.
+Match each arrow to its predicate and number. Insert the argument at the matching x-number in the vlacku definition.
+Keep notes separate. Do not invent labels or assign slots to an unnumbered entry.
+For anaphora read [reference checks](references/checks.md) directly if possible. Never invoke this skill again to read a file.
+Check who wants or believes what. Do not assert an embedded event as fact.
+Use cukta for rules and named diagnostics. Cite the edition and section. Separate context from grammar.
+Use vlasei on the original spelling for word boundaries. Use vlacku in lujvo mode to take compounds apart.
+Build compounds with jvozba. Check the entry. For a new root use gimfihi and the gismu-making skill if installed.
+A preset selects weights. Report root and affix collisions separately. Call inventions proposals.
+Send only relevant text. Ask for missing input.
+"###;
+        let checks_expected = r###"Check the matching section with cukta. Read each link in context.
+7.6: ri skips most pronouns. ra depends on context and excludes the last sumti when ri was used. go'i can keep arguments the speaker did not repeat.
+7.8: Check vo'a against the outermost bridi. A tree may link it to the inner one. State the conflict and prefer an explicit name when writing.
+8.1: Identify the head of ke'a and its place inside the relative clause.
+6.2: Repeating a description alone does not guarantee the same referent.
+Report unresolved links and distinguish a likely reading from a required one.
+"###;
+        let app = router(test_config(test_static_dir()));
+        let initialize = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let instructions = initialize["result"]["instructions"].as_str().unwrap();
+        let rule = "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.";
+        assert!(instructions.starts_with(rule));
+        assert!(instructions.chars().count() <= 512);
+        assert!(skill_expected.contains(&format!("\n{rule}\n")));
+        let package_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/skills/lojban");
+        assert_eq!(
+            std::fs::read_to_string(package_dir.join("references/checks.md")).unwrap(),
+            checks_expected
+        );
+        assert_eq!(
+            url::Url::parse("skill://lojban/SKILL.md")
+                .unwrap()
+                .join("references/checks.md")
+                .unwrap()
+                .as_str(),
+            "skill://lojban/references/checks.md"
+        );
+        assert_eq!(
+            instructions,
+            "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the original in context and every final text. With no sentence, parse an example using ko'a through ko'u as needed. Check diagnostics. Use vlacku for definitions and cukta for rules. Check nested vo'a against section 7.8. Text and JSON escape private-use characters. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."
+        );
+        let gentufa_description = r###"For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the exact Lojban text. Tree and references are the defaults. Other formats ignore show-refs. Match b:x2 to place x2 of predicate b. A partial tree can contain errors. PNG returns only diagnostics on recovery. Use show-defs false to skip dictionary cards. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."###;
+        let vlacku_description = r###"For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Look up dictionary entries and numbered definitions. Match each argument to its x-number. Word mode looks up spelling, meaning mode searches by sense, lujvo mode analyzes a compound. Use cukta for grammar. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."###;
+        let tools = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 5, "method": "tools/list"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let tools = tools["result"]["tools"].as_array().unwrap();
+        for name in ["gentufa", "vlacku"] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            assert!(tool["description"].as_str().unwrap().starts_with(rule));
+            assert_eq!(
+                tool["description"],
+                if name == "gentufa" {
+                    gentufa_description
+                } else {
+                    vlacku_description
+                }
+            );
+            if name == "gentufa" {
+                assert_eq!(
+                    tool["inputSchema"]["properties"]["show-refs"]["description"],
+                    "Show place and anaphora links in tree, for example k:x1. On by default in tree. Ignored in all other formats."
+                );
+            }
+        }
+        let list = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "resources/list"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let resources = list["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 3);
+        assert_eq!(resources[0]["uri"], "jbotci:///grammar/lojban.ebnf");
+        let templates = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 6, "method": "resources/templates/list"
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            templates["result"]["resourceTemplates"],
+            serde_json::json!([])
+        );
+        for (uri, name) in [
+            ("skill://lojban/SKILL.md", "SKILL.md"),
+            ("skill://lojban/references/checks.md", "checks.md"),
+        ] {
+            let resource = resources
+                .iter()
+                .find(|r| r["uri"] == uri)
+                .expect("skill listed");
+            assert_eq!(resource["name"], name);
+            assert_eq!(resource["mimeType"], "text/markdown");
+            let read = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": uri}
+            })).await).await;
+            assert_eq!(read["result"]["contents"][0]["uri"], uri);
+            assert_eq!(read["result"]["contents"][0]["mimeType"], "text/markdown");
+            let expected = if name == "SKILL.md" {
+                skill_expected
+            } else {
+                checks_expected
+            };
+            assert_eq!(read["result"]["contents"][0]["text"], expected);
+        }
+        let unknown = response_json(post_json(app, "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "skill://lojban/extra.md"}
+        })).await).await;
+        assert_eq!(unknown["error"]["code"], -32602);
     }
 
     #[tokio::test]
