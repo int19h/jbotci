@@ -400,6 +400,12 @@ impl TraceRecorder {
         }
     }
 
+    #[requires(true)]
+    #[ensures(matches!(self, Self::Disabled) -> !ret)]
+    pub fn is_truncated(&self) -> bool {
+        matches!(self, Self::Active(state) if state.truncated)
+    }
+
     #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
