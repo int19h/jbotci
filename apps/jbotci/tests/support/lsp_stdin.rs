@@ -116,7 +116,7 @@ impl StdinWriter {
         let WriterState::Open { jobs, .. } = &self.state else {
             return Err(format!("LSP stdin writer stopped before it sent {label}"));
         };
-        let Some(remaining) = jbotci_interrupt::remaining_before(Instant::now(), deadline) else {
+        if Instant::now() >= deadline {
             return Err(format!(
                 "LSP deadline expired before the client sent {label}"
             ));
@@ -131,7 +131,7 @@ impl StdinWriter {
         {
             return Err(format!("LSP stdin writer stopped before it sent {label}"));
         }
-        match ack_receiver.recv_timeout(remaining) {
+        match super::test_process::recv_until(&ack_receiver, deadline, Instant::now) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(format!(
                 "LSP write failed before the client sent {label}: {error}"
@@ -212,21 +212,32 @@ fn write_frame(stdin: &mut impl Write, frame: &[u8]) -> io::Result<()> {
 #[requires(true)]
 #[ensures(true)]
 fn join_writer(thread: JoinHandle<()>) -> thread::Result<()> {
-    let deadline = Instant::now() + WRITER_JOIN_TIMEOUT;
-    loop {
-        if thread.is_finished() {
-            return thread.join();
-        }
-        if Instant::now() >= deadline {
+    join_writer_until(thread, Instant::now() + WRITER_JOIN_TIMEOUT, Instant::now).unwrap_or_else(
+        || {
+            // A panic during cleanup can hide the original failure.
             eprintln!(
-                "LSP stdin writer did not finish within {} seconds",
+                "LSP stdin writer missed its {} second deadline",
                 WRITER_JOIN_TIMEOUT.as_secs()
             );
-            // The writer is still alive after the stop.
-            // A panic here can run during unwind and hide the first failure.
             std::process::exit(101);
+        },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn join_writer_until(
+    thread: JoinHandle<()>,
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+) -> Option<thread::Result<()>> {
+    loop {
+        if thread.is_finished() {
+            let result = thread.join();
+            return (now() < deadline).then_some(result);
         }
-        thread::sleep(Duration::from_millis(20));
+        let remaining = jbotci_interrupt::remaining_before(now(), deadline)?;
+        thread::sleep(remaining.min(Duration::from_millis(20)));
     }
 }
 
@@ -253,4 +264,19 @@ fn frame_of(message: &Value) -> Vec<u8> {
     let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     frame.extend_from_slice(&body);
     frame
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn finished_writer_deadline() {
+    let deadline = Instant::now();
+    for observed in [deadline - Duration::from_nanos(1), deadline] {
+        let writer = thread::spawn(|| {});
+        while !writer.is_finished() {
+            thread::yield_now();
+        }
+        let joined = join_writer_until(writer, deadline, || observed);
+        assert_eq!(joined.is_some(), observed < deadline);
+    }
 }

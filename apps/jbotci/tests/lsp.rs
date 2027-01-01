@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::panic::AssertUnwindSafe;
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
@@ -38,6 +39,9 @@ struct LspClient {
     messages: mpsc::Receiver<Value>,
     /// The whole stderr text, sent once at end of file.
     stderr: mpsc::Receiver<io::Result<String>>,
+    // The server can use the same IDs as the client. Keep the directions separate.
+    replies: BTreeMap<u64, Value>,
+    server_requests: Vec<Value>,
     next_id: u64,
 }
 
@@ -68,7 +72,7 @@ impl LspClient {
         after_first_reader: impl FnOnce(&test_process::TestProcess),
     ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_jbotci"));
-        command.arg("lsp");
+        command.arg("lsp").env("JBOTCI_TRACE_COMPLETION", "1");
         if stdio {
             command.arg("--stdio");
         }
@@ -107,6 +111,8 @@ impl LspClient {
             stdin: Some(stdin),
             messages,
             stderr,
+            replies: BTreeMap::new(),
+            server_requests: Vec::new(),
             next_id: 1,
         }
     }
@@ -177,18 +183,38 @@ impl LspClient {
     #[requires(!waited_for.is_empty())]
     #[ensures(ret.as_ref().is_none_or(|result| result.is_null() || result.is_object() || result.is_array()))]
     fn try_response(&mut self, id: u64, waited_for: &str, deadline: Instant) -> Option<Value> {
-        loop {
+        while !self.replies.contains_key(&id) {
             let message = next_message_until(&self.messages, deadline, waited_for)?;
-            if self.respond_to_server_request(&message, deadline) {
-                continue;
-            }
-            if message.get("id") == Some(&json!(id)) {
-                assert!(
-                    message.get("error").is_none(),
-                    "LSP error response: {message}"
-                );
-                return Some(message.get("result").cloned().expect("response result"));
-            }
+            self.record_message(message, deadline);
+        }
+        let message = &self.replies[&id];
+        assert!(
+            message.get("error").is_none(),
+            "LSP error response: {message}"
+        );
+        Some(
+            message
+                .get("result")
+                .unwrap_or_else(|| panic!("missing result: {message}"))
+                .clone(),
+        )
+    }
+
+    /// Keep replies that arrive while another request or notification waits.
+    #[requires(message.is_object())]
+    #[ensures(true)]
+    fn record_message(&mut self, message: Value, deadline: Instant) {
+        if self.respond_to_server_request(&message, deadline) {
+            self.server_requests.push(message);
+        } else if message.get("method").is_none() {
+            let id = message["id"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("invalid response ID: {message}"));
+            assert!(
+                !self.replies.contains_key(&id),
+                "duplicate response: {message}"
+            );
+            self.replies.insert(id, message);
         }
     }
 
@@ -219,12 +245,12 @@ impl LspClient {
         loop {
             let message = next_message_until(&self.messages, deadline, &waited_for)
                 .unwrap_or_else(|| panic!("LSP timed out waiting for {waited_for}"));
-            if self.respond_to_server_request(&message, deadline) {
-                continue;
-            }
-            if message.get("method").and_then(Value::as_str) == Some(method) {
+            if message.get("id").is_none()
+                && message.get("method").and_then(Value::as_str) == Some(method)
+            {
                 return message;
             }
+            self.record_message(message, deadline);
         }
     }
 
@@ -266,18 +292,18 @@ impl LspClient {
 
     #[requires(true)]
     #[ensures(true)]
-    fn shutdown(mut self) {
+    fn shutdown(mut self) -> Vec<Value> {
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         let shutdown_id = self.start_request("shutdown", Value::Null, deadline);
-        self.exit_after_shutdown(shutdown_id, deadline);
+        self.exit_after_shutdown(shutdown_id, deadline)
     }
 
     /// Finish the shutdown request `shutdown_id` before `deadline`.
     ///
-    /// The server must answer, exit with success, and write nothing to stderr.
+    /// Only the requested completion trace can appear on stderr.
     #[requires(shutdown_id > 0 && shutdown_id < self.next_id)]
     #[ensures(true)]
-    fn exit_after_shutdown(mut self, shutdown_id: u64, deadline: Instant) {
+    fn exit_after_shutdown(mut self, shutdown_id: u64, deadline: Instant) -> Vec<Value> {
         let exit = self
             .finish_shutdown(shutdown_id, deadline)
             .unwrap_or_else(|miss| panic!("{miss}"));
@@ -287,11 +313,21 @@ impl LspClient {
             exit.status,
             exit.stderr
         );
-        assert!(
-            exit.stderr.is_empty(),
-            "unexpected LSP stderr: {}",
-            exit.stderr
-        );
+        exit.stderr
+            .lines()
+            .map(|line| {
+                let event = line
+                    .strip_prefix("LSP completion ")
+                    .and_then(|event| serde_json::from_str::<Value>(event).ok())
+                    .filter(|event| {
+                        event["id"].is_u64()
+                            && (event.get("target").is_some()
+                                || event.get("grammarStop").is_some()
+                                || event.get("join").is_some())
+                    });
+                event.unwrap_or_else(|| panic!("unexpected LSP stderr: {}", exit.stderr))
+            })
+            .collect()
     }
 
     /// Run the rest of a shutdown under one absolute deadline.
@@ -366,9 +402,7 @@ impl LspClient {
             }
             Err(error) => return Err(format!("poll LSP server: {error}")),
         };
-        let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)
-            .ok_or_else(|| "LSP shutdown deadline passed before stderr end of file".to_owned())?;
-        let stderr = match self.stderr.recv_timeout(remaining) {
+        let stderr = match test_process::recv_until(&self.stderr, deadline, Instant::now) {
             Ok(Ok(stderr)) => stderr,
             Ok(Err(error)) => return Err(format!("read LSP stderr: {error}")),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -413,10 +447,9 @@ fn next_message_until(
     deadline: Instant,
     waited_for: &str,
 ) -> Option<Value> {
-    let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)?;
-    match messages.recv_timeout(remaining) {
-        Ok(message) if Instant::now() < deadline => Some(message),
-        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => None,
+    match test_process::recv_until(messages, deadline, Instant::now) {
+        Ok(message) => Some(message),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("LSP server closed stdout before {waited_for}");
         }
@@ -438,6 +471,14 @@ impl Drop for LspClient {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         process.finish_quiet();
+        if thread::panicking() {
+            // Joining first collects stderr through EOF, even if stdout won the race.
+            eprintln!("LSP stderr: {:?}", self.stderr.try_recv());
+            eprintln!("LSP server requests: {:?}", self.server_requests);
+            for (id, reply) in &self.replies {
+                eprintln!("LSP response {id}: {reply}");
+            }
+        }
     }
 }
 
@@ -797,14 +838,21 @@ fn completion_at_until(
     character: u64,
     deadline: Instant,
 ) -> Value {
-    client.request_until(
+    let id = client.start_request(
         "textDocument/completion",
         json!({
             "textDocument": { "uri": uri },
             "position": { "line": line, "character": character }
         }),
         deadline,
-    )
+    );
+    let result = client.response(id, "textDocument/completion", deadline);
+    assert!(
+        result["isIncomplete"].is_boolean() && result["items"].is_array(),
+        "expected a completion list: {}",
+        client.replies[&id]
+    );
+    result
 }
 
 #[requires(item.is_object())]
@@ -2231,7 +2279,13 @@ fn zero_completion_limit_returns_an_incomplete_morphology_list() {
         barda["detail"],
         "morphology only: grammar completion did not finish"
     );
-    client.shutdown();
+    let events = client.shutdown();
+    assert!(
+        events.iter().any(|event| event["grammarStop"]
+            .as_str()
+            .is_some_and(|stop| stop.contains("TimedOut"))),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -3307,4 +3361,151 @@ fn server_survives_socketpair_stdio() {
         process.join_readers_strict();
     }
     drop(writer);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn queued_value_deadline() {
+    let deadline = Instant::now();
+    let early = deadline - Duration::from_nanos(1);
+    for observed in [early, deadline] {
+        let (send, receive) = mpsc::channel();
+        send.send(()).unwrap();
+        let mut ticks = [early, observed].into_iter();
+        let result = test_process::recv_until(&receive, deadline, || ticks.next().unwrap());
+        assert_eq!(
+            result,
+            if observed < deadline {
+                Ok(())
+            } else {
+                Err(mpsc::RecvTimeoutError::Timeout)
+            }
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn exited_child_deadline() {
+    let deadline = Instant::now();
+    for observed in [deadline - Duration::from_nanos(1), deadline] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_jbotci"))
+            .arg("--version")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        let mut process = test_process::TestProcess::new(child);
+        let status = process
+            .wait_until_with_clock(deadline, || observed)
+            .unwrap();
+        assert!(process.reaped_flag().load(Ordering::SeqCst));
+        assert_eq!(status.is_some(), observed < deadline);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn finished_reader_deadline() {
+    let child = Command::new(env!("CARGO_BIN_EXE_jbotci"))
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut process = test_process::TestProcess::new(child);
+    let deadline = Instant::now();
+    for observed in [deadline - Duration::from_nanos(1), deadline] {
+        let reader = thread::spawn(|| {});
+        while !reader.is_finished() {
+            thread::yield_now();
+        }
+        process.add_reader(reader);
+        let joined = process.join_readers_until_with_clock(deadline, || observed);
+        assert_eq!(process.reader_count(), 0);
+        assert!(process.joined_flag().load(Ordering::SeqCst));
+        assert_eq!(joined, observed < deadline);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_transcript_keeps_crossed_replies() {
+    let mut client = LspClient::spawn();
+    // Supply all frames before the first read. The server call shares a client ID.
+    let (send, receive) = mpsc::channel();
+    client.messages = receive;
+    client.next_id = 3;
+    for message in [
+        json!({"jsonrpc":"2.0","id":2,"method":"workspace/diagnostic/refresh"}),
+        json!({"jsonrpc":"2.0","id":2,"result":{"isIncomplete":false,"items":[]}}),
+        json!({"jsonrpc":"2.0","id":1,"result":null}),
+    ] {
+        send.send(message).unwrap();
+    }
+    drop(send);
+    let deadline = Instant::now() + LSP_MESSAGE_TIMEOUT;
+    assert_eq!(
+        client.response(1, "textDocument/completion", deadline),
+        Value::Null
+    );
+    assert_eq!(
+        client.response(2, "textDocument/completion", deadline),
+        json!({"isIncomplete":false,"items":[]})
+    );
+    assert_eq!(client.server_requests[0]["id"], 2);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_empty_list_and_closed_document_are_distinct() {
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-16", None);
+    let params = json!({"textDocument":{"uri":DOCUMENT_URI},"position":{"line":0,"character":10}});
+    assert_eq!(
+        client.request("textDocument/completion", params),
+        Value::Null
+    );
+    open_document_text(&mut client, DOCUMENT_URI, 1, "zoi gy nonLojban payload gy");
+    assert_eq!(
+        completion(&mut client, DOCUMENT_URI, 10),
+        json!({"isIncomplete":false,"items":[]})
+    );
+    client.shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn completion_transcript_matches_concurrent_requests() {
+    let mut client = LspClient::spawn();
+    initialize_completion(&mut client, "utf-8", None);
+    open_document_text(&mut client, DOCUMENT_URI, 7, "mí klama le bar");
+    let deadline = Instant::now() + LSP_MESSAGE_TIMEOUT;
+    let ids = [15, 16].map(|character| client.start_request("textDocument/completion",
+        json!({"textDocument":{"uri":DOCUMENT_URI},"position":{"line":0,"character":character}}), deadline));
+    for id in ids.into_iter().rev() {
+        let list = client.response(id, "textDocument/completion", deadline);
+        assert_eq!(list["isIncomplete"], false);
+        assert!(list["items"].is_array());
+    }
+    let trace = client.shutdown();
+    for (id, character) in ids.into_iter().zip([15, 16]) {
+        let mut events = trace.iter().filter(|event| event["id"] == id);
+        let start = events.next().expect("captured target");
+        assert_eq!(start["uri"], DOCUMENT_URI);
+        assert_eq!(start["position"]["character"], character);
+        assert_eq!(start["target"]["version"], 7);
+        assert!(start["target"]["epoch"].is_u64() && start["target"]["generation"].is_u64());
+        assert_eq!(
+            events.next().expect("grammar outcome").get("grammarStop"),
+            Some(&Value::Null)
+        );
+        assert_eq!(events.next().expect("join outcome")["join"], "completed");
+        assert!(events.next().is_none());
+    }
 }
