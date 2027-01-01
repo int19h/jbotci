@@ -275,6 +275,15 @@ pub struct MeksoDocument {
 #[invariant(::Repeat { prefix, period, words } => !period.is_empty()
     && period.chars().all(|character| character.is_ascii_digit())
     && nest(*words, [&**prefix]))]
+#[invariant(::Interval { left, operator, right, words } =>
+    left.words().is_some() && right.words().is_some()
+    && matches!(operator.as_data(), data!(MeksoExpr::Literal { .. }))
+    && nest(*words, [&**left, &**operator, &**right]))]
+#[invariant(::Sum { body, variable, range, words } =>
+    matches!(body.as_data(), data!(MeksoExpr::Group { kind: GroupKind::Parentheses, .. }))
+    && body.words().is_some_and(|inner| words.start < inner.start)
+    && variable.is_sum_variable() && range.is_sum_range()
+    && nest(*words, [&**body, &**variable, &**range]))]
 #[invariant(::Call { function, arguments, words } => !arguments.is_empty()
     && nest(*words, std::iter::once(&**function).chain(arguments)))]
 #[invariant(::Vector { elements, words } => !elements.is_empty() && nest(*words, elements))]
@@ -359,6 +368,22 @@ pub enum MeksoExpr {
         period: String,
         words: WordSpan,
     },
+    /// A single unconverted BIhI operand link. The operator retains both
+    /// endpoint markers when present, in spoken order.
+    Interval {
+        left: Box<MeksoExpr>,
+        operator: Box<MeksoExpr>,
+        right: Box<MeksoExpr>,
+        words: WordSpan,
+    },
+    /// Source order, including any written groups. The presentation walk
+    /// puts the last two arguments under the sign.
+    Sum {
+        body: Box<MeksoExpr>,
+        variable: Box<MeksoExpr>,
+        range: Box<MeksoExpr>,
+        words: WordSpan,
+    },
     Call {
         function: Box<MeksoExpr>,
         arguments: Vec<MeksoExpr>,
@@ -393,6 +418,75 @@ pub enum MeksoExpr {
 }
 
 impl MeksoExpr {
+    #[requires(true)]
+    #[ensures(ret -> self.words().is_some())]
+    pub(super) fn is_sum_variable(&self) -> bool {
+        // The bound Latin i in ∑_(i ∈ R) is the index. The upright
+        // imaginary unit cannot bind, and the range has no binding role.
+        self.sum_letter().is_some()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() -> self.words().is_some())]
+    fn sum_letter(&self) -> Option<char> {
+        use super::letters::{Base, LetterData, Stem};
+        let data!(MeksoExpr::Identifier {
+            name,
+            upright: false,
+            ..
+        }) = self.as_data()
+        else {
+            return None;
+        };
+        let LetterData::Single(letter) = name.first.as_data() else {
+            return None;
+        };
+        if !name.rest.is_empty()
+            || !matches!(
+                letter.stem,
+                Stem::Simple(Base::Latin(_) | Base::Greek(_) | Base::Hebrew(_) | Base::Cyrillic(_))
+            )
+        {
+            return None;
+        }
+        match letter.glyph() {
+            'π' | 'φ' | 'e' | 'A'..='F' => None,
+            glyph => Some(glyph),
+        }
+    }
+
+    /// The subscript already delimits a range. Keep its written pair in
+    /// the source model but present the child directly.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn inside_parentheses(&self) -> &Self {
+        match self.as_data() {
+            data!(MeksoExpr::Group {
+                kind: GroupKind::Parentheses,
+                body,
+                ..
+            }) => body,
+            _ => self,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret -> self.words().is_some())]
+    pub(super) fn is_sum_range(&self) -> bool {
+        let range = self.inside_parentheses();
+        match range.as_data() {
+            data!(MeksoExpr::Interval { left, right, .. }) => {
+                [left, right].into_iter().all(|end| {
+                    end.sum_letter().is_some_and(|glyph| glyph != 'i')
+                        || matches!(end.as_data(), data!(MeksoExpr::Numeral { .. }))
+                        || matches!(end.as_data(), data!(MeksoExpr::Signed { body, .. })
+                        if matches!(body.as_data(), data!(MeksoExpr::Numeral { .. })))
+                })
+            }
+            _ => range.sum_letter().is_some_and(|glyph| glyph != 'i'),
+        }
+    }
+
     /// The words that the node stands for, with the words of its children. A
     /// spacer and a supplied numeral stand for none. Supplied parentheses
     /// stand for the words of their body.
@@ -435,6 +529,8 @@ impl MeksoExpr {
                 | data!(MeksoExpr::Root { words, .. })
                 | data!(MeksoExpr::Index { words, .. })
                 | data!(MeksoExpr::Repeat { words, .. })
+                | data!(MeksoExpr::Interval { words, .. })
+                | data!(MeksoExpr::Sum { words, .. })
                 | data!(MeksoExpr::Call { words, .. })
                 | data!(MeksoExpr::Vector { words, .. })
                 | data!(MeksoExpr::Postfix { words, .. })
@@ -522,6 +618,8 @@ fn set_words(mut data: MeksoExprData, span: WordSpan) -> MeksoExprData {
         | data!(MeksoExpr::Root { words, .. })
         | data!(MeksoExpr::Index { words, .. })
         | data!(MeksoExpr::Repeat { words, .. })
+        | data!(MeksoExpr::Interval { words, .. })
+        | data!(MeksoExpr::Sum { words, .. })
         | data!(MeksoExpr::Call { words, .. })
         | data!(MeksoExpr::Vector { words, .. })
         | data!(MeksoExpr::Postfix { words, .. })
