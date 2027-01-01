@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jbotci MCP setup</title>
+<!-- Client instructions checked 2026-12-31. -->
+<style>
+:root { color-scheme: light dark; --bg: #f5efe6; --surface: #fffaf4; --text: #231b15; --border: #d8cbbd; --link: #176581; }
+@media (prefers-color-scheme: dark) { :root { --bg: #171b20; --surface: #242a31; --text: #eef0f1; --border: #48515b; --link: #89cce8; } .logo-light { display: none; } }
+@media (prefers-color-scheme: light) { .logo-dark { display: none; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, sans-serif; }
+main { max-width: 58rem; margin: auto; padding: 1.2rem; }
+header { display: flex; align-items: center; gap: 1rem; }
+header svg { display: block; width: 110px; height: 55px; }
+a { color: var(--link); }
+h1 { font-size: clamp(1.7rem, 5vw, 2.4rem); line-height: 1.2; }
+h2 { margin-top: 2rem; }
+.card, details { background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; padding: 1rem; margin: .6rem 0; }
+.card h2 { margin-top: 0; }
+summary { cursor: pointer; font-weight: 700; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; padding: .8rem; background: var(--bg); border-radius: .4rem; }
+code { font-size: .92em; overflow-wrap: anywhere; }
+pre code { user-select: all; }
+.resource-part { white-space: nowrap; }
+li { margin: .35rem 0; }
+</style>
+</head>
+<body>
+<main>
+<header>
+<a href="/" aria-label="jbotci web app">
+<span class="logo-light">{{LIGHT_LOGO}}</span>
+<span class="logo-dark">{{DARK_LOGO}}</span>
+</a>
+<a href="/">Open the jbotci web app</a>
+</header>
+<h1>jbotci for AI programs</h1>
+<p>This address connects AI programs to Lojban tools through the Model Context Protocol (MCP). It is free and needs no account.</p>
+<p>This page is for connecting an AI program. Use the web app to use the tools directly.</p>
+<section class="card">
+<h2>Connection</h2>
+<p>Address: <code>https://jbotci.app/mcp</code><br>Transport: Streamable HTTP<br>Authentication: none<br>Local program: not needed</p>
+</section>
+<h2>Tools</h2>
+<ul>
+<li><strong>cukta</strong>: read and search the Lojban reference grammar.</li>
+<li><strong>vlacku</strong>: look up words and meanings.</li>
+<li><strong>gentufa</strong>: parse sentences and show references.</li>
+<li><strong>vlasei</strong>: split and classify words.</li>
+<li><strong>jvozba</strong>: build compound words and names.</li>
+<li><strong>gimfihi</strong>: propose new roots from pronunciations.</li>
+</ul>
+<h2>Set up a client</h2>
+<p>Add the server with the address above. Your client may ask you to trust the connection or allow tool calls.</p>
+<details>
+<!-- https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp -->
+<summary>Claude web and desktop</summary>
+<p>On the <a href="https://claude.ai/customize/connectors">connectors page</a>, select + Add, then Add custom connector. Enter the address, Continue, check the name, and Add. In chat, use + → Connectors. Free users can add one custom connector.</p>
+<p>For Team and Enterprise, an owner opens Organization settings → Connectors → Add → Custom → Web, enters the URL and checks No sign-in. Members then select the connector and choose Connect before enabling it in chat.</p>
+<p>To remove it, open the connectors page, select the connector, and choose Remove from its three-dot menu.</p>
+</details>
+<details>
+<!-- https://code.claude.com/docs/en/mcp-quickstart -->
+<summary>Claude Code</summary>
+<pre><code>claude mcp add --scope user --transport http jbotci https://jbotci.app/mcp</code></pre>
+<p>Remove it:</p>
+<pre><code>claude mcp remove --scope user jbotci</code></pre>
+</details>
+<details>
+<!-- https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt -->
+<summary>ChatGPT</summary>
+<p>On the web with Business, Enterprise or Edu, open Plugins, select +, then Add custom MCP server. Business owners and admins can create it; Enterprise and Edu may also grant that permission. Enter a name and the address under Connection. Choose no authentication, check the box, and select Create as a plugin. Review the tools, install the plugin, start a new conversation and select its name with @.</p>
+<p>To disable it, open Workspace settings → Plugins, select jbotci, and choose Disable in its three-dot menu.</p>
+</details>
+<details>
+<!-- https://developers.openai.com/learn/docs-mcp -->
+<summary>Codex</summary>
+<pre><code>codex mcp add jbotci --url https://jbotci.app/mcp</code></pre>
+<p>Remove it:</p>
+<pre><code>codex mcp remove jbotci</code></pre>
+</details>
+<details>
+<!-- https://code.visualstudio.com/docs/agents/reference/mcp-configuration -->
+<summary>VS Code</summary>
+<p>In Copilot, open Chat: Open Customizations → MCP Servers → Add Server. Choose HTTP, enter the address and name it jbotci. Choose a configuration destination. Or add this entry in <code>mcp.json</code>:</p>
+<pre><code>{ "servers": { "jbotci": { "type": "http", "url": "https://jbotci.app/mcp" } } }</code></pre>
+<p>To remove it, open MCP Servers and choose Uninstall in the server menu, or delete its configuration entry.</p>
+</details>
+<details>
+<!-- https://antigravity.google/docs/mcp/?tab=ide -->
+<summary>Antigravity</summary>
+<p>Open MCP Servers → Add MCP Server → Custom. Enter the address, continue, name it jbotci and select Add. To remove it, open MCP Servers and choose Delete from the server menu.</p>
+</details>
+<details>
+<!-- https://support.google.com/gemini/answer/17209137 -->
+<summary>Gemini web app</summary>
+<p>For adults in the US using English and a personal account with History on: open Settings → Connected Apps → Add a custom app. On first use, paste the address in the empty field and select Next; later, use Add a custom app. Some accounts reach Connected Apps through Personal Intelligence. To disconnect it, open Connected Apps and turn off the custom app.</p>
+</details>
+<details>
+<!-- https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md -->
+<summary>Gemini CLI</summary>
+<pre><code>gemini mcp add --transport http jbotci https://jbotci.app/mcp</code></pre>
+<p>Remove it:</p>
+<pre><code>gemini mcp remove jbotci</code></pre>
+</details>
+<details>
+<!-- https://docs.grok.com/grok/connectors ; teams: https://docs.grok.com/grok/connector-management -->
+<summary>Grok chat</summary>
+<p>Open <a href="https://grok.com/connectors">Connectors</a>, select New Connector → Custom, and enter the address.</p>
+<p>For Business and Enterprise, an admin selects the team at console.x.ai, opens Grok Business → Connectors → Add Connector → Other and enters the URL. Members can then connect it. An admin can select Remove there to remove it.</p>
+</details>
+<details>
+<!-- https://docs.grok.com/build/features/mcp-servers -->
+<summary>Grok (terminal)</summary>
+<pre><code>grok mcp add --transport http jbotci https://jbotci.app/mcp</code></pre>
+<p>Remove it:</p>
+<pre><code>grok mcp remove --scope user jbotci</code></pre>
+</details>
+<details>
+<!-- https://docs.mistral.ai/vibe/work/web/connectors/mcp-connectors -->
+<summary>Mistral Vibe Work</summary>
+<p>On the Connectors page, select + Add Connector → Custom MCP Connector. Enter the name jbotci and the server address, then select Connect. An administrator must add it; on Free, Pro and Max the account owner is the administrator. To remove it, open Mistral Studio → Connectors, select the connector, then choose Delete in its three-dot menu.</p>
+</details>
+<details>
+<!-- https://opencode.ai/docs/cli/commands -->
+<summary>OpenCode</summary>
+<pre><code>opencode mcp add jbotci --url https://jbotci.app/mcp</code></pre>
+<p>To remove it, delete the jbotci entry from the <code>mcp</code> object in <code>opencode.json</code> in your project or <code>~/.config/opencode/opencode.json</code>.</p>
+</details>
+<details>
+<!-- https://zed.dev/docs/ai/mcp -->
+<summary>Zed</summary>
+<p>Open Settings → AI → MCP Servers → Add Server → Add Remote Server. Enter the address and name it jbotci. To remove it, run <code>zed: open settings file</code> and delete the jbotci entry from <code>context_servers</code>.</p>
+</details>
+<details>
+<!-- https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/mcp.md -->
+<summary>Qwen Code</summary>
+<pre><code>qwen mcp add --scope user --transport http jbotci https://jbotci.app/mcp</code></pre>
+<p>Remove it:</p>
+<pre><code>qwen mcp remove --scope user jbotci</code></pre>
+</details>
+<details>
+<!-- https://modelcontextprotocol.io/specification/2025-06-18/basic/transports -->
+<summary>Other clients</summary>
+<p>Use Streamable HTTP. Many clients accept an entry like this; check your client’s format.</p>
+<pre><code>{ "mcpServers": { "jbotci": { "url": "https://jbotci.app/mcp" } } }</code></pre>
+<p>To remove it, delete this entry from your client’s configuration.</p>
+</details>
+<h2>Try it</h2>
+<p>Ask: “Use jbotci to parse <em>mi klama le zarci</em> and show the places.” The program should show a call of <code>gentufa</code>. The answer should say that <em>mi</em> fills x1 and <em>le zarci</em> fills x2 of <em>klama</em>.</p>
+<h2>Guides</h2>
+<p>If your program supports MCP resources, it can read these guides when it needs guidance for Lojban or for proposing roots:</p>
+<ul>
+<li><code>jbotci:///<wbr>grammar/<wbr><span class="resource-part">lojban.ebnf</span></code></li>
+<li><code>skill://<wbr>lojban/<wbr><span class="resource-part">SKILL.md</span></code></li>
+<li><code>skill://<wbr>lojban/<wbr>references/<wbr><span class="resource-part">checks.md</span></code></li>
+<li><code>skill://<wbr><span class="resource-part">gismu-making</span>/<wbr><span class="resource-part">SKILL.md</span></code></li>
+<li><code>skill://<wbr><span class="resource-part">gismu-making</span>/<wbr>references/<wbr><span class="resource-part">presets.md</span></code></li>
+<li><code>skill://<wbr><span class="resource-part">gismu-making</span>/<wbr>references/<wbr><span class="resource-part">ipa-transcription.md</span></code></li>
+</ul>
+<p>The text that the program passes to a tool goes to this server.</p>
+<h2>Help</h2>
+<p>Email <a href="mailto:jbotci@int19h.org">jbotci@int19h.org</a> or <a href="https://github.com/int19h/jbotci/issues">open a GitHub issue</a>.</p>
+</main>
+</body>
+</html>
