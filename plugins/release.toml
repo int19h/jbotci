@@ -1,0 +1,68 @@
+name = "jbotci"
+version = "0.1.0"
+publisher = "Pavel Minaev"
+email = "jbotci@int19h.org"
+server_url = "https://jbotci.app/mcp"
+description = "Look up Lojban words, parse sentences and consult the grammar."
+short_description = "Lojban tools"
+category = "Productivity"
+website_url = "https://jbotci.app/"
+privacy_url = "https://jbotci.app/privacy"
+terms_url = "https://jbotci.app/terms"
+support_url = "https://jbotci.app/support"
+license = "MIT"
+marketplace = "jbotci-ai"
+registry_name = "app.jbotci/jbotci"
+starter_prompts = ["Parse mi klama", "Look up klama", "Explain the places of klama"]
+
+[[positive_cases]]
+description = "Split an unspaced sentence"
+prompt = "What words are in miklama?"
+tools_triggered = "vlasei"
+expected_behavior = "Identify mi and klama by analyzing the original spelling."
+
+[[positive_cases]]
+description = "Diagnose and check a correction"
+prompt = "Is mi klama kei correct? Fix it."
+tools_triggered = "gentufa"
+expected_behavior = "Report the syntax error and separately parse the proposed correction."
+
+[[positive_cases]]
+description = "Find the root creation algorithm"
+prompt = "Where does the book explain how roots were made?"
+tools_triggered = "cukta"
+expected_behavior = "Find and cite the relevant book section and edition."
+
+[[positive_cases]]
+description = "Analyze a compound"
+prompt = "Take apart selbri."
+tools_triggered = "vlacku"
+expected_behavior = "Analyze the compound and distinguish the contributed entry from an official one."
+
+[[positive_cases]]
+description = "Build a compound"
+prompt = "Build a compound from se and bridi."
+tools_triggered = "jvozba, vlacku"
+expected_behavior = "Construct selbri and check its entry."
+
+[[negative_cases]]
+description = "Translate without a Lojban tool"
+prompt = "Translate bonjour into English."
+
+[[negative_cases]]
+description = "Ask for the missing sentence"
+prompt = "Check my sentence."
+
+[[negative_cases]]
+description = "Explain that no tool can publish a root"
+prompt = "Publish this root as official."
+
+[[skills]]
+directory = "lojban"
+display_name = "Lojban"
+short_description = "Read, write and check Lojban"
+
+[[skills]]
+directory = "gismu-making"
+display_name = "Gismu making"
+short_description = "Create and score new Lojban root words"

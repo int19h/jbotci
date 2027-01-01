@@ -18,6 +18,8 @@ use xtask_common::service_worker::{
 };
 use xtask_common::web_assets::{WEB_ASSET_SYNC_TEMP_DIR_NAME, remove_web_asset_sync_temp_dir};
 
+mod plugins;
+
 const DEFAULT_TEST_JOBS_TEXT: &str = "16";
 const DIOXUS_WEB_PUBLIC_INPUT_DIR: &str = "target/jbotci-web-public";
 const DIOXUS_DESKTOP_DEV_PROFILE: &str = "desktop-dev";
@@ -273,6 +275,9 @@ impl DesktopBundleTarget {
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn main() -> Result<()> {
     let args = std::env::args_os().collect::<Vec<_>>();
+    if first_subcommand(&args) == Some("plugins") {
+        return plugins::run(&args[1..]);
+    }
     if let Some(cli) = parse_light_cli(&args) {
         run_light_command(cli)
     } else {
