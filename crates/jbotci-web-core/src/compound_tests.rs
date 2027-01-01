@@ -384,7 +384,9 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                     parse: recovery,
                     ..
                 }) = analysis.into_data();
-                let words = morphology.into_data().words;
+                let words = std::sync::Arc::unwrap_or_clone(morphology)
+                    .into_data()
+                    .words;
                 let data!(SyntaxRecoveryParse::Valid { parse: valid }) = recovery.into_data()
                 else {
                     panic!("{source} parses without recovery");

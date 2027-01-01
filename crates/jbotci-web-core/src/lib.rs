@@ -15,6 +15,7 @@ pub use morphology_reports::{
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::sync::Arc;
 
 #[allow(unused_imports)]
 use bityzba::{
@@ -592,7 +593,7 @@ pub enum GentufaWebError {
 #[derive(Debug, Clone)]
 pub struct GentufaSourceAnalysis {
     pub morphology_options: MorphologyOptions,
-    pub morphology: RecoveredMorphologySegmentation,
+    pub morphology: Arc<RecoveredMorphologySegmentation>,
     pub parse: SyntaxRecoveryParse,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -602,11 +603,18 @@ pub struct GentufaSourceAnalysis {
 pub struct GentufaMorphologyAnalysis {
     dialect: DialectDefinition,
     morphology_options: MorphologyOptions,
-    morphology: RecoveredMorphologySegmentation,
+    morphology: Arc<RecoveredMorphologySegmentation>,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl GentufaMorphologyAnalysis {
+    /// Share segmentation with readers while syntax runs.
+    #[requires(true)]
+    #[ensures(Arc::ptr_eq(&ret, &self.morphology))]
+    pub fn shared_morphology(&self) -> Arc<RecoveredMorphologySegmentation> {
+        Arc::clone(&self.morphology)
+    }
+
     /// Morphology errors suppress all syntax diagnostics, including warnings.
     #[requires(true)]
     #[ensures(ret == !self.morphology.errors.is_empty())]
@@ -669,7 +677,7 @@ pub fn analyze_gentufa_morphology_indexed(
     Ok(new!(GentufaMorphologyAnalysis {
         dialect,
         morphology_options,
-        morphology,
+        morphology: Arc::new(morphology),
         diagnostics,
     }))
 }
@@ -922,7 +930,7 @@ fn parse_gentufa_for_web_in_limits(
         parse,
         diagnostics,
     }) = analysis.into_data();
-    let words = morphology.into_data().words;
+    let words = Arc::unwrap_or_clone(morphology).into_data().words;
     let generated_model = match parse.into_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => parse.into_data().parse_tree,
         data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
