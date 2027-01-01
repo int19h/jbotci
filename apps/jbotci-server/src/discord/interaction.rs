@@ -189,9 +189,11 @@ impl DiscordService {
         };
         let service = Arc::clone(self);
         let ticket = Arc::new(ticket);
-        tokio::spawn(async move {
+        let failure_context = crate::failure::current()
+            .with_operation(crate::failure::discord_operation(published.request.tool()));
+        tokio::spawn(crate::failure::scope(failure_context, async move {
             service.publish_command(command, published, ticket).await;
-        });
+        }));
         InteractionResponse::DeferredChannelMessage
     }
 
@@ -340,6 +342,7 @@ impl DiscordService {
             context.deadline.min(operation_deadline)
         });
         let code = result_error_code(&error);
+        record_result_error(&error);
         if code == Some(ServerErrorCode::OutputLimit)
             || code == Some(ServerErrorCode::MemoryLimit)
             || (code.is_some_and(|code| code.uses_refusal_grace())
@@ -385,12 +388,25 @@ impl DiscordService {
         let api = self.api.clone();
         let published_request = published;
         let is_link = matches!(error, ResultError::Link(_));
+        let is_internal_failure = matches!(
+            &error,
+            ResultError::Operation {
+                error: OperationError::Search { .. },
+                ..
+            }
+        ) || matches!(&error, ResultError::Assemble { error, .. }
+            if matches!(error.as_data(), data!(AssembleError::Bounds(_)))
+                || matches!(error.as_data(), data!(AssembleError::Payload(_)))
+                || matches!(error.as_data(), data!(AssembleError::AttachmentName(_))));
         let admitted_error = error;
         let attachment_limit = self.attachment_limit(attachment_limit);
         let prepared = context.run_final(move || {
-            let Ok(rendered) = render_failure(format_args!("{admitted_error}"), &published_request.request, limit) else {
+            let Ok(mut rendered) = render_failure(format_args!("{admitted_error}"), &published_request.request, limit) else {
                 return new!(PreparedFailure::OutputLimit);
             };
+            if is_internal_failure {
+                rendered.notice = None;
+            }
             if !is_link {
                 match assemble_admitted(
                     &rendered,
@@ -410,9 +426,14 @@ impl DiscordService {
             }
             let scope = jbotci_output::budget::TextScope::new(limit);
             let reason = scope.format(format_args!("{admitted_error}"));
+            let detail = if is_internal_failure {
+                "Nothing was published."
+            } else {
+                "jbotci publishes only a result its ⚙️ form can reopen, so nothing was published here. Run the command again with a smaller request."
+            };
             let text = scope.format(format_args!("**Not run:** {}\n{}",
                 markdown::escape_in_scope(&reason, &scope),
-                markdown::subtext_in_scope("jbotci publishes only a result its ⚙️ form can reopen, so nothing was published here. Run the command again with a smaller request.", &scope)));
+                markdown::subtext_in_scope(detail, &scope)));
             let Ok(text) = scope.finish(text) else {
                 return new!(PreparedFailure::OutputLimit);
             };
@@ -641,11 +662,13 @@ impl DiscordService {
             build_tag: self.build_tag.clone(),
         };
         let service = Arc::clone(self);
-        tokio::spawn(async move {
+        let failure_context = crate::failure::current()
+            .with_operation(crate::failure::discord_operation(next.request.tool()));
+        tokio::spawn(crate::failure::scope(failure_context, async move {
             service
                 .apply_page(component, next, published.revision, ticket)
                 .await;
-        });
+        }));
         InteractionResponse::DeferredUpdateMessage
     }
 
@@ -881,7 +904,9 @@ impl DiscordService {
             build_tag: self.build_tag.clone(),
         };
         let service = Arc::clone(self);
-        tokio::spawn(async move {
+        let failure_context = crate::failure::current()
+            .with_operation(crate::failure::discord_operation(next.request.tool()));
+        tokio::spawn(crate::failure::scope(failure_context, async move {
             service
                 .apply_submission(
                     submit,
@@ -891,7 +916,7 @@ impl DiscordService {
                     ticket,
                 )
                 .await;
-        });
+        }));
         InteractionResponse::DeferredUpdateMessage
     }
 
@@ -1438,6 +1463,7 @@ impl DiscordService {
         operation_deadline: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
+        record_result_error(&error);
         let operation_deadline = error.admission().map_or(operation_deadline, |context| {
             context.deadline.min(operation_deadline)
         });
@@ -1498,6 +1524,7 @@ impl DiscordService {
         original: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
+        crate::failure::record(code);
         let deadline = self.code_deadline(code, original);
         let api = self.api.clone();
         let target = target.clone();
@@ -1517,6 +1544,7 @@ impl DiscordService {
         original: Instant,
         keepalive: Option<WorkKeepalive>,
     ) {
+        crate::failure::record(code);
         let deadline = self.code_deadline(code, original);
         match self
             .read_original(target, deadline, keepalive.clone())
@@ -1855,7 +1883,10 @@ impl DiscordService {
         let context = service.tools.execution.admit(None).await.unwrap();
         let account = context.memory_account();
         let error = ResultError::Operation {
-            error: OperationError::Internal { message: reason },
+            error: OperationError::Internal {
+                message: reason,
+                cause: crate::failure::Cause::InternalFailure,
+            },
             context: context.clone(),
         };
         let target = Target {
@@ -2111,6 +2142,60 @@ fn result_error_code(error: &ResultError) -> Option<crate::error::ServerErrorCod
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn record_result_error(error: &ResultError) {
+    if let ResultError::Assemble { error, .. } = error
+        && (matches!(error.as_data(), data!(AssembleError::Bounds(_)))
+            || matches!(error.as_data(), data!(AssembleError::Payload(_)))
+            || matches!(error.as_data(), data!(AssembleError::AttachmentName(_))))
+    {
+        crate::failure::log(
+            crate::failure::current(),
+            crate::failure::Cause::EncodingFailed,
+            None,
+        );
+        return;
+    }
+    if let ResultError::Operation {
+        error: OperationError::Internal { cause, .. },
+        ..
+    } = error
+    {
+        crate::failure::log(crate::failure::current(), *cause, None);
+        return;
+    }
+    if let ResultError::Operation {
+        error: OperationError::Search { cause },
+        ..
+    } = error
+    {
+        crate::failure::log(crate::failure::current(), *cause, None);
+        return;
+    }
+    if matches!(
+        error,
+        ResultError::Operation {
+            error: OperationError::Diagram(super::diagram::DiagramError::Render { .. }),
+            ..
+        }
+    ) {
+        crate::failure::log(
+            crate::failure::current(),
+            crate::failure::Cause::PictureFailed,
+            None,
+        );
+        return;
+    }
+    if result_error_code(error) == Some(crate::error::ServerErrorCode::Failed) {
+        crate::failure::log(
+            crate::failure::current(),
+            crate::failure::Cause::WorkerLost,
+            None,
+        );
+    }
+}
+
+#[requires(true)]
 #[ensures(ret.is_none_or(|code| code.uses_refusal_grace()))]
 fn result_refusal_code(error: &ResultError) -> Option<crate::error::ServerErrorCode> {
     result_error_code(error).filter(|code| code.uses_refusal_grace())
@@ -2124,6 +2209,15 @@ impl std::fmt::Display for ResultError {
             Self::Link(error) => write!(formatter, "{error}"),
             Self::Preflight(error) => write!(formatter, "{error}"),
             Self::Operation { error, .. } => write!(formatter, "{error}"),
+            Self::Assemble { error, .. }
+                if matches!(error.as_data(), data!(AssembleError::Bounds(_)))
+                    || matches!(error.as_data(), data!(AssembleError::Payload(_)))
+                    || matches!(error.as_data(), data!(AssembleError::AttachmentName(_))) =>
+            {
+                formatter.write_str(&crate::failure::message(
+                    crate::error::ServerErrorCode::Failed,
+                ))
+            }
             Self::Assemble { error, .. } => write!(formatter, "{error}"),
         }
     }
@@ -3325,6 +3419,7 @@ mod tests {
                             context,
                             outcome: Err(OperationError::Internal {
                                 message: "operation failed".to_owned(),
+                                cause: crate::failure::Cause::InternalFailure,
                             }),
                         },
                         &Arc::new(published.clone()),
@@ -3452,9 +3547,11 @@ mod tests {
             let request = failure_request();
             let context = service.tools.execution.admit(None).await.unwrap();
             let error = ResultError::Operation {
-                error: OperationError::Internal {
-                    message: "x".repeat(2000),
-                },
+                error: OperationError::Invalid(
+                    super::super::operations::RequestValidationError::Dialect {
+                        message: "x".repeat(2000),
+                    },
+                ),
                 context,
             };
             if bytes == 2700 {
@@ -4088,7 +4185,27 @@ mod tests {
     #[ensures(true)]
     async fn an_incomplete_task_is_published_and_finished_in_its_form() {
         let discord = FakeDiscord::start().await;
-        let service = new_service(&discord);
+        let config = new!(DiscordConfig {
+            public_key: "00".repeat(32),
+            api_base: discord.base_url.clone(),
+            public_base_url: "https://jbotci.app".to_owned(),
+            form_budget: TEST_FORM_BUDGET,
+        });
+        let tools = ToolServices::with_worker_and_execution(
+            crate::execution::ServerExecution::new(crate::ServerPolicy::default()),
+            || {
+                |envelope| {
+                    if let crate::EmbeddingJob::CuktaSearch { reply, .. } = envelope.job {
+                        let _ = reply.send(Err(crate::SemanticSearchError::unavailable(
+                            "model unavailable".to_owned(),
+                        )));
+                    } else {
+                        panic!("unexpected test job");
+                    }
+                }
+            },
+        );
+        let service = Arc::new(DiscordService::new(config, tools));
         discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
 
         // A search mode with no query is a task waiting to be finished.
@@ -4099,6 +4216,7 @@ mod tests {
             *discord.state.original.lock().expect("state") =
                 Some(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
             let writes = discord.count("PATCH");
+            let private_count = discord.private_messages().len();
             let response = service
                 .handle(&command(&id.to_string(), "cukta", options))
                 .await;
@@ -4111,7 +4229,11 @@ mod tests {
             let text = published.to_string();
             assert!(text.contains("Not run"), "{text}");
             assert!(text.contains("needs something to look for"), "{text}");
-            assert!(discord.private_messages().is_empty(), "it is not an error");
+            assert_eq!(
+                discord.private_messages().len(),
+                private_count,
+                "it is not an error"
+            );
 
             // The form completes it, and the result appears.
             let modal = modal_of(
@@ -4129,9 +4251,20 @@ mod tests {
                     &[("query", json!("tanru"))],
                 ))
                 .await;
-            settle(&discord, &service, writes + 1).await;
-            let finished = discord.original().expect("a result").to_string();
-            assert!(!finished.contains("Not run"), "{finished}");
+            if id == 40 {
+                settle(&discord, &service, writes).await;
+                let complaint = discord.private_messages().join("\n");
+                assert!(
+                    complaint.contains("Meaning search is not available now"),
+                    "{complaint}"
+                );
+                assert!(complaint.contains("Word search still works"), "{complaint}");
+                assert_eq!(discord.original().expect("a result"), published);
+            } else {
+                settle(&discord, &service, writes + 1).await;
+                let finished = discord.original().expect("a result").to_string();
+                assert!(!finished.contains("Not run"), "{finished}");
+            }
         }
     }
 
@@ -4420,6 +4553,324 @@ mod tests {
         assert_eq!(input.value.as_deref(), Some(long.as_str()));
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_discord_search_does_not_depend_on_service_availability() {
+        const CHILD: &str = "JBOTCI_DISCORD_INVALID_SEARCH_CHILD";
+        if let Ok(state) = std::env::var(CHILD) {
+            crate::failure::install_panic_hook();
+            let fixture = crate::embedding_tests::fixture_cache(
+                jbotci_embeddings::VLACKU_CORPUS_ID,
+                if state == "up" { "stale" } else { "empty" },
+            );
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let discord = FakeDiscord::start().await;
+                let config = new!(DiscordConfig {
+                    public_key: "00".repeat(32),
+                    api_base: discord.base_url.clone(),
+                    public_base_url: "https://jbotci.app".to_owned(),
+                    form_budget: TEST_FORM_BUDGET,
+                });
+                let expect_loaded = state == "up";
+                let (ready, received) = std::sync::mpsc::sync_channel(1);
+                let tools = ToolServices::with_worker_and_execution(
+                    crate::execution::ServerExecution::new(crate::ServerPolicy::default()),
+                    move || {
+                        let (_source, _index, mut cache) = fixture;
+                        crate::ensure_embedding_service_loaded(&mut cache);
+                        ready
+                            .send(matches!(cache, crate::EmbeddingSearchCache::Loaded { .. }))
+                            .unwrap();
+                        move |job| {
+                            let _keep = (&_source, &_index);
+                            job.run(&mut cache);
+                        }
+                    },
+                );
+                assert_eq!(
+                    received
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .unwrap(),
+                    expect_loaded
+                );
+                let service = Arc::new(DiscordService::new(config, tools));
+                for tool in ["vlacku", "cukta"] {
+                    discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
+                    let writes = discord.count("PATCH");
+                    let response = service
+                        .handle(&command(
+                            if tool == "vlacku" { "110" } else { "111" },
+                            tool,
+                            vec![option("mode", "meaning")],
+                        ))
+                        .await;
+                    let message = match response {
+                        InteractionResponse::EphemeralText { content } => content,
+                        InteractionResponse::DeferredChannelMessage => {
+                            settle(&discord, &service, writes + 1).await;
+                            discord.original().unwrap().to_string()
+                        }
+                        other => panic!("unexpected response: {other:?}"),
+                    };
+                    assert!(
+                        message.contains("query")
+                            || message.contains("needs something to look for"),
+                        "{message}"
+                    );
+                    assert!(!message.contains("Reference:"), "{message}");
+                }
+            });
+            return;
+        }
+        for state in ["up", "down"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "discord::interaction::tests::invalid_discord_search_does_not_depend_on_service_availability", "--nocapture"])
+                .env(CHILD, state).output().unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let stderr = String::from_utf8(child.stderr).unwrap();
+            assert!(!stderr.contains("error="), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn discord_search_failure_process_redacts_log_and_correlates_reference() {
+        const CHILD: &str = "JBOTCI_DISCORD_FAILURE_CHILD";
+        const SECRET: &str = "privateword1637";
+        if let Ok(mode) = std::env::var(CHILD) {
+            crate::failure::install_panic_hook();
+            let (kind, tool) = mode.split_once(':').unwrap_or((&mode, "vlacku"));
+            let fixture = if [
+                "stale",
+                "missing",
+                "damaged",
+                "empty",
+                "catalog",
+                "model",
+                "no-pack",
+                "catalog-alone",
+                "manifest-missing",
+                "manifest-truncated",
+                "items-missing",
+                "items-truncated",
+                "shard-truncated",
+            ]
+            .contains(&kind)
+            {
+                let corpus = if tool == "cukta" {
+                    jbotci_embeddings::CUKTA_CORPUS_ID
+                } else {
+                    jbotci_embeddings::VLACKU_CORPUS_ID
+                };
+                Some(crate::embedding_tests::fixture_cache(corpus, kind))
+            } else {
+                None
+            };
+            let kind = kind.to_owned();
+            let tool = tool.to_owned();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let discord = FakeDiscord::start().await;
+                let config = new!(DiscordConfig {
+                    public_key: "00".repeat(32),
+                    api_base: discord.base_url.clone(),
+                    public_base_url: "https://jbotci.app".to_owned(),
+                    form_budget: TEST_FORM_BUDGET,
+                });
+                let tools = ToolServices::with_worker_and_execution(
+                    crate::execution::ServerExecution::new(crate::ServerPolicy::default()),
+                    move || {
+                        let mut fixture = fixture;
+                        move |envelope| {
+                            if kind == "panic" {
+                                std::panic::panic_any(SECRET.to_owned());
+                            }
+                            if let Some((_, _, cache)) = fixture.as_mut() {
+                                envelope.run(cache);
+                                return;
+                            }
+                            panic!("unexpected test job");
+                        }
+                    },
+                );
+                let service = Arc::new(DiscordService::new(config, tools));
+                discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
+                let request = command(
+                    "110",
+                    &tool,
+                    vec![option("query", SECRET), option("mode", "meaning")],
+                );
+                if mode == "assembly" {
+                    let context = service.tools.execution.admit(None).await.unwrap();
+                    let error =
+                        crate::discord::components::AttachmentName::new(&format!("{SECRET}/bad"))
+                            .unwrap_err();
+                    crate::failure::scope(
+                        crate::failure::FailureContext::new(
+                            crate::failure::Operation::DiscordVlacku,
+                        ),
+                        service.publish_failure(
+                            &failure_target(),
+                            Arc::new(failure_request()),
+                            ResultError::Assemble {
+                                error: new!(AssembleError::AttachmentName(error)),
+                                context,
+                            },
+                            Instant::now() + Duration::from_secs(30),
+                            None,
+                            None,
+                        ),
+                    )
+                    .await;
+                } else {
+                    crate::failure::scope(
+                        crate::failure::FailureContext::new(crate::failure::Operation::Discord),
+                        service.handle(&request),
+                    )
+                    .await;
+                }
+                settle(&discord, &service, 1).await;
+                // Discord escapes the colon as Markdown, and JSON escapes the
+                // backslash. Both escapes are invisible to the reader.
+                let message = discord
+                    .original()
+                    .expect("failure message")
+                    .to_string()
+                    .replace("\\\\:", ":");
+                if [
+                    "stale",
+                    "missing",
+                    "damaged",
+                    "empty",
+                    "catalog",
+                    "model",
+                    "no-pack",
+                    "catalog-alone",
+                    "manifest-missing",
+                    "manifest-truncated",
+                    "items-missing",
+                    "items-truncated",
+                    "shard-truncated",
+                ]
+                .contains(&mode.split(':').next().unwrap())
+                {
+                    assert!(
+                        message.contains("Meaning search is not available now"),
+                        "{message}"
+                    );
+                    assert!(message.contains("Word search still works"), "{message}");
+                    assert!(!message.contains("correct the request"), "{message}");
+                }
+                let reference: String = message
+                    .split("Reference: ")
+                    .nth(1)
+                    .expect("reference")
+                    .chars()
+                    .take(8)
+                    .collect();
+                println!("Reference: {reference}.");
+            });
+            return;
+        }
+        for mode in [
+            "panic",
+            "assembly",
+            "stale:vlacku",
+            "missing:vlacku",
+            "damaged:vlacku",
+            "stale:cukta",
+            "missing:cukta",
+            "damaged:cukta",
+            "empty:vlacku",
+            "empty:cukta",
+            "catalog:vlacku",
+            "catalog:cukta",
+            "model:vlacku",
+            "model:cukta",
+            "no-pack:vlacku",
+            "no-pack:cukta",
+            "catalog-alone:vlacku",
+            "catalog-alone:cukta",
+            "manifest-missing:vlacku",
+            "manifest-missing:cukta",
+            "manifest-truncated:vlacku",
+            "manifest-truncated:cukta",
+            "items-missing:vlacku",
+            "items-missing:cukta",
+            "items-truncated:vlacku",
+            "items-truncated:cukta",
+            "shard-truncated:vlacku",
+            "shard-truncated:cukta",
+        ] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "discord::interaction::tests::discord_search_failure_process_redacts_log_and_correlates_reference", "--nocapture"])
+                .env(CHILD, mode).output().unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let stdout = String::from_utf8(child.stdout).unwrap();
+            let stderr = String::from_utf8(child.stderr).unwrap();
+            assert!(!stdout.contains(SECRET));
+            assert!(!stderr.contains(SECRET));
+            let operation = if mode.ends_with(":cukta") {
+                "DiscordCukta"
+            } else {
+                "DiscordVlacku"
+            };
+            assert!(
+                stderr.contains(&format!("operation={operation}")),
+                "{stderr}"
+            );
+            if mode == "assembly" {
+                assert!(stderr.contains("error=EncodingFailed"), "{stderr}");
+            }
+            if mode.contains(':') {
+                let cause = if mode.starts_with("stale") {
+                    "IndexStale"
+                } else if mode.starts_with("missing")
+                    || mode.starts_with("empty")
+                    || mode.starts_with("no-pack")
+                    || mode.starts_with("catalog-alone")
+                    || mode.starts_with("manifest-missing")
+                    || mode.starts_with("items-missing")
+                {
+                    "IndexMissing"
+                } else if mode.starts_with("model") {
+                    "ModelUnavailable"
+                } else {
+                    "IndexDamaged"
+                };
+                assert!(stderr.contains(&format!("error={cause}")), "{stderr}");
+            }
+            let reference = stdout
+                .split("Reference: ")
+                .nth(1)
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap();
+            assert_eq!(reference.len(), 8);
+            assert!(stderr.contains(&format!("reference={reference}")));
+            assert_eq!(stderr.matches("error=").count(), 1);
+            println!("{mode}: {}", stderr.lines().next().unwrap());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
@@ -4452,6 +4903,7 @@ mod tests {
                 ResultError::Operation {
                     error: OperationError::Internal {
                         message: "operation failed".to_owned(),
+                        cause: crate::failure::Cause::InternalFailure,
                     },
                     context: admission,
                 },

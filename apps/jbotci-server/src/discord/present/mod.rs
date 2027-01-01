@@ -210,19 +210,20 @@ fn render_in_scope(
         (ToolOutcome::Gimfihi(outcome), DiscordRequest::Gimfihi(request)) => {
             gimfihi::render_in_scope(outcome, request, text_scope)
         }
-        (outcome, request) => {
+        (_, request) => {
             // The operation layer produces the outcome for the request's own
             // tool; a mismatch is a programming error, reported rather than
             // rendered as someone else's result.
+            crate::failure::record(crate::error::ServerErrorCode::Failed);
             let mut rendered = RenderedResult::new(
                 request.tool(),
                 format!("{} · internal error", request.tool()),
             );
-            rendered.body.push(markdown::escape(&format!(
-                "internal error: {} outcome for a {} request",
-                outcome_tool(outcome),
-                request.tool()
-            )));
+            rendered
+                .body
+                .push(markdown::escape(&crate::failure::message(
+                    crate::error::ServerErrorCode::Failed,
+                )));
             rendered
         }
     }
@@ -284,20 +285,6 @@ pub(crate) fn render_failure(
 /// How much of a failure reason the message itself shows. The whole of it
 /// travels with the message either way.
 const FAILURE_REASON_CHARS: usize = 500;
-
-#[requires(true)]
-#[ensures(true)]
-fn outcome_tool(outcome: &ToolOutcome) -> DiscordTool {
-    match outcome {
-        ToolOutcome::Gentufa(_) => DiscordTool::Gentufa,
-        ToolOutcome::Vlasei(_) => DiscordTool::Vlasei,
-        ToolOutcome::Vlatai(_) => DiscordTool::Vlatai,
-        ToolOutcome::Vlacku(_) => DiscordTool::Vlacku,
-        ToolOutcome::Cukta(_) => DiscordTool::Cukta,
-        ToolOutcome::Jvozba(_) => DiscordTool::Jvozba,
-        ToolOutcome::Gimfihi(_) => DiscordTool::Gimfihi,
-    }
-}
 
 #[requires(true)]
 #[ensures(true)]

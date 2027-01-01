@@ -23,11 +23,28 @@ pub(super) use vlatai::run_vlatai;
 #[bityzba::requires(true)]
 #[bityzba::ensures(true)]
 fn semantic_search_error_message(error: &anyhow::Error, show_setup_hint: bool) -> String {
-    if show_setup_hint
-        && let Some(jbotci_embeddings::EmbeddingError::InvalidIndex { message }) =
-            error.downcast_ref()
-    {
-        format!("{message}\nRun `jbotci setup --embedding`.")
+    use jbotci_embeddings::EmbeddingError;
+    let underlying = match error.downcast_ref::<EmbeddingError>() {
+        Some(EmbeddingError::SearchIndex { source, .. }) => Some(source.as_ref()),
+        other => other,
+    };
+    let needs_hint = underlying.is_some_and(|error| match error {
+        EmbeddingError::InvalidIndex { .. } | EmbeddingError::MissingIndexFile { .. } => true,
+        EmbeddingError::Environment { .. }
+        | EmbeddingError::Io { .. }
+        | EmbeddingError::Json { .. }
+        | EmbeddingError::Http { .. }
+        | EmbeddingError::InvalidModel { .. }
+        | EmbeddingError::SearchIndex { .. }
+        | EmbeddingError::UnsupportedModel { .. }
+        | EmbeddingError::SkipValidationRequiresPrecomputed
+        | EmbeddingError::SymlinkCopySource { .. }
+        | EmbeddingError::MissingCompatiblePack { .. }
+        | EmbeddingError::DimensionMismatch { .. }
+        | EmbeddingError::Backend { .. } => false,
+    });
+    if show_setup_hint && needs_hint {
+        format!("{}\nRun `jbotci setup --embedding`.", underlying.unwrap())
     } else {
         error.to_string()
     }
@@ -47,6 +64,37 @@ mod tests {
             let error = anyhow::Error::new(EmbeddingError::InvalidIndex {
                 message: message.clone(),
             });
+            assert_eq!(
+                semantic_search_error_message(&error, true),
+                format!("{message}\nRun `jbotci setup --embedding`.")
+            );
+            assert_eq!(semantic_search_error_message(&error, false), message);
+            let wrapped = anyhow::Error::new(EmbeddingError::SearchIndex {
+                kind: jbotci_embeddings::SearchIndexFailure::Stale,
+                source: Box::new(EmbeddingError::InvalidIndex {
+                    message: message.clone(),
+                }),
+            });
+            assert_eq!(
+                semantic_search_error_message(&wrapped, true),
+                format!("{message}\nRun `jbotci setup --embedding`.")
+            );
+        }
+        for wrapped in [false, true] {
+            let missing = EmbeddingError::MissingIndexFile {
+                path: "pack/manifest.json".into(),
+                description: "manifest".into(),
+            };
+            let message = missing.to_string();
+            let error = if wrapped {
+                EmbeddingError::SearchIndex {
+                    kind: jbotci_embeddings::SearchIndexFailure::Missing,
+                    source: Box::new(missing),
+                }
+            } else {
+                missing
+            };
+            let error = anyhow::Error::new(error);
             assert_eq!(
                 semantic_search_error_message(&error, true),
                 format!("{message}\nRun `jbotci setup --embedding`.")
