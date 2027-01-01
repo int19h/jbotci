@@ -11,7 +11,7 @@ for (const scenario of ["new", "same", "offline"]) {
       mainModuleUrl: "https://example.test/app/old.js",
     };
     globalThis.document = {
-      body: { prepend: (node) => nodes.push(node) },
+      body: { classList: { add() {} }, prepend: (node) => nodes.push(node) },
       createElement: () => ({ style: {}, setAttribute() {}, append() {} }),
     };
     globalThis.DOMParser = class {
@@ -27,7 +27,7 @@ for (const scenario of ["new", "same", "offline"]) {
       return { ok: true, text: async () => "shell" };
     };
     globalThis.Worker = class {
-      postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, moduleImportFailed: true, error: "load failed" } })); }
+      postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, startupFailed: true, error: "load failed" } })); }
       terminate() {}
     };
     const { createWorkerClient } = await import(`../assets/worker-client.js?${scenario}`);
@@ -83,7 +83,7 @@ for (const first of ["offline", "same", "bad-status", "unreadable"]) {
     globalThis.location = { href: "https://example.test/app/" };
     globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
     globalThis.document = {
-      body: { prepend: (node) => nodes.push(node) },
+      body: { classList: { add() {} }, prepend: (node) => nodes.push(node) },
       createElement: () => ({ style: {}, setAttribute() {}, append() {} }),
     };
     globalThis.DOMParser = class {
@@ -98,7 +98,7 @@ for (const first of ["offline", "same", "bad-status", "unreadable"]) {
       return { ok: true, text: async () => requests === 1 ? (first === "same" ? "old.js" : "unreadable") : "new.js" };
     };
     globalThis.Worker = class {
-      postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, moduleImportFailed: true, error: "load failed" } })); }
+      postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, startupFailed: true, error: "load failed" } })); }
       terminate() {}
     };
     const { createWorkerClient } = await import(`../assets/worker-client.js?retry=${first}`);
@@ -123,11 +123,11 @@ test("simultaneous failures share one version check", async () => {
   const nodes = [];
   globalThis.location = { href: "https://example.test/app/" };
   globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
-  globalThis.document = { body: { prepend: (node) => nodes.push(node) }, createElement: () => ({ style: {}, setAttribute() {}, append() {} }) };
+  globalThis.document = { body: { classList: { add() {} }, prepend: (node) => nodes.push(node) }, createElement: () => ({ style: {}, setAttribute() {}, append() {} }) };
   globalThis.DOMParser = class { parseFromString() { return { querySelector: () => ({ getAttribute: () => "new.js" }) }; } };
   globalThis.fetch = () => { requests++; return new Promise((resolve) => { finishFetch = resolve; }); };
   globalThis.Worker = class {
-    postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, moduleImportFailed: true, error: "load failed" } })); }
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, startupFailed: true, error: "load failed" } })); }
     terminate() {}
   };
   const { createWorkerClient } = await import("../assets/worker-client.js?concurrent");

@@ -25,13 +25,15 @@ function checkForNewVersion() {
 function showNewVersionNotice() {
   const notice = document.createElement("div");
   notice.setAttribute("role", "alert");
-  notice.style.cssText = "background:#fff4cf;color:#241c00;padding:1rem;display:flex;align-items:center;gap:1rem;flex-wrap:wrap;border-bottom:1px solid #806a20";
+  notice.className = "jbotci-update-notice";
   const text = document.createElement("span");
   text.textContent = "jbotci has a new version. Copy any text that you want to keep, then reload the page.";
   const button = document.createElement("button");
   button.textContent = "Reload";
+  button.className = "btn-parse";
   button.onclick = () => globalThis.location.reload();
   notice.append(text, button);
+  document.body.classList.add("jbotci-update-visible");
   document.body.prepend(notice);
 }
 
@@ -223,7 +225,7 @@ export function createWorkerClient(options) {
   function handleWorkerMessage(entry, event) {
     entry.receivedMessage = true;
     const message = event.data || {};
-    if (message.moduleImportFailed === true) void checkForNewVersion();
+    if (message.startupFailed === true) void checkForNewVersion();
     if (message.kind === "ready") {
       if (message.ok === false) {
         const error = message.error || `${label} worker initialization failed`;

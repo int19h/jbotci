@@ -8043,3 +8043,47 @@ dialog.settings-confirmation-popout:not([open]),
 dialog.gimfihi-ipa-help-overlay:not([open]) { display: none; }
 dialog.settings-confirmation-popout::backdrop,
 dialog.gimfihi-ipa-help-overlay::backdrop { background: transparent; }
+
+body.jbotci-update-visible {
+  display: flex;
+  flex-direction: column;
+}
+
+body.jbotci-update-visible #main {
+  flex: 1 1 auto;
+  height: auto;
+}
+
+body.jbotci-update-visible .spa-shell.app-page {
+  height: 100%;
+  max-height: 100%;
+}
+
+.jbotci-update-notice {
+  --app-accent: #934316;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem;
+  color: #231b15;
+  background: #f0e7d8;
+  border-bottom: 1px solid #c7b8a1;
+}
+
+body:has(.spa-shell.theme-night) .jbotci-update-notice {
+  --app-accent: #de9b54;
+  color: #f1e4d2;
+  background: #231c16;
+  border-color: #4a3d31;
+}
+
+@media (prefers-color-scheme: dark) {
+  body:has(.spa-shell.theme-auto) .jbotci-update-notice {
+    --app-accent: #de9b54;
+    color: #f1e4d2;
+    background: #231c16;
+    border-color: #4a3d31;
+  }
+}

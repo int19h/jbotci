@@ -49,6 +49,7 @@ export async function importAppModule(moduleUrl, options = {}) {
     if (kind === "ready") {
       resolveStarted();
     } else {
+      error.startupFailed = true;
       rejectStarted(error);
     }
   }
@@ -76,7 +77,7 @@ export async function importAppModule(moduleUrl, options = {}) {
     appModule = await import(moduleUrl);
   } catch (error) {
     const failure = new Error(`${label} did not load: ${errorText(error)}`);
-    failure.moduleImportFailed = true;
+    failure.startupFailed = true;
     finish("fail", failure);
   }
   await started;
