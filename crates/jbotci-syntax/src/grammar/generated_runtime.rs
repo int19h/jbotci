@@ -785,11 +785,7 @@ fn trace_rule_exit<'tokens>(
 #[requires(true)]
 #[ensures(true)]
 fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location: TokenLocation) {
-    while ParserInput::cursor_location(input.cursor().inner()) < end_location {
-        if input.next().is_none() {
-            break;
-        }
-    }
+    input.advance_to(end_location);
 }
 
 /// Carry out a `SkipThrough` field action: move the input over the active directive's claimed
