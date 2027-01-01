@@ -1716,6 +1716,114 @@ test(`${engine}: page find on injected page states`, { skip: !hostUrl }, async (
   }
 });
 
+test(`${engine}: report a failure with edited text`, { skip: !hostUrl }, async () => {
+  const browser = await launch();
+  try {
+    for (const width of WIDTHS) {
+      for (const theme of ["day", "night"]) {
+        await withPage(browser, width, async (page) => {
+          const host = await mountHost(page, "gentufa-report-failure");
+          await page.locator(".spa-shell").evaluate((shell, theme) => {
+            shell.classList.remove("theme-day", "theme-night"); shell.classList.add(`theme-${theme}`);
+          }, theme);
+          const button = page.getByRole("button", { name: "Report this problem" });
+          await button.focus(); await page.keyboard.press("Enter");
+          await page.evaluate(() => window.__host.pump());
+          const dialog = page.getByRole("dialog", { name: "Report this problem" });
+          await dialog.waitFor();
+          const field = dialog.locator("textarea");
+          const report = await field.inputValue();
+          assert.match(report, /^What I did:/);
+          assert.match(report, /What happened:\nThe worker failed\./);
+          assert.match(report, /Text:\nmi klama le zarci/);
+          assert.match(report, /Page: https?:\/\//);
+          assert.ok(!report.includes("GentufaWebState"));
+          if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
+            await page.screenshot({ path: `${process.env.JBOTCI_REPORT_SCREENSHOT_DIR}/gentufa-${theme}-${width}.png` });
+          }
+          await field.fill("Edited report: mi klama & more");
+          await page.evaluate(() => window.__host.pump());
+          for (const label of ["Open a GitHub issue", "Send an email"]) {
+            const href = await dialog.getByRole("link", { name: label }).getAttribute("href");
+            assert.equal(new URL(href).searchParams.get("body"), "Edited report: mi klama & more");
+          }
+          if (width === WIDTHS[0] && theme === "day" && engine === "chromium") {
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            await page.evaluate(() => navigator.clipboard.writeText("known clipboard text"));
+            await page.context().clearPermissions();
+            await page.context().grantPermissions(["clipboard-read"]);
+            await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+            await page.evaluate(() => window.__host.pump());
+            await host.until(() => document.querySelector(".problem-report-status")?.textContent.includes("Could not copy."), null, "clipboard refusal");
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "known clipboard text");
+            assert.equal(await field.evaluate(el => el.selectionEnd - el.selectionStart), (await field.inputValue()).length);
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+            await host.until(() => document.querySelector(".problem-report-status")?.textContent === "Copied.", null, "clipboard success");
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Edited report: mi klama & more");
+            const long = "long report ".repeat(300);
+            await field.fill(long); await page.evaluate(() => window.__host.pump());
+            const action = dialog.getByRole("button", { name: "Open a GitHub issue" });
+            assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 0);
+            await action.click();
+            await host.until(() => document.querySelector(".problem-report-status")?.textContent.includes("Open the form"), null, "long report copied");
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), long);
+            assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 1);
+            await field.fill(long + " edited"); await page.evaluate(() => window.__host.pump());
+            assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 0);
+          }
+          await page.keyboard.press("Escape"); await page.evaluate(() => window.__host.pump());
+          await host.until(() => document.activeElement?.classList.contains("problem-report-trigger"), null, "return focus to trigger");
+        });
+      }
+    }
+    await withPage(browser, 1280, async (page) => {
+      await mountHost(page, "cukta-report-loading");
+      assert.equal(await page.getByRole("button", { name: "Report this problem" }).count(), 0);
+    });
+    await withPage(browser, 1280, async (page) => {
+      await mountHost(page, "cukta-report-failure");
+      assert.equal(await page.getByRole("button", { name: "Report this problem" }).count(), 1);
+    });
+    await withPage(browser, 1280, async (page) => {
+      const host = await mountHost(page, "gentufa-export-report");
+      await page.evaluate(() => window.__host.set_gentufa_view("blocks", "groups", false));
+      await host.until(() => !!document.querySelector(".blocks-svg-link button"), null, "export control");
+      await page.getByRole("button", { name: "SVG", exact: true }).dispatchEvent("click");
+      await host.until(() => !!document.querySelector(".blocks-svg-link .problem-report-trigger"), null, "export failed");
+      await page.locator(".blocks-svg-link .problem-report-trigger").focus();
+      await page.locator(".blocks-svg-link .problem-report-trigger").dispatchEvent("click");
+      await host.until(() => !!document.querySelector("#problem-report-text"), null, "export report");
+      assert.match(await page.locator("#problem-report-text").inputValue(), /mi klama le zarci/);
+      await page.locator("#problem-report-text").fill("my unfinished explanation");
+      await page.evaluate(() => window.__host.replace_gentufa());
+      await host.until(() => document.querySelector(".parse-page")?.textContent.includes("do"), null, "replacement result");
+      assert.equal(await page.locator(".blocks-svg-link .problem-report-trigger").count(), 0);
+      assert.equal(await page.locator("#problem-report-text").inputValue(), "my unfinished explanation");
+      await page.keyboard.press("Escape"); await host.settle();
+      await host.until(() => document.activeElement?.classList.contains("spa-main"), null, "return focus to page");
+    });
+    if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
+      await withPage(browser, 390, async (page) => {
+        await mountHost(page, "settings-remove");
+        await page.locator(".settings-confirmation-card").waitFor();
+        await page.screenshot({ path: `${process.env.JBOTCI_REPORT_SCREENSHOT_DIR}/existing-dialog-390.png` });
+      });
+    }
+    await withPage(browser, 390, async (page) => {
+      await mountHost(page, "settings-stale");
+      await page.getByRole("button", { name: "Report this problem" }).click();
+      await page.evaluate(() => window.__host.pump());
+      const dialog = page.getByRole("dialog", { name: "Report this problem" });
+      await dialog.waitFor();
+      assert.match(await dialog.locator("textarea").inputValue(), /^What I did or saw:/);
+      if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
+        await page.screenshot({ path: `${process.env.JBOTCI_REPORT_SCREENSHOT_DIR}/settings-390.png` });
+      }
+    });
+  } finally { await browser.close(); }
+});
+
 // A tap on a formula opens its popup, a tap on Copy copies the original
 // words while the popup stays open, and a tap outside closes it.
 test(`${engine}: a tap opens the popup of a formula`, { skip: !hostUrl }, async () => {

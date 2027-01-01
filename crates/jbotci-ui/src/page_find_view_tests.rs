@@ -151,9 +151,12 @@ pub(crate) fn gentufa_test_view(
             reference_hover: use_signal(ReferenceInteractionState::default),
             activity: use_signal(AsyncActivityState::default),
             export_task: use_signal(|| None),
+            export_failure: use_signal(|| None),
         },
         values,
         "",
+        None,
+        None,
     )
 }
 
@@ -1278,6 +1281,7 @@ pub(crate) fn cukta_test_page_texts(
             "",
             orthography,
             LoadMore::test_control(),
+            None,
         )
     })
 }
@@ -1300,6 +1304,7 @@ pub(crate) fn cukta_test_page_html(
             base_path,
             orthography,
             LoadMore::test_control(),
+            None,
         )
     })
     .0
@@ -1318,6 +1323,7 @@ fn cukta_view_case(query: &str, page: &CuktaPageData) -> (String, usize) {
             "",
             GentufaOrthography::Latin,
             LoadMore::test_control(),
+            None,
         )
     });
     assert_marks_follow_index(&html, count);
@@ -1778,4 +1784,27 @@ fn step_find_host(
         })
         .collect();
     update_page_find_active(state, route, direction, &matches);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn report_button_label_in_error_pane_is_indexed() {
+    let report = new!(struct super::problem_report::ProblemReport {
+        version: "1".into(), browser: "test".into(), page: None,
+        error: Some("worker failed".into()), text: None,
+    });
+    let view = freeze_page_find_view(page_find_wrap(
+        page_find_seq(vec![
+            page_find_text("worker failed"),
+            super::problem_report::problem_report_button(report),
+        ]),
+        |children| rsx! { div { class: "spa-error", {children} } },
+    ));
+    let texts = page_find_view_content(&view)
+        .leaves
+        .iter()
+        .map(|leaf| leaf.text.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["worker failed", "Report this problem"]);
 }

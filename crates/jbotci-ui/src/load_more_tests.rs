@@ -137,7 +137,7 @@ fn only_the_current_stage_and_attempt_can_advance() {
         assert!(!restart.accepts(&next, &sent));
         let failed = sent
             .clone()
-            .with_data(data! {stage:new!(ListStage::Failed("offline".to_owned()))});
+            .with_data(data! {stage:new!(ListStage::Failed { reason: "offline".to_owned(), reportable: true })});
         assert!(!failed.pending());
         assert!(!failed.accepts(&key, &sent));
         let retry = sent.clone().with_data(data! {id:2});
