@@ -5112,6 +5112,11 @@ mod tests {
         assert!(output.contains("[p⟨2⟩→] x⟨2⟩→ LaheSumti {"), "{output}");
         let output = render_refs("mi klama je tavla je cadzu do", false);
         assert!(output.contains("[k⟨2⟩→ t⟨2⟩→] c⟨2⟩→"), "{output}");
+        let output = render_refs("mi klama je prami ta ti", false);
+        assert!(output.contains("k⟨3⟩→ Cmavo \"ti\""), "{output}");
+        assert!(!output.contains("p⟨3⟩"), "{output}");
+        let output = render_refs("mi klama be ta be'o joi cadzu ti", false);
+        assert_eq!(output.matches("⟨").count(), 1, "{output}");
     }
 
     #[test]

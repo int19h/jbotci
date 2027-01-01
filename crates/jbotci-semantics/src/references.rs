@@ -2862,6 +2862,21 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         self.propagate_assignment(frame, slot, sumti, term, source, reading, visited);
     }
 
+    // Check the dictionary number after this side's own SE and links.
+    // A nested join checks its own sides when it receives the argument.
+    #[requires(place.frame.0 < self.frames.len())]
+    #[ensures(true)]
+    fn accepts_join_place(&self, mut place: FramePlace) -> Result<bool, ReferenceAnalysisError> {
+        while let Some(next) = inner_place(&self.frames, &self.link_masks, place)? {
+            place = next;
+        }
+        let base = &self.frames[place.frame.0];
+        Ok(match place.slot {
+            PlaceSlot::Numbered(rank) => base_place_available(self.index, base, rank),
+            _ => true,
+        })
+    }
+
     #[requires(frame.0 < self.frames.len())]
     #[ensures(true)]
     fn propagate_assignment(
@@ -2878,11 +2893,27 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if let PlaceFramePropagation::ConnectiveBranches { branches } =
             &self.frames[frame.0].propagation
         {
+            if self.nonlogical_joins.contains(&frame) {
+                return;
+            }
+            let logical = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
+            let start = self.assignments.len();
             let branches = branches.clone();
             let last = branches.last().copied();
-            let logical = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching
-                && !self.nonlogical_joins.contains(&frame);
             for branch in branches {
+                if logical {
+                    match self.accepts_join_place(FramePlace {
+                        frame: branch,
+                        slot,
+                    }) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            self.error.get_or_insert(error);
+                            return;
+                        }
+                    }
+                }
                 let reading = match (reading, slot) {
                     (None, PlaceSlot::Numbered(rank)) if logical && rank.get() > 1 => {
                         Some(new!(JoinReading {
@@ -2897,6 +2928,28 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     _ => reading,
                 };
                 self.add_assignment_recursive(branch, slot, sumti, term, source, reading, visited);
+            }
+            // Only the outermost join knows whether the last side and
+            // at least one other side both have a dictionary place.
+            if logical && reading.is_none() && matches!(slot, PlaceSlot::Numbered(n) if n.get() > 1)
+            {
+                let group = &mut self.assignments[start..];
+                let mut sides = [false; 2];
+                for a in group.iter() {
+                    if let Some(r) = a.reading
+                        && matches!(
+                            self.frames[a.frame.0].propagation,
+                            PlaceFramePropagation::None
+                        )
+                    {
+                        sides[usize::from(r.shared_only)] = true;
+                    }
+                }
+                if sides != [true, true] {
+                    for a in group {
+                        *a = a.clone().with_data(data! { reading: None });
+                    }
+                }
             }
             return;
         }
@@ -9470,6 +9523,43 @@ mod tests {
         ] {
             assert_joined(input, expected);
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn joined_places_stop_at_joik_and_missing_dictionary_places() {
+        use PlaceFrameKind::ConnectiveBranching;
+        assert_joined(
+            "mi klama je prami ta ti",
+            "mi:klama1 mi:prami1 ta:klama2? ta:prami2 ti:klama3",
+        );
+        assert_joined(
+            "mi prami je klama ta ti",
+            "mi:prami1 mi:klama1 ta:prami2? ta:klama2 ti:klama3",
+        );
+        assert_joined(
+            "mi klama je tavla je fasnu ta",
+            "mi:klama1 mi:tavla1 mi:fasnu1 ta:klama2 ta:tavla2",
+        );
+        let input = "fo mi cu klama be ta be'o je tavla do";
+        assert_joined(input, "mi:klama5? mi:tavla4 ta:klama2");
+        assert_places(
+            input,
+            &places_for(input),
+            ConnectiveBranching,
+            "klama be ta be'o je tavla",
+            &[("mi", 4), ("do", 5)],
+        );
+        let input = "mi klama be ta be'o joi cadzu ti";
+        assert_joined(input, "ta:klama2");
+        assert_places(
+            input,
+            &places_for(input),
+            ConnectiveBranching,
+            "klama be ta be'o joi cadzu",
+            &[("mi", 1), ("ti", 2)],
+        );
     }
 
     #[requires(!input.is_empty())]
