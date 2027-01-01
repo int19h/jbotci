@@ -2003,6 +2003,22 @@ async fn document_completion(
     params: lsp_types::CompletionParams,
     grammar_time_limit: Option<Duration>,
 ) -> Result<Option<CompletionResponse>, ResponseError> {
+    let trace_id = lsp_admission::COMPLETION_TRACE_ID
+        .try_with(Clone::clone)
+        .ok();
+    if let Some(id) = &trace_id {
+        eprintln!(
+            "LSP completion {}",
+            json!({
+                "id": id, "uri": params.text_document_position.text_document.uri,
+                "position": params.text_document_position.position,
+                "target": target.as_ref().map(|key| json!({
+                    "epoch": key.identity.epoch, "generation": key.identity.generation,
+                    "version": key.version
+                }))
+            })
+        );
+    }
     let Some(target) = target else {
         return Ok(None);
     };
@@ -2046,6 +2062,7 @@ async fn document_completion(
     #[cfg(test)]
     let completion_hook = tests::COMPLETION_JOB_HOOK.take();
     let cancellation_for_job = cancellation.clone();
+    let worker_trace_id = trace_id.clone();
     let mut job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         #[cfg(test)]
@@ -2057,6 +2074,13 @@ async fn document_completion(
             grammar_time_limit,
             &cancellation_for_job,
         );
+        if let Some(id) = worker_trace_id {
+            let stop = match result.as_data() {
+                data!(CompletionResult::Complete { .. }) => None,
+                data!(CompletionResult::Incomplete { reason, .. }) => Some(format!("{reason:?}")),
+            };
+            eprintln!("LSP completion {}", json!({"id": id, "grammarStop": stop}));
+        }
         if cancellation_for_job.is_cancelled() {
             return None;
         }
@@ -2086,10 +2110,20 @@ async fn document_completion(
                 }
             }
             finished = &mut job => {
-                let completion = finished.ok().flatten();
+                if let Some(id) = trace_id {
+                    let outcome = match &finished {
+                        Ok(Some(_)) => "completed",
+                        Ok(None) => "interrupted",
+                        Err(error) if error.is_panic() => "panic",
+                        Err(_) => "cancelled",
+                    };
+                    eprintln!("LSP completion {}", json!({"id": id, "join": outcome}));
+                }
                 drop(cancel_on_drop);
                 revision_still_ready(&documents, &target)?;
-                return Ok(completion);
+                return finished.map_err(|_| {
+                    ResponseError::new(ErrorCode::INTERNAL_ERROR, "completion worker failed")
+                });
             }
         }
     }
@@ -5274,6 +5308,74 @@ mod tests {
         assert_eq!(message["error"]["message"], text);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn completion_worker_panic_returns_one_internal_error() {
+        use tokio::io::AsyncReadExt;
+
+        let _guard = ConfirmationVersionGuard;
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let exchange = async {
+            let (input, mut output) = tokio::io::split(client);
+            let mut input = tokio::io::BufReader::new(input);
+            let uri = "file:///panic.jbo";
+            write_message(
+                &mut output,
+                json!({
+                    "jsonrpc":"2.0", "id":1, "method":"initialize",
+                    "params":{"capabilities":{"textDocument":{"diagnostic":{}}}}
+                }),
+            )
+            .await;
+            assert_eq!(read_response(&mut input).await["id"], 1);
+            write_message(
+                &mut output,
+                json!({
+                    "jsonrpc":"2.0", "method":"initialized", "params":{}
+                }),
+            )
+            .await;
+            write_message(&mut output, json!({
+                "jsonrpc":"2.0", "method":"textDocument/didOpen",
+                "params":{"textDocument":{"uri":uri, "languageId":"lojban", "version":1, "text":"mi klama"}}
+            })).await;
+            COMPLETION_JOB_HOOK.set(Some(Box::new(|| panic!("forced completion panic"))));
+            write_message(
+                &mut output,
+                json!({
+                    "jsonrpc":"2.0", "id":2, "method":"textDocument/completion",
+                    "params":{"textDocument":{"uri":uri},"position":{"line":0,"character":5}}
+                }),
+            )
+            .await;
+            let answer = read_response(&mut input).await;
+            write_message(
+                &mut output,
+                json!({
+                    "jsonrpc":"2.0", "id":3, "method":"shutdown", "params":null
+                }),
+            )
+            .await;
+            let shutdown = read_response(&mut input).await;
+            write_message(
+                &mut output,
+                json!({"jsonrpc":"2.0","method":"exit","params":null}),
+            )
+            .await;
+            let mut tail = Vec::new();
+            input.read_to_end(&mut tail).await.unwrap();
+            assert_eq!(shutdown["id"], 3, "{shutdown}");
+            assert!(tail.is_empty(), "extra output after shutdown: {tail:?}");
+            assert_json_error(&answer, 2, -32603, "completion worker failed");
+        };
+        tokio::time::timeout(Duration::from_secs(60), async {
+            let (served, ()) = tokio::join!(serve_transport(server), exchange);
+            served.expect("the server exits");
+        })
+        .await
+        .expect("the protocol exchange finishes");
+    }
     #[tokio::test(flavor = "current_thread")]
     #[requires(true)]
     #[ensures(true)]
