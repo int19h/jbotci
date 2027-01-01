@@ -8697,3 +8697,23 @@ fn gimfihi_bare_preset_replaces_entry_and_keeps_back_forward_history() {
         );
     }
 }
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_vlacku_semantic_search_json(
+    json: &str,
+    during_setup: bool,
+) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
+    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    super::layout::parse_vlacku_semantic_search_value(&value, during_setup)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_cukta_semantic_search_json(
+    json: &str,
+    during_setup: bool,
+) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
+    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    super::layout::parse_cukta_semantic_search_value(&value, during_setup)
+}

@@ -304,6 +304,7 @@ pub(super) fn AppShell() -> Element {
     #[cfg(target_arch = "wasm32")]
     use_route_timers();
     use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
+    let mut report_dialog = use_context_provider(|| Signal::new(None::<String>));
     let current_route_location = use_route::<JbotciRoute>();
     #[cfg(test)]
     if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<Option<Navigator>>>>() {
@@ -1094,6 +1095,9 @@ pub(super) fn AppShell() -> Element {
                     { render_route_page(route_value, route_pages, &base_path, route_find.into_presentation()) }
 
                 }
+            }
+            if let Some(initial) = report_dialog.read().clone() {
+                super::problem_report::ProblemReportDialog { initial, on_dismiss: move |_| { report_dialog.set(None); #[cfg(target_arch = "wasm32")] super::problem_report::restore_report_focus(); } }
             }
             ReferenceTooltipLayer { state: reference_hover, route: route_value, orthography: settings_value.orthography }
         }
@@ -2089,10 +2093,6 @@ pub(super) fn route_find_view(
                         } => message.clone(),
                         _ => "Semantic search failed".to_owned(),
                     })
-            });
-            let error = error.or_else(|| match &page.page.page_kind {
-                CuktaPageKind::Error { message } => Some(message.clone()),
-                _ => None,
             });
             let report = error.map(|error| {
                 super::problem_report::ProblemReport::failure(

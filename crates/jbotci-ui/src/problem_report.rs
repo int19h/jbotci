@@ -338,6 +338,26 @@ pub(super) fn ProblemReportDialog(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+let reportTrigger;
+export function rememberReportTrigger() { reportTrigger = document.activeElement; }
+export function restoreReportFocus() {
+  const trigger = reportTrigger;
+  reportTrigger = null;
+  requestAnimationFrame(() => {
+    const target = trigger?.isConnected ? trigger : document.querySelector('.spa-main');
+    if (target) { if (!target.hasAttribute('tabindex') && target !== trigger) target.setAttribute('tabindex', '-1'); target.focus({preventScroll:true}); }
+  });
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = rememberReportTrigger)]
+    fn remember_report_trigger();
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = restoreReportFocus)]
+    pub(super) fn restore_report_focus();
+}
+
 /// Open a report without sending or saving its contents.
 #[allow(non_snake_case)]
 #[bityzba::requires(true)]
@@ -345,12 +365,13 @@ pub(super) fn ProblemReportDialog(
 #[dioxus::prelude::component]
 pub(super) fn ProblemReportButton(report: ProblemReport) -> dioxus::prelude::Element {
     use dioxus::prelude::*;
-    let mut open = use_signal(|| false);
+    let mut report_dialog = use_context::<Signal<Option<String>>>();
     rsx! {
-        button { class: "settings-action-button problem-report-trigger", r#type: "button", onclick: move |_| open.set(true), "Report this problem" }
-        if *open.read() {
-            ProblemReportDialog { initial: report.text(), on_dismiss: move |_| open.set(false) }
-        }
+        button { class: "settings-action-button problem-report-trigger", r#type: "button", onclick: move |_| {
+            #[cfg(target_arch = "wasm32")]
+            remember_report_trigger();
+            report_dialog.set(Some(report.text()));
+        }, "Report this problem" }
     }
 }
 

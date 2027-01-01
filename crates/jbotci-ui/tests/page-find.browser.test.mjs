@@ -1773,22 +1773,35 @@ test(`${engine}: report a failure with edited text`, { skip: !hostUrl }, async (
             assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 0);
           }
           await page.keyboard.press("Escape"); await page.evaluate(() => window.__host.pump());
+          await host.until(() => document.activeElement?.classList.contains("problem-report-trigger"), null, "return focus to trigger");
         });
       }
     }
+    await withPage(browser, 1280, async (page) => {
+      await mountHost(page, "cukta-report-loading");
+      assert.equal(await page.getByRole("button", { name: "Report this problem" }).count(), 0);
+    });
+    await withPage(browser, 1280, async (page) => {
+      await mountHost(page, "cukta-report-failure");
+      assert.equal(await page.getByRole("button", { name: "Report this problem" }).count(), 1);
+    });
     await withPage(browser, 1280, async (page) => {
       const host = await mountHost(page, "gentufa-export-report");
       await page.evaluate(() => window.__host.set_gentufa_view("blocks", "groups", false));
       await host.until(() => !!document.querySelector(".blocks-svg-link button"), null, "export control");
       await page.getByRole("button", { name: "SVG", exact: true }).dispatchEvent("click");
       await host.until(() => !!document.querySelector(".blocks-svg-link .problem-report-trigger"), null, "export failed");
+      await page.locator(".blocks-svg-link .problem-report-trigger").focus();
       await page.locator(".blocks-svg-link .problem-report-trigger").dispatchEvent("click");
       await host.until(() => !!document.querySelector("#problem-report-text"), null, "export report");
       assert.match(await page.locator("#problem-report-text").inputValue(), /mi klama le zarci/);
-      await page.keyboard.press("Escape"); await host.settle();
+      await page.locator("#problem-report-text").fill("my unfinished explanation");
       await page.evaluate(() => window.__host.replace_gentufa());
       await host.until(() => document.querySelector(".parse-page")?.textContent.includes("do"), null, "replacement result");
       assert.equal(await page.locator(".blocks-svg-link .problem-report-trigger").count(), 0);
+      assert.equal(await page.locator("#problem-report-text").inputValue(), "my unfinished explanation");
+      await page.keyboard.press("Escape"); await host.settle();
+      await host.until(() => document.activeElement?.classList.contains("spa-main"), null, "return focus to page");
     });
     if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
       await withPage(browser, 390, async (page) => {

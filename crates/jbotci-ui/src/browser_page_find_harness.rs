@@ -521,6 +521,14 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             );
             AppRoute::Cukta
         }
+        "cukta-report-loading" => AppRoute::Cukta,
+        "cukta-report-failure" => {
+            pages.cukta_page.set(cukta_async_error_state(
+                CuktaWebState::default(),
+                "The worker failed.",
+            ));
+            AppRoute::Cukta
+        }
         "cukta-error" => {
             inject_cukta(
                 pages,
@@ -832,10 +840,16 @@ fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebRes
 #[ensures(true)]
 fn Host() -> Element {
     let slot = use_context::<Rc<HostSlot>>();
+    let mut report_dialog = use_context_provider(|| Signal::new(None::<String>));
     let keyed_rows = slot.case == "keyed-rows";
     let report_case = matches!(
         slot.case.as_str(),
-        "gimfihi-error" | "gentufa-report-failure" | "settings-stale" | "settings-remove"
+        "gimfihi-error"
+            | "gentufa-report-failure"
+            | "cukta-report-loading"
+            | "cukta-report-failure"
+            | "settings-stale"
+            | "settings-remove"
     );
     let (route, pages) = use_host_route_page_signals(&slot.case);
     let page_find_state = use_signal(PageFindState::default);
@@ -911,6 +925,9 @@ fn Host() -> Element {
         div { class: if report_case { "spa-shell app-page theme-day orthography-latin" } else { "spa-shell" },
             div { class: "app-topbar page-find-host-topbar",
                 { render_page_find_control(route_value, page_find_state, &find) }
+            }
+            if let Some(initial) = report_dialog.read().clone() {
+                super::problem_report::ProblemReportDialog { initial, on_dismiss: move |_| { report_dialog.set(None); #[cfg(target_arch = "wasm32")] super::problem_report::restore_report_focus(); } }
             }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",

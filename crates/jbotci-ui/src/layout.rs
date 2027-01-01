@@ -2593,9 +2593,16 @@ pub(super) fn push_unique_filter(filters: &mut Vec<String>, filter: &str) {
 }
 
 #[requires(!message.is_empty())]
-#[ensures(matches!(ret.page_kind, CuktaPageKind::Error { .. }))]
+#[ensures(matches!(ret.page_kind, CuktaPageKind::Loading { .. }))]
 pub(super) fn cukta_loading_page_data(message: &str) -> CuktaPageData {
-    CuktaPageData::message(Vec::new(), message.to_owned())
+    new!(CuktaPageData {
+        toc: Vec::new(),
+        current_section_id: None,
+        page_kind: CuktaPageKind::Loading {
+            message: message.to_owned()
+        },
+        references: Default::default()
+    })
 }
 
 #[requires(!message.is_empty())]
@@ -2678,7 +2685,7 @@ pub(super) fn gentufa_async_error_state(
 pub(super) fn cukta_async_error_state(state: CuktaWebState, message: &str) -> CuktaAsyncPageState {
     CuktaAsyncPageState {
         state: Some(state),
-        page: cukta_loading_page_data(message),
+        page: CuktaPageData::message(Vec::new(), message.to_owned()),
         meta: None,
         loading: false,
         semantic_loading: false,
@@ -4247,17 +4254,7 @@ pub(super) fn embedding_partial_ready_detail(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn parse_vlacku_semantic_search_json(
-    json: &str,
-    during_setup: bool,
-) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
-    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
-    parse_vlacku_semantic_search_value(&value, during_setup)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn parse_vlacku_semantic_search_value(
+pub(super) fn parse_vlacku_semantic_search_value(
     value: &serde_json::Value,
     during_setup: bool,
 ) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
@@ -4290,17 +4287,7 @@ fn parse_vlacku_semantic_search_value(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn parse_cukta_semantic_search_json(
-    json: &str,
-    during_setup: bool,
-) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
-    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
-    parse_cukta_semantic_search_value(&value, during_setup)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn parse_cukta_semantic_search_value(
+pub(super) fn parse_cukta_semantic_search_value(
     value: &serde_json::Value,
     during_setup: bool,
 ) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {

@@ -1996,6 +1996,10 @@ pub(super) fn cukta_main_view(
                 },
             )
         }
+        CuktaPageKind::Loading { message } => page_find_wrap(
+            page_find_text(message.as_str()),
+            |children| rsx! { div { class: "spa-error", {children} } },
+        ),
         CuktaPageKind::Error { message } => {
             page_find_wrap(page_find_text(message.as_str()), move |children| {
                 let report = report.clone();

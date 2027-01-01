@@ -2376,6 +2376,7 @@ pub struct CuktaSemanticSearchHit {
 #[invariant(::Index { .. } => true)]
 #[invariant(::Search { .. } => true)]
 #[invariant(::MissingSection => true)]
+#[invariant(::Loading { .. } => true)]
 #[invariant(::Error { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2402,6 +2403,9 @@ pub enum CuktaPageKind {
         load_more_href: Option<String>,
     },
     MissingSection,
+    Loading {
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -2452,7 +2456,7 @@ impl CuktaPageData {
         }))
     }
 
-    /// A page that shows only `message`: an error, or that the page loads.
+    /// A page that shows only an error message.
     #[requires(true)]
     #[ensures(matches!(ret.page_kind, CuktaPageKind::Error { .. }))]
     pub fn message(toc: Vec<CuktaTocNode>, message: String) -> Self {
@@ -2502,6 +2506,7 @@ fn cukta_page_reference_names<'a>(
         }
         CuktaPageKind::Search { .. }
         | CuktaPageKind::MissingSection
+        | CuktaPageKind::Loading { .. }
         | CuktaPageKind::Error { .. } => {}
     }
     names

@@ -661,6 +661,10 @@ impl ListOwner {
                     results[..old.len()].clone_from_slice(old);
                     page = CuktaPageData::from_data(raw);
                 }
+                let worker_error = match &page.page_kind {
+                    CuktaPageKind::Error { message } => Some(message.clone()),
+                    _ => None,
+                };
                 self.chapter.set(CuktaAsyncPageState {
                     state: Some(state.clone()),
                     page,
@@ -669,7 +673,7 @@ impl ListOwner {
                     semantic_loading: controls,
                     semantic_failed,
                     semantic_reportable,
-                    error: None,
+                    error: worker_error,
                 });
                 if controls {
                     return;

@@ -2276,7 +2276,6 @@ fn gentufa_success_view(
             reference_hover,
             signals.activity,
             signals.export_task,
-            source.text(),
             values.result_serial,
             route.as_ref().map(|route| {
                 super::problem_report::ProblemReport::failure(base_path, route, String::new())
@@ -3267,7 +3266,6 @@ pub(super) fn gentufa_blocks_view(
     reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
-    _source_text: &str,
     result_serial: GentufaResultSerial,
     report_template: Option<super::problem_report::ProblemReport>,
 ) -> PageFindNode {
