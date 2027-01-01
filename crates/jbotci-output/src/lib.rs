@@ -58,11 +58,9 @@ pub use jbotci_orthography::{
 use jbotci_syntax::TextSyntax;
 pub use json::{compact_valsi_words_json_value, compact_valsi_words_json_value_with_options};
 pub use markdown::{
-    DEFAULT_MARKDOWN_LINK_BASE, render_diagnostic_text_segments_markdown,
-    render_diagnostic_text_segments_markdown_with_link_base, render_vlacku_card_markdown,
-    render_vlacku_card_markdown_with_link_base, render_vlacku_cards_markdown,
-    render_vlacku_cards_markdown_with_link_base, render_vlacku_decomposition_markdown,
-    render_vlacku_headword_markdown,
+    DEFAULT_MARKDOWN_LINK_BASE, render_vlacku_card_markdown_with_link_base,
+    render_vlacku_cards_markdown, render_vlacku_cards_markdown_with_link_base,
+    render_vlacku_decomposition_markdown, render_vlacku_headword_markdown,
 };
 pub use places::{
     DefinitionPlaceMap, IndexedPlaceSpan, PlaceNotation,
