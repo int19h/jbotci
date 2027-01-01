@@ -4294,6 +4294,48 @@ mod tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn mcp_catalog_and_resources_match_shared_dispatch() {
+        let app = router(test_config(test_static_dir()));
+        let mut requests = vec![
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}),
+        ];
+        let inventory =
+            response_json(post_json(app.clone(), "/mcp", requests[2].clone()).await).await;
+        for (index, resource) in inventory["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            requests.push(serde_json::json!({"jsonrpc":"2.0","id":index + 5,"method":"resources/read","params":{"uri":resource["uri"]}}));
+        }
+        assert_eq!(requests.len(), 10);
+        for request in requests {
+            let common: jbotci_cli::mcp::JsonRpcMessage =
+                serde_json::from_value(request.clone()).unwrap();
+            let (id, action) = jbotci_cli::mcp::dispatch(common);
+            let result = match action {
+                jbotci_cli::mcp::Dispatch::Immediate(result) => result,
+                jbotci_cli::mcp::Dispatch::Resource(Some(params)) => {
+                    jbotci_cli::mcp::read_resource(params["uri"].as_str().unwrap()).unwrap()
+                }
+                other => panic!("unexpected dispatch: {other:?}"),
+            };
+            let response = post_json(app.clone(), "/mcp", request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response_json(response).await,
+                jbotci_cli::mcp::json_rpc_success(id.unwrap(), result)
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn mcp_initialize_and_tool_listing_follow_protocol_shape() {
         let app = router(test_config(test_static_dir()));
         let initialize = post_json(
@@ -5232,7 +5274,10 @@ mod tests {
         let contents = &read_json["result"]["contents"][0];
         assert_eq!(contents["uri"], uri);
         let text = contents["text"].as_str().expect("grammar text");
-        assert_eq!(text, include_str!("../resources/lojban-grammar.ebnf"));
+        assert_eq!(
+            text,
+            include_str!("../../jbotci/resources/lojban-grammar.ebnf")
+        );
         assert_eq!(contents["mimeType"], "text/plain; charset=utf-8");
         // Spot-check that the real grammar made it through verbatim.
         assert!(
@@ -5303,8 +5348,8 @@ Report unresolved links and distinguish a likely reading from a required one.
         assert!(instructions.starts_with(rule));
         assert!(instructions.chars().count() <= 512);
         assert!(skill_expected.contains(&format!("\n{rule}\n")));
-        let package_dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/skills/lojban");
+        let package_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../jbotci/resources/skills/lojban");
         assert_eq!(
             std::fs::read_to_string(package_dir.join("references/checks.md")).unwrap(),
             checks_expected
@@ -5415,7 +5460,7 @@ Report unresolved links and distinguish a likely reading from a required one.
     #[ensures(true)]
     async fn mcp_gismu_skill_resources_and_examples() {
         let app = router(test_config(test_static_dir()));
-        let skill = include_str!("../resources/skills/gismu-making/SKILL.md");
+        let skill = include_str!("../../jbotci/resources/skills/gismu-making/SKILL.md");
         let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use the ordinary native word of each language. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Write sounds as spoken, with vowel reduction and final devoicing. Replace ə with the nearest full vowel. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots. Read the weights from format json. Report only rows that you saw.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
         assert!(skill.starts_with(prefix));
         let listing = response_json(
@@ -5432,12 +5477,14 @@ Report unresolved links and distinguish a likely reading from a required one.
             (
                 "skill://gismu-making/references/presets.md",
                 "presets.md",
-                include_str!("../resources/skills/gismu-making/references/presets.md"),
+                include_str!("../../jbotci/resources/skills/gismu-making/references/presets.md"),
             ),
             (
                 "skill://gismu-making/references/ipa-transcription.md",
                 "ipa-transcription.md",
-                include_str!("../resources/skills/gismu-making/references/ipa-transcription.md"),
+                include_str!(
+                    "../../jbotci/resources/skills/gismu-making/references/ipa-transcription.md"
+                ),
             ),
         ] {
             let resource = listing["result"]["resources"]

@@ -790,11 +790,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The error carries an already validated byte limit.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ContentItem::Text",
+        "apps/jbotci/src/mcp/content.rs:ContentItem::Text",
         "The content contains a validated text representation.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ToolText::Plain",
+        "apps/jbotci/src/mcp/content.rs:ToolText::Plain",
         "Every borrowed UTF-8 string is a valid text payload.",
     ),
     (
@@ -804,6 +804,66 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/lib.rs:OutputError::Render",
         "The error carries a renderer failure message.",
+    ),
+    (
+        "apps/jbotci/src/mcp/content.rs:ToolPayloadView::Output",
+        "The view borrows an existing tool output.",
+    ),
+    (
+        "apps/jbotci/src/mcp/content.rs:ToolPayloadView::Error",
+        "The view borrows the message and optional wire code.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Cukta",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Vlacku",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Jvozba",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Vlasei",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Gentufa",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Gimfihi",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Immediate",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Resource",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Tool",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::UnknownMethod",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::InvalidVersion",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::MissingMethod",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Notification",
+        "The dispatch variant carries its protocol value without an additional constraint.",
     ),
     (
         "apps/jbotci-server/src/mcp.rs:ToolPayload::Output",

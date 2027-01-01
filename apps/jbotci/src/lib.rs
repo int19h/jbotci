@@ -31,6 +31,7 @@ mod benchmark;
 mod cli;
 mod commands;
 mod lsp;
+pub mod mcp;
 mod output;
 mod tool;
 

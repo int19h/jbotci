@@ -458,11 +458,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A process CPU duration and peak RSS sample can take any representable value.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:StructuredToolError",
+        "apps/jbotci/src/mcp/content.rs:StructuredToolError",
         "The envelope borrows an error detail without another constraint.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ToolErrorDetail",
+        "apps/jbotci/src/mcp/content.rs:ToolErrorDetail",
         "Any borrowed code and message can be serialized as an error detail.",
     ),
     (
@@ -562,11 +562,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The completed outcome retains its acquired context until response delivery ends.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ToolContent",
+        "apps/jbotci/src/mcp/content.rs:ToolContent",
         "A borrowed tool payload is valid in every serializer state.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:EncodedImage",
+        "apps/jbotci/src/mcp/content.rs:EncodedImage",
         "Any borrowed byte slice can be encoded as base64.",
     ),
     (
@@ -874,7 +874,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tool services owns a channel to the dedicated embedding worker thread",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:JsonRpcMessage",
+        "apps/jbotci/src/mcp.rs:JsonRpcMessage",
         "MCP JSON-RPC message DTO intentionally accepts malformed field combinations so protocol errors can be returned",
     ),
     (

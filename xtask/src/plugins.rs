@@ -625,7 +625,7 @@ fn assemble_tree(repository: &Path, output: &Path, release: &Release) -> Result<
     );
     let commit = String::from_utf8(commit.stdout).context("source commit is not UTF-8")?;
     std::fs::write(output.join("SOURCE_COMMIT"), commit)?;
-    let source = repository.join("apps/jbotci-server/resources/skills");
+    let source = repository.join("apps/jbotci/resources/skills");
     let icon = repository.join("crates/jbotci-ui/assets/icons/jbotci-icon-512.png");
     let license = package_license(
         &std::fs::read_to_string(repository.join("LICENSE.md"))?,
@@ -879,7 +879,7 @@ fn validate_archives(output: &Path) -> Result<()> {
 #[requires(true)]
 #[ensures(true)]
 fn validate_skill_links(repository: &Path, package: &Path) -> Result<()> {
-    let source = repository.join("apps/jbotci-server/resources/skills");
+    let source = repository.join("apps/jbotci/resources/skills");
     let packaged = package.join("skills");
     let mut pending = vec![
         PathBuf::from("lojban/SKILL.md"),
@@ -932,7 +932,7 @@ fn validate_package_files(repository: &Path, output: &Path, release: &Release) -
         &std::fs::read_to_string(repository.join("LICENSE.md"))?,
         release,
     )?;
-    let skill_files = tree_files(&repository.join("apps/jbotci-server/resources/skills"))?;
+    let skill_files = tree_files(&repository.join("apps/jbotci/resources/skills"))?;
     let mut expected = vec![
         PathBuf::from("plugin.json"),
         PathBuf::from("mcp.json"),
@@ -959,11 +959,7 @@ fn validate_package_files(repository: &Path, output: &Path, release: &Release) -
             expected.push(packaged.clone());
             ensure!(
                 std::fs::read(output.join(&packaged))?
-                    == std::fs::read(
-                        repository
-                            .join("apps/jbotci-server/resources/skills")
-                            .join(skill)
-                    )?,
+                    == std::fs::read(repository.join("apps/jbotci/resources/skills").join(skill))?,
                 "package skill differs: {}",
                 packaged.display()
             );
