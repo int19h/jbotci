@@ -1710,23 +1710,30 @@ async fn static_or_spa(
         return redirect_response(&location);
     }
     if let Some(format) = gentufa_export_format_for_request_path(request_path, &state.base_path) {
-        return gentufa_export_response(
+        let query = uri.query().unwrap_or_default();
+        let route = WebRoute::Gentufa(parse_gentufa_web_export_request(query).state);
+        let response = gentufa_export_response(
             format,
-            uri.query().unwrap_or_default().to_owned(),
+            query.to_owned(),
             Arc::clone(&state.tool_services.execution),
             deadline.0,
         )
         .await;
+        return add_route_noindex(response, &route);
     }
     let Some(asset_path) = asset_path_for_request(request_path, &state.base_path) else {
         return plain_response(StatusCode::NOT_FOUND, "not found");
     };
     if asset_path == "/index.html" {
-        return match spa_index_response(&state, &headers, &uri, deadline.0).await {
+        let path =
+            strip_base_path(uri.path(), &state.base_path).unwrap_or_else(|| uri.path().to_owned());
+        let route = parse_web_route(&path, uri.query().unwrap_or_default());
+        let response = match spa_index_response(&state, &headers, &uri, deadline.0).await {
             Ok(Some(response)) => response,
             Ok(None) => plain_response(StatusCode::NOT_FOUND, "not found"),
             Err(error) => page_meta_task_failure_response(request_path, &error),
         };
+        return add_route_noindex(response, &route);
     }
     if let Some(response) = static_dir_response(
         &state.public_dir,
@@ -1738,6 +1745,18 @@ async fn static_or_spa(
         return response;
     }
     plain_response(StatusCode::NOT_FOUND, "not found")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn add_route_noindex(mut response: Response<Body>, route: &WebRoute) -> Response<Body> {
+    if jbotci_web_core::route_noindex(route) {
+        response.headers_mut().insert(
+            "x-robots-tag",
+            axum::http::HeaderValue::from_static("noindex"),
+        );
+    }
+    response
 }
 
 /// How the SPA head is filled for one request.
@@ -6146,6 +6165,58 @@ Report unresolved links and distinguish a likely reading from a required one.
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn robots_header_follows_routes() {
+        let app = router(test_config(test_static_dir()));
+        for (uri, expected) in [
+            ("/jbotci/gentufa", false),
+            ("/jbotci/gentufa?text=mi+klama", true),
+            ("/jbotci/gentufa.png?text=perhaps", true),
+            ("/jbotci/gentufa.svg?text=mi+klama", true),
+            ("/jbotci/cukta/search?q=", false),
+            ("/jbotci/cukta/search?q=klama", true),
+            ("/jbotci/cukta", false),
+            ("/jbotci/vlacku", false),
+            ("/jbotci/vlacku/klama", false),
+            ("/jbotci/vlacku/ma%3F", true),
+            ("/jbotci/vlacku/%3Fklama", true),
+            ("/jbotci/vlacku?q=klama%3F", true),
+            ("/jbotci/vlacku/ma%3Fu", true),
+            ("/jbotci/vlacku?q=klama%2A", true),
+            ("/jbotci/vlacku?q=%2Fklama%2F", true),
+            ("/jbotci/vlacku/zzzzzzzz", true),
+            ("/jbotci/vlacku?mode=rafsi&q=kla", true),
+            ("/jbotci/vlacku?mode=meaning&q=klama", true),
+            ("/jbotci/gimfihi", false),
+            ("/jbotci/gimfihi?source=eng%3A%3Aword", true),
+            ("/jbotci/gimfihi?highlight=word", true),
+            ("/jbotci/settings", false),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("sec-fetch-mode", "navigate")
+                        .header("sec-fetch-dest", "document")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers().get("x-robots-tag").is_some(),
+                expected,
+                "{uri}"
+            );
+            if expected {
+                assert_eq!(response.headers()["x-robots-tag"], "noindex");
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn spa_gentufa_metadata_is_rendered_with_png_social_image() {
         let app = router(test_config(test_static_dir()));
         let response = app
@@ -6160,6 +6231,7 @@ Report unresolved links and distinguish a likely reading from a required one.
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-robots-tag"], "noindex");
         let body = response_text(response).await;
 
         assert!(body.contains("<title>mi klama - jbotci gentufa</title>"));
