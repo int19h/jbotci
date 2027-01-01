@@ -1,3 +1,44 @@
+let versionCheck = null;
+
+function checkForNewVersion() {
+  if (globalThis.document?.getElementById?.("jbotci-update-notice") || versionCheck !== null) return versionCheck;
+  versionCheck = (async () => {
+    try {
+      const bootstrap = globalThis.JBOTCI_WEB_BOOTSTRAP;
+      const root = new URL(bootstrap.appRootUrl);
+      // This route is served as the app shell but is not cached by the service worker.
+      const response = await fetch(new URL("gentufa", root), { cache: "no-store" });
+      if (!response.ok) return;
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      const path = doc.querySelector('meta[name="jbotci-main-module"]')?.getAttribute("content");
+      if (!path || new URL(path, root).href === new URL(bootstrap.mainModuleUrl, root).href) return;
+      showNewVersionNotice();
+    } catch (_) {
+      // A failed or unreadable check leaves the worker error in place.
+    }
+  })().finally(() => { versionCheck = null; });
+  return versionCheck;
+}
+
+function showNewVersionNotice() {
+  // A popover over a modal is inert and can pass clicks to the dialog.
+  if (document.querySelector("dialog:modal")) return;
+  const notice = document.createElement("div");
+  notice.id = "jbotci-update-notice";
+  notice.setAttribute("role", "alert");
+  notice.setAttribute("popover", "manual");
+  notice.className = "jbotci-update-notice";
+  const text = document.createElement("span");
+  text.textContent = "jbotci has a new version. Copy any text that you want to keep, then reload the page.";
+  const close = document.createElement("button");
+  close.textContent = "Close";
+  close.className = "btn-parse";
+  close.onclick = () => notice.remove();
+  notice.append(text, close);
+  document.body.append(notice);
+  notice.showPopover();
+}
+
 export function createWorkerClient(options) {
   const label = options.label;
   const defaultWorkerUrl = options.defaultWorkerUrl;
@@ -184,7 +225,9 @@ export function createWorkerClient(options) {
   }
 
   function handleWorkerMessage(entry, event) {
+    entry.receivedMessage = true;
     const message = event.data || {};
+    if (message.startupFailed === true) void checkForNewVersion();
     if (message.kind === "ready") {
       if (message.ok === false) {
         const error = message.error || `${label} worker initialization failed`;
@@ -232,6 +275,7 @@ export function createWorkerClient(options) {
       state: "warming",
       activeRequestId: null,
       readySettled: false,
+      receivedMessage: false,
       readyPromise: new Promise((resolve, reject) => {
         readyResolve = resolve;
         readyReject = reject;
@@ -242,7 +286,10 @@ export function createWorkerClient(options) {
     workers.add(entry);
     entry.readyPromise.catch(() => {});
     worker.onmessage = (event) => handleWorkerMessage(entry, event);
-    worker.onerror = (event) => failActiveWorker(entry, workerErrorMessage(event));
+    worker.onerror = (event) => {
+      if (!entry.receivedMessage) void checkForNewVersion();
+      failActiveWorker(entry, workerErrorMessage(event));
+    };
     worker.onmessageerror = () => {
       failActiveWorker(entry, `${label} worker returned an unreadable message`);
     };
