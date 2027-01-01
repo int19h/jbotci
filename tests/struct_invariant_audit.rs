@@ -2394,6 +2394,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "borrowed view of one sentence-level interval joint: any tag with any bridi tail of a parsed interval connection is valid",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:NormalTermPlan",
+        "Both arms can hold any sequence of steps. The walker saves the first at GIK.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:LinkedNormalTermAssigner",
         "the walker borrows the builder and the cursor for one list at any position",
     ),

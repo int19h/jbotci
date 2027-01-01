@@ -2536,8 +2536,30 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             GeneratedSimpleTermRef::ExpSoiAdverbialTerm(term) => self.walk_node(term),
             GeneratedSimpleTermRef::NaKuTerm(term) => self.walk_node(term),
             GeneratedSimpleTermRef::BareNaTerm(term) => self.walk_node(term),
-            GeneratedSimpleTermRef::GekTermset(term) => self.walk_node(term),
-            GeneratedSimpleTermRef::ForethoughtTermset(term) => self.walk_node(term),
+            GeneratedSimpleTermRef::GekTermset(term) => {
+                let mut plan = NormalTermPlan {
+                    builder: self,
+                    outer: outer_term,
+                    before: None,
+                    current: Vec::new(),
+                };
+                generated::TreeWalkable::walk_with(term.0.operands.as_ref(), &mut plan);
+                steps.push(PlacementOp::Branches(vec![
+                    plan.before.expect("balanced operands contain GIK"),
+                    plan.current,
+                ]));
+            }
+            GeneratedSimpleTermRef::ForethoughtTermset(term) => {
+                let arms = [&term.terms, &term.first_branch.terms]
+                    .into_iter()
+                    .map(|terms| {
+                        let mut arm = Vec::new();
+                        self.assign_terms(&mut arm, terms, AssignmentSource::TermsetBranch);
+                        arm
+                    })
+                    .collect();
+                steps.push(PlacementOp::Branches(arms));
+            }
         }
     }
 
@@ -3943,6 +3965,83 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         &mut self,
         _node: &'tree Arc<generated::SingleNaFragmentSyntax>,
     ) {
+    }
+}
+
+// The generated walk visits leading terms outside in and trailing terms
+// inside out. Only the central GIK separates the two arms (CLL 14.77).
+#[invariant(true)]
+struct NormalTermPlan<'pass, 'index, 'tree> {
+    builder: &'pass mut GeneratedPlaceAnalysisBuilder<'index, 'tree>,
+    outer: &'tree generated::TermSyntax,
+    before: Option<Vec<PlacementOp>>,
+    current: Vec<PlacementOp>,
+}
+
+impl<'tree> generated::TreeWalker<'tree> for NormalTermPlan<'_, '_, 'tree> {
+    #[requires(self.before.is_none())]
+    #[ensures(self.before.is_some() && self.current.is_empty())]
+    fn walk_gik_connective(&mut self, _: &'tree generated::GikConnectiveSyntax) {
+        self.before = Some(std::mem::take(&mut self.current));
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_normal_term(&mut self, node: &'tree generated::NormalTermSyntax) {
+        if let Some(simple) = GeneratedSimpleTermRef::from_normal(node) {
+            self.builder.assign_simple_term(
+                &mut self.current,
+                self.outer,
+                simple,
+                AssignmentSource::TermsetBranch,
+            );
+        } else {
+            generated::walk::normal_term(self, node)
+        }
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bound_normal_term(&mut self, node: &'tree generated::BoundNormalTermSyntax) {
+        if let Some(simple) = GeneratedSimpleTermRef::from_bound_normal(node) {
+            self.builder.assign_simple_term(
+                &mut self.current,
+                self.outer,
+                simple,
+                AssignmentSource::TermsetBranch,
+            );
+        } else {
+            generated::walk::bound_normal_term(self, node)
+        }
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_normal_term_atom(&mut self, node: &'tree generated::NormalTermAtomSyntax) {
+        self.builder.assign_simple_term(
+            &mut self.current,
+            self.outer,
+            GeneratedSimpleTermRef::from_normal_atom(node),
+            AssignmentSource::TermsetBranch,
+        );
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_term_afterthought_connective(
+        &mut self,
+        node: &'tree generated::TermAfterthoughtConnectiveSyntax,
+    ) {
+        self.builder.walk_node(node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_tense_modal(&mut self, node: &'tree generated::TenseModalSyntax) {
+        self.builder.walk_node(node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
+        // A modifier's internal terms belong to that modifier, not to the BE cursor.
+        self.builder.walk_node(node);
     }
 }
 
@@ -9538,6 +9637,124 @@ mod tests {
                     assert_eq!(a.slot, FixturePlaceSlot::Numbered { place: 2 });
                 }
             }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn forethought_termsets_keep_their_own_widths() {
+        use PlaceFrameKind::TanruUnit;
+        for (input, expected) in [
+            (
+                "mi klama nu'i ge lo zarci lo briju nu'u gi lo zdani lo ckule",
+                &[
+                    ("mi", 1),
+                    ("lo zarci", 2),
+                    ("lo briju", 3),
+                    ("lo zdani", 2),
+                    ("lo ckule", 3),
+                ][..],
+            ),
+            (
+                "mi klama nu'i ge ti ta nu'u gi tu do nu'u ko'a",
+                &[
+                    ("mi", 1),
+                    ("ti", 2),
+                    ("ta", 3),
+                    ("tu", 2),
+                    ("do", 3),
+                    ("ko'a", 4),
+                ],
+            ),
+            (
+                "mi klama nu'i mu'igi ti ta gi tu do nu'u ko'a",
+                &[
+                    ("mi", 1),
+                    ("ti", 2),
+                    ("ta", 3),
+                    ("tu", 2),
+                    ("do", 3),
+                    ("ko'a", 4),
+                ],
+            ),
+            (
+                "ge mi do gi ti ta cu klama tu",
+                &[("mi", 1), ("do", 2), ("ti", 1), ("ta", 2), ("tu", 3)],
+            ),
+            (
+                "mi klama nu'i ge ti nu'u gi ta tu nu'u ko'a gi'e tavla do vau ko'e",
+                &[
+                    ("mi", 1),
+                    ("ti", 2),
+                    ("ta", 2),
+                    ("tu", 3),
+                    ("ko'a", 3),
+                    ("ko'a", 4),
+                    ("ko'e", 4),
+                    ("ko'e", 5),
+                ],
+            ),
+        ] {
+            let p = places_for(input);
+            assert_places(input, &p, TanruUnit, "klama", expected);
+            if input.contains("tavla") {
+                assert_places(
+                    input,
+                    &p,
+                    TanruUnit,
+                    "tavla",
+                    &[("mi", 1), ("do", 2), ("ko'e", 3)],
+                );
+            }
+        }
+        for (input, word, expected) in [
+            (
+                "mi ce'e bau la .lojban. pe'e joi do ce'e bau la .gliban. casnu",
+                "casnu",
+                &[1, 0, 1, 0][..],
+            ),
+            (
+                "nu'i joigi mi bau la .lojban. gi do bau la .gliban. nu'u casnu",
+                "casnu",
+                &[1, 0, 1, 0],
+            ),
+            (
+                "mi klama nu'i ge zu'a ti ta nu'u gi tu do nu'u ko'a",
+                "klama",
+                &[1, 0, 2, 2, 3, 3, 4],
+            ),
+            (
+                "mi pe'e ja zu'a do cu tavla ta vo'a",
+                "tavla",
+                &[1, 0, 2, 3],
+            ),
+        ] {
+            let p = places_for(input);
+            let mut slots = p
+                .assignments
+                .iter()
+                .filter(|a| {
+                    a.frame_node == nth_span_key(input, word, 0)
+                        && p.frames[a.frame].kind == TanruUnit
+                })
+                .map(|a| {
+                    (
+                        a.sumti.offset,
+                        match a.slot {
+                            FixturePlaceSlot::Numbered { place } => place,
+                            FixturePlaceSlot::Modal { .. } => 0,
+                            _ => panic!(),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            slots.sort();
+            assert_eq!(
+                slots.iter().map(|s| s.1).collect::<Vec<_>>(),
+                expected,
+                "{input}"
+            );
         }
     }
 
