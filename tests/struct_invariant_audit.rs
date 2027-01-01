@@ -2350,6 +2350,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "fixture assignment records are stable projections of typed reference analysis facts",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:FramePlace",
+        "any place can be queried at any frame in the current analysis",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:GeneratedBridiTailAnalysis",
         "bridi-tail analysis whose frame, term, and optional branch-cursor lists legitimately differ in length by connective shape; the resulting place assignments are audited by the jbotci-semantics reference tests and the semantics-refs fixture facet",
     ),

@@ -2677,7 +2677,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         self.propagate_assignment(frame, slot, sumti, term, source, visited);
     }
 
-    #[requires(true)]
+    #[requires(frame.0 < self.frames.len())]
     #[ensures(true)]
     fn propagate_assignment(
         &mut self,
@@ -2688,89 +2688,65 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         source: AssignmentSource,
         visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
     ) {
-        let Some(frame_data) = self.frames.get(frame.0).cloned() else {
+        let source = propagated_assignment_source(source);
+        if let PlaceFramePropagation::ConnectiveBranches { branches } =
+            &self.frames[frame.0].propagation
+        {
+            let branches = branches.clone();
+            for branch in branches {
+                self.add_assignment_recursive(branch, slot, sumti, term, source, visited);
+            }
             return;
-        };
-        let slot =
-            if let (PlaceSlot::Numbered(rank), Some(mask)) = (slot, self.link_masks.get(&frame)) {
-                let Some(place) = clear_place(mask, NonZeroU8::MIN, rank) else {
-                    self.error
-                        .get_or_insert(ReferenceAnalysisError::NumberedPlaceExhausted { frame });
-                    return;
-                };
-                numbered_slot(place)
-            } else {
-                slot
-            };
-        match frame_data.into_data().propagation {
-            PlaceFramePropagation::None => {}
-            PlaceFramePropagation::Forward { inner } => self.add_assignment_recursive(
-                inner,
-                slot,
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                visited,
-            ),
+        }
+        match self.inner_place(FramePlace { frame, slot }) {
+            Ok(Some(inner)) => {
+                self.add_assignment_recursive(inner.frame, inner.slot, sumti, term, source, visited)
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.error.get_or_insert(error);
+            }
+        }
+    }
+
+    // One step in the frame graph. Implicit heads use the same route as
+    // written arguments, without adding an assignment to any frame.
+    #[requires(place.frame.0 < self.frames.len())]
+    #[ensures(ret.as_ref().is_ok_and(|inner|inner.is_none_or(|p|p.frame.0 < place.frame.0)) || ret.is_err())]
+    fn inner_place(&self, place: FramePlace) -> Result<Option<FramePlace>, ReferenceAnalysisError> {
+        let FramePlace { frame, mut slot } = place;
+        let inner = match &self.frames[frame.0].propagation {
+            PlaceFramePropagation::None | PlaceFramePropagation::ConnectiveBranches { .. } => {
+                return Ok(None);
+            }
+            PlaceFramePropagation::Forward { inner } => {
+                if let (PlaceSlot::Numbered(rank), Some(mask)) = (slot, self.link_masks.get(&frame))
+                {
+                    let p = clear_place(mask, NonZeroU8::MIN, rank)
+                        .ok_or(ReferenceAnalysisError::NumberedPlaceExhausted { frame })?;
+                    slot = numbered_slot(p);
+                }
+                *inner
+            }
             PlaceFramePropagation::Conversion {
                 inner,
                 converted_place,
-            } => self.add_assignment_recursive(
-                inner,
-                convert_slot(slot, converted_place),
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                visited,
-            ),
-            PlaceFramePropagation::Jai { inner } => match slot {
-                PlaceSlot::Fai => self.add_assignment_recursive(
-                    inner,
-                    numbered_slot(NonZeroU8::new(1).expect("literal is non-zero")),
-                    sumti,
-                    term,
-                    propagated_assignment_source(source),
-                    visited,
-                ),
-                PlaceSlot::Numbered(place) if place.get() > 1 => self.add_assignment_recursive(
-                    inner,
-                    numbered_slot(place),
-                    sumti,
-                    term,
-                    propagated_assignment_source(source),
-                    visited,
-                ),
-                PlaceSlot::Numbered(_) | PlaceSlot::Modal(_) | PlaceSlot::PlaceQuestion => {}
-            },
-            PlaceFramePropagation::ConnectiveBranches { branches } => {
-                for branch in branches {
-                    self.add_assignment_recursive(
-                        branch,
-                        slot,
-                        sumti,
-                        term,
-                        propagated_assignment_source(source),
-                        visited,
-                    );
-                }
+            } => {
+                slot = convert_slot(slot, *converted_place);
+                *inner
             }
-            PlaceFramePropagation::Compound { head, .. } => self.add_assignment_recursive(
-                head,
-                slot,
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                visited,
-            ),
-            PlaceFramePropagation::Co { leading, .. } => self.add_assignment_recursive(
-                leading,
-                slot,
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                visited,
-            ),
-        }
+            PlaceFramePropagation::Jai { inner } => {
+                match slot {
+                    PlaceSlot::Fai => slot = numbered_slot(NonZeroU8::MIN),
+                    PlaceSlot::Numbered(p) if p.get() > 1 => {}
+                    _ => return Ok(None),
+                }
+                *inner
+            }
+            PlaceFramePropagation::Compound { head, .. } => *head,
+            PlaceFramePropagation::Co { leading, .. } => *leading,
+        };
+        Ok(Some(FramePlace { frame: inner, slot }))
     }
 
     /// Cursors for the terms of each branch of a connected bridi tail. A branch's own terms
@@ -4015,6 +3991,13 @@ impl NextPlace {
     fn after(place: NonZeroU8) -> Self {
         place.checked_add(1).map_or(Self::Exhausted, Self::Numbered)
     }
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone, Copy)]
+struct FramePlace {
+    frame: SelbriPlaceFrameId,
+    slot: PlaceSlot,
 }
 
 #[invariant(filled[0] & 1 == 0)]
@@ -8887,6 +8870,123 @@ mod tests {
             assert_eq!(places.next().unwrap().place, place);
             assert!(places.next().is_none());
         }
+    }
+
+    #[requires(!input.is_empty() && !word.is_empty())]
+    #[ensures(true)]
+    fn assert_implicit_head(input: &str, word: &str, expected: u8) {
+        let syntax = parse_generated_syntax(input);
+        let cancel = CancellationToken::never();
+        let index = GeneratedSyntaxIndex::new(&syntax, &cancel).unwrap();
+        let mut builder = GeneratedPlaceAnalysisBuilder::new(&index, &cancel);
+        GeneratedSyntaxTreeWalkable::walk_with(syntax.as_ref(), &mut builder);
+        assert!(builder.error.is_none());
+        let frame = builder
+            .frames
+            .iter()
+            .rev()
+            .find(|f| f.selbri.is_some())
+            .unwrap()
+            .id;
+        let mut place = FramePlace {
+            frame,
+            slot: numbered_slot(NonZeroU8::MIN),
+        };
+        while let Some(inner) = builder.inner_place(place).unwrap() {
+            place = inner;
+        }
+        let base = &builder.frames[place.frame.0];
+        assert_eq!(
+            fixture_span_key_for_generated_node(&index, base.node),
+            Some(nth_span_key(input, word, 0)),
+            "{input}"
+        );
+        assert_eq!(place.slot.numbered_index(), Some(expected), "{input}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn implicit_heads_follow_conversion_and_closed_lists() {
+        assert_implicit_head("lo citka be fa mi", "citka", 2);
+        assert_implicit_head("lo zdani be mi", "zdani", 1);
+        assert_implicit_head("lo se citka be mi", "citka", 2);
+        for (input, linked, head) in [
+            ("lo se ke klama be ta ke'e", 2, 3),
+            ("lo te ke klama be ta ke'e", 2, 4),
+            ("lo se ke klama be fi ta ke'e", 3, 2),
+        ] {
+            assert_implicit_head(input, "klama", head);
+            assert_places(
+                input,
+                &places_for(input),
+                PlaceFrameKind::TanruUnit,
+                "klama",
+                &[("ta", linked)],
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_links_close_in_syntax_order() {
+        use PlaceFrameKind::{Bridi, TanruUnit};
+        for (input, expected) in [
+            (
+                "mi klama be zi'o ti",
+                &[("mi", 1), ("zi'o", 2), ("ti", 3)][..],
+            ),
+            (
+                "mi klama be ce'u be'o fe do",
+                &[("mi", 1), ("ce'u", 2), ("do", 3)],
+            ),
+            ("mi se klama be ta ti", &[("mi", 2), ("ta", 1), ("ti", 3)]),
+            (
+                "mi se ke klama be fi ta ke'e ti",
+                &[("mi", 2), ("ta", 3), ("ti", 1)],
+            ),
+            (
+                "mi se ke klama be ta be'o ke'e do",
+                &[("mi", 3), ("ta", 2), ("do", 1)],
+            ),
+            (
+                "mi te ke klama be ta bei ti be'o ke'e do",
+                &[("mi", 5), ("ta", 2), ("ti", 3), ("do", 4)],
+            ),
+            (
+                "te ke klama be ta bei ti be'o ke'e do",
+                &[("ta", 2), ("ti", 3), ("do", 4)],
+            ),
+            (
+                "mi se te ke klama be ta bei ti be'o ke'e do",
+                &[("mi", 4), ("ta", 2), ("ti", 3), ("do", 5)],
+            ),
+            (
+                "mi do cu ke klama be ta be'o ke'e be fi ti be'o ko'a",
+                &[("mi", 1), ("do", 3), ("ta", 2), ("ti", 4), ("ko'a", 5)],
+            ),
+            (
+                "mi cu ke ke klama be ta be'o ke'e be ti be'o ke'e be tu be'o ko'a",
+                &[("mi", 1), ("ta", 2), ("ti", 3), ("tu", 4), ("ko'a", 5)],
+            ),
+            (
+                "mi cu be tu be'o ke klama be ta be'o ke'e be ti be'o ko'a",
+                &[("mi", 1), ("tu", 4), ("ta", 2), ("ti", 3), ("ko'a", 5)],
+            ),
+        ] {
+            assert_places(input, &places_for(input), TanruUnit, "klama", expected);
+        }
+        let input = "te ke klama be ta bei ti be'o ke'e do";
+        assert_places(input, &places_for(input), Bridi, input, &[("do", 2)]);
+        let input = "mi se klama be ta ti";
+        assert_places(
+            input,
+            &places_for(input),
+            PlaceFrameKind::Converted,
+            "se klama",
+            &[("mi", 1), ("ta", 2), ("ti", 3)],
+        );
     }
 
     /// NUhI children and following BEI links share the existing linked-argument cursor.
