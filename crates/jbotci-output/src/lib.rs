@@ -65,9 +65,13 @@ pub use markdown::{
     render_vlacku_headword_markdown,
 };
 pub use places::{
-    DefinitionPlaceMap, IndexedPlaceSpan, format_definition_line_with_indexed_places,
-    format_definition_line_with_indexed_places_in_scope, format_notes_line_with_indexed_places,
-    format_notes_line_with_indexed_places_in_scope, indexed_place_spans_for_definition_line,
+    DefinitionPlaceMap, IndexedPlaceSpan, PlaceNotation,
+    format_definition_line_with_indexed_places,
+    format_definition_line_with_indexed_places_in_scope,
+    format_definition_line_with_place_notation,
+    format_definition_line_with_place_notation_in_scope, format_notes_line_with_indexed_places,
+    format_notes_line_with_indexed_places_in_scope, format_notes_line_with_place_notation,
+    format_notes_line_with_place_notation_in_scope, indexed_place_spans_for_definition_line,
     indexed_place_spans_for_notes_line,
 };
 pub use recovered::{
@@ -358,6 +362,9 @@ pub struct TreeRenderOptions {
     pub glyphs: GlyphStyle,
     pub show_spans: bool,
     pub show_refs: bool,
+    /// Selects the notation for numbered reference slots; not a wire option.
+    #[serde(skip)]
+    pub place_notation: places::PlaceNotation,
     pub decompose_lujvo: bool,
     pub show_elided: bool,
     /// The orthography of word leaves, including elided words and the rafsi
@@ -406,6 +413,7 @@ impl Default for TreeRenderOptions {
             glyphs: GlyphStyle::default(),
             show_spans: false,
             show_refs: false,
+            place_notation: places::PlaceNotation::Display,
             decompose_lujvo: false,
             show_elided: false,
             orthography: LojbanOrthography::Latin,
