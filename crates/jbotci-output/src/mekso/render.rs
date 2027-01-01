@@ -73,7 +73,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             })?,
             Slot::SumVariable => output.write_all(b"\\sum_{")?,
             Slot::SumRange => output.write_all(b"\\in ")?,
-            Slot::Denominator(_) => output.write_all(b"}{")?,
+            Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
+            Slot::Denominator(FractionKind::Division) => output.write_all(b"}{")?,
             Slot::Exponent => output.write_all(b"^{")?,
             Slot::Index(_) => output.write_all(b"_{")?,
             Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"{")?,
@@ -141,7 +142,14 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 }
                 .as_bytes(),
             ),
-            data!(MeksoExpr::Fraction { .. }) => output.write_all(b"\\frac{"),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => output.write_all(b"\\frac{"),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            }) => Ok(()),
             data!(MeksoExpr::Root { index, .. }) => output.write_all(if index.is_some() {
                 b"\\sqrt[".as_slice()
             } else {
@@ -187,7 +195,10 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 let (_, close) = self.fences.pop().expect("the node opened its fence");
                 output.write_all(close.as_bytes())?
             }
-            data!(MeksoExpr::Fraction { .. }) => output.write_all(b"}")?,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => output.write_all(b"}")?,
             data!(MeksoExpr::Repeat { period, .. }) => {
                 output.write_all(b"\\overline{")?;
                 write_tex_numeral(period, output)?;
@@ -244,7 +255,21 @@ fn structural_height(root: &MeksoExpr) -> u8 {
             | data!(MeksoExpr::Literal { .. })
             | data!(MeksoExpr::Operator { .. })
             | data!(MeksoExpr::Space) => scripts,
-            data!(MeksoExpr::Fraction { .. }) | data!(MeksoExpr::Root { .. }) => 2,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                numerator,
+                denominator,
+                ..
+            }) => {
+                pending.push((numerator, scripts));
+                pending.push((denominator, scripts));
+                scripts
+            }
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            })
+            | data!(MeksoExpr::Root { .. }) => 2,
             data!(MeksoExpr::Row { items, .. }) => {
                 pending.extend(items.iter().map(|item| (item, scripts)));
                 scripts
@@ -1085,6 +1110,9 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.start(MathmlTag::Mrow)?;
             }
             Slot::SumRange => self.sink.token(MathmlTag::Mo, MathmlText::Plain("∈"))?,
+            Slot::Denominator(FractionKind::Literal) => {
+                self.sink.token(MathmlTag::Mo, MathmlText::Plain("/"))?
+            }
             Slot::Operand(operator) => self.sink.token(
                 MathmlTag::Mo,
                 MathmlText::Plain(match operator {
@@ -1139,7 +1167,14 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 MeksoPrefix::GreaterThan => ">",
             }),
             data!(MeksoExpr::Vector { .. }) => self.open_fence("["),
-            data!(MeksoExpr::Fraction { .. }) => self.sink.start(MathmlTag::Mfrac),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => self.sink.start(MathmlTag::Mfrac),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            }) => self.sink.start(MathmlTag::Mrow),
             data!(MeksoExpr::Power { .. }) => self.sink.start(MathmlTag::Msup),
             data!(MeksoExpr::Root { index, .. }) => self.sink.start(if index.is_some() {
                 MathmlTag::Mroot
@@ -1176,7 +1211,14 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.close_fence(")")?;
                 self.sink.end(MathmlTag::Mrow)?
             }
-            data!(MeksoExpr::Fraction { .. }) => self.sink.end(MathmlTag::Mfrac)?,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => self.sink.end(MathmlTag::Mfrac)?,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            }) => self.sink.end(MathmlTag::Mrow)?,
             data!(MeksoExpr::Power { .. }) => self.sink.end(MathmlTag::Msup)?,
             data!(MeksoExpr::Root { index, .. }) => self.sink.end(if index.is_some() {
                 MathmlTag::Mroot

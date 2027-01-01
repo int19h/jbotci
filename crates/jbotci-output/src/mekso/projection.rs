@@ -3996,6 +3996,10 @@ fn chain(left: MeksoExpr, operator: HorizontalOperator, right: MeksoExpr) -> Mek
 #[ensures(true)]
 fn fence_chain_operand(expression: MeksoExpr, parent_level: u8, right: bool) -> MeksoExpr {
     match expression.as_data() {
+        data!(MeksoExpr::Fraction {
+            kind: FractionKind::Literal,
+            ..
+        }) if parent_level != 1 => parenthesized(expression),
         data!(MeksoExpr::Chain { links, .. }) => {
             let child_level = links[0].operator.level();
             if parent_level == 0
@@ -4058,12 +4062,16 @@ fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr 
     })
 }
 
-/// Parentheses after a sign. A fraction, power or subscript stays bare:
-/// `−\frac{a}{b}` and `−x^2` already read as the negation of the whole.
+/// Parentheses after a sign keep a literal slash fraction together; a
+/// stacked division, power or subscript stays bare.
 #[requires(true)]
 #[ensures(true)]
 fn signed_body(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
+        data!(MeksoExpr::Fraction {
+            kind: FractionKind::Literal,
+            ..
+        }) => parenthesized(expression),
         data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
@@ -4205,6 +4213,17 @@ fn parse_pa_items(
         _ => (false, body),
     };
     let mut expression = parse_unsigned_pa(body, body_first, occurrences)?;
+    if (percent || sign.is_some())
+        && matches!(
+            expression.as_data(),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            })
+        )
+    {
+        expression = parenthesized(expression);
+    }
     if percent {
         let cehi = token_words(body_first, body.len()..body.len() + 1);
         expression = row(vec![expression, operator_symbol("%", cehi)]);
@@ -5533,6 +5552,25 @@ mod tests {
         crate::mekso::append_mekso_linear(&project(source, acceptance_options()), &mut output)
             .expect("linear");
         String::from_utf8(output).expect("UTF-8")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn literal_fraction_has_a_slash_in_each_form() {
+        for (source, tex, linear) in [
+            ("li pa fi'u re", "1/2", "1/2"),
+            ("li fi'u re", "1/2", "1/2"),
+            ("li pa fi'u re ce'i", "(1/2)\\%", "(1/2)%"),
+            ("li ni'u pa fi'u re", "-(1/2)", "−(1/2)"),
+        ] {
+            assert!(render(source).contains(tex), "{source}");
+            assert!(render_linear(source).contains(linear), "{source}");
+            let math = formula_mathml(source).join("");
+            assert!(math.contains("<mo>/</mo>"), "{source}");
+            assert!(!math.contains("<mfrac>"), "{source}");
+        }
+        assert!(formula_mathml("li pa fe'i re").join("").contains("<mfrac>"));
     }
 
     #[test]
