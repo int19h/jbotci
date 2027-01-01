@@ -5135,6 +5135,8 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn joined_text_groups_optional_marks() {
+        let output = render_refs("mi klama je pu'u do klama kei ti", false);
+        assert!(output.contains("[k₁⟨2⟩→] Cmavo \"ti\""), "{output}");
         let output = render_refs("mi prami je xebni tu'a le cidjrpitsa", false);
         assert!(output.contains("p⟨1⟩→ x⟨1⟩→ Cmavo \"mi\""), "{output}");
         assert!(output.contains("[p⟨2⟩→] x⟨2⟩→ LaheSumti {"), "{output}");

@@ -44,6 +44,7 @@ pub struct JoinLabel {
 #[requires(true)]
 #[ensures(true)]
 fn join_label(
+    tree: &TreeValue,
     discourse: &DiscourseReferences,
     route: Option<jbotci_semantics::references::UseProjection>,
     places: &PlaceAnalysis,
@@ -67,20 +68,32 @@ fn join_label(
             if r.join != reading.join || r.rank != reading.rank {
                 continue;
             }
-            let Some(node) = displayed_place_frame_source_from_names(
-                places.frame(path.map_or(a.frame, |p| p.origin))?,
-                names,
-            ) else {
+            // Count each terminal route, including sides without a marker.
+            // Only the bracket endpoints depend on which marks the view prints.
+            let frame = places.frame(path.map_or(a.frame, |p| p.origin))?;
+            if !matches!(
+                frame.propagation,
+                jbotci_semantics::references::PlaceFramePropagation::None
+            ) {
                 continue;
-            };
+            }
+            let visible = displayed_place_frame_source_from_names(frame, names);
+            let word = visible
+                .and_then(|node| names.get(&node))
+                .map(|n| n.lookup_word.clone())
+                .or_else(|| {
+                    word_for_syntax_id(tree, frame.node).map(|w| canonicalize_text(&w.text))
+                })
+                .unwrap_or_else(|| "predicate".to_owned());
             let label = format!(
-                "{} x{}",
-                names.get(&node)?.lookup_word,
+                "{word} x{}",
                 path.map_or(a.slot.numbered_index()?, |p| p.place.get())
             );
             if r.shared_only {
-                first.get_or_insert((*id, path));
-                last = Some((*id, path));
+                if visible.is_some() {
+                    first.get_or_insert((*id, path));
+                    last = Some((*id, path));
+                }
                 optional.push(label);
             } else {
                 required.push(label);
@@ -439,6 +452,7 @@ impl ReferenceDisplayModel {
                     .clone();
                     let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
                     place_name.join = join_label(
+                        tree,
                         discourse,
                         path,
                         analysis.place_analysis(),

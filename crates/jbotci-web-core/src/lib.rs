@@ -11982,6 +11982,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn joined_blocks_explain_optional_places() {
+        let reused = parse_success("mi klama be ta ti .i do go'i je tavla tu");
+        let marker = block_marker(&reused, "tu", ReferenceMarkerRole::Referent, "t<2>");
+        assert_eq!(
+            marker.label.join.as_ref().unwrap().hint,
+            "klama x3 + tavla x2 / tavla x2 only"
+        );
         let success = parse_success("mi prami je xebni tu'a le cidjrpitsa");
         for key in ["p<2>", "x<2>"] {
             let markers = success
