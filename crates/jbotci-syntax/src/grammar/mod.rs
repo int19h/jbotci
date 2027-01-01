@@ -17609,6 +17609,45 @@ mod recovery_lifetime_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn strict_w_context_work_stops_at_shared_tails() {
+        let mut previous: Option<crate::RecoveryWork> = None;
+        for size in [32usize, 64, 128] {
+            let source = format!("mi klama {}", "lo nu mi klama ".repeat(size));
+            let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+            let run = with_recovery_work(|| {
+                crate::parse_syntax_tree_with_source_and_options(
+                    &words,
+                    &source,
+                    &ParseOptions::default(),
+                )
+            });
+            assert!(run.result.is_ok(), "W({size}) must parse strictly");
+            assert!(run.work.context_comparison_requests > 0);
+            assert!(run.work.context_shared_tail_stops > 0);
+            if let Some(before) = previous {
+                for (a, b) in [
+                    (
+                        before.context_comparison_requests,
+                        run.work.context_comparison_requests,
+                    ),
+                    (
+                        before.context_value_comparisons,
+                        run.work.context_value_comparisons,
+                    ),
+                ] {
+                    assert!(
+                        u128::from(b) * 100 <= u128::from(a) * 225,
+                        "W({size}): {a} -> {b}"
+                    );
+                }
+            }
+            previous = Some(run.work);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovery_growth_families_reject_eof_without_full_reports() {
         let mut previous: Option<(&'static str, crate::RecoveryWork)> = None;
         for family in ["L", "U", "K"] {
