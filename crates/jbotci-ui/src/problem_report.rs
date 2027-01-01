@@ -358,12 +358,45 @@ extern "C" {
     pub(super) fn restore_report_focus();
 }
 
+/// Register the button label in the page find view.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn problem_report_button(report: ProblemReport) -> PageFindNode {
+    page_find_wrap(page_find_text("Report this problem"), move |children| {
+        let report = report.clone();
+        rsx! { ProblemReportButton { report, {children} } }
+    })
+}
+
+/// Append a report button to a searchable message when reporting is available.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn problem_report_notice(
+    notice: PageFindNode,
+    report: Option<ProblemReport>,
+) -> PageFindNode {
+    let button = if cfg!(target_arch = "wasm32") {
+        report
+            .map(problem_report_button)
+            .unwrap_or_else(page_find_empty)
+    } else {
+        page_find_empty()
+    };
+    page_find_wrap(
+        page_find_seq(vec![notice, button]),
+        |children| rsx! { div { {children} } },
+    )
+}
+
 /// Open a report without sending or saving its contents.
 #[allow(non_snake_case)]
 #[bityzba::requires(true)]
 #[bityzba::ensures(true)]
 #[dioxus::prelude::component]
-pub(super) fn ProblemReportButton(report: ProblemReport) -> dioxus::prelude::Element {
+pub(super) fn ProblemReportButton(
+    report: ProblemReport,
+    children: dioxus::prelude::Element,
+) -> dioxus::prelude::Element {
     use dioxus::prelude::*;
     let mut report_dialog = use_context::<Signal<Option<String>>>();
     rsx! {
@@ -371,7 +404,7 @@ pub(super) fn ProblemReportButton(report: ProblemReport) -> dioxus::prelude::Ele
             #[cfg(target_arch = "wasm32")]
             remember_report_trigger();
             report_dialog.set(Some(report.text()));
-        }, "Report this problem" }
+        }, {children} }
     }
 }
 

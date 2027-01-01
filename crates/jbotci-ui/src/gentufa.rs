@@ -924,6 +924,12 @@ pub(super) fn render_block_reference_height_sizer(block: &GentufaBlock) -> Eleme
     }
 }
 
+pub(super) type ExportFailure = Option<(
+    GentufaResultSerial,
+    String,
+    Option<super::problem_report::ProblemReport>,
+)>;
+
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
@@ -936,14 +942,13 @@ fn BlocksExportLinks(
     export_task: Signal<Option<LatestAsyncTask>>,
     report_template: Option<super::problem_report::ProblemReport>,
     result_serial: GentufaResultSerial,
+    mut failure: Signal<ExportFailure>,
 ) -> Element {
-    let mut failure = use_signal(|| None::<(String, Option<super::problem_report::ProblemReport>)>);
-    use_effect(use_reactive((&result_serial,), move |_| failure.set(None)));
     let svg_layout = export_layout.clone();
     let png_layout = export_layout.clone();
     let svg_report = report_template.clone();
     rsx! {
-        span { class: "blocks-svg-link",
+        span {
             button { class: "export-link", r#type: "button",
                 onclick: move |_| {
                     let layout = svg_layout.clone();
@@ -952,7 +957,7 @@ fn BlocksExportLinks(
                     cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
                     spawn_latest_tracked(export_task, activity, AsyncTaskKind::Export, async move {
                         if let Err(error) = download_gentufa_blocks_svg_result(layout, export_show_glosses, export_orthography).await {
-                            failure.set(Some((error.clone(), report.map(|report| report.with_data(data! { error: Some(error) })))));
+                            failure.set(Some((result_serial, error.clone(), report.map(|report| report.with_data(data! { error: Some(error) })))));
                         }
                     });
                 }, "SVG"
@@ -965,18 +970,12 @@ fn BlocksExportLinks(
                     cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
                     spawn_latest_tracked(export_task, activity, AsyncTaskKind::Export, async move {
                         if let Err(error) = download_gentufa_blocks_png_result(layout, export_show_glosses, export_orthography).await {
-                            failure.set(Some((error.clone(), report.map(|report| report.with_data(data! { error: Some(error) })))));
+                            failure.set(Some((result_serial, error.clone(), report.map(|report| report.with_data(data! { error: Some(error) })))));
                         }
                     });
                 }, "PNG"
             }
-            if let Some((error, report)) = failure.read().clone() {
-                span { class: "spa-error", "{error}"
-                    if cfg!(target_arch = "wasm32") {
-                        if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
-                    }
-                }
-            }
+
         }
     }
 }
@@ -2151,6 +2150,7 @@ pub(super) struct GentufaResultSignals {
     pub(super) reference_hover: Signal<ReferenceInteractionState>,
     pub(super) activity: Signal<AsyncActivityState>,
     pub(super) export_task: Signal<Option<LatestAsyncTask>>,
+    pub(super) export_failure: Signal<ExportFailure>,
 }
 
 /// The values of the gentufa result region that decide what it shows.
@@ -2182,8 +2182,8 @@ pub(super) fn gentufa_result_view(
 ) -> PageFindView {
     let content = match result {
         GentufaWebResult::Blank => page_find_empty(),
-        GentufaWebResult::Error(error) => page_find_wrap(
-            diagnostics_pane_view(
+        GentufaWebResult::Error(error) => {
+            let notice = diagnostics_pane_view(
                 &error.diagnostics,
                 source,
                 Some(error.message.as_str()),
@@ -2193,18 +2193,12 @@ pub(super) fn gentufa_result_view(
                 signals.pending_cukta_scroll,
                 base_path,
                 values.orthography,
-            ),
-            move |children| {
-                let report = report.clone();
-                rsx! { section { class: "result-section error-section", {children}
-                    if cfg!(target_arch = "wasm32") {
-                        if let Some(report) = report {
-                            super::problem_report::ProblemReportButton { report }
-                        }
-                    }
-                } }
-            },
-        ),
+            );
+            page_find_wrap(
+                super::problem_report::problem_report_notice(notice, report),
+                |children| rsx! { section { class: "result-section error-section", {children} } },
+            )
+        }
         GentufaWebResult::Success(success) => {
             gentufa_success_view(success, source, signals, values, base_path, route)
         }
@@ -2276,6 +2270,7 @@ fn gentufa_success_view(
             reference_hover,
             signals.activity,
             signals.export_task,
+            signals.export_failure,
             values.result_serial,
             route.as_ref().map(|route| {
                 super::problem_report::ProblemReport::failure(base_path, route, String::new())
@@ -3266,6 +3261,7 @@ pub(super) fn gentufa_blocks_view(
     reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
+    export_failure: Signal<ExportFailure>,
     result_serial: GentufaResultSerial,
     report_template: Option<super::problem_report::ProblemReport>,
 ) -> PageFindNode {
@@ -3313,15 +3309,33 @@ pub(super) fn gentufa_blocks_view(
         );
     }
     let export_layout = layout.clone();
+    let export_notice = export_failure
+        .read()
+        .clone()
+        .filter(|(serial, _, _)| *serial == result_serial)
+        .map(|(_, error, report)| {
+            page_find_wrap(
+                super::problem_report::problem_report_notice(page_find_text(error), report),
+                |children| rsx! { span { class: "spa-error", {children} } },
+            )
+        })
+        .unwrap_or_else(page_find_empty);
+    let export_controls = page_find_wrap(
+        page_find_seq(vec![
+            page_find_excluded(PageFindExclusion::Control, move || {
+                rsx! { BlocksExportLinks {
+                    export_layout: (*export_layout).clone(),
+                    export_show_glosses: show_glosses,
+                    export_orthography: orthography,
+                    activity, export_task, report_template: report_template.clone(), result_serial, failure: export_failure,
+                } }
+            }),
+            export_notice,
+        ]),
+        |children| rsx! { span { class: "blocks-svg-link", {children} } },
+    );
     let content = page_find_seq(vec![
-        page_find_excluded(PageFindExclusion::Control, move || {
-            rsx! { BlocksExportLinks {
-                export_layout: (*export_layout).clone(),
-                export_show_glosses: show_glosses,
-                export_orthography: orthography,
-                activity, export_task, report_template: report_template.clone(), result_serial,
-            } }
-        }),
+        export_controls,
         page_find_wrap(page_find_seq(grid), move |children| {
             rsx! {
                 div {

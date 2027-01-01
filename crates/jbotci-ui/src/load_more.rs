@@ -892,14 +892,7 @@ impl LoadMore {
         if let Some(error) = &self.failure {
             let notice = load_more_error_view(error);
             let report = self.failure_report.clone();
-            children.push(page_find_wrap(notice, move |children| {
-                let report = report.clone();
-                rsx! { div { {children}
-                    if cfg!(target_arch = "wasm32") {
-                        if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
-                    }
-                } }
-            }));
+            children.push(super::problem_report::problem_report_notice(notice, report));
         }
     }
 }

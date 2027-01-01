@@ -2000,16 +2000,10 @@ pub(super) fn cukta_main_view(
             page_find_text(message.as_str()),
             |children| rsx! { div { class: "spa-error", {children} } },
         ),
-        CuktaPageKind::Error { message } => {
-            page_find_wrap(page_find_text(message.as_str()), move |children| {
-                let report = report.clone();
-                rsx! { div { class: "spa-error", {children}
-                    if cfg!(target_arch = "wasm32") {
-                        if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
-                    }
-                } }
-            })
-        }
+        CuktaPageKind::Error { message } => page_find_wrap(
+            super::problem_report::problem_report_notice(page_find_text(message.as_str()), report),
+            |children| rsx! { div { class: "spa-error", {children} } },
+        ),
     };
     freeze_page_find_view(content)
 }
@@ -2323,14 +2317,10 @@ fn cukta_search_view(
     })];
     if let Some(message) = message {
         let notice = semantic_search_message_view("dictionary-empty cll-search-message", message);
-        children.push(page_find_wrap(notice, move |children| {
-            let report = report.clone();
-            rsx! { div { {children}
-                if cfg!(target_arch = "wasm32") {
-                    if let Some(report) = report { super::problem_report::ProblemReportButton { report } }
-                }
-            } }
-        }));
+        children.push(super::problem_report::problem_report_notice(
+            notice,
+            report.clone(),
+        ));
     }
     children.push(page_find_wrap(
         page_find_seq(

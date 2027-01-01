@@ -151,6 +151,7 @@ pub(crate) fn gentufa_test_view(
             reference_hover: use_signal(ReferenceInteractionState::default),
             activity: use_signal(AsyncActivityState::default),
             export_task: use_signal(|| None),
+            export_failure: use_signal(|| None),
         },
         values,
         "",
@@ -1783,4 +1784,27 @@ fn step_find_host(
         })
         .collect();
     update_page_find_active(state, route, direction, &matches);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn report_button_label_in_error_pane_is_indexed() {
+    let report = new!(struct super::problem_report::ProblemReport {
+        version: "1".into(), browser: "test".into(), page: None,
+        error: Some("worker failed".into()), text: None,
+    });
+    let view = freeze_page_find_view(page_find_wrap(
+        page_find_seq(vec![
+            page_find_text("worker failed"),
+            super::problem_report::problem_report_button(report),
+        ]),
+        |children| rsx! { div { class: "spa-error", {children} } },
+    ));
+    let texts = page_find_view_content(&view)
+        .leaves
+        .iter()
+        .map(|leaf| leaf.text.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["worker failed", "Report this problem"]);
 }

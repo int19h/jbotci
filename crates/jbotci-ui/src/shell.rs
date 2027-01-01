@@ -469,6 +469,7 @@ pub(super) fn AppShell() -> Element {
     let gentufa_active_diagnostic = use_signal(|| None::<ActiveDiagnosticTarget>);
     let gentufa_input_diagnostic_tooltip = use_signal(|| None::<DiagnosticInputTooltip>);
     let export_task = use_signal(|| None::<LatestAsyncTask>);
+    let export_failure = use_signal(|| None);
     let mut pending_local_route_writes = use_signal(PendingLocalRouteWrites::default);
 
     let settings_value = *settings.read();
@@ -533,6 +534,7 @@ pub(super) fn AppShell() -> Element {
         gentufa_display,
         reference_hover,
         export_task,
+        export_failure,
         cukta_page,
         cukta_draft_state,
         cukta_committed_state,
@@ -1971,6 +1973,7 @@ pub(super) struct RoutePageSignals {
     pub(super) gentufa_display: Signal<GentufaDisplayState>,
     pub(super) reference_hover: Signal<ReferenceInteractionState>,
     pub(super) export_task: Signal<Option<LatestAsyncTask>>,
+    pub(super) export_failure: Signal<super::gentufa::ExportFailure>,
     pub(super) cukta_page: Signal<CuktaAsyncPageState>,
     pub(super) cukta_draft_state: Signal<CuktaWebState>,
     pub(super) cukta_committed_state: Signal<CuktaWebState>,
@@ -2054,6 +2057,7 @@ pub(super) fn route_find_view(
                     reference_hover: pages.reference_hover,
                     activity: pages.activity,
                     export_task: pages.export_task,
+                    export_failure: pages.export_failure,
                 },
                 GentufaResultValues {
                     diagnostics_open: *pages.gentufa_diagnostics_open.read(),

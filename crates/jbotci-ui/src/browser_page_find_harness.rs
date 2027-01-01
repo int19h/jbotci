@@ -322,6 +322,7 @@ fn use_host_route_page_signals(case: &str) -> (Signal<AppRoute>, RoutePageSignal
         }),
         reference_hover: use_signal(ReferenceInteractionState::default),
         export_task: use_signal(|| None),
+        export_failure: use_signal(|| None),
         cukta_page,
         cukta_draft_state,
         cukta_committed_state,

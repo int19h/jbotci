@@ -2196,17 +2196,10 @@ pub(super) fn vlacku_page_view(
                             .clone()
                             .unwrap_or_else(|| message.clone()),
                     );
-                    children.push(page_find_wrap(notice, move |children| {
-                        let report = report.clone();
-                        rsx! {
-                            div {
-                                {children}
-                                if cfg!(target_arch = "wasm32") {
-                                    super::problem_report::ProblemReportButton { report }
-                                }
-                            }
-                        }
-                    }));
+                    children.push(super::problem_report::problem_report_notice(
+                        notice,
+                        Some(report),
+                    ));
                 } else {
                     children.push(notice);
                 }

@@ -1129,18 +1129,11 @@ pub(super) fn gimfihi_results_view(
             error.clone(),
         );
         children.push(page_find_wrap(
-            page_find_text(error.as_str()),
-            move |children| {
-                let report = report.clone();
-                rsx! {
-                    div { class: "spa-error dictionary-error",
-                        {children}
-                        if cfg!(target_arch = "wasm32") {
-                            super::problem_report::ProblemReportButton { report }
-                        }
-                    }
-                }
-            },
+            super::problem_report::problem_report_notice(
+                page_find_text(error.as_str()),
+                Some(report),
+            ),
+            |children| rsx! { div { class: "spa-error dictionary-error", {children} } },
         ));
     }
     if gimfihi_state_has_any_source_word(committed_state) {
