@@ -10,6 +10,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-dictionary/src/places.rs:AliasPlace::Several",
+        "A name of several places has no number to restrict.",
+    ),
+    (
         "crates/jbotci-output/src/mekso/letters.rs:Base::Latin",
         "The alphabet enum lists each allowed letter.",
     ),
