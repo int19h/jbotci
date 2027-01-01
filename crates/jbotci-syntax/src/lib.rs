@@ -5992,11 +5992,11 @@ mod tests {
             }
             Ok("parse") => {}
             _ => {
-                // A parser loop can miss cancellation, so keep the deadline in the parent.
+                // A busy runner once needed over 10 seconds (#1412); only an endless loop needs 120.
                 let mut child = recovery_quote_child("parse");
                 let status = super::test_child_deadline::wait_for_test_child(
                     &mut child,
-                    std::time::Duration::from_secs(10),
+                    std::time::Duration::from_secs(120),
                 )
                 .expect("the recovered syntax probe exits before its deadline");
                 assert_eq!(

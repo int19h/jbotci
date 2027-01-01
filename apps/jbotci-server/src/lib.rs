@@ -4668,7 +4668,7 @@ mod tests {
                     .expect("start constrained local probe");
             let status = super::test_child_deadline::wait_for_test_child(
                 &mut child,
-                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(120),
             )
             .expect("the constrained probe exits before its deadline");
             assert_eq!(

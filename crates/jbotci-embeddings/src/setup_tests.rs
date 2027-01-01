@@ -15,12 +15,12 @@
 // Any other socket error reports its cause.
 
 use super::*;
+use jbotci_test_helpers::stub_io::hang_failure_text;
 use std::io::{Seek, SeekFrom};
 use std::net::TcpListener;
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::thread::JoinHandle;
-use xtask_common::stub_io::hang_failure_text;
 
 #[requires(true)]
 #[ensures(true)]
@@ -133,7 +133,7 @@ fn read_pack_line_for(
     use std::cell::Cell;
     use std::ops::ControlFlow;
     let progressed = Cell::new(std::time::Instant::now());
-    xtask_common::stub_io::read_bytes_loop(
+    jbotci_test_helpers::stub_io::read_bytes_loop(
         stream,
         |_| {
             if stop.load(AtomicOrdering::Acquire) {
@@ -168,7 +168,7 @@ fn read_pack_line_for(
             }
         },
         |error| {
-            if xtask_common::stub_io::is_poll_stall(&error) {
+            if jbotci_test_helpers::stub_io::is_poll_stall(&error) {
                 ControlFlow::Continue(())
             } else {
                 ControlFlow::Break(new!(PackRead::Broken(socket_error_text(&error))))
@@ -309,7 +309,7 @@ fn write_pack_bytes_for(
     use std::cell::Cell;
     use std::ops::ControlFlow;
     let progressed = Cell::new(std::time::Instant::now());
-    xtask_common::stub_io::write_bytes_loop(
+    jbotci_test_helpers::stub_io::write_bytes_loop(
         stream,
         bytes,
         || {
@@ -334,7 +334,7 @@ fn write_pack_bytes_for(
             ))
         },
         |error| {
-            if xtask_common::stub_io::is_poll_stall(&error) {
+            if jbotci_test_helpers::stub_io::is_poll_stall(&error) {
                 if !stop.load(AtomicOrdering::Acquire) {
                     raise_pack_signal(progress, wake, PackSignal::WriteStalled);
                 }
@@ -364,7 +364,7 @@ fn read_pack_response_header_for(
 ) -> String {
     use std::ops::ControlFlow;
     let started = now();
-    xtask_common::stub_io::read_bytes_loop(
+    jbotci_test_helpers::stub_io::read_bytes_loop(
         stream,
         |_| {
             if now().saturating_duration_since(started) >= limit {
@@ -389,7 +389,7 @@ fn read_pack_response_header_for(
             String::from_utf8_lossy(&bytes).into_owned()
         },
         |error| {
-            if xtask_common::stub_io::is_poll_stall(&error) {
+            if jbotci_test_helpers::stub_io::is_poll_stall(&error) {
                 ControlFlow::Continue(())
             } else {
                 panic!("the pack response header failed: {error}")
@@ -465,7 +465,7 @@ impl std::io::Read for ResetOnce {
 #[ensures(true)]
 fn read_pack_line_returns_to_the_stop_flag_on_persistent_interrupts() {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut reader = xtask_common::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
+    let mut reader = jbotci_test_helpers::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
     match read_pack_line(&mut reader, &stop).into_data() {
         data!(PackRead::Stopped) => {}
         _ => panic!("the pack line returns to the stop flag"),
@@ -530,7 +530,7 @@ fn read_pack_response_header_reaches_a_100_ms_limit_on_persistent_interrupts() {
 #[requires(true)]
 #[ensures(true)]
 fn write_pack_bytes_keeps_the_offset_across_interrupts() {
-    let mut writer = xtask_common::stub_io::ScriptedWrite::new(vec![
+    let mut writer = jbotci_test_helpers::stub_io::ScriptedWrite::new(vec![
         Err(std::io::ErrorKind::Interrupted),
         Ok(1),
         Err(std::io::ErrorKind::Interrupted),
@@ -574,7 +574,7 @@ fn write_pack_bytes_rejects_a_write_after_the_deadline() {
 #[ensures(true)]
 fn write_pack_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut writer = xtask_common::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
+    let mut writer = jbotci_test_helpers::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
     let progress = Mutex::new(fresh_pack_progress());
     let wake = Condvar::new();
     match write_pack_bytes(&mut writer, b"abcd", &stop, &progress, &wake).into_data() {
@@ -589,7 +589,7 @@ fn write_pack_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
 #[ensures(true)]
 fn read_pack_file_chunk_returns_an_interrupt() {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut reader = xtask_common::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
+    let mut reader = jbotci_test_helpers::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
     let mut buf = [0_u8; 8];
     let error = read_pack_file_chunk(&mut reader, &mut buf, &stop)
         .expect_err("one interrupt is the file read error");
@@ -603,7 +603,7 @@ fn read_pack_file_chunk_returns_an_interrupt() {
 fn call_until_stop_returns_one_interrupt() {
     let stop = Arc::new(AtomicBool::new(false));
     let mut calls = 0_u32;
-    let error = xtask_common::stub_io::call_until_stop(&stop, || {
+    let error = jbotci_test_helpers::stub_io::call_until_stop(&stop, || {
         calls += 1;
         stop.store(true, AtomicOrdering::Release);
         Err(std::io::Error::new(
@@ -674,7 +674,7 @@ fn read_pack_line_retries_an_interrupted_read() {
     // One interrupt comes before each byte.
     // A read path that stops on Interrupted fails this test.
     let head = b"GET /pack HTTP/1.1\r\n";
-    let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(head);
+    let mut reader = jbotci_test_helpers::stub_io::InterruptBeforeEachByte::new(head);
     let stop = AtomicBool::new(false);
     match read_pack_line(&mut reader, &stop).into_data() {
         data!(PackRead::Line(text)) => assert_eq!(text, "GET /pack HTTP/1.1\r\n"),
@@ -754,7 +754,7 @@ impl PackServer {
     #[requires(root.is_dir())]
     #[ensures(ret.worker.is_some())]
     fn start(root: PathBuf) -> Self {
-        let listener = xtask_common::stub_io::bind_loopback(TcpListener::bind)
+        let listener = jbotci_test_helpers::stub_io::bind_loopback(TcpListener::bind)
             .expect("bind the pack server to a free loopback port");
         listener.set_nonblocking(true).unwrap_or_else(|error| {
             panic!("the pack server socket accepts nonblocking mode: {error}")
@@ -803,7 +803,7 @@ impl PackServer {
                         // Set this socket to blocking mode before the read.
                         // The socket timeout is 100 milliseconds.
                         // An interrupt returns to the stop flag.
-                        if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        if !jbotci_test_helpers::stub_io::call_until_stop(&worker_stop, || {
                             stream.set_nonblocking(false)
                         })
                         .map_err(|error| {
@@ -813,7 +813,7 @@ impl PackServer {
                         })? {
                             break;
                         }
-                        if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        if !jbotci_test_helpers::stub_io::call_until_stop(&worker_stop, || {
                             stream.set_read_timeout(Some(PACK_SOCKET_POLL))
                         })
                         .map_err(|error| {
@@ -821,7 +821,7 @@ impl PackServer {
                         })? {
                             break;
                         }
-                        if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        if !jbotci_test_helpers::stub_io::call_until_stop(&worker_stop, || {
                             stream.set_write_timeout(Some(PACK_SOCKET_POLL))
                         })
                         .map_err(|error| {
@@ -1188,7 +1188,7 @@ fn wait_for_pack_milestone(
 #[requires(true)]
 #[ensures(ret.starts_with("the pack server thread panicked"))]
 fn pack_server_panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    xtask_common::stub_io::prefixed_panic_message(
+    jbotci_test_helpers::stub_io::prefixed_panic_message(
         payload.as_ref(),
         "the pack server thread panicked",
     )
@@ -1465,7 +1465,7 @@ fn pack_receive_step(read: std::io::Result<usize>) -> PackReceiveStep {
         Ok(count) => new!(PackReceiveStep::Bytes(count)),
         Err(error)
             if error.kind() == std::io::ErrorKind::Interrupted
-                || xtask_common::stub_io::is_poll_stall(&error) =>
+                || jbotci_test_helpers::stub_io::is_poll_stall(&error) =>
         {
             new!(PackReceiveStep::Retry)
         }

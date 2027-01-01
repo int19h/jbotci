@@ -13,8 +13,8 @@ use jbotci_syntax::{
     ParseOptions, SyntaxRecoveryItem, Token, generated_model,
     parse_syntax_tree_recovered_with_source_and_options, parse_syntax_tree_with_source_and_options,
 };
+use jbotci_test_helpers::tree_comparison::remove_source_span_fields;
 use vec1::Vec1;
-use xtask_common::tree_comparison::remove_source_span_fields;
 
 const JBOPONEI: &str = "(jboponei)";
 

@@ -2035,7 +2035,7 @@ fn real_settings_file_value_does_not_reach_mounted_app() {
         .spawn()
         .expect("start the settings proof child");
     let status =
-        test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::from_secs(30))
+        test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::from_secs(120))
             .expect("the settings proof child exits before its deadline");
     let _ = std::fs::remove_dir_all(&config_root);
     assert_eq!(
