@@ -15059,6 +15059,15 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
     let Some(expectation) = &fixture.test_case.expectations.syntax else {
         return FacetResult::skipped("fixture has no syntax expectation");
     };
+    let diagnostics_for = |status| {
+        expectation.diagnostics.as_ref().filter(|_| {
+            expectation.status == status
+                || expectation
+                    .xfail
+                    .as_ref()
+                    .is_some_and(|xfail| xfail.accepted_status == status)
+        })
+    };
     let dialect = match fixture.test_case.dialect_definition() {
         Ok(dialect) => dialect,
         Err(error) => return FacetResult::failed(format!("dialect error: {error}")),
@@ -15081,43 +15090,42 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
     let words = match attempt.result {
         Ok(words) => words,
         Err(error) => {
-            if expectation.status == ExpectationStatus::Failure
-                || expectation
-                    .xfail
-                    .as_ref()
-                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Failure)
-            {
-                if let Some(expected_diagnostics) = &expectation.diagnostics {
-                    let mut actual = morphology_warning_diagnostics.clone();
-                    actual.extend(morphology_error_diagnostic_expectation_items(
-                        &fixture.test_case.lojban,
-                        &error,
+            if let Some(expected_diagnostics) = diagnostics_for(ExpectationStatus::Failure) {
+                let mut actual = morphology_warning_diagnostics.clone();
+                actual.extend(morphology_error_diagnostic_expectation_items(
+                    &fixture.test_case.lojban,
+                    &error,
+                ));
+                if *expected_diagnostics != actual {
+                    return FacetResult::failed(format!(
+                        "syntax-blocking morphology diagnostics mismatch: expected {:?}, got {actual:?}",
+                        expected_diagnostics
                     ));
-                    if *expected_diagnostics != actual {
-                        return FacetResult::failed(format!(
-                            "syntax-blocking morphology diagnostics mismatch: expected {:?}, got {actual:?}",
-                            expected_diagnostics
-                        ));
-                    }
                 }
             }
-            return match expectation.status {
-                ExpectationStatus::Failure => {
-                    syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
-                        .unwrap_or_else(FacetResult::passed)
-                }
-                ExpectationStatus::Success => {
-                    syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
-                        .unwrap_or_else(|| {
-                            FacetResult::failed(format!(
-                                "syntax blocked by morphology error: {error}"
-                            ))
-                        })
-                }
-                ExpectationStatus::Pending | ExpectationStatus::NotApplicable => {
-                    FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
-                }
-            };
+            return finish_syntax_fixture(
+                fixture,
+                match expectation.status {
+                    ExpectationStatus::Failure => {
+                        syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
+                            .unwrap_or_else(FacetResult::passed)
+                    }
+                    ExpectationStatus::Success => {
+                        syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
+                            .unwrap_or_else(|| {
+                                FacetResult::failed(format!(
+                                    "syntax blocked by morphology error: {error}"
+                                ))
+                            })
+                    }
+                    ExpectationStatus::Pending | ExpectationStatus::NotApplicable => {
+                        FacetResult::skipped(format!(
+                            "syntax expectation is {:?}",
+                            expectation.status
+                        ))
+                    }
+                },
+            );
         }
     };
 
@@ -15127,24 +15135,17 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
         &syntax_options,
     ) {
         Ok(parsed) => {
-            if expectation.status == ExpectationStatus::Success
-                || expectation
-                    .xfail
-                    .as_ref()
-                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Success)
-            {
-                if let Some(expected_diagnostics) = &expectation.diagnostics {
-                    let mut actual = morphology_warning_diagnostics.clone();
-                    actual.extend(syntax_warning_diagnostic_expectation_items(
-                        &fixture.test_case.lojban,
-                        &parsed.warnings,
+            if let Some(expected_diagnostics) = diagnostics_for(ExpectationStatus::Success) {
+                let mut actual = morphology_warning_diagnostics.clone();
+                actual.extend(syntax_warning_diagnostic_expectation_items(
+                    &fixture.test_case.lojban,
+                    &parsed.warnings,
+                ));
+                if *expected_diagnostics != actual {
+                    return FacetResult::failed(format!(
+                        "syntax diagnostics mismatch: expected {:?}, got {actual:?}",
+                        expected_diagnostics
                     ));
-                    if *expected_diagnostics != actual {
-                        return FacetResult::failed(format!(
-                            "syntax diagnostics mismatch: expected {:?}, got {actual:?}",
-                            expected_diagnostics
-                        ));
-                    }
                 }
             }
             match expectation.status {
@@ -15221,24 +15222,17 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
         }
         Err(SyntaxError::Interrupted) => FacetResult::failed("syntax parser was interrupted"),
         Err(error @ SyntaxError::Parse { .. }) => {
-            if expectation.status == ExpectationStatus::Failure
-                || expectation
-                    .xfail
-                    .as_ref()
-                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Failure)
-            {
-                if let Some(expected_diagnostics) = &expectation.diagnostics {
-                    let mut actual = morphology_warning_diagnostics.clone();
-                    actual.extend(syntax_error_diagnostic_expectation_items(
-                        &fixture.test_case.lojban,
-                        &error,
+            if let Some(expected_diagnostics) = diagnostics_for(ExpectationStatus::Failure) {
+                let mut actual = morphology_warning_diagnostics.clone();
+                actual.extend(syntax_error_diagnostic_expectation_items(
+                    &fixture.test_case.lojban,
+                    &error,
+                ));
+                if *expected_diagnostics != actual {
+                    return FacetResult::failed(format!(
+                        "syntax diagnostics mismatch: expected {:?}, got {actual:?}",
+                        expected_diagnostics
                     ));
-                    if *expected_diagnostics != actual {
-                        return FacetResult::failed(format!(
-                            "syntax diagnostics mismatch: expected {:?}, got {actual:?}",
-                            expected_diagnostics
-                        ));
-                    }
                 }
             }
             match expectation.status {
@@ -15258,14 +15252,29 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
             }
         }
     };
-    if strict_result.status != fixtures::FacetStatus::Passed {
-        return strict_result;
+    finish_syntax_fixture(fixture, strict_result)
+}
+
+#[requires(fixture.test_case.is_valid_fixture_metadata())]
+#[ensures(ret.is_valid())]
+fn finish_syntax_fixture(fixture: &LoadedTestCase, strict_result: FacetResult) -> FacetResult {
+    if matches!(
+        strict_result.status,
+        fixtures::FacetStatus::Passed | fixtures::FacetStatus::Xfailed
+    ) && let Some(recovered) = &fixture
+        .test_case
+        .expectations
+        .syntax
+        .as_ref()
+        .unwrap()
+        .recovered
+    {
+        let result = run_recovered_syntax_fixture(fixture, recovered);
+        if result.status != fixtures::FacetStatus::Passed {
+            return result;
+        }
     }
-    if let Some(recovered) = &expectation.recovered {
-        run_recovered_syntax_fixture(fixture, recovered)
-    } else {
-        strict_result
-    }
+    strict_result
 }
 
 #[requires(fixture.test_case.is_valid_fixture_metadata())]
@@ -15541,24 +15550,7 @@ fn run_morphology_fixture(fixture: &LoadedTestCase) -> FacetResult {
                         ))
                     }
                 }
-                Err(error) => {
-                    if let Some(expected_diagnostics) = &expectation.diagnostics {
-                        let actual = morphology_error_diagnostic_expectation_items(
-                            &fixture.test_case.lojban,
-                            &error,
-                        );
-                        if *expected_diagnostics == actual {
-                            FacetResult::passed()
-                        } else {
-                            FacetResult::failed(format!(
-                                "morphology diagnostics mismatch: expected {:?}, got {actual:?}",
-                                expected_diagnostics
-                            ))
-                        }
-                    } else {
-                        FacetResult::failed(format!("morphology error: {error}"))
-                    }
-                }
+                Err(error) => FacetResult::failed(format!("morphology error: {error}")),
             }
         }
         ExpectationStatus::Failure => {
@@ -15788,6 +15780,98 @@ mod tests {
     use std::num::NonZeroU16;
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn xfail_recovery_message_is_checked() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        let mut fixture =
+            load_fixture_path(root.join("muplis/collection-18/1148-front.toml")).unwrap();
+        let recovered: fixtures::RecoveredExpectation = toml::from_str(r#"
+            status = "failure"
+            diagnostics = [{ severity = "error", code = "syntax.unexpected-brivla", byte-span = [11, 16], source-text = "morji", message = "unexpected brivla" }]
+        "#).unwrap();
+        fixture
+            .test_case
+            .expectations
+            .syntax
+            .as_mut()
+            .unwrap()
+            .recovered = Some(recovered);
+        assert_eq!(
+            run_syntax_fixture(&fixture).status,
+            fixtures::FacetStatus::Xfailed
+        );
+        let wrong: fixtures::RecoveredExpectation = toml::from_str(r#"
+            status = "failure"
+            diagnostics = [{ severity = "error", code = "syntax.unexpected-brivla", byte-span = [11, 16], source-text = "morji", message = "wrong" }]
+        "#).unwrap();
+        fixture
+            .test_case
+            .expectations
+            .syntax
+            .as_mut()
+            .unwrap()
+            .recovered = Some(wrong);
+        assert_eq!(
+            run_syntax_fixture(&fixture).status,
+            fixtures::FacetStatus::Failed
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_blocked_syntax_checks_recovery() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        let mut fixture =
+            load_fixture_path(root.join("cll/chapter-03/section-3.8/c3e8d7.toml")).unwrap();
+        let recovered: fixtures::RecoveredExpectation =
+            toml::from_str("status = 'success'").unwrap();
+        fixture
+            .test_case
+            .expectations
+            .syntax
+            .as_mut()
+            .unwrap()
+            .recovered = Some(recovered);
+        let result = run_syntax_fixture(&fixture);
+        assert_eq!(result.status, fixtures::FacetStatus::Failed);
+        assert!(
+            result
+                .message
+                .unwrap()
+                .contains("recovered syntax blocked by morphology")
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_success_rejects_error_with_matching_diagnostics() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        let mut fixture =
+            load_fixture_path(root.join("cll/chapter-03/section-3.8/c3e8d7.toml")).unwrap();
+        let diagnostics = fixture
+            .test_case
+            .expectations
+            .syntax
+            .as_ref()
+            .unwrap()
+            .diagnostics
+            .clone();
+        fixture.test_case.expectations.morphology = Some(fixtures::MorphologyExpectation {
+            status: ExpectationStatus::Success,
+            raw: None,
+            diagnostics,
+            recovered: None,
+        });
+        assert_eq!(
+            run_morphology_fixture(&fixture).status,
+            fixtures::FacetStatus::Failed
+        );
+    }
 
     #[test]
     #[requires(true)]
