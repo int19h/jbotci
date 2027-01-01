@@ -1,3 +1,4 @@
+use once_cell::sync::OnceCell;
 use std::sync::Arc;
 
 #[allow(unused_imports)]
@@ -7,9 +8,10 @@ use jbotci_interrupt::{CancellationToken, Interrupted};
 use jbotci_morphology::{RecoveredMorphologySegmentation, WordLike};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{SyntaxRecoveryParse, SyntaxRecoveryParseData};
+use jbotci_web_core::GentufaSourceAnalysis;
+#[cfg(test)]
 use jbotci_web_core::{
-    GentufaSourceAnalysis, GentufaWebOptions, analyze_gentufa_morphology_indexed,
-    complete_gentufa_indexed_analysis,
+    GentufaWebOptions, analyze_gentufa_morphology_indexed, complete_gentufa_indexed_analysis,
 };
 
 use crate::{LineIndex, PositionEncoding, PositionRange};
@@ -29,7 +31,9 @@ pub use completion::{
     completion_documentation_markdown,
 };
 pub use hover::HoverContent;
-pub use incremental_diagnostics::{DiagnosticSnapshot, PreparedDocumentAnalysis};
+pub use incremental_diagnostics::{
+    DiagnosticSnapshot, IndexedDocumentAnalysis, PreparedDocumentAnalysis,
+};
 pub use inlays::{Inlay, InlayKind, InlayOptions, StructureBracketInlayOptions};
 pub use semantic_tokens::{SemanticToken, SemanticTokenKind};
 use structure_inlays::{DecorationFragment, build_decoration_fragments};
@@ -40,94 +44,115 @@ pub use structure_inlays::{
 use tree_regions::TreeRegionProjection;
 pub use tree_regions::{FoldingRange, SelectionRangeChain};
 
-/// Immutable recovery-capable analysis of one document version.
+/// The immutable word stream and its source coordinates, available before syntax.
 #[invariant(words.words.len() == word_spans.len(), "every segmented word has one query span")]
 #[invariant(text.len() == line_index.byte_len(), "text and line index byte lengths must agree")]
 #[expensive_invariant(text.as_ref() == line_index.text(), "text and line index content must agree")]
 #[expensive_invariant(semantic_tokens.windows(2).all(|tokens| tokens[0].span.char_end <= tokens[1].span.char_start), "semantic tokens must be in source order and non-overlapping")]
-#[expensive_invariant(structure_fragments.iter().all(|fragment| fragment.ranges_are_within(text.len())), "structure fragments must stay within the snapshot source")]
-#[expensive_invariant(tree_regions.ranges_are_within(text.len(), line_index.char_len()), "tree regions must stay within the snapshot source")]
 #[derive(Debug, Clone)]
-pub struct DocumentSnapshot {
+pub struct WordSnapshot {
     pub text: Arc<str>,
     pub version: i64,
     pub line_index: LineIndex,
-    pub words: RecoveredMorphologySegmentation,
-    pub parse: SyntaxRecoveryParse,
-    pub diagnostics: Vec<Diagnostic>,
+    pub words: Arc<RecoveredMorphologySegmentation>,
     word_spans: Vec<SourceSpan>,
     semantic_tokens: Vec<SemanticToken>,
-    structure_fragments: Vec<DecorationFragment>,
-    tree_regions: TreeRegionProjection,
+}
+
+/// A grammar result and its independently shared display projections.
+#[invariant(!matches!(parse.as_data(), data!(SyntaxRecoveryParse::Interrupted)))]
+#[derive(Debug, Clone)]
+pub struct DocumentSnapshot {
+    word_snapshot: Arc<WordSnapshot>,
+    pub parse: SyntaxRecoveryParse,
+    pub diagnostics: Vec<Diagnostic>,
+    structure_fragments: OnceCell<Vec<DecorationFragment>>,
+    tree_regions: OnceCell<TreeRegionProjection>,
+}
+
+impl std::ops::Deref for DocumentSnapshotData {
+    type Target = WordSnapshot;
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret, self.word_snapshot.as_ref()))]
+    fn deref(&self) -> &Self::Target {
+        &self.word_snapshot
+    }
 }
 
 impl DocumentSnapshot {
-    /// Analyze a complete immutable document with the default Gentufa dialect options.
     #[requires(true)]
     #[ensures(ret.version == version)]
     #[ensures(std::ptr::eq(ret.text.as_ref(), ret.line_index.text()))]
     pub fn new(text: String, version: i64) -> Self {
-        let line_index = LineIndex::new(Arc::from(text));
-        let options = GentufaWebOptions::default();
         let never = CancellationToken::never();
-        let morphology =
-            analyze_gentufa_morphology_indexed(line_index.indexed_source(), &options, &never)
-                .expect("the built-in default dialect compiles and a never token does not stop");
-        let analysis = complete_gentufa_indexed_analysis(
-            line_index.indexed_source(),
-            &options,
-            morphology,
-            &never,
-        );
-        Self::from_analysis(line_index, version, analysis, &never)
-            .expect("a never token does not stop the analysis")
+        PreparedDocumentAnalysis::prepare_indexed(LineIndex::new(Arc::from(text)), version, &never)
+            .and_then(|prepared| prepared.confirm(&never))
+            .expect("a never token cannot interrupt analysis")
     }
 
-    /// Build the snapshot from a completed analysis.
-    ///
-    /// The analysis and the reparses of skipped statements use `cancellation`.
-    /// The result is `Interrupted` only when that flag is set.
-    #[requires(true)]
+    #[requires(Arc::ptr_eq(&words.words, &analysis.morphology))]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.version == version))]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| std::ptr::eq(snapshot.text.as_ref(), snapshot.line_index.text())))]
-    pub(super) fn from_analysis(
-        line_index: LineIndex,
-        version: i64,
+    fn from_analysis(
+        words: Arc<WordSnapshot>,
         analysis: GentufaSourceAnalysis,
         cancellation: &CancellationToken,
     ) -> Result<Self, Interrupted> {
         let analysis = analysis.into_data();
-        // The parse used `cancellation`, so an interrupted parse means that the flag is set.
-        if matches!(
-            analysis.parse.as_data(),
-            data!(SyntaxRecoveryParse::Interrupted)
-        ) {
+        if cancellation.is_cancelled()
+            || matches!(
+                analysis.parse.as_data(),
+                data!(SyntaxRecoveryParse::Interrupted)
+            )
+        {
             return Err(Interrupted);
         }
-        let words = analysis.morphology;
-        let parse = analysis.parse;
-        let diagnostics = analysis.diagnostics;
-        let word_spans = word_spans(&words.words, cancellation)?;
-        let semantic_tokens =
-            semantic_tokens::build_semantic_tokens(&words.words, &word_spans, cancellation)?;
-        let text = line_index.shared_text();
-        let structure_fragments =
-            build_decoration_fragments(&parse, line_index.indexed_source(), cancellation)?;
-        let tree_regions =
-            TreeRegionProjection::build(&parse, &words.words, &line_index, cancellation)?;
         Ok(new!(DocumentSnapshot {
-            text,
-            version,
-            line_index,
-            words,
-            parse,
-            diagnostics,
-            word_spans,
-            semantic_tokens,
-            structure_fragments,
-            tree_regions,
+            word_snapshot: words,
+            parse: analysis.parse,
+            diagnostics: analysis.diagnostics,
+            structure_fragments: OnceCell::new(),
+            tree_regions: OnceCell::new(),
         }))
+    }
+
+    /// Initialize only the requested projection. Interruption leaves the cell empty.
+    #[requires(true)]
+    #[ensures(ret.is_ok() == self.structure_fragments.get().is_some() || cancellation.is_cancelled_uninstrumented())]
+    #[bityzba::expensive_ensures(self.structure_fragments.get().is_none_or(|fragments| fragments.iter().all(|fragment| fragment.ranges_are_within(self.text.len()))))]
+    pub fn prepare_brackets(&self, cancellation: &CancellationToken) -> Result<(), Interrupted> {
+        self.structure_fragments
+            .get_or_try_init(|| {
+                build_decoration_fragments(
+                    &self.parse,
+                    self.line_index.indexed_source(),
+                    cancellation,
+                )
+            })
+            .map(|_| ())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[bityzba::expensive_ensures(self.tree_regions.get().is_none_or(|regions| regions.ranges_are_within(self.text.len(), self.line_index.char_len())))]
+    pub fn prepare_regions(&self, cancellation: &CancellationToken) -> Result<(), Interrupted> {
+        self.tree_regions
+            .get_or_try_init(|| {
+                TreeRegionProjection::build(
+                    &self.parse,
+                    &self.words.words,
+                    &self.line_index,
+                    cancellation,
+                )
+            })
+            .map(|_| ())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn regions(&self) -> &TreeRegionProjection {
+        self.prepare_regions(&CancellationToken::never())
+            .expect("uncancelled regions");
+        self.tree_regions.get().expect("initialized regions")
     }
 
     /// Iterate diagnostics and lazily resolved labels without per-query allocation.
@@ -144,6 +169,29 @@ impl DocumentSnapshot {
                 encoding,
             })
         })
+    }
+}
+
+impl WordSnapshot {
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    fn build(
+        line_index: LineIndex,
+        version: i64,
+        words: Arc<RecoveredMorphologySegmentation>,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, Interrupted> {
+        let word_spans = word_spans(&words.words, cancellation)?;
+        let semantic_tokens =
+            semantic_tokens::build_semantic_tokens(&words.words, &word_spans, cancellation)?;
+        Ok(new!(WordSnapshot {
+            text: line_index.shared_text(),
+            version,
+            line_index,
+            words,
+            word_spans,
+            semantic_tokens
+        }))
     }
 
     /// Find the recovered morphology item whose full char span contains `offset`.
@@ -291,7 +339,34 @@ mod tests {
             " ".repeat(4096)
         );
         let document_scalars = text.chars().count();
-        let (snapshot, work) = measure_source_index_work(|| DocumentSnapshot::new(text, 1));
+        let (snapshot, work) = measure_source_index_work(|| {
+            let snapshot = DocumentSnapshot::new(text, 1);
+            assert!(snapshot.structure_fragments.get().is_none());
+            assert!(snapshot.tree_regions.get().is_none());
+            snapshot
+                .prepare_brackets(&CancellationToken::never())
+                .unwrap();
+            assert!(snapshot.tree_regions.get().is_none());
+            let brackets = snapshot.structure_fragments.get().unwrap().as_ptr();
+            snapshot
+                .prepare_brackets(&CancellationToken::never())
+                .unwrap();
+            assert_eq!(
+                brackets,
+                snapshot.structure_fragments.get().unwrap().as_ptr()
+            );
+            let cancelled = jbotci_interrupt::CancellationSource::new();
+            cancelled.cancel();
+            assert_eq!(
+                snapshot.prepare_regions(&cancelled.token()),
+                Err(Interrupted)
+            );
+            assert!(snapshot.tree_regions.get().is_none());
+            snapshot
+                .prepare_regions(&CancellationToken::never())
+                .unwrap();
+            snapshot
+        });
 
         assert_eq!(snapshot.diagnostics.len(), 1);
         assert_eq!(snapshot.diagnostics[0].code, "syntax.unexpected-cmavo");
@@ -301,11 +376,11 @@ mod tests {
     }
 
     /// A flag that the owner sets during the bracket walk of a parsed document
-    /// stops the snapshot. The walk reads the same flag, and the result is `Interrupted`.
+    /// stops the projection. The walk reads the same flag, and the result is `Interrupted`.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_flag_set_inside_the_bracket_walk_stops_the_snapshot() {
+    fn a_flag_set_inside_the_bracket_walk_leaves_the_cell_empty() {
         let stage = jbotci_interrupt::CancellationStage::new("output.sexpr-build");
         for (source_text, recovered) in [
             ("lo prenu cu broda .i ".repeat(24), false),
@@ -334,13 +409,20 @@ mod tests {
             let token = source.token();
             let observer = jbotci_interrupt::StageObserver::begin();
             observer.arm_at_first_work(&source, stage);
-            let snapshot = DocumentSnapshot::from_analysis(line_index, 1, analysis, &token);
+            let words =
+                WordSnapshot::build(line_index, 1, Arc::clone(&analysis.morphology), &never)
+                    .unwrap();
+            let snapshot =
+                DocumentSnapshot::from_analysis(Arc::new(words), analysis, &never).unwrap();
+            let result = snapshot.prepare_brackets(&token);
             assert!(observer.trigger_fired(), "recovered={recovered}");
             assert!(
                 observer.work_saw(stage, &token),
                 "recovered={recovered}: the walk must read the generation flag"
             );
-            assert_eq!(snapshot.err(), Some(Interrupted), "recovered={recovered}");
+            assert_eq!(result, Err(Interrupted), "recovered={recovered}");
+            assert!(snapshot.structure_fragments.get().is_none());
+            snapshot.prepare_brackets(&never).unwrap();
         }
     }
 
@@ -401,7 +483,7 @@ mod tests {
             "the region reparse must read the flag"
         );
         assert_eq!(
-            DocumentSnapshot::from_analysis(line_index, 1, analysis, &cancelled).err(),
+            WordSnapshot::build(line_index, 1, Arc::clone(&analysis.morphology), &cancelled).err(),
             Some(Interrupted)
         );
     }

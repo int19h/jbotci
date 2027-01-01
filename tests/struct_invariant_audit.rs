@@ -950,6 +950,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the guard has no fields and restores the confirmation hook version when the test ends",
     ),
     (
+        "apps/jbotci/src/lsp/display.rs:DisplayJob",
+        "the receiver can observe the result before or after the worker finishes",
+    ),
+    (
+        "apps/jbotci/src/lsp/display.rs:DisplayJobs",
+        "each independent display job can be absent, pending, ready or failed",
+    ),
+    (
         "apps/jbotci/src/lsp.rs:DocumentStore",
         "DocumentTable holds the epoch rule, and the permit pool has no second constraint",
     ),

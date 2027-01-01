@@ -10,7 +10,7 @@ use jbotci_search::vlacku::{
 };
 use jbotci_source::SourceSpan;
 
-use super::DocumentSnapshot;
+use super::WordSnapshot;
 
 /// Markdown hover documentation and its full half-open source span.
 #[invariant(!markdown.is_empty())]
@@ -44,7 +44,7 @@ enum HoverSemantics {
     MorphologyOnly,
 }
 
-impl DocumentSnapshot {
+impl WordSnapshot {
     /// Build transport-neutral Markdown documentation for the word at `char_offset`.
     ///
     /// The returned source span remains in source coordinates. Callers choose their
@@ -566,6 +566,7 @@ fn hover_vlacku_options(decompose_lujvo: bool) -> VlackuSearchOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DocumentSnapshot;
     use jbotci_dictionary::EntryIndex;
     use jbotci_search::vlacku::VlackuCompositionSource;
 
