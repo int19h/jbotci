@@ -120,14 +120,24 @@ impl Session {
                 match uri {
                     Some(uri) => match read_resource(uri) {
                         Some(result) => Action::Reply(json_rpc_success(id, result)),
-                        None => Action::Reply(json_rpc_error(id, -32002, "Resource not found")),
+                        None => Action::Reply(json_rpc_error(
+                            id,
+                            -32602,
+                            &format!("Unknown resource URI: {uri}"),
+                        )),
                     },
-                    None => Action::Reply(json_rpc_error(id, -32602, "Resource URI required")),
+                    None => Action::Reply(json_rpc_error(
+                        id,
+                        -32602,
+                        "`resources/read` requires a `uri`",
+                    )),
                 }
             }
-            Dispatch::UnknownMethod(_) => {
-                Action::Reply(json_rpc_error(id, -32601, "Method not found"))
-            }
+            Dispatch::UnknownMethod(method) => Action::Reply(json_rpc_error(
+                id,
+                -32601,
+                &format!("Unsupported MCP method: {method}"),
+            )),
             Dispatch::InvalidVersion | Dispatch::MissingMethod => {
                 Action::Reply(json_rpc_error(id, -32600, "Invalid request"))
             }
@@ -419,26 +429,44 @@ fn execute_tool(
     use super::{ToolCall, ToolCallParams, content::ToolPayloadView, decode_tool};
     use crate::ToolExecutionContext;
     use jbotci_output::budget::{ByteLimit, RenderLimits};
-    let invalid = || json_rpc_error(job.id.clone(), -32602, "Invalid tool parameters");
     let Some(params) = job.params else {
-        return encode_reply(&job.id, &invalid());
+        return encode_reply(
+            &job.id,
+            &json_rpc_error(job.id.clone(), -32602, "`tools/call` requires params"),
+        );
     };
-    if params
-        .get("name")
-        .and_then(Value::as_str)
-        .is_none_or(|name| name.trim().is_empty())
-        || params
-            .get("arguments")
-            .is_some_and(|args| !args.is_object())
-    {
-        return encode_reply(&job.id, &invalid());
-    }
-    let Ok(params) = serde_json::from_value::<ToolCallParams>(params) else {
-        return encode_reply(&job.id, &invalid());
+    let params = match serde_json::from_value::<ToolCallParams>(params) {
+        Ok(params) => params.into_data(),
+        Err(error) => {
+            return encode_reply(
+                &job.id,
+                &json_rpc_error(
+                    job.id.clone(),
+                    -32602,
+                    &format!("Invalid tool call params: {error}"),
+                ),
+            );
+        }
     };
-    let params = params.into_data();
-    let Some(Ok(call)) = decode_tool(&params.name, params.arguments) else {
-        return encode_reply(&job.id, &invalid());
+    let call = match decode_tool(&params.name, params.arguments) {
+        Some(Ok(call)) => call,
+        failure => {
+            let error = failure.as_ref().and_then(|result| result.as_ref().err());
+            let message =
+                super::with_tool_decode_error(&params.name, error, |args| args.to_string());
+            let payload = ToolPayloadView::Error {
+                message: &message,
+                code: None,
+            };
+            return encode_reply(
+                &job.id,
+                &ToolReply {
+                    jsonrpc: "2.0",
+                    id: &job.id,
+                    result: payload,
+                },
+            );
+        }
     };
     let semantic = match &call {
         ToolCall::Cukta(request) => request.uses_semantic_search(),

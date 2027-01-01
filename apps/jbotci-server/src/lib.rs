@@ -4425,6 +4425,14 @@ mod tests {
         for (i, (name, arguments)) in examples.into_iter().enumerate() {
             requests.push(serde_json::json!({"jsonrpc":"2.0","id":30+i,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
         }
+        requests.extend([
+            serde_json::json!({"jsonrpc":"2.0","id":70,"method":"tools/call"}),
+            serde_json::json!({"jsonrpc":"2.0","id":71,"method":"tools/call","params":{"name":"nosuch","arguments":{}}}),
+            serde_json::json!({"jsonrpc":"2.0","id":72,"method":"tools/call","params":{"name":"gentufa","arguments":{"txt":"mi klama"}}}),
+            serde_json::json!({"jsonrpc":"2.0","id":73,"method":"resources/read","params":{"uri":"skill://missing"}}),
+            serde_json::json!({"jsonrpc":"2.0","id":74,"method":"resources/read"}),
+            serde_json::json!({"jsonrpc":"2.0","id":75,"method":"not-a-method"}),
+        ]);
         for request in requests {
             send(&mut stdin, &request);
             let local = receive();

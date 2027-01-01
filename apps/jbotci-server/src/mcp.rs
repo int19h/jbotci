@@ -534,13 +534,15 @@ fn resolve_tool(
     let params = params.into_data();
     match jbotci_cli::mcp::decode_tool(&params.name, params.arguments) {
         Some(Ok(call)) => Ok(call),
-        Some(Err(error)) => Err(ToolResult::error_bounded(
-            format_args!("Invalid tool arguments: {error}"),
-            policy,
+        Some(Err(error)) => Err(jbotci_cli::mcp::with_tool_decode_error(
+            &params.name,
+            Some(&error),
+            |message| ToolResult::error_bounded(message, policy),
         )),
-        None => Err(ToolResult::error_bounded(
-            format_args!("Unknown tool: {}", params.name),
-            policy,
+        None => Err(jbotci_cli::mcp::with_tool_decode_error(
+            &params.name,
+            None,
+            |message| ToolResult::error_bounded(message, policy),
         )),
     }
 }

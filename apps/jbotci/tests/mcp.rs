@@ -129,7 +129,7 @@ fn transcript_over_stdio() {
         &mut stdin,
         json!({"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"skill://missing"}}),
     );
-    assert_eq!(receive()["error"]["code"], -32002);
+    assert_eq!(receive()["error"]["code"], -32602);
     send(
         &mut stdin,
         json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"vlasei","arguments":[]}}),

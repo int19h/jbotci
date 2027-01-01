@@ -343,6 +343,20 @@ pub fn decode_tool(name: &str, arguments: Value) -> Option<Result<ToolCall, serd
         .map(|entry| (entry.decode)(arguments))
 }
 
+/// Formats a decoder failure without allocating an unbounded intermediate string.
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tool_decode_error<R>(
+    name: &str,
+    error: Option<&serde_json::Error>,
+    f: impl FnOnce(std::fmt::Arguments<'_>) -> R,
+) -> R {
+    match error {
+        Some(error) => f(format_args!("Invalid tool arguments: {error}")),
+        None => f(format_args!("Unknown tool: {name}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
