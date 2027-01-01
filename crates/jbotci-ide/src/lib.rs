@@ -3,6 +3,7 @@
 //! Transport-agnostic analysis snapshots for editor and indexing integrations.
 
 mod line_index;
+pub mod session;
 mod snapshot;
 
 pub use line_index::{
@@ -12,10 +13,9 @@ pub use snapshot::{
     COMPLETION_GRAMMAR_TIME_LIMIT, CompletionCancellationToken, CompletionDocumentationHandle,
     CompletionIncompleteReason, CompletionInterpretation, CompletionItem, CompletionKind,
     CompletionProvenance, CompletionProvenanceData, CompletionResult, CompletionResultData,
-    DecorationProfile, DiagnosticSnapshot, DocumentSnapshot, FoldingRange, HoverContent,
-    IncrementalAnalysisTimings, IncrementalDiagnosticGate, Inlay, InlayKind, InlayOptions,
-    PreparedDocumentAnalysis, RawBracketsOptions, ResolvedDiagnostic, ResolvedLabel,
-    SelectionRangeChain, SemanticToken, SemanticTokenKind, StructureBracketInlayOptions,
-    StructureConstructFilter, StructureInlay, StructureInlayKind, WordAt,
-    completion_documentation_markdown,
+    DecorationProfile, DiagnosticSnapshot, DocumentSnapshot, FoldingRange, HoverContent, Inlay,
+    InlayKind, InlayOptions, PreparedDocumentAnalysis, RawBracketsOptions, ResolvedDiagnostic,
+    ResolvedLabel, SelectionRangeChain, SemanticToken, SemanticTokenKind,
+    StructureBracketInlayOptions, StructureConstructFilter, StructureInlay, StructureInlayKind,
+    WordAt, completion_documentation_markdown,
 };

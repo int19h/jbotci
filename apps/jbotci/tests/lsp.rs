@@ -276,13 +276,8 @@ impl LspClient {
 
     #[requires(message.is_object())]
     #[ensures(true)]
-    fn send(&mut self, message: Value) {
-        self.send_until(message, Instant::now() + LSP_MESSAGE_TIMEOUT);
-    }
-
-    #[requires(message.is_object())]
-    #[ensures(true)]
     fn send_until(&mut self, message: Value, deadline: Instant) {
+        lsp_frame::trace_frame("client -> server", &message);
         let label = lsp_stdin::message_label(&message);
         let Some(stdin) = self.stdin.as_ref() else {
             panic!("LSP stdin writer stopped before it sent {label}");
@@ -536,6 +531,7 @@ fn initialize_with_options(
             "general": {
                 "positionEncodings": [position_encoding]
             },
+            // Exercise the no-refresh guarantee even when the client supports refresh.
             "workspace": {
                 "diagnostic": {
                     "refreshSupport": pull_diagnostics
@@ -664,94 +660,26 @@ fn pull_diagnostics_until(
     )
 }
 
-/// Poll until version 2 is confirmed.
-///
-/// This loop owns `deadline`.
-/// An unconfirmed report after the deadline fails here and keeps that report.
-/// A request that gets no answer still fails inside `request_until`.
-#[requires(!uri.is_empty())]
-#[requires(!previous_result_id.is_empty())]
-#[ensures(ret.get("resultId").and_then(Value::as_str).is_some_and(|result_id| result_id.ends_with(":2:confirmed")))]
-fn pull_until_confirmed(
-    client: &mut LspClient,
-    uri: &str,
-    previous_result_id: &str,
-    deadline: Instant,
-) -> Value {
-    loop {
-        let report = client.request_until(
-            "textDocument/diagnostic",
-            json!({
-                "textDocument": { "uri": uri },
-                "identifier": "jbotci",
-                "previousResultId": previous_result_id
-            }),
-            deadline,
-        );
-        if report
-            .get("resultId")
-            .and_then(Value::as_str)
-            .is_some_and(|result_id| result_id.ends_with(":2:confirmed"))
-        {
-            return report;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "version 2 did not confirm within the hang limit; last report: {report}"
-        );
-        let pause =
-            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now()));
-        thread::sleep(pause);
-        // The sleep can cross the deadline. This loop still owns that expiry.
-        assert!(
-            Instant::now() < deadline,
-            "version 2 did not confirm within the hang limit; last report: {report}"
-        );
-    }
-}
-
-/// Poll with no previous result id until `version` is confirmed.
-///
-/// This loop owns `deadline`.
-/// An unconfirmed report after the deadline fails here and keeps that report.
 #[requires(!uri.is_empty())]
 #[requires(version > 0)]
 #[ensures(ret.get("resultId").and_then(Value::as_str).is_some_and(|result_id| result_id_confirms_version(result_id, version)))]
-fn pull_until_version_confirmed(
-    client: &mut LspClient,
-    uri: &str,
-    version: i32,
-    deadline: Instant,
-) -> Value {
-    loop {
-        let report = client.request_until(
-            "textDocument/diagnostic",
-            json!({
-                "textDocument": { "uri": uri },
-                "identifier": "jbotci",
-                "previousResultId": null
-            }),
-            deadline,
-        );
-        if report
-            .get("resultId")
-            .and_then(Value::as_str)
-            .is_some_and(|result_id| result_id_confirms_version(result_id, version))
-        {
-            return report;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "version {version} did not confirm within the hang limit; last report: {report}"
-        );
-        let pause =
-            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now()));
-        thread::sleep(pause);
-        assert!(
-            Instant::now() < deadline,
-            "version {version} did not confirm within the hang limit; last report: {report}"
-        );
-    }
+fn pull_version(client: &mut LspClient, uri: &str, version: i32, deadline: Instant) -> Value {
+    let report = client.request_until(
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": { "uri": uri },
+            "identifier": "jbotci",
+            "previousResultId": null
+        }),
+        deadline,
+    );
+    assert!(
+        report["resultId"]
+            .as_str()
+            .is_some_and(|id| result_id_confirms_version(id, version)),
+        "{report}"
+    );
+    report
 }
 
 #[requires(version > 0)]
@@ -1219,31 +1147,14 @@ fn assert_pull_round_trip(position_encoding: &str, error_start: u64, error_end: 
     );
     let clean = pull_diagnostics(&mut client, Some(&first_result_id));
     assert_eq!(clean["kind"], "full");
-    let mut clean_result_id = clean["resultId"]
+    let clean_result_id = clean["resultId"]
         .as_str()
         .expect("diagnostic result id")
         .to_owned();
     assert!(clean_result_id.contains(":2:"));
     assert_eq!(clean["items"], json!([]));
 
-    // Wait for version 2 to confirm before checking `unchanged`, so a slow
-    // runner cannot transition from `:2:provisional` to `:2:confirmed` between
-    // the two requests.
-    if clean_result_id.ends_with(":2:provisional") {
-        let report = pull_until_confirmed(
-            &mut client,
-            DOCUMENT_URI,
-            &clean_result_id,
-            Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
-        );
-        assert_eq!(report["kind"], "full");
-        assert_eq!(report["items"], json!([]));
-        clean_result_id = report["resultId"]
-            .as_str()
-            .expect("confirmed diagnostic result id")
-            .to_owned();
-    }
-
+    assert!(clean_result_id.ends_with(":2:confirmed"));
     let unchanged = pull_diagnostics(&mut client, Some(&clean_result_id));
     assert_eq!(unchanged["kind"], "unchanged");
     assert_eq!(unchanged["resultId"], clean_result_id);
@@ -1312,7 +1223,7 @@ fn pull_diagnostics_surface_valid_syntax_warnings_through_the_shared_severity_ta
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
+fn pull_diagnostics_return_one_final_report_per_generation() {
     const URI: &str = "file:///incremental-diagnostics.jbo";
     const OLD_TEXT: &str = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
     const NEW_TEXT: &str = "mi klama\nni'o\ndo cadzu le zarci\nni'o\nmi ku i do";
@@ -1341,7 +1252,7 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
             "contentChanges": [{ "text": NEW_TEXT }]
         }),
     );
-    let provisional = client.request(
+    let edited = client.request(
         "textDocument/diagnostic",
         json!({
             "textDocument": { "uri": URI },
@@ -1349,19 +1260,8 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
             "previousResultId": initial_id
         }),
     );
-    let provisional_id = provisional["resultId"]
-        .as_str()
-        .expect("provisional result id")
-        .to_owned();
-    assert!(provisional_id.ends_with(":2:provisional"));
-
-    let confirmed = pull_until_confirmed(
-        &mut client,
-        URI,
-        &provisional_id,
-        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
-    );
-    assert_eq!(provisional["items"], confirmed["items"]);
+    assert_eq!(edited["resultId"], "1:2:2:confirmed");
+    assert_eq!(edited["items"], initial["items"]);
     client.shutdown();
 }
 
@@ -1402,7 +1302,7 @@ fn completion_after_shortening_klama_replaces_only_the_typed_letters() {
             }]
         }),
     );
-    let provisional = client.request(
+    let edited = client.request(
         "textDocument/diagnostic",
         json!({
             "textDocument": { "uri": URI },
@@ -1411,9 +1311,9 @@ fn completion_after_shortening_klama_replaces_only_the_typed_letters() {
         }),
     );
     assert!(
-        provisional["resultId"]
+        edited["resultId"]
             .as_str()
-            .is_some_and(|id| id == "1:2:2:provisional")
+            .is_some_and(|id| id == "1:2:2:confirmed")
     );
     let result = completion_at(&mut client, URI, 2, 5);
     let item = result["items"]
@@ -1437,13 +1337,11 @@ fn completion_after_shortening_klama_replaces_only_the_typed_letters() {
     line.replace_range(3..5, "klama");
     assert_eq!(line, "do klama .i mi cadzu");
     assert!(hover_at(&mut client, URI, 2, 5).is_null());
-    let confirmed = pull_until_confirmed(
-        &mut client,
-        URI,
-        provisional["resultId"].as_str().expect("provisional id"),
-        Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT,
+    let again = client.request(
+        "textDocument/diagnostic",
+        json!({"textDocument":{"uri":URI},"previousResultId":edited["resultId"]}),
     );
-    assert_eq!(confirmed["resultId"], "1:2:2:confirmed");
+    assert_eq!(again["kind"], "unchanged");
     client.shutdown();
 }
 
@@ -1456,7 +1354,7 @@ fn empty_replacement_confirms_without_stale_tokens() {
     let mut client = LspClient::spawn();
     initialize(&mut client, "utf-16", true);
     open_document_text(&mut client, URI, 1, "mi klama");
-    let opened = pull_until_version_confirmed(
+    let opened = pull_version(
         &mut client,
         URI,
         1,
@@ -1474,7 +1372,7 @@ fn empty_replacement_confirms_without_stale_tokens() {
             "contentChanges": [{ "text": "" }]
         }),
     );
-    let cleared = pull_until_version_confirmed(
+    let cleared = pull_version(
         &mut client,
         URI,
         2,
@@ -1492,7 +1390,7 @@ fn empty_replacement_confirms_without_stale_tokens() {
             "contentChanges": [{ "text": "mi" }]
         }),
     );
-    let restored = pull_until_version_confirmed(
+    let restored = pull_version(
         &mut client,
         URI,
         3,
@@ -1667,28 +1565,7 @@ fn completion_after_a_prepended_line_uses_the_new_line_index() {
         initialize_completion(&mut client, encoding, None);
         open_document_text(&mut client, &uri, 1, text);
         let deadline = Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT;
-        loop {
-            let report = client.request_until(
-                "textDocument/diagnostic",
-                json!({
-                    "textDocument": { "uri": &uri },
-                    "identifier": "jbotci",
-                    "previousResultId": null
-                }),
-                deadline,
-            );
-            if report["resultId"]
-                .as_str()
-                .is_some_and(|id| id.ends_with(":1:confirmed"))
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "version 1 did not confirm within the hang limit; last report: {report}"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        pull_version(&mut client, &uri, 1, deadline);
         client.notify(
             "textDocument/didChange",
             json!({
@@ -3089,129 +2966,6 @@ fn child_is_zombie_of_this_process(pid: u32) -> bool {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn an_unanswered_refresh_does_not_block_the_next_refresh() {
-    let uri = "file:///refresh-order.jbo";
-    let mut client = LspClient::spawn();
-    initialize(&mut client, "utf-16", true);
-    open_document_text(&mut client, uri, 1, "mi klama");
-
-    let mut refreshes = Vec::new();
-    let first = next_refresh_within(&mut client, Duration::from_secs(30))
-        .expect("the first refresh arrives");
-    refreshes.push(first);
-
-    for (version, text) in [
-        (2, "mi klama le zarci"),
-        (3, "mi klama le zdani"),
-        (4, "do klama"),
-    ] {
-        client.notify(
-            "textDocument/didChange",
-            json!({
-                "textDocument": { "uri": uri, "version": version },
-                "contentChanges": [{ "text": text }]
-            }),
-        );
-    }
-
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut confirmed = false;
-    while Instant::now() < deadline && !confirmed {
-        let round_deadline = deadline.min(Instant::now() + Duration::from_secs(30));
-        let request_id = client.start_request(
-            "textDocument/diagnostic",
-            json!({
-                "textDocument": { "uri": uri },
-                "identifier": "jbotci",
-                "previousResultId": null
-            }),
-            round_deadline,
-        );
-        while let Some(message) = next_message_until(
-            &client.messages,
-            round_deadline,
-            "a diagnostic response or a refresh",
-        ) {
-            if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh")
-            {
-                refreshes.push(message);
-                continue;
-            }
-            if message.get("id") == Some(&json!(request_id)) && message.get("method").is_none() {
-                let result_id = message
-                    .get("result")
-                    .and_then(|result| result.get("resultId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                confirmed = result_id.ends_with(":4:confirmed");
-                break;
-            }
-        }
-    }
-    assert!(
-        confirmed,
-        "version 4 confirms while the first refresh is unanswered"
-    );
-    let second_refresh_deadline = Instant::now() + Duration::from_secs(15);
-    while refreshes.len() < 2 {
-        let Some(message) = next_message_until(
-            &client.messages,
-            second_refresh_deadline,
-            "another workspace/diagnostic/refresh",
-        ) else {
-            break;
-        };
-        if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh") {
-            refreshes.push(message);
-        }
-    }
-    assert!(
-        refreshes.len() >= 2,
-        "a later edit sends another refresh while the first is unanswered"
-    );
-    assert_ne!(refreshes[0]["id"], refreshes[1]["id"]);
-
-    for refresh in &refreshes {
-        client.send(json!({
-            "jsonrpc": "2.0",
-            "id": refresh["id"],
-            "result": null
-        }));
-    }
-    let replay_deadline = Instant::now() + Duration::from_secs(1);
-    while let Some(message) = next_message_until(
-        &client.messages,
-        replay_deadline,
-        "a message in the refresh quiet window",
-    ) {
-        assert_ne!(
-            message.get("method").and_then(Value::as_str),
-            Some("workspace/diagnostic/refresh"),
-            "a late answer must not replay a refresh"
-        );
-    }
-    client.shutdown();
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|message| message.is_object()))]
-fn next_refresh_within(client: &mut LspClient, timeout: Duration) -> Option<Value> {
-    let deadline = Instant::now() + timeout;
-    while let Some(message) = next_message_until(
-        &client.messages,
-        deadline,
-        "the first workspace/diagnostic/refresh",
-    ) {
-        if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh") {
-            return Some(message);
-        }
-    }
-    None
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn stale_versions_are_rejected_full_sync_is_accepted_and_close_drops_state() {
     let mut client = LspClient::spawn();
     initialize(&mut client, "utf-16", true);
@@ -3440,7 +3194,7 @@ fn completion_transcript_keeps_crossed_replies() {
     client.messages = receive;
     client.next_id = 3;
     for message in [
-        json!({"jsonrpc":"2.0","id":2,"method":"workspace/diagnostic/refresh"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"window/showMessageRequest","params":{"type":3,"message":"Test"}}),
         json!({"jsonrpc":"2.0","id":2,"result":{"isIncomplete":false,"items":[]}}),
         json!({"jsonrpc":"2.0","id":1,"result":null}),
     ] {
@@ -3508,4 +3262,93 @@ fn completion_transcript_matches_concurrent_requests() {
         assert_eq!(events.next().expect("join outcome")["join"], "completed");
         assert!(events.next().is_none());
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn spelling_repair_never_hides_an_earlier_syntax_error() {
+    for suffix in [" do", ""] {
+        for pull in [true, false] {
+            let mut client = LspClient::spawn();
+            if pull {
+                client.request(
+                    "initialize",
+                    json!({"capabilities":{"textDocument":{"diagnostic":{}}}}),
+                );
+                client.notify("initialized", json!({}));
+            } else {
+                initialize(&mut client, "utf-16", false);
+            }
+            open_document_text(
+                &mut client,
+                DOCUMENT_URI,
+                1,
+                &format!("mi ku ni'o mi klma{suffix}"),
+            );
+            let report = |client: &mut LspClient, version: i32| {
+                if pull {
+                    pull_diagnostics(client, None)["items"].take()
+                } else {
+                    let msg = client.next_notification(
+                        "textDocument/publishDiagnostics",
+                        "current diagnostics",
+                        Instant::now() + LSP_MESSAGE_TIMEOUT,
+                    );
+                    assert_eq!(msg["params"]["version"], version);
+                    msg["params"]["diagnostics"].clone()
+                }
+            };
+            let first = report(&mut client, 1);
+            assert_eq!(first.as_array().unwrap().len(), 1);
+            assert_eq!(first[0]["source"], "jbotci/morphology");
+            client.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":DOCUMENT_URI,"version":2},
+                    "contentChanges":[{"text":format!("mi ku ni'o mi klama{suffix}")}]
+                }),
+            );
+            let items = report(&mut client, 2);
+            assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+            assert_eq!(items[0]["code"], "syntax.unexpected-cmavo");
+            assert_eq!(
+                items[0]["range"],
+                json!({"start":{"line":0,"character":3},"end":{"line":0,"character":5}})
+            );
+            client.shutdown();
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn ordinary_edits_need_no_diagnostic_refresh() {
+    let mut client = LspClient::spawn();
+    initialize(&mut client, "utf-16", true);
+    open_document_text(&mut client, DOCUMENT_URI, 1, "mi klama");
+    let initial = pull_diagnostics(&mut client, None);
+    for (version, text) in [
+        (2, "mi klama le zarci"),
+        (3, "mi klama le zdani"),
+        (4, "do klama"),
+    ] {
+        client.notify("textDocument/didChange",json!({"textDocument":{"uri":DOCUMENT_URI,"version":version},"contentChanges":[{"text":text}]}));
+    }
+    let report = pull_diagnostics(&mut client, initial["resultId"].as_str());
+    let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+    let id = client.start_request("shutdown", Value::Null, deadline);
+    let exit = client.finish_shutdown(id, deadline).unwrap();
+    assert!(exit.status.success() && exit.stderr.is_empty());
+    client.server_requests.extend(client.messages.try_iter());
+    assert!(
+        client
+            .server_requests
+            .iter()
+            .all(|msg| msg["method"] != "workspace/diagnostic/refresh"),
+        "{:?}",
+        client.server_requests
+    );
+    assert_eq!(report["resultId"], "1:4:4:confirmed");
 }
