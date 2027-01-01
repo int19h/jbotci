@@ -61,7 +61,7 @@ pub enum NotationOrigin {
     /// it is no word.
     Written { words: WordSpan },
     /// The notation stands for no word: a numeral that the notation supplies,
-    /// such as the 1 of `ji'i` alone, or parentheses that keep the reading of
+    /// such as the 1 of `su'o` alone, or parentheses that keep the reading of
     /// a child unambiguous (§2).
     Supplied,
 }
