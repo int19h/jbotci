@@ -2239,7 +2239,7 @@ fn cukta_index_view(
                     ])
                 }
             };
-            let anchor_id = entry.anchor_id.clone().unwrap_or_default();
+            let anchor_id = entry.anchor_id.clone();
             page_find_wrap(
                 page_find_seq(vec![
                     page_find_wrap(cukta_index_path_view(context, &entry.path), |children| {
@@ -2249,7 +2249,7 @@ fn cukta_index_view(
                         rsx! { span { class: "cll-index-refs", {children} } }
                     }),
                 ]),
-                move |children| rsx! { div { id: "{anchor_id}", class: "cll-index-entry", {children} } },
+                move |children| rsx! { div { id: anchor_id.clone(), class: "cll-index-entry", {children} } },
             )
         })
         .collect();
@@ -2363,7 +2363,7 @@ fn cll_status_note_view(
         ]),
         move |children| {
             rsx! {
-                aside { id: anchor_id.clone().unwrap_or_default(), class: "{classes}", {children} }
+                aside { id: anchor_id.clone(), class: "{classes}", {children} }
             }
         },
     )
@@ -3560,4 +3560,57 @@ pub(super) fn cll_ebnf_link_view(
         ]),
         |children| rsx! { span { class: "dictionary-tooltip-host", {children} } },
     )
+}
+
+#[cfg(test)]
+mod empty_id_tests {
+    use super::*;
+
+    #[allow(non_snake_case)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn IndexAndNotes() -> Element {
+        let pending_cukta_scroll = use_signal(|| None);
+        let references = jbotci_cll::CllPageReferences::default();
+        let context = CllViewContext {
+            references: &references,
+            pending_cukta_scroll,
+            base_path: "",
+            orthography: GentufaOrthography::Latin,
+            language: CllLanguageScope::OUTSIDE,
+        };
+        let path = new!(struct jbotci_cll::CllIndexPath {
+            terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                inlines: vec![jbotci_cll::CllInline::Text("term".to_owned())],
+                language: None,
+                sort_text: "term".to_owned(),
+            })],
+        });
+        let entries = [None, Some("index-anchor".to_owned())].map(|anchor_id| {
+            new!(struct jbotci_web_core::CuktaIndexEntry {
+                anchor_id,
+                path: path.clone(),
+                target: new!(jbotci_web_core::CuktaIndexTarget::See {
+                    path: path.clone(), href: None,
+                }),
+            })
+        });
+        rsx! {
+            { render_page_find_node(&cukta_index_view(context, &entries), &PageFindPaint::default()) }
+            { render_page_find_node(&cll_status_note_view(None, "cll-test-note", page_find_text("note")), &PageFindPaint::default()) }
+            { render_page_find_node(&cll_status_note_view(Some("note-anchor".to_owned()), "cll-test-note", page_find_text("note")), &PageFindPaint::default()) }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn index_and_status_notes_omit_absent_ids() {
+        let mut dom = VirtualDom::new(IndexAndNotes);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(!html.contains("id=\"\""), "{html}");
+        assert!(html.contains("id=\"index-anchor\""), "{html}");
+        assert!(html.contains("id=\"note-anchor\""), "{html}");
+    }
 }
