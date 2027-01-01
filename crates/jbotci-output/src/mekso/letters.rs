@@ -11,6 +11,8 @@ macro_rules! alphabet {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         pub enum $kind { $($name),+ }
         impl $kind {
+            pub const ALL: &'static [Self] = &[$(Self::$name),+];
+
             #[requires(true)]
             #[ensures(!ret.is_control())]
             pub fn glyph(self) -> char {
@@ -543,7 +545,76 @@ pub struct Name {
     pub spelling: Vec<String>,
 }
 
+/// Meanings already claimed by mathematical notation in the display.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReservedNotation {
+    Pi,
+    Phi,
+    Exponential,
+    Imaginary,
+    Aleph,
+    Infinity,
+    Hexadecimal,
+    Logarithm,
+    Derivative,
+}
+
+impl ReservedNotation {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn for_text(text: &str) -> Option<Self> {
+        match text {
+            "π" => Some(Self::Pi),
+            "φ" => Some(Self::Phi),
+            "e" => Some(Self::Exponential),
+            "i" => Some(Self::Imaginary),
+            "ℵ" => Some(Self::Aleph),
+            "∞" => Some(Self::Infinity),
+            "log" => Some(Self::Logarithm),
+            "D" => Some(Self::Derivative),
+            _ if !text.is_empty()
+                && text
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || matches!(ch, 'A'..='F')) =>
+            {
+                Some(Self::Hexadecimal)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Name {
+    /// A complete name keeps its source words when its glyph can name
+    /// another supported meaning or erase a compound boundary.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn needs_words(&self) -> bool {
+        if matches!(ReservedNotation::for_text(&self.text()), Some(notation) if notation != ReservedNotation::Logarithm)
+        {
+            return true;
+        }
+        let collides = |letter: &Letter| match letter.as_data() {
+            LetterData::Group(_) => true,
+            LetterData::Single(base) => ambiguous_greek_capital(*base),
+            LetterData::Marked { base, marks } => {
+                ambiguous_greek_capital(*base)
+                    || marks.iter().any(|mark| {
+                        Mark::ALL
+                            .iter()
+                            .take_while(|other| *other != mark)
+                            .any(|other| other.glyph() == mark.glyph())
+                    })
+            }
+        };
+        collides(&self.first)
+            || self.rest.iter().any(|part| match part.as_data() {
+                ContinuationData::Letter(letter) => collides(letter),
+                ContinuationData::Digit(_) => false,
+            })
+    }
+
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub fn text(&self) -> String {
@@ -556,6 +627,19 @@ impl Name {
             }
         }
         text
+    }
+}
+
+/// Greek capitals whose ASCII TeX spelling is a Latin letter share a sign.
+#[requires(true)]
+#[ensures(true)]
+fn ambiguous_greek_capital(base: Cased) -> bool {
+    if let Stem::Simple(Base::Greek(greek)) = base.stem {
+        base.upper
+            && greek.tex(true).len() == 1
+            && greek.tex(true).as_bytes()[0].is_ascii_uppercase()
+    } else {
+        false
     }
 }
 
