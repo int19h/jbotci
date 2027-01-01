@@ -6578,6 +6578,7 @@ Report unresolved links and distinguish a likely reading from a required one.
             });
             return;
         }
+        let fixture_parent = crate::embedding_tests::fixture_parent();
         let mut replies = Vec::new();
         for state in ["up", "down"] {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -6586,6 +6587,10 @@ Report unresolved links and distinguish a likely reading from a required one.
                     "tests::invalid_mcp_requests_do_not_depend_on_search_availability",
                     "--nocapture",
                 ])
+                .env(
+                    crate::embedding_tests::FIXTURE_PARENT_ENV,
+                    fixture_parent.path(),
+                )
                 .env(CHILD, state)
                 .output()
                 .unwrap();
@@ -6693,6 +6698,7 @@ Report unresolved links and distinguish a likely reading from a required one.
             });
             return;
         }
+        let fixture_parent = crate::embedding_tests::fixture_parent();
         for mode in [
             "panic",
             "stale:vlacku",
@@ -6728,6 +6734,10 @@ Report unresolved links and distinguish a likely reading from a required one.
                     "tests::mcp_search_failure_process_redacts_input_and_correlates_reference",
                     "--nocapture",
                 ])
+                .env(
+                    crate::embedding_tests::FIXTURE_PARENT_ENV,
+                    fixture_parent.path(),
+                )
                 .env(CHILD, mode)
                 .output()
                 .unwrap();
