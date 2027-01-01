@@ -549,6 +549,15 @@ fn next_http_address(text: &str) -> Option<(usize, usize)> {
                     .is_some_and(|v| v.eq_ignore_ascii_case(scheme))
             })
             .map(|scheme| scheme.len());
+        if start > 0
+            && bytes[start - 1] == b'<'
+            && let Some(n) = prefix
+            && let Some(end) = url[n..]
+                .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+            && url.as_bytes()[n + end] == b'>'
+        {
+            return Some((start, start + n + end));
+        }
         let Some(prefix) =
             prefix.filter(|n| url[*n..].chars().next().is_some_and(char::is_alphanumeric))
         else {
@@ -782,34 +791,24 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn github_reference_cases() {
-        const CASES: &[(&str, &str, &str)] = &[
+        const CASES: &[(&str, &str)] = &[
+            // <p>see <a href="https://x.org/?a=1&amp;b=2" rel="nofollow">https://x.org/?a=1&amp;b=2</a></p>
             (
                 "see https://x.org/?a=1&b=2",
                 "see <https://x.org/?a=1&amp;b=2>",
-                "<p>see <a href=\"https://x.org/?a=1&amp;b=2\" rel=\"nofollow\">https://x.org/?a=1&amp;b=2</a></p>",
             ),
-            (
-                "see https://x.org/a).",
-                "see <https://x.org/a>\\).",
-                "<p>see <a href=\"https://x.org/a\" rel=\"nofollow\">https://x.org/a</a>).</p>",
-            ),
+            // <p>see <a href="https://x.org/a" rel="nofollow">https://x.org/a</a>).</p>
+            ("see https://x.org/a).", "see <https://x.org/a>\\)."),
+            // <p>see <a href="https://x.org/path" rel="nofollow">https://x.org/path</a>&amp;amp;</p>
             (
                 "see https://x.org/path&amp;",
                 "see <https://x.org/path>\\&amp;",
-                "<p>see <a href=\"https://x.org/path\" rel=\"nofollow\">https://x.org/path</a>&amp;amp;</p>",
             ),
-            (
-                "see https://x.org'",
-                "see <https://x.org>'",
-                "<p>see <a href=\"https://x.org\" rel=\"nofollow\">https://x.org</a>'</p>",
-            ),
+            // <p>see <a href="https://x.org" rel="nofollow">https://x.org</a>'</p>
+            ("see https://x.org'", "see <https://x.org>'"),
         ];
-        for (input, expected, github_html) in CASES {
-            assert_eq!(
-                text(input, GithubLinePosition::DOCUMENT_START).0,
-                *expected,
-                "GitHub rendered: {github_html}"
-            );
+        for (input, expected) in CASES {
+            assert_eq!(text(input, GithubLinePosition::DOCUMENT_START).0, *expected);
         }
     }
 
@@ -818,34 +817,41 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn github_address_boundaries_across_splits() {
-        const CASES: &[(&str, &str, &str)] = &[
+        const CASES: &[(&str, &str)] = &[
+            // <p>see "<a href="https://example.org/a_b" rel="nofollow">https://example.org/a_b</a>"</p>
             (
                 "see \"https://example.org/a_b\"",
                 "see \"<https://example.org/a_b>\"",
-                "<p>see \"<a href=\"https://example.org/a_b\" rel=\"nofollow\">https://example.org/a_b</a>\"</p>",
             ),
+            // <p>see &lt;<a href="https://example.org/a_b" rel="nofollow">https://example.org/a_b</a>&gt;</p>
             (
                 "see <https://example.org/a_b>",
                 "see \\<<https://example.org/a_b>\\>",
-                "<p>see &lt;<a href=\"https://example.org/a_b\" rel=\"nofollow\">https://example.org/a_b</a>&gt;</p>",
             ),
-            (
-                "HTTPS://example.org/a_(b).",
-                "<HTTPS://example.org/a_(b)>.",
-                "<p><a href=\"HTTPS://example.org/a_(b)\" rel=\"nofollow\">HTTPS://example.org/a_(b)</a>.</p>",
-            ),
+            // <p><a href="HTTPS://example.org/a_(b)" rel="nofollow">HTTPS://example.org/a_(b)</a>.</p>
+            ("HTTPS://example.org/a_(b).", "<HTTPS://example.org/a_(b)>."),
+            // <p><a href="https://example.org/a" rel="nofollow">https://example.org/a</a>&amp;amp;&amp;quot;</p>
             (
                 "https://example.org/a&amp;&quot;",
                 "<https://example.org/a>\\&amp;\\&quot;",
-                "<p><a href=\"https://example.org/a\" rel=\"nofollow\">https://example.org/a</a>&amp;amp;&amp;quot;</p>",
             ),
+            // <p>https://a_b.com/test</p>
+            ("https://a_b.com/test", "https://a\\_b.com/test"),
+            // <p>&lt;<a href="https://x.com/alice_" rel="nofollow">https://x.com/alice_</a>&gt;</p>
+            ("<https://x.com/alice_>", "\\<<https://x.com/alice_>\\>"),
+            // <p><a href="https://x.com/alice" rel="nofollow">https://x.com/alice</a>_</p>
+            ("https://x.com/alice_", "<https://x.com/alice>\\_"),
+            // <p>&lt;<a href="https://example.org/?q=what?" rel="nofollow">https://example.org/?q=what?</a>&gt;</p>
             (
-                "https://a_b.com/test",
-                "https://a\\_b.com/test",
-                "<p>https://a_b.com/test</p>",
+                "<https://example.org/?q=what?>",
+                "\\<<https://example.org/?q=what?>\\>",
             ),
+            // <p>&lt;<a href="http://%5B::1%5D:8080/a_b" rel="nofollow">http://[::1]:8080/a_b</a>&gt;</p>
+            ("<http://[::1]:8080/a_b>", "\\<<http://[::1]:8080/a_b>\\>"),
+            // <p>&lt;<a href="https://x.com/alice" rel="nofollow">https://x.com/alice</a>_</p>
+            ("<https://x.com/alice_", "\\<<https://x.com/alice>\\_"),
         ];
-        for (input, expected, _github_html) in CASES {
+        for (input, expected) in CASES {
             for split in 0..=input.len() {
                 let mut pending = GithubTextBuffer::default();
                 pending.push(&input[..split]);
