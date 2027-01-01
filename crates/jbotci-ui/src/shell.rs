@@ -1,5 +1,63 @@
 use super::*;
 
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+fn use_dialect_storage_listener(
+    mut dialect_settings: Signal<DialectSettings>,
+    mut selection: Signal<DialectEditorSelection>,
+    mut removed_notice: Signal<bool>,
+) {
+    let listener = use_hook(|| {
+        Rc::new(std::cell::RefCell::new(
+            None::<super::browser_dom::DomListener>,
+        ))
+    });
+    use_hook({
+        let listener = listener.clone();
+        move || {
+            let Some(window) = web_sys::window() else {
+                return;
+            };
+            let target: web_sys::EventTarget = window.into();
+            *listener.borrow_mut() =
+                super::browser_dom::DomListener::attach(&target, "storage", false, move |event| {
+                    let Ok(key) = js_sys::Reflect::get(event.as_ref(), &JsValue::from_str("key"))
+                    else {
+                        return;
+                    };
+                    if !key.is_null()
+                        && key.as_string().as_deref() != Some(DIALECT_SETTINGS_STORAGE_KEY)
+                    {
+                        return;
+                    }
+                    let saved = load_dialect_settings();
+                    let mut removed = false;
+                    if let data!(DialectEditorSelection::Custom { index, name, .. }) =
+                        selection.read().as_data()
+                    {
+                        if find_custom_dialect(&saved.custom_dialects, *index, name).is_none() {
+                            removed_notice.set(true);
+                            removed = true;
+                        }
+                    }
+                    let resolved = resolve_dialect_editor(&saved, &selection.read());
+                    let resolved = if removed {
+                        open_dialect_editor(resolved)
+                    } else {
+                        resolved
+                    };
+                    selection.set(resolved);
+                    dialect_settings.set(saved);
+                })
+                .ok();
+        }
+    });
+    use_drop(move || {
+        drop(listener.borrow_mut().take());
+    });
+}
+
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
@@ -275,6 +333,13 @@ pub(super) fn AppShell() -> Element {
         initial_dialect_settings_selection(&initial_dialect_settings);
     let dialect_settings = use_signal(move || initial_dialect_settings.clone());
     let settings_dialect_selection = use_signal(move || initial_settings_dialect_selection.clone());
+    let dialect_removed_notice = use_signal(|| false);
+    #[cfg(target_arch = "wasm32")]
+    use_dialect_storage_listener(
+        dialect_settings,
+        settings_dialect_selection,
+        dialect_removed_notice,
+    );
     let gentufa_dialect_picker_open = use_signal(|| false);
     let embedding_settings = use_signal(EmbeddingSettingsState::default);
     let activity = use_signal(AsyncActivityState::default);
@@ -446,6 +511,7 @@ pub(super) fn AppShell() -> Element {
         settings,
         dialect_settings,
         settings_dialect_selection,
+        dialect_removed_notice,
         embedding_settings,
         activity,
         embedding_action,
@@ -1878,6 +1944,7 @@ pub(super) struct RoutePageSignals {
     pub(super) settings: Signal<UserSettings>,
     pub(super) dialect_settings: Signal<DialectSettings>,
     pub(super) settings_dialect_selection: Signal<DialectEditorSelection>,
+    pub(super) dialect_removed_notice: Signal<bool>,
     pub(super) embedding_settings: Signal<EmbeddingSettingsState>,
     pub(super) activity: Signal<AsyncActivityState>,
     pub(super) embedding_action: Callback<EmbeddingSettingsAction>,
@@ -1940,6 +2007,7 @@ pub(super) fn route_find_view(
             pages.settings,
             pages.dialect_settings,
             pages.settings_dialect_selection,
+            pages.dialect_removed_notice,
             pages.embedding_settings,
             pages.embedding_action,
         ),

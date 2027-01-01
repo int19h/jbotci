@@ -49,6 +49,25 @@ pub(super) fn load_dialect_settings() -> DialectSettings {
 
 #[requires(true)]
 #[ensures(true)]
+pub(super) fn load_dialect_settings_for_action(displayed: &DialectSettings) -> DialectSettings {
+    dialect_settings_for_action(
+        storage_get(DIALECT_SETTINGS_STORAGE_KEY).as_deref(),
+        displayed,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dialect_settings_for_action(
+    raw: Option<&str>,
+    displayed: &DialectSettings,
+) -> DialectSettings {
+    raw.and_then(|raw| serde_json::from_str::<DialectSettings>(raw).ok())
+        .unwrap_or_else(|| displayed.clone())
+}
+
+#[requires(true)]
+#[ensures(true)]
 pub(super) fn save_dialect_settings(settings: &DialectSettings) {
     if let Ok(raw) = serde_json::to_string(settings) {
         storage_set(DIALECT_SETTINGS_STORAGE_KEY, &raw);
@@ -114,25 +133,6 @@ pub(super) fn glide_mark_storage_value(mark: GlideMark) -> &'static str {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn save_settings(settings: &UserSettings) {
-    storage_set("jbotci.theme", theme_class(settings.theme));
-    storage_set("jbotci.script", orthography_class(settings.orthography));
-    storage_set(
-        "jbotci.output.stress",
-        stress_mark_storage_value(settings.stress),
-    );
-    storage_set(
-        "jbotci.output.glides",
-        glide_mark_storage_value(settings.glides),
-    );
-    storage_set(
-        "jbotci.parsing.error-context-depth",
-        &settings.error_context_depth.to_string(),
-    );
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(super) fn load_vlacku_jvozba_pane_state() -> VlackuJvozbaPaneState {
     let open = matches!(
         storage_get("jbotci.vlacku.jvozba.open.v1").as_deref(),
@@ -150,22 +150,31 @@ pub(super) fn load_vlacku_jvozba_pane_state() -> VlackuJvozbaPaneState {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn save_vlacku_jvozba_pane_state(state: &VlackuJvozbaPaneState) {
-    storage_set(
-        "jbotci.vlacku.jvozba.open.v1",
-        if state.open { "1" } else { "0" },
-    );
-    storage_set(
-        "jbotci.vlacku.jvozba.mode.v1",
-        match state.mode {
-            VlackuJvozbaMode::Lujvo => "lujvo",
-            VlackuJvozbaMode::Cmevla => "cmevla",
-        },
-    );
-    storage_set(
-        "jbotci.vlacku.jvozba.items.v1",
-        &format_vlacku_jvozba_items(&state.items),
-    );
+pub(super) fn save_vlacku_jvozba_pane_state(
+    previous: &VlackuJvozbaPaneState,
+    state: &VlackuJvozbaPaneState,
+) {
+    if previous.open != state.open {
+        storage_set(
+            "jbotci.vlacku.jvozba.open.v1",
+            if state.open { "1" } else { "0" },
+        );
+    }
+    if previous.mode != state.mode {
+        storage_set(
+            "jbotci.vlacku.jvozba.mode.v1",
+            match state.mode {
+                VlackuJvozbaMode::Lujvo => "lujvo",
+                VlackuJvozbaMode::Cmevla => "cmevla",
+            },
+        );
+    }
+    if previous.items != state.items {
+        storage_set(
+            "jbotci.vlacku.jvozba.items.v1",
+            &format_vlacku_jvozba_items(&state.items),
+        );
+    }
 }
 
 #[requires(true)]
