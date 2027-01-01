@@ -82,7 +82,7 @@ pub struct SyntaxNodeMetadata {
     pub last_source_span: Option<SourceSpan>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct SelbriPlaceFrameId(pub usize);
 
@@ -315,6 +315,18 @@ fn propagated_assignment_source(source: AssignmentSource) -> AssignmentSource {
     }
 }
 
+/// CLL §14.12 and int19h/cll#658. The join, exposed rank and
+/// argument site identify the choice. Only the shared reading uses
+/// assignments marked shared_only.
+#[invariant(rank.get() > 1)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct JoinReading {
+    pub join: SelbriPlaceFrameId,
+    pub rank: NonZeroU8,
+    pub shared_only: bool,
+}
+
 #[invariant(term.is_some() || matches!(source, AssignmentSource::LinkedSumti | AssignmentSource::Propagated))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SumtiPlaceAssignment {
@@ -324,6 +336,8 @@ pub struct SumtiPlaceAssignment {
     pub sumti: SumtiNodeId,
     pub term: Option<TermNodeId>,
     pub source: AssignmentSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<JoinReading>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -840,6 +854,8 @@ pub struct FixtureSumtiAssignment {
     pub sumti: FixtureSpanKey,
     pub term: Option<FixtureSpanKey>,
     pub source: AssignmentSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<JoinReading>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1011,6 +1027,7 @@ fn generated_fixture_assignment(
             .term
             .and_then(|term| fixture_span_key_for_generated_node(&analysis.syntax_index, term.0)),
         source: assignment.source,
+        reading: assignment.reading,
     })
 }
 
@@ -1185,6 +1202,7 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_ids_by_frame_slot:
         HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
     max_numbered_place_by_frame: HashMap<SelbriPlaceFrameId, u8>,
+    nonlogical_joins: HashSet<SelbriPlaceFrameId>,
     link_masks: HashMap<SelbriPlaceFrameId, [u64; 4]>,
     // The generated walker returns (). Keep its first error for finish().
     error: Option<ReferenceAnalysisError>,
@@ -1205,6 +1223,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_ids_by_frame: HashMap::new(),
             assignment_ids_by_frame_slot: HashMap::new(),
             max_numbered_place_by_frame: HashMap::new(),
+            nonlogical_joins: HashSet::new(),
             link_masks: HashMap::new(),
             error: None,
             cancellation: cancellation.clone(),
@@ -1900,15 +1919,17 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if selbri.continuations.is_empty() {
             return leading;
         }
+        let mut logical = true;
         let mut branches = vec![leading];
         for continuation in &selbri.continuations {
             branches.push(match continuation.as_ref() {
                 generated::ConnectedSelbriContinuationSyntax::SimpleConnectedSelbriContinuation(
                     continuation,
-                ) => self.analyze_bound_selbri(&continuation.trailing_selbri),
+                ) => {logical &= matches!(continuation.connective.as_ref(),generated::SelbriAfterthoughtConnectiveSyntax::JekConnective(_));self.analyze_bound_selbri(&continuation.trailing_selbri)},
                 generated::ConnectedSelbriContinuationSyntax::GroupedConnectedSelbriContinuation(
                     continuation,
                 ) => {
+                    logical=false;
                     if let Some(tense_modal) = continuation.tense_modal.as_deref() {
                         self.walk_node(tense_modal);
                     }
@@ -1924,13 +1945,17 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 }
             });
         }
-        self.add_frame(
+        let frame = self.add_frame(
             self.raw_for_node(selbri),
             PlaceFrameKind::ConnectiveBranching,
             Some(SelbriNodeId(self.raw_for_node(selbri))),
             None,
             propagation_connective_branches(branches),
-        )
+        );
+        if !logical {
+            self.nonlogical_joins.insert(frame);
+        }
+        frame
     }
 
     #[requires(true)]
@@ -1994,13 +2019,20 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             self.walk_node(tense_modal);
         }
         let trailing = self.analyze_bound_selbri(&tail.trailing_selbri);
-        self.add_frame(
+        let frame = self.add_frame(
             self.raw_for_node(selbri),
             PlaceFrameKind::ConnectiveBranching,
             Some(SelbriNodeId(self.raw_for_node(selbri))),
             None,
             propagation_connective_branches(vec![leading, trailing]),
-        )
+        );
+        if matches!(
+            tail.connective.as_ref(),
+            generated::SelbriAfterthoughtConnectiveSyntax::JoikConnective(_)
+        ) {
+            self.nonlogical_joins.insert(frame);
+        }
+        frame
     }
 
     #[requires(true)]
@@ -2760,7 +2792,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         source: AssignmentSource,
     ) {
         let mut visited = HashSet::new();
-        self.add_assignment_recursive(frame, slot, sumti, term, source, &mut visited);
+        self.add_assignment_recursive(frame, slot, sumti, term, source, None, &mut visited);
     }
 
     #[requires(true)]
@@ -2772,6 +2804,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         sumti: SumtiNodeId,
         term: Option<TermNodeId>,
         source: AssignmentSource,
+        reading: Option<JoinReading>,
         visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
     ) {
         if !visited.insert((frame, slot)) {
@@ -2785,6 +2818,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             sumti: sumti,
             term: term,
             source: source,
+            reading,
         }));
         self.assignment_ids_by_sumti
             .entry(sumti)
@@ -2810,7 +2844,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 .and_modify(|max_place| *max_place = (*max_place).max(place))
                 .or_insert(place);
         }
-        self.propagate_assignment(frame, slot, sumti, term, source, visited);
+        self.propagate_assignment(frame, slot, sumti, term, source, reading, visited);
     }
 
     #[requires(frame.0 < self.frames.len())]
@@ -2822,6 +2856,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         sumti: SumtiNodeId,
         term: Option<TermNodeId>,
         source: AssignmentSource,
+        reading: Option<JoinReading>,
         visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
     ) {
         let source = propagated_assignment_source(source);
@@ -2829,15 +2864,34 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             &self.frames[frame.0].propagation
         {
             let branches = branches.clone();
+            let last = branches.last().copied();
+            let logical = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching
+                && !self.nonlogical_joins.contains(&frame);
             for branch in branches {
-                self.add_assignment_recursive(branch, slot, sumti, term, source, visited);
+                let reading = match (reading, slot) {
+                    (None, PlaceSlot::Numbered(rank)) if logical && rank.get() > 1 => {
+                        Some(new!(JoinReading {
+                            join: frame,
+                            rank,
+                            shared_only: Some(branch) != last
+                        }))
+                    }
+                    _ => reading,
+                };
+                self.add_assignment_recursive(branch, slot, sumti, term, source, reading, visited);
             }
             return;
         }
         match inner_place(&self.frames, &self.link_masks, FramePlace { frame, slot }) {
-            Ok(Some(inner)) => {
-                self.add_assignment_recursive(inner.frame, inner.slot, sumti, term, source, visited)
-            }
+            Ok(Some(inner)) => self.add_assignment_recursive(
+                inner.frame,
+                inner.slot,
+                sumti,
+                term,
+                source,
+                reading,
+                visited,
+            ),
             Ok(None) => {}
             Err(error) => {
                 self.error.get_or_insert(error);
@@ -9294,6 +9348,105 @@ mod tests {
         let p = places_for(input);
         assert_places(input, &p, TanruUnit, "zdani", &[("ti", 1)]);
         assert_places(input, &p, TanruUnit, "klama", &[("mi", 1)]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn joined_places_preserve_both_readings() {
+        for (input, expected) in [
+            (
+                "mi klama je prami ta",
+                "mi:klama1 mi:prami1 ta:klama2? ta:prami2",
+            ),
+            (
+                "mi klama je tavla je cadzu do",
+                "mi:klama1 mi:tavla1 mi:cadzu1 do:klama2? do:tavla2? do:cadzu2",
+            ),
+            (
+                "mi klama be ta be'o je cadzu ti",
+                "mi:klama1 mi:cadzu1 ta:klama2 ti:klama3? ti:cadzu2",
+            ),
+            (
+                "mi klama be ta be'o je cadzu be do be'o ti",
+                "mi:klama1 mi:cadzu1 ta:klama2 do:cadzu2 ti:klama3? ti:cadzu3",
+            ),
+            (
+                "mi se klama je prami ta",
+                "mi:klama2 mi:prami1 ta:klama1? ta:prami2",
+            ),
+            (
+                "mi klama be ta be'o je prami be do",
+                "mi:klama1 mi:prami1 ta:klama2 do:prami2",
+            ),
+            (
+                "mi klama be ta gi'e cadzu vau ti",
+                "mi:klama1 mi:cadzu1 ta:klama2 ti:klama3 ti:cadzu2",
+            ),
+            (
+                "mi klama be ta gi'e cadzu ti",
+                "mi:klama1 mi:cadzu1 ta:klama2 ti:cadzu2",
+            ),
+        ] {
+            assert_joined(input, expected);
+        }
+    }
+
+    #[requires(!input.is_empty())]
+    #[ensures(true)]
+    fn assert_joined(input: &str, expected: &str) {
+        let syntax = parse_generated_syntax(input);
+        let analysis =
+            GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+        let json = analysis.fixture_projection_json().unwrap();
+        let p: ReferenceFixtureProjection = serde_json::from_str(&json).unwrap();
+        assert_eq!(p, analysis.fixture_projection());
+        let text = |span: &FixtureSpanKey| &input[span.offset..span.offset + span.length];
+        let mut sites = Vec::new();
+        for a in &p.assignments {
+            let frame = &p.frames[a.frame];
+            if frame.kind != PlaceFrameKind::TanruUnit {
+                continue;
+            }
+            let FixturePlaceSlot::Numbered { place } = a.slot else {
+                panic!("{input}")
+            };
+            let marker = if a.reading.is_some_and(|r| r.shared_only) {
+                "?"
+            } else {
+                ""
+            };
+            if let Some(r) = a.reading {
+                assert!(p.assignments.iter().any(|b| b.frame == r.join.0
+                    && b.sumti == a.sumti
+                    && b.slot
+                        == FixturePlaceSlot::Numbered {
+                            place: r.rank.get()
+                        }));
+                assert!(p.assignments.iter().any(|b| b.sumti == a.sumti
+                    && b.reading.is_some_and(|s| s.join == r.join
+                        && s.rank == r.rank
+                        && s.shared_only != r.shared_only)));
+            }
+            sites.push((
+                a.sumti.offset,
+                frame.node.offset,
+                format!("{}:{}{place}{marker}", text(&a.sumti), text(&frame.node)),
+            ));
+        }
+        sites.sort();
+        assert_eq!(
+            sites
+                .into_iter()
+                .map(|(_, _, s)| s)
+                .collect::<Vec<_>>()
+                .join(" "),
+            expected,
+            "{input}"
+        );
+        if !expected.contains('?') {
+            assert!(!json.contains("reading"));
+        }
     }
 
     /// NUhI children and following BEI links share the existing linked-argument cursor.
