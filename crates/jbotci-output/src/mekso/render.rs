@@ -108,6 +108,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                     "−" => "-",
                     "×" => "\\times",
                     "÷" => "\\div",
+                    "∪" => "\\cup",
+                    "∩" => "\\cap",
                     "∞" if self.ascii => "\\infty",
                     "∞" => "∞",
                     "^" => "\\text{te'a}",
@@ -218,9 +220,10 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
 }
 
 #[requires(height <= 2)]
-#[ensures((height == 2) == ret.0.starts_with("\\left") && (height == 2) == ret.1.starts_with("\\right"))]
+#[ensures((height == 2 && kind != GroupKind::LinearParentheses) == ret.0.starts_with("\\left") && (height == 2 && kind != GroupKind::LinearParentheses) == ret.1.starts_with("\\right"))]
 fn group_tex(kind: GroupKind, height: u8) -> (&'static str, &'static str) {
     match (kind, height) {
+        (GroupKind::LinearParentheses, _) => ("", ""),
         (GroupKind::Parentheses, 2) => ("\\left(", "\\right)"),
         (GroupKind::Brackets, 2) => ("\\left[", "\\right]"),
         (GroupKind::Parentheses, _) => ("(", ")"),
@@ -1151,9 +1154,14 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.token(MathmlTag::Mo, MathmlText::Plain(text))
             }
             data!(MeksoExpr::Space) => self.sink.empty(MathmlTag::Mspace),
+            data!(MeksoExpr::Group {
+                kind: GroupKind::LinearParentheses,
+                ..
+            }) => self.sink.start(MathmlTag::Mrow),
             data!(MeksoExpr::Group { kind, .. }) => self.open_fence(match kind {
                 GroupKind::Parentheses => "(",
                 GroupKind::Brackets => "[",
+                GroupKind::LinearParentheses => unreachable!(),
             }),
             data!(MeksoExpr::Signed { sign, .. }) => self.open_fence(match sign {
                 MeksoNumberSign::Positive => "+",
@@ -1201,9 +1209,14 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             | data!(MeksoExpr::Literal { .. })
             | data!(MeksoExpr::Operator { .. })
             | data!(MeksoExpr::Space) => {}
+            data!(MeksoExpr::Group {
+                kind: GroupKind::LinearParentheses,
+                ..
+            }) => self.sink.end(MathmlTag::Mrow)?,
             data!(MeksoExpr::Group { kind, .. }) => self.close_fence(match kind {
                 GroupKind::Parentheses => ")",
                 GroupKind::Brackets => "]",
+                GroupKind::LinearParentheses => unreachable!(),
             })?,
             data!(MeksoExpr::Vector { .. }) => self.close_fence("]")?,
             // The arguments sit in a fenced row inside the row of the call.
@@ -1452,42 +1465,6 @@ fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
     matches!(slot, Slot::Exponent | Slot::Index(_)) && is_unsigned_decimal(node)
 }
 
-/// Whether an infix word operand needs a boundary of its own.
-#[requires(true)]
-#[ensures(true)]
-fn linear_word_operand_fence(node: &MeksoExpr) -> bool {
-    match node.as_data() {
-        data!(MeksoExpr::Numeral { .. })
-        | data!(MeksoExpr::Identifier { .. })
-        | data!(MeksoExpr::Operator { .. })
-        | data!(MeksoExpr::Group { .. })
-        | data!(MeksoExpr::Call { .. })
-        | data!(MeksoExpr::Vector { .. }) => false,
-        data!(MeksoExpr::Literal { parts, .. }) => parts.len() > 1,
-        data!(MeksoExpr::Root { index, .. }) => index.is_some(),
-        data!(MeksoExpr::Power { base, .. }) | data!(MeksoExpr::Index { base, .. }) => {
-            !matches!(
-                base.as_data(),
-                data!(MeksoExpr::Numeral { .. })
-                    | data!(MeksoExpr::Identifier { .. })
-                    | data!(MeksoExpr::Operator { .. })
-            ) && !matches!(base.as_data(), data!(MeksoExpr::Literal { parts, .. }) if parts.len() == 1)
-        }
-        data!(MeksoExpr::Space)
-        | data!(MeksoExpr::Row { .. })
-        | data!(MeksoExpr::Signed { .. })
-        | data!(MeksoExpr::Prefix { .. })
-        | data!(MeksoExpr::Chain { .. })
-        | data!(MeksoExpr::Fraction { .. })
-        | data!(MeksoExpr::Repeat { .. })
-        | data!(MeksoExpr::Interval { .. })
-        | data!(MeksoExpr::Sum { .. })
-        | data!(MeksoExpr::Postfix { .. })
-        | data!(MeksoExpr::NamedGroup { .. })
-        | data!(MeksoExpr::NamedInfix { .. }) => true,
-    }
-}
-
 /// Whether a node needs parentheses in its linear slot. Linear text reads
 /// left to right: `2 × 3 ÷ 4` means (2 × 3) ÷ 4. So a fraction after `×`, a
 /// script that is not a digit string, a sum on either side of a fraction, a
@@ -1517,7 +1494,7 @@ fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
             | Slot::RatioFirst
             | Slot::Operand(HorizontalOperator::Ratio),
             _,
-        ) => linear_word_operand_fence(node),
+        ) => super::model::infix_operand_needs_fence(node),
         (Slot::Operand(HorizontalOperator::Multiply), data!(MeksoExpr::Fraction { .. })) => true,
         (
             Slot::Numerator(FractionKind::Division) | Slot::Denominator(FractionKind::Division),
@@ -1528,7 +1505,7 @@ fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
         (
             Slot::Exponent | Slot::Index(_),
             data!(MeksoExpr::Group {
-                kind: GroupKind::Parentheses,
+                kind: GroupKind::Parentheses | GroupKind::LinearParentheses,
                 ..
             }),
         ) => false,
@@ -1612,7 +1589,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             data!(MeksoExpr::Operator { text, .. }) => output.write_all(text.as_bytes()),
             data!(MeksoExpr::Space) => output.write_all(b" "),
             data!(MeksoExpr::Group { kind, .. }) => output.write_all(match kind {
-                GroupKind::Parentheses => b"(",
+                GroupKind::Parentheses | GroupKind::LinearParentheses => b"(",
                 GroupKind::Brackets => b"[",
             }),
             data!(MeksoExpr::Signed { sign, .. }) => output.write_all(
@@ -1657,7 +1634,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
         let output = &mut *self.output;
         match node.as_data() {
             data!(MeksoExpr::Group {
-                kind: GroupKind::Parentheses,
+                kind: GroupKind::Parentheses | GroupKind::LinearParentheses,
                 ..
             })
             | data!(MeksoExpr::Root { index: None, .. })
