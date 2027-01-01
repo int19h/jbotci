@@ -1,8 +1,7 @@
 let versionCheck = null;
-let versionNoticeShown = false;
 
 function checkForNewVersion() {
-  if (versionNoticeShown || versionCheck !== null) return versionCheck;
+  if (globalThis.document?.getElementById?.("jbotci-update-notice") || versionCheck !== null) return versionCheck;
   versionCheck = (async () => {
     try {
       const bootstrap = globalThis.JBOTCI_WEB_BOOTSTRAP;
@@ -14,7 +13,6 @@ function checkForNewVersion() {
       const path = doc.querySelector('meta[name="jbotci-main-module"]')?.getAttribute("content");
       if (!path || new URL(path, root).href === new URL(bootstrap.mainModuleUrl, root).href) return;
       showNewVersionNotice();
-      versionNoticeShown = true;
     } catch (_) {
       // A failed or unreadable check leaves the worker error in place.
     }
@@ -24,7 +22,9 @@ function checkForNewVersion() {
 
 function showNewVersionNotice() {
   const notice = document.createElement("div");
+  notice.id = "jbotci-update-notice";
   notice.setAttribute("role", "alert");
+  notice.setAttribute("popover", "manual");
   notice.className = "jbotci-update-notice";
   const text = document.createElement("span");
   text.textContent = "jbotci has a new version. Copy any text that you want to keep, then reload the page.";
@@ -32,9 +32,13 @@ function showNewVersionNotice() {
   button.textContent = "Reload";
   button.className = "btn-parse";
   button.onclick = () => globalThis.location.reload();
-  notice.append(text, button);
-  document.body.classList.add("jbotci-update-visible");
-  document.body.prepend(notice);
+  const close = document.createElement("button");
+  close.textContent = "Close";
+  close.className = "btn-parse";
+  close.onclick = () => notice.remove();
+  notice.append(text, button, close);
+  document.body.append(notice);
+  notice.showPopover();
 }
 
 export function createWorkerClient(options) {

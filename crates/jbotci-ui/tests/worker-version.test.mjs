@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+function fakeDocument(nodes) {
+  return {
+    getElementById: (id) => nodes.find((node) => node.id === id) ?? null,
+    body: { classList: { add() {} }, append: (node) => nodes.push(node), prepend: (node) => nodes.push(node) },
+    createElement: () => ({
+      children: [], style: {}, setAttribute() {}, showPopover() {},
+      append(...children) { this.children.push(...children); },
+      remove() { nodes.splice(nodes.indexOf(this), 1); },
+    }),
+  };
+}
+
+
 for (const scenario of ["new", "same", "offline"]) {
   test(`worker import failure checks the server: ${scenario}`, async () => {
     const nodes = [];
@@ -10,10 +23,7 @@ for (const scenario of ["new", "same", "offline"]) {
       appRootUrl: "https://example.test/app/",
       mainModuleUrl: "https://example.test/app/old.js",
     };
-    globalThis.document = {
-      body: { classList: { add() {} }, prepend: (node) => nodes.push(node) },
-      createElement: () => ({ style: {}, setAttribute() {}, append() {} }),
-    };
+    globalThis.document = fakeDocument(nodes);
     globalThis.DOMParser = class {
       parseFromString() {
         return { querySelector: () => ({ getAttribute: () => scenario === "new" ? "new.js" : "old.js" }) };
@@ -52,6 +62,7 @@ for (const started of [false, true]) {
       appRootUrl: "https://example.test/app/",
       mainModuleUrl: "https://example.test/app/old.js",
     };
+    globalThis.document = fakeDocument([]);
     globalThis.fetch = async () => { requests++; throw new Error("offline"); };
     globalThis.Worker = class {
       postMessage(message) {
@@ -82,10 +93,7 @@ for (const first of ["offline", "same", "bad-status", "unreadable"]) {
     const nodes = [];
     globalThis.location = { href: "https://example.test/app/" };
     globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
-    globalThis.document = {
-      body: { classList: { add() {} }, prepend: (node) => nodes.push(node) },
-      createElement: () => ({ style: {}, setAttribute() {}, append() {} }),
-    };
+    globalThis.document = fakeDocument(nodes);
     globalThis.DOMParser = class {
       parseFromString(text) {
         return { querySelector: () => text === "unreadable" ? null : { getAttribute: () => text } };
@@ -114,6 +122,12 @@ for (const first of ["offline", "same", "bad-status", "unreadable"]) {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(requests, 2);
     assert.equal(nodes.length, 1);
+    nodes[0].children[2].onclick();
+    assert.equal(nodes.length, 0);
+    await assert.rejects(client.request("d", {}), /load failed/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests, 3);
+    assert.equal(nodes.length, 1);
   });
 }
 
@@ -123,7 +137,7 @@ test("simultaneous failures share one version check", async () => {
   const nodes = [];
   globalThis.location = { href: "https://example.test/app/" };
   globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
-  globalThis.document = { body: { classList: { add() {} }, prepend: (node) => nodes.push(node) }, createElement: () => ({ style: {}, setAttribute() {}, append() {} }) };
+  globalThis.document = fakeDocument(nodes);
   globalThis.DOMParser = class { parseFromString() { return { querySelector: () => ({ getAttribute: () => "new.js" }) }; } };
   globalThis.fetch = () => { requests++; return new Promise((resolve) => { finishFetch = resolve; }); };
   globalThis.Worker = class {

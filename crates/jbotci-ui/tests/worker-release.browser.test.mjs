@@ -13,7 +13,7 @@ const screenshotDir = process.env.JBOTCI_SCREENSHOTS_DIR;
 for (const changed of [true, false]) {
  for (const missing of ["script", "wasm"]) {
   for (const width of [390, 1280]) {
-   for (const pageKind of (changed && missing === "wasm" && width === 390 ? ["gentufa", "gimfihi"] : ["gentufa"])) {
+   for (const pageKind of (changed && missing === "wasm" && width === 390 ? ["gentufa", "gimfihi", "cukta"] : ["gentufa"])) {
     test(`${engine}: worker import after release, changed=${changed}, missing=${missing}, width=${width}, page=${pageKind}`, { skip: !root }, async () => {
       const snippets = await readdir(path.join(root, "wasm/snippets"));
       const ui = snippets.find((name) => name.startsWith("jbotci-ui-"));
@@ -30,7 +30,7 @@ for (const changed of [true, false]) {
           res.writeHead(404).end();
           return;
         }
-        let file = pathname === "/" || pathname === "/gentufa" || pathname === "/gimfihi" ? "index.html" : pathname.slice(1);
+        let file = pathname === "/" || pathname === "/gentufa" || pathname === "/gimfihi" || pathname.startsWith("/cukta") ? "index.html" : pathname.slice(1);
         try {
           let bytes = file === "index.html" ? shell : await readFile(path.join(root, file));
           if (file === "index.html" && released && changed) {
@@ -46,38 +46,71 @@ for (const changed of [true, false]) {
       const require = createRequire(import.meta.url);
       const browser = await require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core")[engine].launch({ headless: true });
       try {
-        const page = await browser.newPage({ viewport: { width, height: pageKind === "gimfihi" ? 660 : 800 }, serviceWorkers: "block" });
-        await page.goto(`${url}/${pageKind}${pageKind === "gimfihi" ? "?preset=1995" : ""}`);
-        const field = pageKind === "gimfihi" ? page.locator(".gimfihi-word-input").last() : page.locator("#gentufa-text");
+        const page = await browser.newPage({ viewport: { width, height: pageKind === "gentufa" ? 800 : 660 }, serviceWorkers: "block" });
+        await page.goto(`${url}/${pageKind}${pageKind === "gimfihi" ? "?preset=1995" : pageKind === "cukta" ? "/section/3.1" : ""}`);
+        if (pageKind === "cukta") {
+          await page.locator("article.cll-section-content").waitFor({ timeout: 120000 });
+          await page.getByRole("button", { name: "Show table of contents" }).hover();
+        }
+        const field = pageKind === "gimfihi" ? page.locator(".gimfihi-word-input").last()
+          : pageKind === "cukta" ? page.getByPlaceholder("Search sections") : page.locator("#gentufa-text");
         await field.waitFor({ timeout: 120000 });
-        await field.click();
-        await field.press("ControlOrMeta+A");
-        await field.press("Backspace");
-        const input = pageKind === "gimfihi" ? "klama" : "mi klama do";
-        await field.pressSequentially(input);
+        const fields = pageKind === "gimfihi" ? page.locator(".gimfihi-word-input") : field;
+        const input = pageKind === "gentufa" ? "mi klama do" : "klama";
+        for (let i = 0; i < await fields.count(); i++) {
+          await fields.nth(i).click();
+          await fields.nth(i).press("ControlOrMeta+A");
+          await fields.nth(i).press("Backspace");
+          await fields.nth(i).pressSequentially(input);
+        }
+        const before = await page.locator(".spa-shell").boundingBox();
         released = true;
         await page.evaluate(async (modulePath) => {
           const compute = await import(modulePath);
           compute.jbotciComputeConfigureWorker(`/assets/compute-worker.js?release-test=1`);
         }, `/wasm/snippets/${ui}/assets/compute.js`);
-        await page.locator(pageKind === "gimfihi" ? "button.gimfihi-generate-button" : "button.btn-parse").click();
-        const failure = page.locator(pageKind === "gimfihi" ? ".dictionary-error" : ".gentufa-diagnostics-pane").filter({ hasText: missing === "wasm" ? "Dioxus app module wasm initialization failed" : "Dioxus app module did not load" });
-        await failure.waitFor({ timeout: 30000 });
+        if (pageKind === "cukta") {
+          await page.evaluate(async (modulePath) => {
+            const compute = await import(modulePath);
+            await compute.jbotciComputeRequest("release-test", "{}").catch(() => {});
+          }, `/wasm/snippets/${ui}/assets/compute.js`);
+        } else {
+          if (pageKind === "gimfihi") await page.locator("button.gimfihi-generate-button").click();
+          else await page.getByRole("button", { name: "Parse", exact: true }).click();
+          const failure = page.locator(pageKind === "gimfihi" ? ".dictionary-error" : ".gentufa-diagnostics-pane").filter({ hasText: missing === "wasm" ? "Dioxus app module wasm initialization failed" : "Dioxus app module did not load" });
+          await failure.waitFor({ timeout: 30000 });
+        }
         const notice = page.getByRole("alert").filter({ hasText: "jbotci has a new version." });
         if (changed) {
           await notice.waitFor({ timeout: 30000 });
           assert.equal(await field.inputValue(), input);
-          if (pageKind === "gimfihi") {
-            const pane = page.locator(".spa-main");
-            const button = page.locator("button.gimfihi-generate-button");
+          if (pageKind !== "gentufa") {
+            const after = await page.locator(".spa-shell").boundingBox();
+            assert.deepEqual(after, before);
+            const pane = page.locator(pageKind === "cukta" ? ".cll-toc-scroll" : ".spa-main");
             for (const end of ["top", "bottom"]) {
               await pane.evaluate((node, end) => { node.scrollTop = end === "top" ? 0 : node.scrollHeight; }, end);
               const box = await notice.boundingBox();
-              assert.ok(box && box.y >= 0 && box.y + box.height <= 660);
+              assert.ok(box && box.y >= 0 && box.y + box.height <= 660 && box.x >= 0 && box.x + box.width <= 390);
             }
-            await button.scrollIntoViewIfNeeded();
-            const box = await button.boundingBox();
-            assert.ok(box && box.y >= 0 && box.y + box.height <= 660);
+            const reload = notice.getByRole("button", { name: "Reload" });
+            const close = notice.getByRole("button", { name: "Close" });
+            for (const button of [reload, close]) {
+              const box = await button.boundingBox();
+              assert.ok(box);
+              assert.equal(await button.evaluate((node) => { const r = node.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === node; }), true);
+            }
+            await close.click();
+            await notice.waitFor({ state: "detached" });
+            assert.equal(await field.inputValue(), input);
+            await page.evaluate(async (modulePath) => {
+              const compute = await import(modulePath);
+              await compute.jbotciComputeRequest("release-retry", "{}").catch(() => {});
+            }, `/wasm/snippets/${ui}/assets/compute.js`);
+            await notice.waitFor({ timeout: 30000 });
+            const navigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
+            await notice.getByRole("button", { name: "Reload" }).click();
+            await navigation;
           }
           if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, `worker-release-${width}.png`) });
         } else {
