@@ -879,7 +879,6 @@ pub(super) fn AppShell() -> Element {
         let mut page_signal = gentufa_page;
         page_signal.with_mut(|page| {
             // Keep the shown result and its source together until the reply arrives.
-            page.state = Some(state.clone());
             page.loading = true;
             page.error = None;
         });
@@ -903,6 +902,8 @@ pub(super) fn AppShell() -> Element {
                 .await;
                 match response {
                     Ok(WebComputeResponse::GentufaPage { result, meta }) => {
+                        cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
+                        cancel_latest_task(export_task);
                         result_signal.set(GentufaAsyncPageState {
                             state: Some(state),
                             source: Some(IndexedSource::owned(request.text.into())),
@@ -2059,16 +2060,18 @@ pub(super) fn route_find_view(
                     result_serial: page.result_serial,
                 },
                 base_path,
-                page.error.as_ref().map(|error| {
-                    new!(struct super::problem_report::ProblemReport {
-                        version: super::problem_report::version(),
-                        browser: super::problem_report::browser_name(),
-                        page: page.state.as_ref().map(|state| super::problem_report::page_address(base_path, &WebRoute::Gentufa(state.clone()))),
-                        error: Some(error.clone()),
-                        text: Some(page.state.as_ref().map(|state| state.text.clone()).unwrap_or_else(|| pages.parsed_text.read().clone())),
+                page.error.as_ref().and_then(|error| {
+                    page.state.as_ref().map(|state| {
+                        super::problem_report::ProblemReport::failure(
+                            base_path,
+                            &WebRoute::Gentufa(state.clone()),
+                            error.clone(),
+                        )
                     })
                 }),
-                page.state.as_ref().map(|state| WebRoute::Gentufa(state.clone())),
+                page.state
+                    .as_ref()
+                    .map(|state| WebRoute::Gentufa(state.clone())),
             )
         }
         AppRoute::Cukta => {
@@ -2087,18 +2090,16 @@ pub(super) fn route_find_view(
                         _ => "Semantic search failed".to_owned(),
                     })
             });
+            let error = error.or_else(|| match &page.page.page_kind {
+                CuktaPageKind::Error { message } => Some(message.clone()),
+                _ => None,
+            });
             let report = error.map(|error| {
-                new!(struct super::problem_report::ProblemReport {
-                    version: super::problem_report::version(),
-                    browser: super::problem_report::browser_name(),
-                    page: Some(super::problem_report::page_address(base_path, &WebRoute::Cukta(state.clone()))),
-                    error: Some(error),
-                    text: Some(match &state.view {
-                        CuktaWebView::Search(search) => search.query.clone(),
-                        CuktaWebView::Section { reference } => reference.clone(),
-                        CuktaWebView::Index => String::new(),
-                    }),
-                })
+                super::problem_report::ProblemReport::failure(
+                    base_path,
+                    &WebRoute::Cukta(state.clone()),
+                    error,
+                )
             });
             cukta_main_view(
                 &page.page,

@@ -815,34 +815,11 @@ impl ListOwner {
                 }) => {
                     let failed_route =
                         larger_page(&key.input).expect("a failed expansion has a larger page");
-                    let (_tab, text) = match &failed_route {
-                        WebRoute::Vlacku(state) => ("Dictionary", state.query.clone()),
-                        WebRoute::Cukta(state) => (
-                            "Book",
-                            match &state.view {
-                                CuktaWebView::Search(search) => search.query.clone(),
-                                CuktaWebView::Section { reference } => reference.clone(),
-                                CuktaWebView::Index => String::new(),
-                            },
-                        ),
-                        WebRoute::Gimfihi(state) => (
-                            "Gismu making",
-                            state
-                                .sources
-                                .iter()
-                                .map(|source| source.word.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                        ),
-                        _ => unreachable!(),
-                    };
-                    Some(new!(struct super::problem_report::ProblemReport {
-                        version: super::problem_report::version(),
-                        browser: super::problem_report::browser_name(),
-                        page: Some(super::problem_report::page_address(&self.path.read(), &failed_route)),
-                        error: Some(reason.clone()),
-                        text: Some(text),
-                    }))
+                    Some(super::problem_report::ProblemReport::failure(
+                        &self.path.read(),
+                        &failed_route,
+                        reason.clone(),
+                    ))
                 }
                 _ => None,
             },

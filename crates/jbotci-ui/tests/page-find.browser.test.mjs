@@ -1722,7 +1722,7 @@ test(`${engine}: report a failure with edited text`, { skip: !hostUrl }, async (
     for (const width of WIDTHS) {
       for (const theme of ["day", "night"]) {
         await withPage(browser, width, async (page) => {
-          await mountHost(page, "gentufa-report-failure");
+          const host = await mountHost(page, "gentufa-report-failure");
           await page.locator(".spa-shell").evaluate((shell, theme) => {
             shell.classList.remove("theme-day", "theme-night"); shell.classList.add(`theme-${theme}`);
           }, theme);
@@ -1747,10 +1747,49 @@ test(`${engine}: report a failure with edited text`, { skip: !hostUrl }, async (
             const href = await dialog.getByRole("link", { name: label }).getAttribute("href");
             assert.equal(new URL(href).searchParams.get("body"), "Edited report: mi klama & more");
           }
+          if (width === WIDTHS[0] && theme === "day" && engine === "chromium") {
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            await page.evaluate(() => navigator.clipboard.writeText("known clipboard text"));
+            await page.context().clearPermissions();
+            await page.context().grantPermissions(["clipboard-read"]);
+            await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+            await page.evaluate(() => window.__host.pump());
+            await host.until(() => document.querySelector(".problem-report-status")?.textContent.includes("Could not copy."), null, "clipboard refusal");
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "known clipboard text");
+            assert.equal(await field.evaluate(el => el.selectionEnd - el.selectionStart), (await field.inputValue()).length);
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+            await host.until(() => document.querySelector(".problem-report-status")?.textContent === "Copied.", null, "clipboard success");
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Edited report: mi klama & more");
+            const long = "long report ".repeat(300);
+            await field.fill(long); await page.evaluate(() => window.__host.pump());
+            const action = dialog.getByRole("button", { name: "Open a GitHub issue" });
+            assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 0);
+            await action.click();
+            await host.until(() => document.querySelector(".problem-report-status")?.textContent.includes("Open the form"), null, "long report copied");
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), long);
+            assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 1);
+            await field.fill(long + " edited"); await page.evaluate(() => window.__host.pump());
+            assert.equal(await dialog.getByRole("link", { name: "Open a GitHub issue" }).count(), 0);
+          }
           await page.keyboard.press("Escape"); await page.evaluate(() => window.__host.pump());
         });
       }
     }
+    await withPage(browser, 1280, async (page) => {
+      const host = await mountHost(page, "gentufa-export-report");
+      await page.evaluate(() => window.__host.set_gentufa_view("blocks", "groups", false));
+      await host.until(() => !!document.querySelector(".blocks-svg-link button"), null, "export control");
+      await page.getByRole("button", { name: "SVG", exact: true }).dispatchEvent("click");
+      await host.until(() => !!document.querySelector(".blocks-svg-link .problem-report-trigger"), null, "export failed");
+      await page.locator(".blocks-svg-link .problem-report-trigger").dispatchEvent("click");
+      await host.until(() => !!document.querySelector("#problem-report-text"), null, "export report");
+      assert.match(await page.locator("#problem-report-text").inputValue(), /mi klama le zarci/);
+      await page.keyboard.press("Escape"); await host.settle();
+      await page.evaluate(() => window.__host.replace_gentufa());
+      await host.until(() => document.querySelector(".parse-page")?.textContent.includes("do"), null, "replacement result");
+      assert.equal(await page.locator(".blocks-svg-link .problem-report-trigger").count(), 0);
+    });
     if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
       await withPage(browser, 390, async (page) => {
         await mountHost(page, "settings-remove");

@@ -2476,16 +2476,16 @@ pub(super) async fn load_vlacku_semantic_result(
     .await
     {
         Ok(json) => {
-            let (hits, message, failed) = parse_vlacku_semantic_search_json(&json, during_setup);
+            let value =
+                serde_json::from_str::<serde_json::Value>(&json).unwrap_or(serde_json::Value::Null);
+            let (hits, message, failed) = parse_vlacku_semantic_search_value(&value, during_setup);
             VlackuSemanticResultState {
                 state: Some(state),
                 hits,
                 message,
                 loading: false,
                 failed,
-                reportable: serde_json::from_str(&json)
-                    .ok()
-                    .is_some_and(|value| semantic_search_failure_is_reportable(&value)),
+                reportable: semantic_search_failure_is_reportable(&value),
             }
         }
         Err(error) => VlackuSemanticResultState {
@@ -2530,16 +2530,16 @@ pub(super) async fn load_cukta_semantic_result(
     .await
     {
         Ok(json) => {
-            let (hits, message, failed) = parse_cukta_semantic_search_json(&json, during_setup);
+            let value =
+                serde_json::from_str::<serde_json::Value>(&json).unwrap_or(serde_json::Value::Null);
+            let (hits, message, failed) = parse_cukta_semantic_search_value(&value, during_setup);
             CuktaSemanticResultState {
                 state: Some(state),
                 hits,
                 message,
                 loading: false,
                 failed,
-                reportable: serde_json::from_str(&json)
-                    .ok()
-                    .is_some_and(|value| semantic_search_failure_is_reportable(&value)),
+                reportable: semantic_search_failure_is_reportable(&value),
             }
         }
         Err(error) => CuktaSemanticResultState {
@@ -4252,6 +4252,15 @@ pub(super) fn parse_vlacku_semantic_search_json(
     during_setup: bool,
 ) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
     let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    parse_vlacku_semantic_search_value(&value, during_setup)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_vlacku_semantic_search_value(
+    value: &serde_json::Value,
+    during_setup: bool,
+) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
     let message = semantic_search_response_message(&value, during_setup);
     let probe = value.get("voteFilterProbe").filter(|_| {
         value
@@ -4286,6 +4295,15 @@ pub(super) fn parse_cukta_semantic_search_json(
     during_setup: bool,
 ) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
     let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    parse_cukta_semantic_search_value(&value, during_setup)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_cukta_semantic_search_value(
+    value: &serde_json::Value,
+    during_setup: bool,
+) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
     let message = semantic_search_response_message(&value, during_setup);
     let hits = value
         .get("hits")

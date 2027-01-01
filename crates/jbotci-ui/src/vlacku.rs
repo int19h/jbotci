@@ -2188,18 +2188,14 @@ pub(super) fn vlacku_page_view(
             } else if let Some(message) = &result.message {
                 let notice = semantic_search_message_view("dictionary-empty", message);
                 if result_state.error.is_some() || result_state.semantic_reportable {
-                    let report = new!(struct super::problem_report::ProblemReport {
-                        version: super::problem_report::version(),
-                        browser: super::problem_report::browser_name(),
-                        page: Some(super::problem_report::page_address(base_path, &WebRoute::Vlacku(result.state.clone()))),
-                        error: Some(
-                            result_state
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| message.clone()),
-                        ),
-                        text: Some(result.state.query.clone()),
-                    });
+                    let report = super::problem_report::ProblemReport::failure(
+                        base_path,
+                        &WebRoute::Vlacku(result.state.clone()),
+                        result_state
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| message.clone()),
+                    );
                     children.push(page_find_wrap(notice, move |children| {
                         let report = report.clone();
                         rsx! {

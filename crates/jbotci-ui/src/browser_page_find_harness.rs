@@ -28,9 +28,11 @@ type Renderer = Pin<Box<dyn Future<Output = ()>>>;
 /// in its own scope, so its signal writes reach the renderer.
 #[invariant(::Orthography(_) => true)]
 #[invariant(::GentufaView { .. } => true)]
+#[invariant(::ReplaceGentufa => true)]
 #[invariant(::RepaintRow(row) => *row < KEYED_ROWS.len())]
 #[derive(Clone, Copy)]
 enum HostRequest {
+    ReplaceGentufa,
     Orthography(GentufaOrthography),
     /// Bump the local signal of one row of the `keyed-rows` case.
     RepaintRow(usize),
@@ -183,6 +185,14 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
         output: output,
         glosses: glosses,
     }));
+}
+
+/// Replace the displayed result for the export regression test.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn replace_gentufa() {
+    request(new!(HostRequest::ReplaceGentufa));
 }
 
 /// `text` as the page shows Lojban text in `orthography`.
@@ -692,6 +702,19 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             inject_gentufa(pages, &source, result);
             AppRoute::Gentufa
         }
+        "gentufa-export-report" => {
+            let text = "mi klama le zarci";
+            let result = jbotci_web_core::parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(text),
+                &GentufaWebOptions::default(),
+            );
+            inject_gentufa(pages, text, result);
+            pages.gentufa_page.write().state = Some(GentufaWebState {
+                text: text.to_owned(),
+                ..GentufaWebState::default()
+            });
+            AppRoute::Gentufa
+        }
         "gentufa-blank" => {
             inject_gentufa(pages, "", GentufaWebResult::Blank);
             AppRoute::Gentufa
@@ -821,6 +844,18 @@ fn Host() -> Element {
         let slot = slot.clone();
         let mut pages = pages;
         move |_: BrowserEvent| match slot.request.take().expect("a host request").into_data() {
+            data!(HostRequest::ReplaceGentufa) => {
+                let text = "do klama le zdani";
+                let result = jbotci_web_core::parse_gentufa_indexed_for_web(
+                    &IndexedSource::borrowed(text),
+                    &GentufaWebOptions::default(),
+                );
+                inject_gentufa(pages, text, result);
+                pages.gentufa_page.write().state = Some(GentufaWebState {
+                    text: text.to_owned(),
+                    ..GentufaWebState::default()
+                });
+            }
             data!(HostRequest::Orthography(orthography)) => pages.settings.with_mut(|settings| {
                 settings.orthography = orthography;
             }),

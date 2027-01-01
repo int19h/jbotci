@@ -16,6 +16,33 @@ pub(super) struct ProblemReport {
 impl ProblemReport {
     #[requires(true)]
     #[ensures(true)]
+    pub(super) fn failure(base_path: &str, route: &WebRoute, error: String) -> Self {
+        let text = match route {
+            WebRoute::Gentufa(state) => state.text.clone(),
+            WebRoute::Vlacku(state) => state.query.clone(),
+            WebRoute::Cukta(state) => match &state.view {
+                CuktaWebView::Search(search) => search.query.clone(),
+                CuktaWebView::Section { reference } => reference.clone(),
+                CuktaWebView::Index => String::new(),
+            },
+            WebRoute::Gimfihi(state) => state
+                .sources
+                .iter()
+                .map(|source| source.word.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        new!(ProblemReport {
+            version: version(),
+            browser: browser_name(),
+            page: Some(page_address(base_path, route)),
+            error: Some(error),
+            text: Some(text)
+        })
+    }
+    #[requires(true)]
+    #[ensures(true)]
     pub(super) fn text(&self) -> String {
         let mut report = if self.error.is_some() {
             "What I did:\n".to_owned()
@@ -182,23 +209,15 @@ mod tests {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
 export async function jbotciCopyProblemReport(text) {
-  if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(text); return; } catch (_) {}
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    const field = document.querySelector('#problem-report-text');
+    if (field) { field.focus(); field.select(); }
+    throw new Error('copy failed');
   }
-  const before = document.activeElement;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.setAttribute('readonly', '');
-  field.style.position = 'fixed';
-  field.style.left = '-10000px';
-  document.body.appendChild(field);
-  field.select();
-  let copied = false;
-  try { copied = document.execCommand('copy'); } finally {
-    field.remove();
-    if (before instanceof HTMLElement) before.focus({ preventScroll: true });
-  }
-  if (!copied) throw new Error('copy failed');
 }
 "#)]
 extern "C" {
@@ -221,15 +240,27 @@ async fn copy_problem_report(text: &str) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn request_copy(text: String, mut message: dioxus::prelude::Signal<String>, success: &'static str) {
+fn request_copy(
+    text: String,
+    mut message: dioxus::prelude::Signal<String>,
+    success: &'static str,
+    ready: Option<dioxus::prelude::Signal<bool>>,
+    current: dioxus::prelude::Signal<String>,
+) {
     use dioxus::prelude::*;
     spawn(async move {
         let copied = copy_problem_report(&text).await;
+        if *current.read() != text {
+            return;
+        }
+        if let Some(mut ready) = ready {
+            ready.set(copied);
+        }
         message.set(
             if copied {
                 success
             } else {
-                "Could not copy. Select the report and copy it."
+                "Could not copy. The report is selected: copy it yourself."
             }
             .to_owned(),
         );
@@ -247,7 +278,9 @@ pub(super) fn ProblemReportDialog(
 ) -> dioxus::prelude::Element {
     use dioxus::prelude::*;
     let mut text = use_signal(|| initial);
-    let message = use_signal(String::new);
+    let mut message = use_signal(String::new);
+    let mut github_ready = use_signal(|| false);
+    let mut email_ready = use_signal(|| false);
     let github = report_address(
         ReportDestination::Github,
         "Problem with jbotci",
@@ -282,24 +315,22 @@ pub(super) fn ProblemReportDialog(
                             let _ = super::eval_in_app_shell("const field = jbotciShell.querySelector('#problem-report-text'); if (field) field.setSelectionRange(field.value.indexOf('\\n') + 1, field.value.indexOf('\\n') + 1); return null;").await;
                         });
                     },
-                    oninput: move |event| text.set(event.value()),
+                    oninput: move |event| { text.set(event.value()); github_ready.set(false); email_ready.set(false); message.set(String::new()); },
                 }
                 p { "An issue on GitHub is public. An email goes only to us." }
                 p { class: "problem-report-status", role: "status", "{message}" }
                 div { class: "settings-actions",
-                    a { class: "settings-action-button problem-report-action", href: "{github.url}", target: "_blank", rel: "noopener noreferrer", onclick: move |_| {
-                        if github_paste {
-                            request_copy(text.read().clone(), message, "Copied. Paste the report into the form.");
-                        }
-                    }, "Open a GitHub issue" }
-                    a { class: "settings-action-button problem-report-action", href: "{email.url}", onclick: move |_| {
-                        if email_paste {
-                            request_copy(text.read().clone(), message, "Copied. Paste the report into the email.");
-                        }
-                    }, "Send an email" }
-                    button { class: "settings-action-button problem-report-action", r#type: "button", onclick: move |_| {
-                        request_copy(text.read().clone(), message, "Copied.");
-                    }, "Copy" }
+                    if github_paste && !*github_ready.read() {
+                        button { class: "settings-action-button problem-report-action", r#type: "button", onclick: move |_| request_copy(text.read().clone(), message, "Copied. Open the form and paste the report.", Some(github_ready), text), "Open a GitHub issue" }
+                    } else {
+                        a { class: "settings-action-button problem-report-action", href: "{github.url}", target: "_blank", rel: "noopener noreferrer", "Open a GitHub issue" }
+                    }
+                    if email_paste && !*email_ready.read() {
+                        button { class: "settings-action-button problem-report-action", r#type: "button", onclick: move |_| request_copy(text.read().clone(), message, "Copied. Open the email and paste the report.", Some(email_ready), text), "Send an email" }
+                    } else {
+                        a { class: "settings-action-button problem-report-action", href: "{email.url}", "Send an email" }
+                    }
+                    button { class: "settings-action-button problem-report-action", r#type: "button", onclick: move |_| request_copy(text.read().clone(), message, "Copied.", None, text), "Copy" }
                     button { class: "settings-action-button problem-report-action", r#type: "button", onclick: move |_| on_dismiss.call(()), "Cancel" }
                 }
             }

@@ -1123,20 +1123,11 @@ pub(super) fn gimfihi_results_view(
     }
     if let Some(error) = &result_state.error {
         let failed_state = result_state.state.as_ref().unwrap_or(committed_state);
-        let report = new!(struct super::problem_report::ProblemReport {
-            version: super::problem_report::version(),
-            browser: super::problem_report::browser_name(),
-            page: Some(super::problem_report::page_address(base_path, &WebRoute::Gimfihi(failed_state.clone()))),
-            error: Some(error.clone()),
-            text: Some(
-                failed_state
-                    .sources
-                    .iter()
-                    .map(|source| source.word.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
-        });
+        let report = super::problem_report::ProblemReport::failure(
+            base_path,
+            &WebRoute::Gimfihi(failed_state.clone()),
+            error.clone(),
+        );
         children.push(page_find_wrap(
             page_find_text(error.as_str()),
             move |children| {
