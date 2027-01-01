@@ -2763,6 +2763,7 @@ pub fn route_noindex(route: &WebRoute) -> bool {
         WebRoute::Vlacku(state) => {
             !state.query.is_empty()
                 && (state.mode != VlackuWebMode::Word
+                    || jbotci_search::vlacku::vlacku_exact_query_is_pattern(&state.query)
                     || jbotci_dictionary::LookupKey::from_typed(&state.query)
                         .ok()
                         .and_then(|key| jbotci_dictionary_data::english().lookup_word_index(&key))
