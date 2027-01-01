@@ -8,114 +8,22 @@ use axum::body::{Body, Bytes};
 use axum::extract::Extension;
 use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, VARY};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
-use base64::display::Base64Display;
-use bityzba::{data, invariant, new, requires};
-use jbotci_cli::{
-    GimfihiSourceWordKind, ToolCuktaRequest, ToolGentufaRequest, ToolGimfihiRequest,
-    ToolJvozbaRequest, ToolRenderedOutput, ToolStatus, ToolVlackuRequest, ToolVlaseiRequest,
-    tool_request_schema,
+#[cfg(test)]
+use bityzba::{data, new};
+use bityzba::{invariant, requires};
+use jbotci_cli::ToolRenderedOutput;
+#[cfg(test)]
+use jbotci_cli::ToolStatus;
+use jbotci_cli::mcp::{
+    Dispatch, JsonRpcMessage, ToolCallParams, dispatch, json_rpc_error, json_rpc_success,
 };
 use serde::Deserialize;
-use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 use crate::{AppState, ToolServices};
-
-mod private_use;
-use private_use::{McpContentKind, escape_private_use_for_mcp};
-
-const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
-const SERVER_NAME: &str = "jbotci";
-const SERVER_TITLE: &str = "jbotci";
-
-/// The Lojban formal grammar, embedded so the server is self-contained and the
-/// resource works on any transport without a reachable base URL.
-const LOJBAN_GRAMMAR_EBNF: &str = include_str!("../resources/lojban-grammar.ebnf");
-const LOJBAN_GRAMMAR_URI: &str = "jbotci:///grammar/lojban.ebnf";
-const LOJBAN_GRAMMAR_NAME: &str = "lojban-grammar";
-const LOJBAN_GRAMMAR_TITLE: &str = "Lojban EBNF grammar";
-const LOJBAN_GRAMMAR_MIME: &str = "text/plain; charset=utf-8";
-const LOJBAN_GRAMMAR_DESCRIPTION: &str =
-    "Lojban EBNF grammar with a guide to its notation. Use gentufa to check actual input.";
-
-#[invariant(!uri.is_empty() && !name.is_empty() && !mime.is_empty() && !text.is_empty())]
-struct Resource {
-    uri: &'static str,
-    name: &'static str,
-    mime: &'static str,
-    text: &'static str,
-}
-
-static RESOURCES: jbotci_process_table::ProcessTable<[Resource; 6]> =
-    jbotci_process_table::ProcessTable::new(|| {
-        [
-            new!(Resource {
-                uri: LOJBAN_GRAMMAR_URI,
-                name: LOJBAN_GRAMMAR_NAME,
-                mime: LOJBAN_GRAMMAR_MIME,
-                text: LOJBAN_GRAMMAR_EBNF,
-            }),
-            new!(Resource {
-                uri: "skill://lojban/SKILL.md",
-                name: "SKILL.md",
-                mime: "text/markdown",
-                text: include_str!("../resources/skills/lojban/SKILL.md"),
-            }),
-            new!(Resource {
-                uri: "skill://lojban/references/checks.md",
-                name: "checks.md",
-                mime: "text/markdown",
-                text: include_str!("../resources/skills/lojban/references/checks.md"),
-            }),
-            new!(Resource {
-                uri: "skill://gismu-making/SKILL.md",
-                name: "SKILL.md",
-                mime: "text/markdown",
-                text: include_str!("../resources/skills/gismu-making/SKILL.md"),
-            }),
-            new!(Resource {
-                uri: "skill://gismu-making/references/presets.md",
-                name: "presets.md",
-                mime: "text/markdown",
-                text: include_str!("../resources/skills/gismu-making/references/presets.md"),
-            }),
-            new!(Resource {
-                uri: "skill://gismu-making/references/ipa-transcription.md",
-                name: "ipa-transcription.md",
-                mime: "text/markdown",
-                text: include_str!(
-                    "../resources/skills/gismu-making/references/ipa-transcription.md"
-                ),
-            }),
-        ]
-    });
-
-#[invariant(true)]
-#[derive(Debug, Deserialize)]
-struct JsonRpcMessage {
-    jsonrpc: Option<String>,
-    #[serde(default)]
-    id: Option<Value>,
-    method: Option<String>,
-    #[serde(default)]
-    params: Option<Value>,
-}
-
-// Deliberately NOT `deny_unknown_fields`: the MCP spec reserves a sibling
-// `_meta` object inside `tools/call` params (e.g. `progressToken`, sent by the
-// Claude Agent SDK and other clients) that a conformant server must tolerate,
-// and the protocol may add further params fields over time. Rejecting them would
-// break interop on every tool call. The tool *arguments* are still validated
-// strictly by each tool's request type.
-#[invariant(!name.trim().is_empty(), "MCP tool call name must be present")]
-#[invariant(arguments.is_object(), "MCP tool call arguments must be an object")]
-#[derive(Debug, Deserialize)]
-struct ToolCallParams {
-    name: String,
-    #[serde(default = "empty_json_object")]
-    arguments: Value,
-}
 
 #[requires(true)]
 #[ensures(true)]
@@ -171,7 +79,7 @@ pub(crate) async fn mcp_post(
     let json_response = |status, value: Value| {
         crate::execution::json_response(status, &value, &state.tool_services.execution.policy, None)
     };
-    let mut message = match serde_json::from_slice::<JsonRpcMessage>(&body) {
+    let message = match serde_json::from_slice::<JsonRpcMessage>(&body) {
         Ok(message) => message,
         Err(error) => {
             return formatted_protocol_error(
@@ -183,40 +91,30 @@ pub(crate) async fn mcp_post(
             );
         }
     };
-    let id = message.id.take();
-    if message.jsonrpc.as_deref() != Some("2.0") {
-        return json_response(
-            StatusCode::OK,
-            json_rpc_error(id.unwrap_or(Value::Null), -32600, "`jsonrpc` must be `2.0`"),
-        );
-    }
-    let Some(method) = message.method.as_deref() else {
-        return json_response(
-            StatusCode::OK,
-            json_rpc_error(id.unwrap_or(Value::Null), -32600, "Missing JSON-RPC method"),
-        );
-    };
-    if id.is_none() {
-        return notification_response(method);
-    }
+    let (id, action) = dispatch(message);
     let id = id.unwrap_or(Value::Null);
-    let result = match method {
-        "initialize" => initialize_result(),
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": mcp_tools() }),
-        "resources/list" => json!({ "resources": mcp_resources() }),
-        "resources/templates/list" => json!({ "resourceTemplates": [] }),
-        "resources/read" => {
-            let uri = message
-                .params
+    let result = match action {
+        Dispatch::InvalidVersion => {
+            return json_response(
+                StatusCode::OK,
+                json_rpc_error(id, -32600, "`jsonrpc` must be `2.0`"),
+            );
+        }
+        Dispatch::MissingMethod => {
+            return json_response(
+                StatusCode::OK,
+                json_rpc_error(id, -32600, "Missing JSON-RPC method"),
+            );
+        }
+        Dispatch::Notification => return notification_response(""),
+        Dispatch::Immediate(result) => result,
+        Dispatch::Resource(params) => {
+            let uri = params
                 .as_ref()
                 .and_then(|params| params.get("uri"))
                 .and_then(Value::as_str);
-            match (
-                uri,
-                uri.and_then(|uri| RESOURCES.iter().find(|resource| resource.uri == uri)),
-            ) {
-                (_, Some(resource)) => resource_contents(resource),
+            match (uri, uri.and_then(jbotci_cli::mcp::read_resource)) {
+                (_, Some(resource)) => resource,
                 (Some(other), None) => {
                     return formatted_protocol_error(
                         StatusCode::OK,
@@ -234,8 +132,8 @@ pub(crate) async fn mcp_post(
                 }
             }
         }
-        "tools/call" => {
-            let params = match message.params {
+        Dispatch::Tool(params) => {
+            let params = match params {
                 Some(params) => params,
                 None => {
                     return json_response(
@@ -252,23 +150,26 @@ pub(crate) async fn mcp_post(
                         );
                     }
                     use crate::failure::Operation;
-                    let operation = match params.name.as_str() {
-                        "cukta" => Operation::McpCukta,
-                        "vlacku" => Operation::McpVlacku,
-                        "gentufa" => Operation::McpGentufa,
-                        "vlasei" => Operation::McpVlasei,
-                        "jvozba" => Operation::McpJvozba,
-                        "gimfihi" => Operation::McpGimfihi,
-                        _ => Operation::Mcp,
+                    use jbotci_cli::mcp::ToolCall;
+                    let resolved = resolve_tool(params, &state.tool_services.execution.policy);
+                    let operation = match &resolved {
+                        Ok(ToolCall::Cukta(_)) => Operation::McpCukta,
+                        Ok(ToolCall::Vlacku(_)) => Operation::McpVlacku,
+                        Ok(ToolCall::Gentufa(_)) => Operation::McpGentufa,
+                        Ok(ToolCall::Vlasei(_)) => Operation::McpVlasei,
+                        Ok(ToolCall::Jvozba(_)) => Operation::McpJvozba,
+                        Ok(ToolCall::Gimfihi(_)) => Operation::McpGimfihi,
+                        Err(_) => Operation::Mcp,
                     };
                     let context = crate::failure::current().with_operation(operation);
                     return crate::failure::scope(context, async move {
-                        let result = call_tool_with_deadline(
-                            params,
-                            state.tool_services(),
-                            Some(deadline.0),
-                        )
-                        .await;
+                        let result = match resolved {
+                            Ok(call) => {
+                                run_decoded_tool(call, state.tool_services(), Some(deadline.0))
+                                    .await
+                            }
+                            Err(result) => result,
+                        };
                         admitted_tool_json_response(
                             id,
                             result,
@@ -289,7 +190,7 @@ pub(crate) async fn mcp_post(
                 }
             }
         }
-        other => {
+        Dispatch::UnknownMethod(other) => {
             return formatted_protocol_error(
                 StatusCode::OK,
                 id,
@@ -299,10 +200,7 @@ pub(crate) async fn mcp_post(
             );
         }
     };
-    json_response(
-        StatusCode::OK,
-        json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-    )
+    json_response(StatusCode::OK, json_rpc_success(id, result))
 }
 
 #[requires(true)]
@@ -314,152 +212,6 @@ fn notification_response(_method: &str) -> Response<Body> {
         .status(StatusCode::ACCEPTED)
         .body(Body::empty())
         .expect("MCP notification response builder is valid")
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn initialize_result() -> Value {
-    json!({
-        "protocolVersion": MCP_PROTOCOL_VERSION,
-        "capabilities": {
-            "tools": {
-                "listChanged": false
-            },
-            "resources": {
-                "subscribe": false,
-                "listChanged": false
-            }
-        },
-        "serverInfo": {
-            "name": SERVER_NAME,
-            "title": SERVER_TITLE,
-            "version": env!("CARGO_PKG_VERSION")
-        },
-        "instructions": "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the original in context and every final text. With no sentence, parse an example using ko'a through ko'u as needed. Check diagnostics. Use vlacku for definitions and cukta for rules. Check nested vo'a against section 7.8. Text and JSON escape private-use characters. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."
-    })
-}
-
-#[requires(true)]
-#[ensures(ret.is_object())]
-fn empty_json_object() -> Value {
-    json!({})
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn mcp_tools() -> Vec<Value> {
-    // The `cukta` description names the edition this build actually answers
-    // from, so a caller can tell which revision of the grammar it is reading.
-    let edition = jbotci_cll::cll_edition();
-    vec![
-        tool_definition(
-            "cukta",
-            "Lojban reference book (CLL)",
-            &format!(
-                "Read or search the Lojban reference grammar (CLL). Use it for grammar rules, \
-                 explanations of how constructs work, and worked examples — not for plain word \
-                 definitions (use `vlacku` for those). Answers come from *{}*, edition `{}` — {}; \
-                 it teaches the amendments made since the first edition and labels each of them \
-                 with its status. Defaults to semantic search; output is readable Markdown. \
-                 Zbalermorna letters in the book are Private Use Area characters; they appear as \
-                 escapes such as `\\u{{ED8A}}`.",
-                edition.title, edition.version, edition.publisher,
-            ),
-            tool_request_schema::<ToolCuktaRequest>(),
-        ),
-        tool_definition(
-            "vlacku",
-            "Lojban dictionary lookup",
-            "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Look up dictionary entries and numbered definitions. Match each argument to its x-number. Word mode looks up spelling, meaning mode searches by sense, lujvo mode analyzes a compound. Use cukta for grammar. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once.",
-            tool_request_schema::<ToolVlackuRequest>(),
-        ),
-        tool_definition(
-            "jvozba",
-            "Build a compound word",
-            "Assemble a lujvo (compound word) or cmevla (name) from source words and/or fixed rafsi. \
-             This is the *construction* tool; to take an existing lujvo apart, use `vlacku` with \
-             `mode: lujvo`.",
-            tool_request_schema::<ToolJvozbaRequest>(),
-        ),
-        tool_definition(
-            "vlasei",
-            "Lojban morphology",
-            "Split Lojban text into words and classify each one (gismu, cmavo, lujvo, cmevla, \
-             fu'ivla, …). This is word-level analysis — for the grammar of a whole sentence use \
-             `gentufa`. Recoverable errors return marked partial output plus diagnostics. Defaults \
-             to a readable tree. Set `orthography` to write the words in Cyrillic or Zbalermorna.",
-            tool_request_schema::<ToolVlaseiRequest>(),
-        ),
-        tool_definition(
-            "gentufa",
-            "Parse Lojban grammar",
-            "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the exact Lojban text. Tree and references are the defaults. Other formats ignore show-refs. Match b:x2 to place x2 of predicate b. A partial tree can contain errors. PNG returns only diagnostics on recovery. Use show-defs false to skip dictionary cards. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once.",
-            mcp_gentufa_schema(),
-        ),
-        tool_definition(
-            "gimfihi",
-            "Invent candidate gismu",
-            "Propose Lojban roots from weighted IPA sources. The scorer defaults to classic. Choose phonetic for the alternative. Use show-collisions to inspect rejected roots. For instructions use the installed gismu-making skill or, if absent, read skill://gismu-making/SKILL.md once. Use vlacku for existing words.",
-            tool_request_schema::<ToolGimfihiRequest>(),
-        ),
-    ]
-}
-
-#[requires(true)]
-#[ensures(ret.is_object())]
-fn mcp_gentufa_schema() -> Value {
-    let mut schema = tool_request_schema::<ToolGentufaRequest>();
-    schema["properties"]["show-refs"]["description"] = json!(
-        "Show place and anaphora links in tree, for example k:x1. On by default in tree. Ignored in all other formats."
-    );
-    schema
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn mcp_resources() -> Vec<Value> {
-    RESOURCES
-        .iter()
-        .map(|resource| {
-            let mut item =
-                json!({"uri": resource.uri, "name": resource.name, "mimeType": resource.mime});
-            if resource.uri == LOJBAN_GRAMMAR_URI {
-                item["title"] = json!(LOJBAN_GRAMMAR_TITLE);
-                item["description"] = json!(LOJBAN_GRAMMAR_DESCRIPTION);
-            }
-            item
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(ret.is_object())]
-fn resource_contents(resource: &Resource) -> Value {
-    let mut content = json!({"uri": resource.uri, "name": resource.name, "mimeType": resource.mime, "text": resource.text});
-    if resource.uri == LOJBAN_GRAMMAR_URI {
-        content["title"] = json!(LOJBAN_GRAMMAR_TITLE);
-    }
-    json!({"contents": [content]})
-}
-
-#[requires(!name.trim().is_empty())]
-#[requires(!title.trim().is_empty())]
-#[requires(!description.trim().is_empty())]
-#[ensures(true)]
-fn tool_definition(name: &str, title: &str, description: &str, input_schema: Value) -> Value {
-    json!({
-        "name": name,
-        "title": title,
-        "description": description,
-        "inputSchema": input_schema,
-        "annotations": {
-            "title": title,
-            "readOnlyHint": true,
-            "destructiveHint": false,
-            "idempotentHint": true,
-            "openWorldHint": false
-        }
-    })
 }
 
 #[invariant(::Output(_) => true)]
@@ -641,176 +393,18 @@ impl ToolResult {
     }
 }
 
-#[invariant(true)]
-struct ToolContent<'a>(&'a ToolPayload);
-
 impl Serialize for ToolPayload {
     #[requires(true)]
     #[ensures(true)]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut result = serializer.serialize_map(None)?;
-        result.serialize_entry("content", &ToolContent(self))?;
-        match self {
-            Self::Error { message, code } => {
-                result.serialize_entry("isError", &true)?;
-                if let Some(code) = code {
-                    result.serialize_entry(
-                        "structuredContent",
-                        &StructuredToolError {
-                            error: ToolErrorDetail {
-                                code: code.as_str(),
-                                message: &escape_private_use_for_mcp(message, McpContentKind::Text),
-                            },
-                        },
-                    )?;
-                }
-            }
-            Self::Output(output)
-                if matches!(
-                    output.status,
-                    ToolStatus::Failure | ToolStatus::InvalidInput
-                ) =>
-            {
-                result.serialize_entry("isError", &true)?
-            }
-            _ => {}
-        }
-        result.end()
-    }
-}
-
-#[invariant(::Text { .. } => true)]
-#[invariant(::Image { mime_type, .. } => mime_type.starts_with("image/") && *mime_type != "image/svg+xml")]
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum ContentItem<'a> {
-    Text {
-        text: ToolText<'a>,
-    },
-    Image {
-        #[serde(rename = "mimeType")]
-        mime_type: &'a str,
-        data: EncodedImage<'a>,
-    },
-}
-
-#[invariant(true)]
-struct EncodedImage<'a>(&'a [u8]);
-impl Serialize for EncodedImage<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&Base64Display::new(
-            self.0,
-            &base64::engine::general_purpose::STANDARD,
-        ))
-    }
-}
-
-/// The text of one MCP content item. Every piece is written through
-/// `escape_private_use_for_mcp` with the content kind of that piece, so no
-/// tool result reaches the client with raw Private Use Area characters.
-#[invariant(::Plain(_) => true)]
-#[invariant(::Output(output) => !matches!(output.status, ToolStatus::Failure | ToolStatus::InvalidInput))]
-#[invariant(::Failure(output) => matches!(output.status, ToolStatus::Failure | ToolStatus::InvalidInput))]
-enum ToolText<'a> {
-    /// Diagnostics and error messages, which are always text.
-    Plain(&'a str),
-    /// The standard output of a successful tool, escaped for the content kind
-    /// that its content type names.
-    Output(&'a ToolRenderedOutput),
-    Failure(&'a ToolRenderedOutput),
-}
-impl Serialize for ToolText<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-impl std::fmt::Display for ToolText<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let text = |text| escape_private_use_for_mcp(text, McpContentKind::Text);
-        match self.as_data() {
-            data!(ToolText::Plain(message)) => formatter.write_str(&text(message)),
-            data!(ToolText::Output(output)) => {
-                let stdout = output.stdout_text().map_err(|_| std::fmt::Error)?;
-                formatter.write_str(&escape_private_use_for_mcp(
-                    stdout,
-                    McpContentKind::of(output.content_type.as_deref()),
-                ))
-            }
-            data!(ToolText::Failure(output)) => {
-                let stdout = output.stdout_text().unwrap_or("");
-                if output.stderr.is_empty() && stdout.trim().is_empty() {
-                    return write!(formatter, "tool failed with status {:?}", output.status);
-                }
-                formatter.write_str(&text(&output.stderr))?;
-                if !stdout.trim().is_empty() {
-                    if !output.stderr.is_empty() && !output.stderr.ends_with('\n') {
-                        formatter.write_str("\n")?;
-                    }
-                    // The diagnostics are text, but the partial output keeps
-                    // its own kind, so recovered JSON keeps JSON escapes.
-                    formatter.write_str(&escape_private_use_for_mcp(
-                        stdout,
-                        McpContentKind::of(output.content_type.as_deref()),
-                    ))?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-impl Serialize for ToolContent<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(None)?;
-        match self.0 {
-            ToolPayload::Error { message, .. } => {
-                sequence.serialize_element(&new!(ContentItem::Text {
-                    text: new!(ToolText::Plain(message)),
-                }))?
-            }
-            ToolPayload::Output(output)
-                if matches!(
-                    output.status,
-                    ToolStatus::Failure | ToolStatus::InvalidInput
-                ) =>
-            {
-                sequence.serialize_element(&new!(ContentItem::Text {
-                    text: new!(ToolText::Failure(output)),
-                }))?
-            }
-            ToolPayload::Output(output) => {
-                if !output.stderr.is_empty() {
-                    sequence.serialize_element(&new!(ContentItem::Text {
-                        text: new!(ToolText::Plain(&output.stderr)),
-                    }))?;
-                }
-                if content_type_is_raster_image(output.content_type.as_deref()) {
-                    sequence.serialize_element(&new!(ContentItem::Image {
-                        mime_type: output
-                            .content_type
-                            .as_deref()
-                            .and_then(|content_type| content_type.split(';').next())
-                            .map(str::trim)
-                            .unwrap_or("application/octet-stream"),
-                        data: EncodedImage(&output.stdout),
-                    }))?;
-                } else {
-                    output.stdout_text().map_err(serde::ser::Error::custom)?;
-                    sequence.serialize_element(&new!(ContentItem::Text {
-                        text: new!(ToolText::Output(output)),
-                    }))?;
-                }
-            }
-        }
-        sequence.end()
+        let view = match self {
+            Self::Output(output) => jbotci_cli::mcp::content::ToolPayloadView::Output(output),
+            Self::Error { message, code } => jbotci_cli::mcp::content::ToolPayloadView::Error {
+                message,
+                code: code.map(|code| code.as_str()),
+            },
+        };
+        view.serialize(serializer)
     }
 }
 
@@ -929,6 +523,27 @@ async fn call_tool(params: ToolCallParams, tool_services: ToolServices) -> ToolR
     call_tool_with_deadline(params, tool_services, None).await
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn resolve_tool(
+    params: ToolCallParams,
+    policy: &crate::ServerPolicy,
+) -> Result<jbotci_cli::mcp::ToolCall, ToolResult> {
+    let params = params.into_data();
+    match jbotci_cli::mcp::decode_tool(&params.name, params.arguments) {
+        Some(Ok(call)) => Ok(call),
+        Some(Err(error)) => Err(ToolResult::error_bounded(
+            format_args!("Invalid tool arguments: {error}"),
+            policy,
+        )),
+        None => Err(ToolResult::error_bounded(
+            format_args!("Unknown tool: {}", params.name),
+            policy,
+        )),
+    }
+}
+
+#[cfg(test)]
 #[requires(!params.name.trim().is_empty())]
 #[ensures(true)]
 async fn call_tool_with_deadline(
@@ -936,15 +551,25 @@ async fn call_tool_with_deadline(
     tool_services: ToolServices,
     deadline: Option<tokio::time::Instant>,
 ) -> ToolResult {
+    match resolve_tool(params, &tool_services.execution.policy) {
+        Ok(call) => run_decoded_tool(call, tool_services, deadline).await,
+        Err(result) => result,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+async fn run_decoded_tool(
+    call: jbotci_cli::mcp::ToolCall,
+    tool_services: ToolServices,
+    deadline: Option<tokio::time::Instant>,
+) -> ToolResult {
     let execution = Arc::clone(&tool_services.execution);
     let limits = execution.policy.tool_limits();
-    let params = params.into_data();
-    let name = params.name;
-    let arguments = params.arguments;
-    match name.as_str() {
-        "cukta" => {
+    match call {
+        jbotci_cli::mcp::ToolCall::Cukta(request) => {
             call_async_typed_tool(
-                arguments,
+                request,
                 execution,
                 deadline,
                 move |request, context| async move {
@@ -953,9 +578,9 @@ async fn call_tool_with_deadline(
             )
             .await
         }
-        "vlacku" => {
+        jbotci_cli::mcp::ToolCall::Vlacku(request) => {
             call_async_typed_tool(
-                arguments,
+                request,
                 execution,
                 deadline,
                 move |request, context| async move {
@@ -966,9 +591,9 @@ async fn call_tool_with_deadline(
             )
             .await
         }
-        "jvozba" => {
+        jbotci_cli::mcp::ToolCall::Jvozba(request) => {
             call_typed_tool(
-                arguments,
+                request,
                 execution,
                 deadline,
                 move |request, cancellation| {
@@ -977,9 +602,9 @@ async fn call_tool_with_deadline(
             )
             .await
         }
-        "vlasei" => {
+        jbotci_cli::mcp::ToolCall::Vlasei(request) => {
             call_typed_tool(
-                arguments,
+                request,
                 execution,
                 deadline,
                 move |request, cancellation| {
@@ -988,46 +613,35 @@ async fn call_tool_with_deadline(
             )
             .await
         }
-        "gentufa" => {
+        jbotci_cli::mcp::ToolCall::Gentufa(request) => {
             call_typed_tool(
-                arguments,
+                request,
                 execution,
                 deadline,
                 move |request, cancellation| {
-                    jbotci_cli::run_tool_gentufa_with_notation_and_limits(
-                        request,
-                        &limits,
-                        cancellation,
-                        jbotci_output::PlaceNotation::Model,
-                    )
+                    jbotci_cli::mcp::run_gentufa(request, &limits, cancellation)
                 },
             )
             .await
         }
-        "gimfihi" => {
+        jbotci_cli::mcp::ToolCall::Gimfihi(request) => {
             call_typed_tool(
-                arguments,
+                request,
                 execution,
                 deadline,
                 move |request, cancellation| {
-                    jbotci_cli::run_tool_gimfihi_with_limits(
-                        request,
-                        GimfihiSourceWordKind::Ipa,
-                        &limits,
-                        cancellation,
-                    )
+                    jbotci_cli::mcp::run_gimfihi(request, &limits, cancellation)
                 },
             )
             .await
         }
-        _ => ToolResult::error_bounded(format_args!("Unknown tool: {name}"), &execution.policy),
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
 async fn call_async_typed_tool<T, F, Fut>(
-    arguments: Value,
+    request: T,
     execution: Arc<ServerExecution>,
     deadline: Option<tokio::time::Instant>,
     runner: F,
@@ -1037,15 +651,6 @@ where
     F: FnOnce(T, AdmittedWorkContext) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<ToolRenderedOutput>> + Send + 'static,
 {
-    let request = match serde_json::from_value::<T>(arguments) {
-        Ok(request) => request,
-        Err(error) => {
-            return ToolResult::error_bounded(
-                format_args!("Invalid tool arguments: {error}"),
-                &execution.policy,
-            );
-        }
-    };
     if let Err(error) = request.validate(&execution.policy) {
         return ToolResult::failed(anyhow::Error::new(error), &execution.policy);
     }
@@ -1066,7 +671,7 @@ where
 #[requires(true)]
 #[ensures(true)]
 async fn call_typed_tool<T, F>(
-    arguments: Value,
+    request: T,
     execution: Arc<ServerExecution>,
     deadline: Option<tokio::time::Instant>,
     runner: F,
@@ -1077,15 +682,6 @@ where
         + Send
         + 'static,
 {
-    let request = match serde_json::from_value::<T>(arguments) {
-        Ok(request) => request,
-        Err(error) => {
-            return ToolResult::error_bounded(
-                format_args!("Invalid tool arguments: {error}"),
-                &execution.policy,
-            );
-        }
-    };
     if let Err(error) = request.validate(&execution.policy) {
         return ToolResult::failed(anyhow::Error::new(error), &execution.policy);
     }
@@ -1118,17 +714,6 @@ fn tool_output_result(output: ToolRenderedOutput) -> Value {
 
 #[requires(true)]
 #[ensures(true)]
-fn content_type_is_raster_image(content_type: Option<&str>) -> bool {
-    content_type
-        .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        // SVG is XML text, not a raster image, so it is excluded here and served
-        // as text instead (the harnesses we target cannot render SVG images).
-        .is_some_and(|value| value.starts_with("image/") && value != "image/svg+xml")
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn formatted_protocol_error(
     status: StatusCode,
     id: Value,
@@ -1147,19 +732,6 @@ fn formatted_protocol_error(
         ),
         Err(_) => crate::execution::work_error_response(crate::work::WorkError::OutputLimit),
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn json_rpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message
-        }
-    })
 }
 
 #[requires(true)]
@@ -1384,18 +956,6 @@ mod tests {
             "output_limit_exceeded"
         );
     }
-}
-
-#[invariant(true)]
-#[derive(Serialize)]
-struct StructuredToolError<'a> {
-    error: ToolErrorDetail<'a>,
-}
-#[invariant(true)]
-#[derive(Serialize)]
-struct ToolErrorDetail<'a> {
-    code: &'a str,
-    message: &'a str,
 }
 
 #[requires(true)]
@@ -1999,7 +1559,7 @@ mod budget_integration_tests {
     #[requires(true)]
     #[ensures(true)]
     fn has_private_use(text: &str) -> bool {
-        text.chars().any(private_use::is_private_use)
+        text.chars().any(|ch| matches!(ch, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}'))
     }
 
     #[tokio::test]

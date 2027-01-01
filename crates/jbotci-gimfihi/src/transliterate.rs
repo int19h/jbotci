@@ -960,7 +960,7 @@ mod tests {
     #[ensures(true)]
     fn skill_transcriptions_are_accepted() {
         let reference = include_str!(
-            "../../../apps/jbotci-server/resources/skills/gismu-making/references/ipa-transcription.md"
+            "../../../apps/jbotci/resources/skills/gismu-making/references/ipa-transcription.md"
         );
         let headings: Vec<_> = reference
             .lines()
@@ -999,8 +999,7 @@ mod tests {
         }
         assert!(count > 0, "missing example rows");
         assert_ipa_examples(examples);
-        let skill =
-            include_str!("../../../apps/jbotci-server/resources/skills/gismu-making/SKILL.md");
+        let skill = include_str!("../../../apps/jbotci/resources/skills/gismu-making/SKILL.md");
         let worked = section(skill, "## Worked example — a gismu for \"cat\"", "\nCall:");
         let start = worked
             .find("| Lang | Word | IPA | note |")
@@ -1059,7 +1058,7 @@ mod tests {
     #[ensures(true)]
     fn reference_layout_refuses_missing_quotes_and_extra_content() {
         let reference = include_str!(
-            "../../../apps/jbotci-server/resources/skills/gismu-making/references/ipa-transcription.md"
+            "../../../apps/jbotci/resources/skills/gismu-making/references/ipa-transcription.md"
         );
         let inventory = section(
             reference,
