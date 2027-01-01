@@ -26,7 +26,7 @@
 //! The two line kinds follow different alias rules, matching jbovlaste
 //! conventions: definition lines resolve a marker through the leading IDs of
 //! definition blocks, while notes lines resolve every ID in every definition
-//! block, with the first occurrence winning. Unmapped variables are preserved
+//! block unless an ID belongs to more than one place. Unmapped variables are preserved
 //! verbatim in definition lines but surface as
 //! [`DefinitionPlaceSegment::UnmappedVariable`] in notes lines so callers can
 //! decide how to present them.
@@ -54,18 +54,42 @@ struct DefinitionPlaceBlock {
     ids: Vec<PlaceId>,
 }
 
+#[invariant(!ids.is_empty() && *place > 0)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AssignedPlaceGroup {
+    ids: Vec<PlaceId>,
+    place: usize,
+}
+
+impl AssignedPlaceGroup {
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_names(&self, ids: &[PlaceId]) -> bool {
+        ids.iter().all(|id| self.ids.contains(id)) && self.ids.iter().all(|id| ids.contains(id))
+    }
+}
+
+#[invariant(::One(place) => *place > 0)]
+#[invariant(::Several => true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AliasPlace {
+    One(usize),
+    Several,
+}
+
+#[invariant(id.letter != "x")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlaceAlias {
+    id: PlaceId,
+    place: AliasPlace,
+}
+
 /// Place assignments and aliases established by all variable blocks in one definition.
 #[invariant(
     definition_places
         .iter()
         .all(|mapping| mapping.id.letter != "x" || mapping.place == mapping.id.index),
     "x_N definition blocks must always retain place N"
-)]
-#[invariant(
-    aliases
-        .iter()
-        .all(|mapping| mapping.id.letter != "x" || mapping.place == mapping.id.index),
-    "x_N aliases must always retain place N"
 )]
 #[expensive_invariant(definition_places.iter().enumerate().all(|(index, mapping)| {
     definition_places[..index]
@@ -85,8 +109,9 @@ pub struct DefinitionPlaceMap {
     // Leading IDs determine how definition blocks display. Secondary aliases are deliberately
     // excluded so a later block led by that ID can still establish its own displayed place.
     definition_places: Vec<DefinitionPlaceMapping>,
-    // Notes use every ID in every definition block, with the first occurrence winning.
-    aliases: Vec<DefinitionPlaceMapping>,
+    // Notes use every ID in every definition block unless it is ambiguous.
+    aliases: Vec<PlaceAlias>,
+    groups: Vec<AssignedPlaceGroup>,
 }
 
 impl DefinitionPlaceMap {
@@ -94,11 +119,6 @@ impl DefinitionPlaceMap {
     #[requires(true)]
     #[ensures(
         ret.definition_places
-            .iter()
-            .all(|mapping| mapping.id.letter != "x" || mapping.place == mapping.id.index)
-    )]
-    #[ensures(
-        ret.aliases
             .iter()
             .all(|mapping| mapping.id.letter != "x" || mapping.place == mapping.id.index)
     )]
@@ -117,12 +137,18 @@ impl DefinitionPlaceMap {
         self.aliases
             .iter()
             .find(|mapping| mapping.id == *id)
-            .map(|mapping| mapping.place)
+            .and_then(|mapping| match mapping.place.as_data() {
+                data!(AliasPlace::One(place)) => Some(*place),
+                data!(AliasPlace::Several) => None,
+            })
     }
 
-    #[requires(true)]
-    #[ensures(id.letter == "x" -> ret == Some(id.index))]
-    fn definition_place_for(&self, id: &PlaceId) -> Option<usize> {
+    #[requires(ids.first() == Some(id))]
+    #[ensures(ret.is_none_or(|place| place > 0))]
+    fn definition_place_for(&self, id: &PlaceId, ids: &[PlaceId]) -> Option<usize> {
+        if let Some(group) = self.groups.iter().find(|group| group.has_names(ids)) {
+            return Some(group.place);
+        }
         if id.letter == "x" {
             return Some(id.index);
         }
@@ -218,7 +244,7 @@ fn definition_place_segments_for_line(
                 DefinitionPlaceLineKind::Definition => {
                     // An unmapped definition variable has no marker. Its block
                     // stays verbatim below.
-                    let place = place_map.definition_place_for(first_id)?;
+                    let place = place_map.definition_place_for(first_id, &ids)?;
                     new!(DefinitionPlaceSegment::Place(place))
                 }
                 DefinitionPlaceLineKind::Notes => match place_map.place_for(first_id) {
@@ -461,7 +487,8 @@ fn build_definition_place_map(
     }
 
     let mut definition_places: Vec<DefinitionPlaceMapping> = Vec::new();
-    let mut aliases: Vec<DefinitionPlaceMapping> = Vec::new();
+    let mut aliases: Vec<PlaceAlias> = Vec::new();
+    let mut groups: Vec<AssignedPlaceGroup> = Vec::new();
     let mut next_place = 1usize;
     for block in blocks {
         let first_id = block
@@ -472,7 +499,10 @@ fn build_definition_place_map(
             .iter()
             .find(|mapping| mapping.id == *first_id)
             .map(|mapping| mapping.place);
-        let block_place = if let Some(existing_place) = existing_place {
+        let same_group = groups.iter().find(|group| group.has_names(&block.ids));
+        let block_place = if let Some(group) = same_group {
+            group.place
+        } else if let Some(existing_place) = existing_place {
             existing_place
         } else if first_id.letter == "x" {
             first_id.index
@@ -490,33 +520,47 @@ fn build_definition_place_map(
             place
         };
 
+        groups.push(new!(AssignedPlaceGroup {
+            ids: block.ids.clone(),
+            place: block_place
+        }));
+
         if existing_place.is_none() {
             definition_places.push(new!(DefinitionPlaceMapping {
                 id: first_id.clone(),
-                place: block_place,
-            }));
-        }
-
-        for id in &block.ids {
-            if aliases
-                .iter()
-                .any(|mapping: &DefinitionPlaceMapping| mapping.id == *id)
-            {
-                continue;
-            }
-            aliases.push(new!(DefinitionPlaceMapping {
-                id: id.clone(),
-                place: if id.letter == "x" {
-                    id.index
+                place: if first_id.letter == "x" {
+                    first_id.index
                 } else {
                     block_place
                 },
             }));
         }
+
+        for id in &block.ids {
+            if id.letter == "x" {
+                continue;
+            }
+            if let Some(index) = aliases.iter().position(|alias| alias.id == *id) {
+                if matches!(aliases[index].place.as_data(), data!(AliasPlace::One(place)) if *place != block_place)
+                {
+                    let alias = aliases.remove(index);
+                    aliases.insert(
+                        index,
+                        alias.with_data(data! { place: new!(AliasPlace::Several) }),
+                    );
+                }
+            } else {
+                aliases.push(new!(PlaceAlias {
+                    id: id.clone(),
+                    place: new!(AliasPlace::One(block_place))
+                }));
+            }
+        }
     }
     new!(DefinitionPlaceMap {
         definition_places,
         aliases,
+        groups,
     })
 }
 
@@ -750,6 +794,81 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn equal_groups_keep_their_place() {
+        let map = DefinitionPlaceMap::from_definition("$x_1=p_1$ $p_1=x_1$ $x_2=t_1$ $x_3=t_1$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$p_1=x_1$", &map),
+            vec![new!(DefinitionPlaceSegment::Place(1))]
+        );
+        let map = DefinitionPlaceMap::from_definition("$g_1=x_2$ $x_2=g_1$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$g_1=x_2$ $x_2=g_1$", &map),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(1))
+            ]
+        );
+        let map = DefinitionPlaceMap::from_definition("$a_1$ $b_1=c_1$ $a_1$ $c_1=b_1$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$c_1=b_1$", &map),
+            vec![new!(DefinitionPlaceSegment::Place(2))]
+        );
+        let map = DefinitionPlaceMap::from_definition("$a_1$ $b_1=a_1$ $a_1=b_1$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$a_1=b_1$", &map),
+            vec![new!(DefinitionPlaceSegment::Place(2))]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dictionary_examples_keep_their_places() {
+        let pliki =
+            DefinitionPlaceMap::from_definition("$x_1=p_1$ $x_2=p_2=k_1$ $x_3=p_3=k_2$ $p_1=x_1$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$p_1=x_1$", &pliki),
+            vec![new!(DefinitionPlaceSegment::Place(1))]
+        );
+        let tcana = DefinitionPlaceMap::from_definition(
+            "$x_1=p_1$ $x_2=p_2=t_1$ $x_3=p_3=t_1$ $x_4=p_4$ $x_5=t_2$",
+        );
+        assert_eq!(
+            definition_place_segments_for_notes_line("$t_1$", &tcana),
+            vec![new!(DefinitionPlaceSegment::UnmappedVariable {
+                letter: "t".to_owned(),
+                index: 1
+            })]
+        );
+        let xan = DefinitionPlaceMap::from_definition("$g_1=x_2$ $j_1=j_2=x_1$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$g_1=x_2$ $j_1=j_2=x_1$", &xan),
+            vec![
+                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::Text(" ".to_owned())),
+                new!(DefinitionPlaceSegment::Place(2))
+            ]
+        );
+        let mies =
+            DefinitionPlaceMap::from_definition("$x_1=m_1=c_1$ $x_2=c_2$ $x_3=m_2=c_3$ $x_4=c_4$");
+        assert_eq!(
+            definition_place_segments_for_notes_line("$m_3$", &mies),
+            vec![new!(DefinitionPlaceSegment::UnmappedVariable {
+                letter: "m".to_owned(),
+                index: 3
+            })]
+        );
+        let ter = DefinitionPlaceMap::from_definition("$p_3$ $p_2$ $p_1$ $p_4$");
+        assert_eq!(
+            definition_place_segments_for_definition_line("$p_3$", &ter),
+            vec![new!(DefinitionPlaceSegment::Place(1))]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn preserves_terxra_appearance_order() {
         let definition = concat!(
             "$p_3$ makes an image of $p_2$ (object/concept) with result $p_1$ ",
@@ -968,7 +1087,10 @@ mod tests {
         assert_eq!(definition_places, vec![1, 2, 3, 4, 5]);
         assert_eq!(
             definition_place_segments_for_notes_line("$c_2$", &place_map),
-            vec![new!(DefinitionPlaceSegment::Place(1))]
+            vec![new!(DefinitionPlaceSegment::UnmappedVariable {
+                letter: "c".to_owned(),
+                index: 2
+            })]
         );
     }
 
@@ -1334,7 +1456,10 @@ mod tests {
         assert_eq!(
             definition_place_segments_for_notes_line("$xa_1$ $g_1$", &place_map),
             vec![
-                new!(DefinitionPlaceSegment::Place(1)),
+                new!(DefinitionPlaceSegment::UnmappedVariable {
+                    letter: "xa".to_owned(),
+                    index: 1
+                }),
                 new!(DefinitionPlaceSegment::Text(" ".to_owned())),
                 new!(DefinitionPlaceSegment::Place(1)),
             ]
