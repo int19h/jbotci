@@ -33,6 +33,8 @@ use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthograph
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct JoinLabel {
     pub order: usize,
+    #[serde(default)]
+    pub route: usize,
     pub reading: jbotci_semantics::references::JoinReading,
     pub open: bool,
     pub close: bool,
@@ -40,38 +42,49 @@ pub struct JoinLabel {
 }
 
 #[requires(true)]
-#[ensures(assignment.reading.is_none() -> ret.is_none())]
+#[ensures(true)]
 fn join_label(
+    discourse: &DiscourseReferences,
+    route: Option<jbotci_semantics::references::UseProjection>,
     places: &PlaceAnalysis,
     assignment: &SumtiPlaceAssignment,
     names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
 ) -> Option<JoinLabel> {
-    let reading = assignment.reading?;
+    let reading = route.map_or(assignment.reading, |p| p.reading)?;
+    let key = (assignment.id, route);
     let mut optional = Vec::new();
     let mut required = Vec::new();
     let mut first = None;
     let mut last = None;
     for id in places.assignments_for_sumti(assignment.sumti) {
         let a = places.assignment(*id)?;
-        let Some(r) = a.reading else { continue };
-        if r.join != reading.join || r.rank != reading.rank {
-            continue;
-        }
-        let Some(node) = displayed_place_frame_source_from_names(places.frame(a.frame)?, names)
-        else {
-            continue;
-        };
-        let label = format!(
-            "{} x{}",
-            names.get(&node)?.lookup_word,
-            a.slot.numbered_index()?
-        );
-        if r.shared_only {
-            first.get_or_insert(*id);
-            last = Some(*id);
-            optional.push(label);
-        } else {
-            required.push(label);
+        let paths = discourse.routes(*id);
+        for index in 0..paths.map_or(1, |p| p.len()) {
+            let path = paths.map(|p| p[index]);
+            let Some(r) = path.map_or(a.reading, |p| p.reading) else {
+                continue;
+            };
+            if r.join != reading.join || r.rank != reading.rank {
+                continue;
+            }
+            let Some(node) = displayed_place_frame_source_from_names(
+                places.frame(path.map_or(a.frame, |p| p.origin))?,
+                names,
+            ) else {
+                continue;
+            };
+            let label = format!(
+                "{} x{}",
+                names.get(&node)?.lookup_word,
+                path.map_or(a.slot.numbered_index()?, |p| p.place.get())
+            );
+            if r.shared_only {
+                first.get_or_insert((*id, path));
+                last = Some((*id, path));
+                optional.push(label);
+            } else {
+                required.push(label);
+            }
         }
     }
     if optional.is_empty() || required.is_empty() {
@@ -80,9 +93,13 @@ fn join_label(
     let common = required.join(" + ");
     Some(new!(JoinLabel {
         order: assignment.id.0,
+        route: discourse
+            .routes(assignment.id)
+            .and_then(|paths| paths.iter().position(|p| Some(*p) == route))
+            .unwrap_or_default(),
         reading,
-        open: first == Some(assignment.id),
-        close: last == Some(assignment.id),
+        open: first == Some(key),
+        close: last == Some(key),
         hint: format!("{} + {common} / {common} only", optional.join(" + "))
     }))
 }
@@ -406,25 +423,49 @@ impl ReferenceDisplayModel {
                 let Some(assignment) = analysis.place_analysis().assignment(*assignment_id) else {
                     continue;
                 };
-                let mut place_name = base_name.clone();
-                place_name.join = join_label(analysis.place_analysis(), assignment, source_names);
-                place_name.slot = Some(reference_slot_name_for_assignment(
-                    analysis, assignment, source, options,
-                ));
-                self.incoming_by_node
-                    .entry(assignment.sumti.0)
-                    .or_default()
-                    .push(new!(RichReferenceAnnotation {
-                        name: place_name,
-                        source: new!(ReferenceAnnotationSource::PlaceAssignment {
-                            frame: frame.id,
-                            assignment: *assignment_id,
-                            source_node,
-                            target_node: assignment.sumti.0,
-                            display_word: source_name.display_word.clone(),
-                            lookup_word: lookup_word.clone(),
-                        }),
-                    }));
+                let discourse = analysis.discourse_references();
+                let paths = discourse.routes(*assignment_id);
+                for index in 0..paths.map_or(1, |r| r.len()) {
+                    let path = paths.map(|p| p[index]);
+                    let origin = path
+                        .and_then(|p| analysis.place_analysis().frame(p.origin))
+                        .and_then(|f| displayed_place_frame_source_from_names(f, source_names))
+                        .and_then(|id| source_names.get(&id));
+                    let mut place_name = if paths.is_some_and(|r| r.len() > 1) {
+                        origin.map_or(&base_name, |n| &n.name)
+                    } else {
+                        &base_name
+                    }
+                    .clone();
+                    let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
+                    place_name.join = join_label(
+                        discourse,
+                        path,
+                        analysis.place_analysis(),
+                        assignment,
+                        source_names,
+                    );
+                    place_name.slot = Some(match path {
+                        Some(p) => ReferenceSlotName::Numbered(p.place.get()),
+                        None => reference_slot_name_for_assignment(
+                            analysis, assignment, source, options,
+                        ),
+                    });
+                    self.incoming_by_node
+                        .entry(assignment.sumti.0)
+                        .or_default()
+                        .push(new!(RichReferenceAnnotation {
+                            name: place_name,
+                            source: new!(ReferenceAnnotationSource::PlaceAssignment {
+                                frame: frame.id,
+                                assignment: *assignment_id,
+                                source_node,
+                                target_node: assignment.sumti.0,
+                                display_word: source_name.display_word.clone(),
+                                lookup_word: lookup_word.clone(),
+                            }),
+                        }));
+                }
             }
         }
     }
@@ -687,6 +728,17 @@ where
     }) {
         if let Some(source) = displayed_place_frame_source_in_tree(frame, tree) {
             nodes.entry(source).or_insert(false);
+        }
+    }
+    for assignment in analysis.place_analysis().assignments() {
+        if let Some(routes) = analysis.discourse_references().routes(assignment.id) {
+            for route in routes {
+                if let Some(frame) = analysis.place_analysis().frame(route.origin)
+                    && let Some(node) = displayed_place_frame_source_in_tree(frame, tree)
+                {
+                    nodes.entry(node).or_insert(false);
+                }
+            }
         }
     }
     for edge in analysis.discourse_references().edges() {

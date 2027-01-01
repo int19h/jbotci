@@ -3969,7 +3969,9 @@ fn box_reference_markers(markers: &[ReferenceMarker]) -> Vec<ReferenceMarker> {
                 marker.role,
                 key.source_node(),
                 &marker.label.slot,
-                marker.label.join.as_ref().map(|j| j.reading),
+                marker.label.join.as_ref().map(|j| (j.reading, j.route)),
+                &marker.label.stem,
+                marker.label.occurrence,
             ))
             .or_insert(visible.len());
         if let Some(joined) = visible.get_mut(position) {

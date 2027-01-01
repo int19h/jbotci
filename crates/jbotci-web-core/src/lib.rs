@@ -1813,7 +1813,11 @@ fn generated_reference_tooltip_for_marker(
                     .place_analysis
                     .assignment(SumtiPlaceAssignmentId(*assignment))?;
                 word = Some(lookup_word);
-                slots.push(analysis.discourse_references.dictionary_slot(assignment));
+                if let Some(ReferenceSlotLabel::Numbered(n)) = marker.label.slot {
+                    slots.push(PlaceSlot::numbered(n)?);
+                } else {
+                    slots.push(assignment.slot);
+                }
             }
             (
                 ReferenceMarkerRole::Reference,
@@ -1832,6 +1836,20 @@ fn generated_reference_tooltip_for_marker(
                     else {
                         continue;
                     };
+                    if let Some(routes) = analysis.discourse_references.routes(*assignment_id)
+                        && routes.len() != 1
+                    {
+                        for route in routes {
+                            push_row(
+                                reference_label_with_slot(
+                                    &marker.label,
+                                    ReferenceSlotLabel::Numbered(route.place.get()),
+                                ),
+                                assignment.sumti.0,
+                            );
+                        }
+                        continue;
+                    }
                     slots.push(analysis.discourse_references.dictionary_slot(assignment));
                     let slot = generated_reference_slot_label_for_place_slot(
                         analysis.discourse_references.dictionary_slot(assignment),
@@ -11917,6 +11935,29 @@ mod tests {
                         .as_ref()
                         .is_some_and(|t| t.rows.iter().any(|r| r.target_text == "ti")))
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reused_join_keeps_one_assignment_and_both_lookups() {
+        let success = parse_success("mi klama be ta be'o je tavla ti .i do go'i tu");
+        let mut ids = Vec::new();
+        for (label, word, rank) in [("k<3>", "klama", 3), ("t<2>", "tavla", 2)] {
+            let marker = block_marker(&success, "tu", ReferenceMarkerRole::Referent, label);
+            let data!(ReferenceMarkerSource::PlaceAssignment {
+                assignment,
+                lookup_word,
+                ..
+            }) = marker.sources[0].as_data()
+            else {
+                panic!()
+            };
+            assert_eq!(lookup_word, word);
+            assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [rank]);
+            ids.push(*assignment);
+        }
+        assert_eq!(ids[0], ids[1]);
     }
 
     #[test]

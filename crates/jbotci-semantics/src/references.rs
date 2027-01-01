@@ -672,11 +672,13 @@ pub fn analyze_generated_references<'tree>(
         GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
     }
     let link_masks = std::mem::take(&mut builder.link_masks);
+    let nonlogical = std::mem::take(&mut builder.nonlogical_joins);
     let place_analysis = builder.finish()?;
     let discourse_references = DiscourseReferences::analyze_generated(
         &syntax_index,
         &place_analysis,
         &link_masks,
+        &nonlogical,
         syntax,
         cancellation,
     )?;
@@ -785,6 +787,8 @@ impl PlaceAnalysis {
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct UseProjection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<JoinReading>,
     pub origin: SelbriPlaceFrameId,
     pub place: NonZeroU8,
 }
@@ -793,7 +797,7 @@ pub struct UseProjection {
 #[invariant(true)]
 pub struct DiscourseReferences {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    projections: HashMap<SumtiPlaceAssignmentId, UseProjection>,
+    projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
 }
 
@@ -884,6 +888,8 @@ pub struct FixtureSumtiAssignment {
     pub reading: Option<JoinReading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<UseProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<Vec<UseProjection>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1059,6 +1065,11 @@ fn generated_fixture_assignment(
         source: assignment.source,
         reading: assignment.reading,
         projection: analysis.discourse_references.projection(assignment.id),
+        routes: analysis
+            .discourse_references
+            .routes(assignment.id)
+            .filter(|r| r.len() != 1)
+            .map(<[_]>::to_vec),
     })
 }
 
@@ -1196,7 +1207,17 @@ impl DiscourseReferences {
     #[requires(true)]
     #[ensures(true)]
     pub fn projection(&self, id: SumtiPlaceAssignmentId) -> Option<UseProjection> {
-        self.projections.get(&id).copied()
+        match self.routes(id)? {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
+    /// An empty slice means no side has this rank. Absence keeps the local assignment.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn routes(&self, id: SumtiPlaceAssignmentId) -> Option<&[UseProjection]> {
+        self.projections.get(&id).map(Vec::as_slice)
     }
 
     #[requires(true)]
@@ -1212,14 +1233,20 @@ impl DiscourseReferences {
         index: &GeneratedSyntaxIndex<'tree>,
         places: &PlaceAnalysis,
         link_masks: &HashMap<SelbriPlaceFrameId, [u64; 4]>,
+        nonlogical: &HashSet<SelbriPlaceFrameId>,
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
         if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
-        let mut builder =
-            GeneratedDiscourseReferenceBuilder::new(index, places, link_masks, cancellation);
+        let mut builder = GeneratedDiscourseReferenceBuilder::new(
+            index,
+            places,
+            link_masks,
+            nonlogical,
+            cancellation,
+        );
         {
             let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
                 "semantics.discourse",
@@ -4819,8 +4846,9 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     places: &'index PlaceAnalysis,
     link_masks: &'index HashMap<SelbriPlaceFrameId, [u64; 4]>,
+    nonlogical: &'index HashSet<SelbriPlaceFrameId>,
     bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
-    projections: HashMap<SumtiPlaceAssignmentId, UseProjection>,
+    projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
     cei_bridi_bindings: HashMap<CeiLabel, BridiNodeId>,
@@ -4857,12 +4885,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         index: &'index GeneratedSyntaxIndex<'tree>,
         places: &'index PlaceAnalysis,
         link_masks: &'index HashMap<SelbriPlaceFrameId, [u64; 4]>,
+        nonlogical: &'index HashSet<SelbriPlaceFrameId>,
         cancellation: &CancellationToken,
     ) -> Self {
         Self {
             index,
             places,
             link_masks,
+            nonlogical,
             bindings: HashMap::new(),
             projections: HashMap::new(),
             edges: Vec::new(),
@@ -6062,43 +6092,17 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(start.frame.0 < self.places.frames.len())]
     #[ensures(true)]
     fn select_sites(&mut self, argument: SumtiNodeId, start: FramePlace) {
-        let mut pending = vec![start];
         let mut sites = Vec::new();
         let mut empty = false;
-        while let Some(place) = pending.pop() {
-            let frame = &self.places.frames[place.frame.0];
-            if frame.kind != PlaceFrameKind::ConnectiveBranching
-                && let PlaceFramePropagation::ConnectiveBranches { branches } = &frame.propagation
-            {
-                pending.extend(branches.iter().map(|&frame| FramePlace {
-                    frame,
-                    slot: place.slot,
-                }));
-                continue;
-            }
-            let ids = self
-                .places
-                .assignments_for_frame_slot(place.frame, place.slot);
-            if !ids.is_empty() {
-                for id in ids {
-                    let site = self.places.assignments[id.0].sumti;
-                    if indexed_koha(self.index, site) != Some(Cmavo::Ziho) {
-                        sites.push(site.0);
-                    }
-                }
-            } else if let Some(&row) = self.bindings.get(&place.frame) {
-                pending.push(FramePlace {
-                    frame: row,
-                    slot: place.slot,
-                });
-            } else {
-                match inner_place(&self.places.frames, self.link_masks, place) {
-                    Ok(Some(inner)) => pending.push(inner),
-                    Ok(None) => empty = true,
-                    Err(_) => return,
+        self.visit_routes(start, None, |_, _, ids| {
+            empty |= ids.is_empty();
+            for id in ids {
+                let site = self.places.assignments[id.0].sumti;
+                if indexed_koha(self.index, site) != Some(Cmavo::Ziho) {
+                    sites.push(site.0);
                 }
             }
-        }
+        });
         sites.sort_by_key(|&node| self.index.metadata(node).map(|m| m.preorder));
         sites.dedup();
         let includes_unspecified = empty && !sites.is_empty();
@@ -6688,45 +6692,132 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         }
         self.bindings.insert(*use_frame, *row);
         for id in self.places.assignments_for_frame(*use_frame) {
-            let slot = self.places.assignments[id.0].slot;
-            if let PlaceSlot::Numbered(_) = slot
-                && let Some(origin) = self.dictionary_place(FramePlace { frame: *row, slot })
-            {
-                self.projections.insert(*id, origin);
+            let a = &self.places.assignments[id.0];
+            let PlaceSlot::Numbered(_) = a.slot else {
+                continue;
+            };
+            let mut routes = Vec::new();
+            self.visit_routes(
+                FramePlace {
+                    frame: *row,
+                    slot: a.slot,
+                },
+                a.reading,
+                |place, reading, _| {
+                    if let PlaceSlot::Numbered(rank) = place.slot
+                        && matches!(
+                            self.index.node(self.places.frames[place.frame.0].node),
+                            Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_))
+                        )
+                    {
+                        let projection = UseProjection {
+                            origin: place.frame,
+                            place: rank,
+                            reading,
+                        };
+                        if !routes.contains(&projection) {
+                            routes.push(projection);
+                        }
+                    }
+                },
+            );
+            if a.reading.is_none() {
+                let mut sides = [false; 2];
+                for route in &routes {
+                    if let Some(r) = route.reading {
+                        sides[usize::from(r.shared_only)] = true;
+                    }
+                }
+                if sides != [true, true] {
+                    for route in &mut routes {
+                        route.reading = None;
+                    }
+                }
+            }
+            if !routes.is_empty() || a.reading.is_some() {
+                self.projections.insert(*id, routes);
             }
         }
     }
 
-    #[requires(place.frame.0 < self.places.frames.len())]
+    // Keep the closest replacement along each route. Delay the join's arity
+    // check until all saved conversions and links have run (CLL 7.26, 7.41).
+    #[requires(start.frame.0 < self.places.frames.len())]
     #[ensures(true)]
-    fn dictionary_place(&self, mut place: FramePlace) -> Option<UseProjection> {
-        loop {
-            if let Some(next) = inner_place(&self.places.frames, self.link_masks, place).ok()? {
-                place = next;
-                continue;
-            }
+    fn visit_routes(
+        &self,
+        start: FramePlace,
+        group: Option<JoinReading>,
+        mut visit: impl FnMut(FramePlace, Option<JoinReading>, &[SumtiPlaceAssignmentId]),
+    ) {
+        let mut pending = vec![(start, group, None, group.is_some())];
+        while let Some((place, reading, mut sites, joined)) = pending.pop() {
             let frame = &self.places.frames[place.frame.0];
-            if let Some(row) = self.bindings.get(&place.frame) {
-                place.frame = *row;
+            let logical = frame.kind == PlaceFrameKind::ConnectiveBranching;
+            if sites.is_none()
+                && (logical
+                    || !matches!(
+                        frame.propagation,
+                        PlaceFramePropagation::ConnectiveBranches { .. }
+                    ))
+            {
+                let ids = self
+                    .places
+                    .assignments_for_frame_slot(place.frame, place.slot);
+                if !ids.is_empty() {
+                    sites = Some(ids);
+                }
+            }
+            if let Some(&row) = self.bindings.get(&place.frame) {
+                pending.push((
+                    FramePlace {
+                        frame: row,
+                        slot: place.slot,
+                    },
+                    reading,
+                    sites,
+                    joined,
+                ));
             } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
                 &frame.propagation
             {
-                let [only] = branches.as_slice() else {
-                    return None;
-                };
-                place.frame = *only;
-            } else {
-                let PlaceSlot::Numbered(rank) = place.slot else {
-                    return None;
-                };
-                return matches!(
-                    self.index.node(frame.node),
-                    Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_))
-                )
-                .then_some(UseProjection {
-                    origin: place.frame,
-                    place: rank,
-                });
+                if self.nonlogical.contains(&place.frame) {
+                    continue;
+                }
+                for (index, &branch) in branches.iter().enumerate().rev() {
+                    let mut group = reading;
+                    if logical
+                        && let PlaceSlot::Numbered(rank) = place.slot
+                        && rank.get() > 1
+                    {
+                        let optional = index + 1 < branches.len();
+                        group = Some(match reading {
+                            Some(r) => r.with_data(data! {shared_only:r.shared_only||optional}),
+                            None => new!(JoinReading {
+                                join: place.frame,
+                                rank,
+                                shared_only: optional
+                            }),
+                        });
+                    }
+                    pending.push((
+                        FramePlace {
+                            frame: branch,
+                            slot: place.slot,
+                        },
+                        group,
+                        sites,
+                        joined || logical,
+                    ));
+                }
+            } else if let Ok(next) = inner_place(&self.places.frames, self.link_masks, place) {
+                if let Some(inner) = next {
+                    pending.push((inner, reading, sites, joined));
+                } else if !joined
+                    || !matches!(place.slot,PlaceSlot::Numbered(n) if !base_place_available(self.index,frame,n))
+                {
+                    visit(place, reading, sites.unwrap_or_default());
+                }
             }
         }
     }
@@ -9626,6 +9717,43 @@ mod tests {
         ] {
             assert!(places_for(input).references.iter().any(|e| e.kind==ReferenceKind::PlaceSelection && matches!(&e.target,FixtureReferenceTarget::Unresolved{reason:r} if r==reason)),"{input}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reuse_follows_saved_joins_and_checks_final_slots() {
+        for input in [
+            "mi prami be do .i ti klama je go'i ta",
+            "mi prami be do .i ti go'i je klama ta",
+            "mi prami cei broda do .i mi klama je broda ti ta",
+        ] {
+            let p = places_for(input);
+            assert!(
+                p.assignments
+                    .iter()
+                    .any(|a| a.sumti == nth_span_key(input, "ta", 0)
+                        && a.routes.as_deref() == Some(&[])),
+                "{input}"
+            );
+        }
+        let input = "mi klama be ta be'o je tavla ti .i do go'i tu";
+        let p = places_for(input);
+        let routes = p
+            .assignments
+            .iter()
+            .find(|a| a.sumti == nth_span_key(input, "tu", 0) && a.routes.is_some())
+            .unwrap()
+            .routes
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            routes
+                .iter()
+                .map(|r| (r.place.get(), r.reading.unwrap().shared_only))
+                .collect::<Vec<_>>(),
+            [(3, true), (2, false)]
+        );
     }
 
     #[test]

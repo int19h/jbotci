@@ -5118,6 +5118,22 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reused_join_shows_only_available_origins() {
+        let text = render_refs("mi klama be ta be'o je tavla ti .i do go'i tu", false);
+        assert!(text.contains("[k⟨3⟩→] t⟨2⟩→ Cmavo \"tu\""), "{text}");
+        for input in [
+            "mi prami be do .i ti klama je go'i ta",
+            "mi prami be do .i ti go'i je klama ta",
+        ] {
+            let text = render_refs(input, false);
+            assert!(text.contains("k⟨2⟩→ Cmavo \"ta\""), "{text}");
+            assert!(!text.contains("⟨3⟩"), "{text}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn joined_text_groups_optional_marks() {
         let output = render_refs("mi prami je xebni tu'a le cidjrpitsa", false);
         assert!(output.contains("p⟨1⟩→ x⟨1⟩→ Cmavo \"mi\""), "{output}");
