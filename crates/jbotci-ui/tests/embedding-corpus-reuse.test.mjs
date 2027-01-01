@@ -384,7 +384,9 @@ test("a local build interrupted on the new CLL retries only that corpus", async 
     embedded.length = 0;
     failCll = true;
     const second = localCorpus(2);
-    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), {
+      message: "interruption", fatal: true,
+    });
     assert.deepEqual(embedded, ["dictionary2"]);
     const observer = await openLocalStep(db, embedded, () => false);
     const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));
@@ -419,7 +421,9 @@ test("a local build keeps the old dictionary and retries only the new CLL", asyn
     embedded.length = 0;
     failCll = true;
     const second = localCorpus(2, 1);
-    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), /interruption/);
+    await assert.rejects(buildLocal(await openLocalStep(db, embedded, () => failCll), second), {
+      message: "interruption", fatal: true,
+    });
     assert.deepEqual(embedded, []);
     const observer = await openLocalStep(db, embedded, () => false);
     const identity = observer.corpusIdentityFromCorpus(observer.normalizeCorpus(second));

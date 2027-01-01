@@ -38,6 +38,7 @@ let modelCatalogModulePromise = null;
 let modelLoadPromise = null;
 let modelRuntime = null;
 let dbPromise = null;
+let currentDb = null;
 let setupInProgress = false;
 let debugLoggingEnabled = false;
 const vectorCache = new Map();
@@ -275,7 +276,7 @@ function appModuleReadyModule() {
   if (appModuleReadyModulePromise === null) {
     appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"))
       .catch((error) => {
-        throw fatalModuleStartup(error);
+        throw fatalRuntimeError(error);
       });
   }
   return appModuleReadyModulePromise;
@@ -285,7 +286,7 @@ function modelCatalogModule() {
   if (modelCatalogModulePromise === null) {
     modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"))
       .catch((error) => {
-        throw fatalModuleStartup(error);
+        throw fatalRuntimeError(error);
       });
   }
   return modelCatalogModulePromise;
@@ -576,7 +577,7 @@ async function removeSelectedModel() {
 async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJson, forceWasm, entryEligibilityJson = "null") {
   const eligibility = parseEntryEligibility(entryEligibilityJson);
   const appModule = await f2llmRuntimeModule();
-  const queryInput = appModule.jbotciF2LlmQueryInput(String(query ?? ""));
+  const queryInput = await callAppModule(() => appModule.jbotciF2LlmQueryInput(String(query ?? "")));
   if (queryInput == null) {
     return { hits: [], message: null };
   }
@@ -628,7 +629,7 @@ async function search(corpusIdentityJson, corpusId, query, limit, kindFiltersJso
   const queryEmbedding = await embedTexts(loaded, [queryInput]);
   requireVector(queryEmbedding[0], activeModelSpec().dimensions, "query");
   if (isCustomWebGpuRuntime(runtime)) {
-    const scores = await loaded.scoreF16Vectors(corpus, queryEmbedding[0], validatedVectorStore(corpus));
+    const scores = await runInference(() => loaded.scoreF16Vectors(corpus, queryEmbedding[0], validatedVectorStore(corpus)));
     return rankSearchResults((count, allowed) => rankHitsFromScores(scores, corpus.items, count, kindFilters, allowed), limit, eligibility);
   }
   const vectors = await readCorpusVectors(corpus);
@@ -720,8 +721,7 @@ async function loadTokenizerAndModel(forceWasm, options, isCurrent) {
       await putModelMeta("modelRuntime", record);
     }
   } catch (error) {
-    await releaseUnpublishedHandle(mode === "wasm" ? loaded.session : loaded);
-    throw error;
+    throw await publicationFailure(mode === "wasm" ? loaded.session : loaded, error);
   }
   modelRuntime = record;
   return loaded;
@@ -748,14 +748,16 @@ async function loadCustomRuntime(spec, forceWasm, plan, read, install) {
     maxSequenceLength: spec.maxSequenceLength,
     dimensions: spec.dimensions,
   };
+  const reportProgress = async (progress) => {
+    if (install) await updateStatus(
+      progress.status || "downloading-model",
+      progress.detail || `Downloading ${spec.label} WebGPU artifact.`,
+      progress.progress || null,
+    );
+  };
   try {
-    return await appModule.jbotciF2LlmWebGpuRuntimeLoad(config, source.fetchArrayBuffer, async (progress) => {
-      if (install) await updateStatus(
-        progress.status || "downloading-model",
-        progress.detail || `Downloading ${spec.label} WebGPU artifact.`,
-        progress.progress || null,
-      );
-    });
+    return await callAppModule(() =>
+      appModule.jbotciF2LlmWebGpuRuntimeLoad(config, source.fetchArrayBuffer, reportProgress));
   } catch (error) {
     // Rust converts callback errors to text. Keep the original error for this load.
     throw source.failure ?? error;
@@ -776,7 +778,7 @@ async function loadOnnxWasmRuntime(spec, plan, read) {
       graphOptimizationLevel: "all",
     });
   } catch (error) {
-    throw fatalModuleStartup(error);
+    throw fatalRuntimeError(error);
   }
   return new F2LlmOnnxWasmRuntime({
     ort,
@@ -789,11 +791,11 @@ async function loadOnnxWasmRuntime(spec, plan, read) {
 
 async function f2llmRuntimeModule() {
   if (typeof mainModuleUrl !== "string" || mainModuleUrl.length === 0) {
-    throw fatalModuleStartup(new Error("embedding app module URL is not configured."));
+    throw fatalRuntimeError(new Error("embedding app module URL is not configured."));
   }
   if (mainModulePromise === null) {
     mainModulePromise = loadEmbeddingAppModule(mainModuleUrl).catch((error) => {
-      throw fatalModuleStartup(error);
+      throw fatalRuntimeError(error);
     });
   }
   return mainModulePromise;
@@ -827,40 +829,64 @@ async function ortModule() {
         return ort;
       })
       .catch((error) => {
-        throw fatalModuleStartup(error);
+        throw fatalRuntimeError(error);
       });
   }
   return ortModulePromise;
 }
 
-// The client retires the worker when the message says fatal.
-// The loader sets that flag. The text of the error does not.
-function fatalModuleStartup(error) {
-  if (error instanceof Error) {
-    error.fatal = true;
-    return error;
-  }
-  const wrapped = new Error(errorMessage(error));
-  wrapped.fatal = true;
-  return wrapped;
+function fatalRuntimeError(error) {
+  return Object.assign(new Error(errorMessage(error), { cause: error }), { fatal: true });
 }
 
-// Publication failed, so this handle must not stay in the runtime map.
-// The caller reports the storage error. A failed release stays ignored.
-async function releaseUnpublishedHandle(handle) {
+function isModuleTrap(error) {
+  return error instanceof WebAssembly.RuntimeError || error instanceof RangeError;
+}
+
+// A trap can leave the app module unusable. Keep ordinary input errors
+// outside the fatal path, even when the tokenizer reports them.
+async function callAppModule(operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (isModuleTrap(error)) throw fatalRuntimeError(error);
+    throw error;
+  }
+}
+
+// The GPU runtime and ONNX session can report a lost device or an abort
+// as plain text. Only wrap inference here. Storage and downloads stay separate.
+async function runInference(operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    // GPUBuffer.mapAsync can throw AbortError after device loss.
+    // The page handles user cancellation before a reply reaches it.
+    throw fatalRuntimeError(error);
+  }
+}
+
+function embedBatch(loaded, texts) {
+  // The ONNX path separates tokenization from session.run.
+  return loaded instanceof F2LlmOnnxWasmRuntime
+    ? loaded.embedTexts(texts)
+    : runInference(() => loaded.embedTexts(texts));
+}
+
+// Keep the publication error even if cleanup fails. A trap during cleanup
+// still invalidates the module that the worker would use on the next load.
+async function publicationFailure(handle, error) {
   const release = typeof handle?.release === "function"
     ? handle.release
     : typeof handle?.free === "function"
       ? handle.free
       : null;
-  if (release === null) {
-    return;
-  }
   try {
-    await release.call(handle);
-  } catch {
-    // The storage error is the one the caller sees.
+    await release?.call(handle);
+  } catch (cleanupError) {
+    if (isModuleTrap(cleanupError)) return fatalRuntimeError(error);
   }
+  return error;
 }
 
 class F2LlmOnnxWasmRuntime {
@@ -881,7 +907,7 @@ class F2LlmOnnxWasmRuntime {
   }
 
   async embedText(text) {
-    const windows = Array.from(this.tokenizer.tokenWindows(text, this.maxSequenceLength));
+    const windows = await callAppModule(() => Array.from(this.tokenizer.tokenWindows(text, this.maxSequenceLength)));
     const windowVectors = [];
     for (const tokenIds of windows) {
       windowVectors.push(await this.embedTokenWindow(tokenIds));
@@ -891,7 +917,7 @@ class F2LlmOnnxWasmRuntime {
 
   async embedTokenWindow(tokenIds) {
     const feeds = this.feeds(tokenIds);
-    const outputs = await this.session.run(feeds);
+    const outputs = await runInference(() => this.session.run(feeds));
     const outputName = selectOnnxOutputName(outputs);
     const vector = pooledOnnxVector(outputs[outputName], tokenIds.length, this.dimensions);
     normalize(vector, this.dimensions);
@@ -1054,7 +1080,7 @@ async function loadF2LlmTokenizer(spec, appModule, plan, read) {
   if (tokenizer.schema_version !== 1) {
     throw new Error(`unsupported F2LLM tokenizer schema version: ${tokenizer.schema_version}`);
   }
-  return appModule.jbotciF2LlmTokenizerLoad(bytes);
+  return callAppModule(() => appModule.jbotciF2LlmTokenizerLoad(bytes));
 }
 
 function selectOnnxOutputName(outputs) {
@@ -1250,7 +1276,7 @@ async function embedTexts(loaded, texts, progressContext = null) {
   }
   for (let start = 0; start < texts.length; start += spec.embedBatchSize) {
     const batch = texts.slice(start, start + spec.embedBatchSize);
-    const rows = await loaded.embedTexts(batch);
+    const rows = await embedBatch(loaded, batch);
     if (rows.length !== batch.length) throw new Error("runtime returned the wrong embedding row count");
     for (const vector of rows) {
       normalize(vector, spec.dimensions);
@@ -1503,7 +1529,7 @@ async function embedLocalRows(loaded, docs, rows, vectors, elementType, progress
   }
   for (let start = 0; start < docs.length; start += spec.embedBatchSize) {
     const batchDocs = docs.slice(start, start + spec.embedBatchSize);
-    const batchVectors = await loaded.embedTexts(batchDocs.map((doc) => doc.input));
+    const batchVectors = await embedBatch(loaded, batchDocs.map((doc) => doc.input));
     if (batchVectors.length !== batchDocs.length) {
       throw new Error(`${spec.label} runtime returned the wrong embedding row count`);
     }
@@ -3080,7 +3106,16 @@ async function openDb() {
         db.createObjectStore(BLOB_STORE);
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      currentDb = db;
+      db.onclose = () => forgetDatabase(db);
+      db.onversionchange = () => {
+        forgetDatabase(db);
+        db.close();
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error || new Error("failed to open IndexedDB"));
   }).catch((error) => {
     if (dbPromise === attempt) {
@@ -3092,9 +3127,26 @@ async function openDb() {
   return dbPromise;
 }
 
+function forgetDatabase(db) {
+  // A late close event must leave a newer connection alone.
+  if (db !== currentDb) return;
+  currentDb = null;
+  dbPromise = null;
+}
+
+function beginTransaction(db, stores, mode) {
+  try {
+    return db.transaction(stores, mode);
+  } catch (error) {
+    // The browser can reject a transaction before it sends the close event.
+    if (error?.name === "InvalidStateError") forgetDatabase(db);
+    throw error;
+  }
+}
+
 function transaction(db, stores, mode, body) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(stores, mode);
+    const tx = beginTransaction(db, stores, mode);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction failed"));
     tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
@@ -3105,7 +3157,7 @@ function transaction(db, stores, mode, body) {
 // A concurrent update must not pair the new pack with the old runtime record.
 async function installationMetadata() {
   const db = await openDb();
-  const tx = db.transaction(META_STORE, "readonly");
+  const tx = beginTransaction(db, META_STORE, "readonly");
   const key = activeModelSpec().modelKey;
   const [pack, stored] = await Promise.all([
     getModelMeta("pack", key, tx),
@@ -3115,7 +3167,7 @@ async function installationMetadata() {
 }
 
 async function getMeta(key, tx = null) {
-  tx ??= (await openDb()).transaction(META_STORE, "readonly");
+  tx ??= beginTransaction(await openDb(), META_STORE, "readonly");
   return new Promise((resolve, reject) => {
     const request = tx.objectStore(META_STORE).get(key);
     request.onsuccess = () => resolve(request.result ?? null);
@@ -3201,7 +3253,7 @@ async function getBinary(key) {
   }
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(BLOB_STORE, "readonly");
+    const tx = beginTransaction(db, BLOB_STORE, "readonly");
     const request = tx.objectStore(BLOB_STORE).get(key);
     request.onsuccess = () => {
       if (!request.result) {
