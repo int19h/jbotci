@@ -168,6 +168,12 @@ jobs:
           crates/jbotci-ui/tests/embedding-corpus-reuse.test.mjs
           crates/jbotci-ui/tests/worker-client.test.mjs
 
+      - name: Check trial cache-list access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -c 'import json, os, urllib.request; r=urllib.request.Request("https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"] + "/actions/caches?per_page=1", headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}); json.load(urllib.request.urlopen(r, timeout=30))'
+
       - name: Mark the start of Cargo work
         run: python3 -m tools.cargo_inputs begin
 

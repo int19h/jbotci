@@ -9,7 +9,7 @@ assert hashlib.sha256(raw).hexdigest() == '7fb63f90f06ce6a10f39d40a113f99791bffd
 text = raw.decode()
 needle = '            core.debug(`File Size: ${archiveFileSize}`);'
 assert text.count(needle) == 2
-check = "\n            require('child_process').execFileSync('python3', [process.env.GITHUB_WORKSPACE + '/.github/trial-1592/cache_guard.py', String(archiveFileSize)], {stdio: 'inherit'});"
+check = "\n            try { require('child_process').execFileSync('python3', [process.env.GITHUB_WORKSPACE + '/.github/trial-1592/cache_guard.py', String(archiveFileSize)], {stdio: 'inherit'}); } catch (error) { console.error('Trial cache guard refused the save:', error.message); process.exit(1); }"
 text = text.replace(needle, needle + check)
 action = Path('.github/trial-1592/generated-action')
 action.mkdir(exist_ok=True)

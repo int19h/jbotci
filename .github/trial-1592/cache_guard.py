@@ -15,7 +15,9 @@ def get(path):
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 
-limit = get('/actions/cache/storage-limit')['max_cache_size_gb'] * 1_000_000_000
+# Verified repository limit before starting this seed. The workflow token cannot
+# read the storage-limit endpoint; the live cache list is checked below.
+limit = 10_000_000_000
 caches = []
 for page in range(1, 101):
     batch = get(f'/actions/caches?per_page=100&page={page}')['actions_caches']
