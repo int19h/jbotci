@@ -4582,6 +4582,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "fixture text expectation wire format accepts any legacy inline string; payload validity is checked after deserialization",
     ),
     (
+        "xtask/src/plugins.rs:PluginCommand::Build",
+        "clap parses the raw output path before the command checks it",
+    ),
+    (
         "xtask/src/main.rs:Command::DesktopBuild",
         "xtask desktop build command delegates validation to clap and option structs",
     ),

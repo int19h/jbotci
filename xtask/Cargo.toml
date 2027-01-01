@@ -21,13 +21,17 @@ base16ct.workspace = true
 anyhow.workspace = true
 bityzba.workspace = true
 clap.workspace = true
+flate2 = { workspace = true }
+pulldown-cmark = { version = "0.13", default-features = false }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-walkdir.workspace = true
-xtask-common.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+toml.workspace = true
+tar = { workspace = true }
+walkdir.workspace = true
+zip = { workspace = true }
+xtask-common.workspace = true
 
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }

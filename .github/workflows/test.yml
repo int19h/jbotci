@@ -158,6 +158,9 @@ jobs:
       - name: Run Node tool tests
         run: node --test 'tools/tests/*.mjs'
 
+      - name: Check plugin packages
+        run: cargo xtask plugins check
+
       - name: Test semantic search workers
         run: >-
           node --test
