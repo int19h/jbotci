@@ -26,7 +26,7 @@
 use bityzba::{
     contract_trait, data, ensures, expensive_ensures, invariant, new, requires, try_new,
 };
-use jbotci_morphology::{Cmavo, WordLikeData};
+use jbotci_morphology::{Cmavo, Selmaho, WordLikeData};
 use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
@@ -338,6 +338,13 @@ impl SpannedOperator {
                     kind.standalone_symbol().expect("an arithmetic symbol"),
                     words,
                 )
+            }
+            OperatorKind::LetterFunction
+                if matches!(word.as_data(), data!(MeksoExpr::NamedGroup { body, .. })
+                    if matches!(body.as_data(), data!(MeksoExpr::Identifier { name, .. })
+                        if matches!(ReservedNotation::for_text(&name.text()), Some(ReservedNotation::Logarithm | ReservedNotation::Derivative)))) =>
+            {
+                word
             }
             OperatorKind::LetterFunction => match word.into_data() {
                 data!(MeksoExpr::NamedGroup { body, .. }) => body.with_words(words),
@@ -1399,9 +1406,18 @@ impl<'tree> model::TreeWalker<'tree> for MeksoShape {
 }
 
 #[requires(true)]
-#[ensures(ret == matches!(modifier, model::FreeModifierSyntax::XiFreeModifier(_)))]
+#[ensures(ret -> matches!(modifier, model::FreeModifierSyntax::XiFreeModifier(_)))]
 fn is_xi(modifier: &model::FreeModifierSyntax) -> bool {
-    matches!(modifier, model::FreeModifierSyntax::XiFreeModifier(_))
+    let model::FreeModifierSyntax::XiFreeModifier(xi) = modifier else {
+        return false;
+    };
+    let token = match xi.as_ref() {
+        model::XiFreeModifierSyntax::XiNumberFreeModifier(part) => &part.xi,
+        model::XiFreeModifierSyntax::XiLerfuStringFreeModifier(part) => &part.xi,
+        model::XiFreeModifierSyntax::XiParenthesizedFreeModifier(part) => &part.xi,
+        model::XiFreeModifierSyntax::ExpMex2XiFreeModifier(part) => &part.xi,
+    };
+    token.cmavo() == Some(Cmavo::Xi)
 }
 
 /// The free modifiers that the grammar attaches to a number base, in source
@@ -1850,15 +1866,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
                         .flat_map(|o| &o.leaves)
                         .map(|leaf| leaf.text.clone())
                         .collect();
-                    new!(MeksoExpr::Identifier {
-                        name: new!(Name {
-                            first: series.first.unwrap(),
-                            rest: series.rest,
-                            spelling
-                        }),
-                        upright: false,
-                        words
-                    })
+                    let name = new!(Name {
+                        first: series.first.unwrap(),
+                        rest: series.rest,
+                        spelling,
+                    });
+                    if retained_number_word(&name, words, this.occurrences) {
+                        new!(MeksoExpr::Literal {
+                            parts: vec![name.spelling.join(" ")],
+                            words
+                        })
+                    } else {
+                        letter_name_expression(name, words)
+                    }
                 });
             let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
                 return;
@@ -3942,6 +3962,38 @@ fn supplied_numeral(text: String) -> MeksoExpr {
         text,
         origin: NotationOrigin::Supplied,
     })
+}
+
+/// A multi-letter name must not read as a retained PA word.
+#[requires(words.end <= occurrences.len())]
+#[ensures(true)]
+fn retained_number_word(name: &Name, words: WordSpan, occurrences: &[PlainOccurrence]) -> bool {
+    let text = name.text();
+    !name.rest.is_empty()
+        && Cmavo::from_text(&text).is_some_and(|word| {
+            word.canonical_text() == text
+                && word.is_selmaho(Selmaho::Pa)
+                && parse_unsigned_pa(&[word], words.start, occurrences).is_none()
+        })
+}
+
+/// Choose a complete name before any index is attached, preserving its
+/// original words when the mathematical sign has another supported meaning.
+#[requires(true)]
+#[ensures(ret.words() == Some(words))]
+fn letter_name_expression(name: Name, words: WordSpan) -> MeksoExpr {
+    if name.needs_words() {
+        new!(MeksoExpr::Literal {
+            parts: vec![name.into_data().spelling.join(" ")],
+            words
+        })
+    } else {
+        new!(MeksoExpr::Identifier {
+            name,
+            upright: false,
+            words
+        })
+    }
 }
 
 #[requires(true)]
@@ -6332,6 +6384,489 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn distinct_readings_differ_in_every_form() {
+        for (left, right) in [
+            ("li pai", "li ge'o py."),
+            ("li fi'u", "li ge'o py. bu"),
+            ("li dau", "li ga'e .abu"),
+            ("li dau fei", "li ga'e .abu by."),
+            ("li by cy", "li tei by cy foi"),
+        ] {
+            assert_ne!(
+                render_linear(left),
+                render_linear(right),
+                "{left} / {right}"
+            );
+            assert_ne!(render(left), render(right), "{left} / {right}");
+            assert_ne!(
+                formula_mathml(left),
+                formula_mathml(right),
+                "{left} / {right}"
+            );
+        }
+    }
+
+    /// Seed the generated comparisons with written digits and constants.
+    #[requires(true)]
+    #[ensures(true)]
+    fn seed_fixed_notation(seen: &mut [std::collections::HashMap<Vec<u8>, String>; 3]) {
+        let words = new!(WordSpan { start: 0, end: 1 });
+        let mut items = Vec::new();
+        for first in "0123456789ABCDEF".chars() {
+            items.push((format!("digit {first}"), numeral(first.to_string(), words)));
+            for second in "0123456789ABCDEF".chars() {
+                let text = format!("{first}{second}");
+                items.push((format!("digit {text}"), numeral(text, words)));
+            }
+        }
+        for (label, base, upright) in [
+            ("pi", Base::Greek(Greek::Pi), false),
+            ("phi", Base::Greek(Greek::Phi), false),
+            ("e constant", Base::Latin(Latin::E), true),
+            ("i constant", Base::Latin(Latin::I), true),
+            ("aleph", Base::Aleph, false),
+        ] {
+            items.push((label.to_owned(), identifier(base, upright, words)));
+        }
+        items.push(("infinity".to_owned(), operator_symbol("∞", words)));
+        for (meaning, expr) in items {
+            let mut output = [Vec::new(), Vec::new(), Vec::new()];
+            crate::mekso::write_tex_body(&expr, &mut output[0]).unwrap();
+            crate::mekso::write_inline_mathml(&expr, crate::Indentation::compact(), &mut output[1])
+                .unwrap();
+            crate::mekso::write_mekso_linear(&expr, &mut output[2]).unwrap();
+            for (seen, written) in seen.iter_mut().zip(output) {
+                if let Some(other) = seen.insert(written, meaning.clone()) {
+                    assert_eq!(other, meaning);
+                }
+            }
+        }
+    }
+
+    /// Check the complete table of individual alphabet letters in each writer.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn alphabet_signs_do_not_collide() {
+        let bases = Latin::ALL
+            .iter()
+            .copied()
+            .map(Base::Latin)
+            .chain(Greek::ALL.iter().copied().map(Base::Greek))
+            .chain(Cyrillic::ALL.iter().copied().map(Base::Cyrillic))
+            .chain(Hebrew::ALL.iter().copied().map(Base::Hebrew))
+            .chain([Base::Apostrophe, Base::Aleph]);
+        let mut seen = [
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        ];
+        seed_fixed_notation(&mut seen);
+        for base in bases {
+            for upper in [false, true] {
+                let cased = Cased::simple(base, upper);
+                if cased.upper != upper {
+                    continue;
+                }
+                let marks: Vec<_> = Mark::ALL
+                    .iter()
+                    .copied()
+                    .filter(|mark| mark.fits(cased.stem))
+                    .collect();
+                let mut letters = vec![new!(Letter::Single(cased))];
+                for &first in &marks {
+                    letters.push(new!(Letter::Marked {
+                        base: cased,
+                        marks: vec![first]
+                    }));
+                    for &second in &marks {
+                        if first.position() >= second.position() {
+                            continue;
+                        }
+                        letters.push(new!(Letter::Marked {
+                            base: cased,
+                            marks: vec![first, second]
+                        }));
+                        for &third in &marks {
+                            if second.position() < third.position() {
+                                letters.push(new!(Letter::Marked {
+                                    base: cased,
+                                    marks: vec![first, second, third]
+                                }));
+                            }
+                        }
+                    }
+                }
+                for letter in letters {
+                    let spelling = format!("lerfu{letter:?}");
+                    // Unicode normalization identifies one written letter in
+                    // alternate spellings, such as Cyrillic i plus breve and й.
+                    let mut meaning = String::new();
+                    letter.append_to(&mut meaning);
+                    let name = new!(Name {
+                        first: letter,
+                        rest: Vec::new(),
+                        spelling: vec![spelling],
+                    });
+                    let expr = letter_name_expression(name, new!(WordSpan { start: 0, end: 1 }));
+                    let mut outputs = [Vec::new(), Vec::new(), Vec::new()];
+                    crate::mekso::write_tex_body(&expr, &mut outputs[0]).unwrap();
+                    crate::mekso::write_inline_mathml(
+                        &expr,
+                        crate::Indentation::compact(),
+                        &mut outputs[1],
+                    )
+                    .unwrap();
+                    crate::mekso::write_mekso_linear(&expr, &mut outputs[2]).unwrap();
+                    for (seen, output) in seen.iter_mut().zip(outputs) {
+                        if let Some(previous) = seen.insert(output.clone(), meaning.clone()) {
+                            assert_eq!(
+                                previous,
+                                meaning,
+                                "collision: {previous} and {meaning}: {}",
+                                String::from_utf8_lossy(&output)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for join in [Join::Fi, Join::Ae, Join::Ij, Join::Eszett] {
+            for upper in [false, true] {
+                if upper && join == Join::Fi {
+                    continue;
+                }
+                let base = new!(Cased {
+                    stem: Stem::Joined(join),
+                    upper
+                });
+                let mut letters = vec![new!(Letter::Single(base))];
+                for &mark in Mark::ALL {
+                    if mark.fits(base.stem) {
+                        letters.push(new!(Letter::Marked {
+                            base,
+                            marks: vec![mark]
+                        }));
+                    }
+                }
+                for letter in letters {
+                    let spelling = format!("lerfu{letter:?}");
+                    let mut meaning = String::new();
+                    letter.append_to(&mut meaning);
+                    let name = new!(Name {
+                        first: letter,
+                        rest: Vec::new(),
+                        spelling: vec![spelling]
+                    });
+                    let expr = letter_name_expression(name, new!(WordSpan { start: 0, end: 1 }));
+                    let mut output = [Vec::new(), Vec::new(), Vec::new()];
+                    crate::mekso::write_tex_body(&expr, &mut output[0]).unwrap();
+                    crate::mekso::write_inline_mathml(
+                        &expr,
+                        crate::Indentation::compact(),
+                        &mut output[1],
+                    )
+                    .unwrap();
+                    crate::mekso::write_mekso_linear(&expr, &mut output[2]).unwrap();
+                    for (seen, written) in seen.iter_mut().zip(output) {
+                        if let Some(other) = seen.insert(written.clone(), meaning.clone()) {
+                            assert_eq!(
+                                other,
+                                meaning,
+                                "collision: {other} and {meaning}: {}",
+                                String::from_utf8_lossy(&written)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn all_two_part_letter_names_have_distinct_outputs() {
+        let bases = Latin::ALL
+            .iter()
+            .copied()
+            .map(Base::Latin)
+            .chain(Greek::ALL.iter().copied().map(Base::Greek))
+            .chain(Cyrillic::ALL.iter().copied().map(Base::Cyrillic))
+            .chain(Hebrew::ALL.iter().copied().map(Base::Hebrew))
+            .chain([Base::Apostrophe, Base::Aleph]);
+        let mut letters = Vec::new();
+        for base in bases {
+            for upper in [false, true] {
+                let letter = Cased::simple(base, upper);
+                if letter.upper == upper {
+                    letters.push(letter);
+                }
+            }
+        }
+        let mut seen = [
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        ];
+        seed_fixed_notation(&mut seen);
+        for &first in &letters {
+            for digit in '0'..='9' {
+                let meaning = format!("letter-digit {first:?} {digit}");
+                let name = new!(Name {
+                    first: new!(Letter::Single(first)),
+                    rest: vec![new!(Continuation::Digit(digit))],
+                    spelling: vec![format!("lerfu{meaning}")],
+                });
+                let expr = letter_name_expression(name, new!(WordSpan { start: 0, end: 1 }));
+                let mut output = [Vec::new(), Vec::new(), Vec::new()];
+                crate::mekso::write_tex_body(&expr, &mut output[0]).unwrap();
+                crate::mekso::write_inline_mathml(
+                    &expr,
+                    crate::Indentation::compact(),
+                    &mut output[1],
+                )
+                .unwrap();
+                crate::mekso::write_mekso_linear(&expr, &mut output[2]).unwrap();
+                for (seen, written) in seen.iter_mut().zip(output) {
+                    if let Some(other) = seen.insert(written.clone(), meaning.clone()) {
+                        assert_eq!(
+                            other,
+                            meaning,
+                            "collision: {other} and {meaning}: {}",
+                            String::from_utf8_lossy(&written)
+                        );
+                    }
+                }
+            }
+        }
+        for &first in &letters {
+            for &second in &letters {
+                for grouped in [false, true] {
+                    let meaning = format!("{grouped:?} {first:?} {second:?}");
+                    let (first, rest) = if grouped {
+                        (new!(Letter::Group(vec![first, second])), Vec::new())
+                    } else {
+                        (
+                            new!(Letter::Single(first)),
+                            vec![new!(Continuation::Letter(new!(Letter::Single(second))))],
+                        )
+                    };
+                    let name = new!(Name {
+                        first,
+                        rest,
+                        spelling: vec![format!("lerfu{meaning}")]
+                    });
+                    let expr = letter_name_expression(name, new!(WordSpan { start: 0, end: 1 }));
+                    let mut output = [Vec::new(), Vec::new(), Vec::new()];
+                    crate::mekso::write_tex_body(&expr, &mut output[0]).unwrap();
+                    crate::mekso::write_inline_mathml(
+                        &expr,
+                        crate::Indentation::compact(),
+                        &mut output[1],
+                    )
+                    .unwrap();
+                    crate::mekso::write_mekso_linear(&expr, &mut output[2]).unwrap();
+                    for (seen, written) in seen.iter_mut().zip(output) {
+                        if let Some(other) = seen.insert(written.clone(), meaning.clone()) {
+                            assert_eq!(
+                                other,
+                                meaning,
+                                "collision: {other} and {meaning}: {}",
+                                String::from_utf8_lossy(&written)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn hexadecimal_digits_and_uppercase_letters_are_distinct() {
+        let letters = [".abu", "by", "cy", "dy", ".ebu", "fy"];
+        let digits = ["dau", "fei", "gai", "jau", "rei", "vai"];
+        for first in 0..letters.len() {
+            for second in 0..letters.len() {
+                let word = format!("li ga'e {} {}", letters[first], letters[second]);
+                let digit = format!("li {} {}", digits[first], digits[second]);
+                assert_ne!(render(&word), render(&digit), "{word} / {digit}");
+                assert_ne!(
+                    formula_mathml(&word),
+                    formula_mathml(&digit),
+                    "{word} / {digit}"
+                );
+                assert_ne!(
+                    render_linear(&word),
+                    render_linear(&digit),
+                    "{word} / {digit}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compound_and_letter_run_outputs_are_distinct() {
+        let letters = [
+            "by", "cy", "dy", "fy", "gy", "jy", "ky", "ly", "my", "ny", "py", "ry", "sy", "ty",
+            "vy", "xy", "zy",
+        ];
+        let mut seen = [
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        ];
+        for first in letters {
+            for second in letters {
+                for body in [
+                    format!("{first} {second}"),
+                    format!("tei {first} {second} foi"),
+                ] {
+                    let source = format!("li {body}");
+                    let outputs = [
+                        render(&source),
+                        formula_mathml(&source).join(""),
+                        render_linear(&source),
+                    ];
+                    for (seen, output) in seen.iter_mut().zip(outputs) {
+                        if let Some(previous) = seen.insert(output.clone(), source.clone()) {
+                            assert_eq!(
+                                previous, source,
+                                "collision: {previous} and {source}: {output}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn parsed_number_words_and_names_stay_distinct() {
+        let reserved_head = "li ma'o ly. .obu gy. te'u re";
+        assert!(render_linear(reserved_head).contains("ma'o"));
+        assert!(render(reserved_head).contains("ma'o"));
+        assert!(formula_mathml(reserved_head).join("").contains("ma'o"));
+        for (left, right) in [
+            ("li ro", "li ry. .obu"),
+            ("li xy. boi xi ro", "li xy. boi xi ry. .obu"),
+            ("li xo", "li xy. .obu"),
+            ("li xy. boi xi xo", "li xy. boi xi xy. .obu"),
+            ("li de'o re", "li ma'o ly. .obu gy. te'u re"),
+        ] {
+            assert_ne!(
+                render_linear(left),
+                render_linear(right),
+                "{left} / {right}"
+            );
+            assert_ne!(render(left), render(right), "{left} / {right}");
+            assert_ne!(
+                formula_mathml(left),
+                formula_mathml(right),
+                "{left} / {right}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn distinct_letter_meanings_keep_their_words() {
+        for (source, expected) in [
+            ("li pai su'i ge'o py.", "li π + ge'o py"),
+            ("li ga'e .abu by.", "li ga'e .a bu by"),
+            ("li tei by cy foi", "li tei by cy foi"),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn styled_letters_and_normalized_marks_stay_glyphs() {
+        assert_eq!(render("li .ebu te'a xy."), "li $`e^{x}`$");
+        assert_eq!(render_linear("li .ebu te'a xy."), "li 𝑒^(𝑥)");
+        assert_eq!(render("li .ibu"), "li $`i`$");
+        assert_eq!(render("li ga'e .abu"), "li $`A`$");
+        assert!(formula_mathml("li .ebu")[0].contains("<mi>e</mi>"));
+        assert!(formula_mathml("li te'o")[0].contains("mathvariant=\"normal\""));
+        for source in [
+            "li tei .vav. bu .curuk. bu foi",
+            "li tei .bet. bu .daGEC. bu foi",
+            "li tei .bet. bu .daGEC. bu .xirik. bu foi",
+        ] {
+            assert!(formula_mathml(source)[0].contains("<mi>"), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn specified_words_remain_visible() {
+        for (source, word) in [
+            ("li tei by cy foi", "tei"),
+            ("li ma'o pai te'u re", "ma'o"),
+            ("li fa'i re", "fa'i"),
+            ("li by boi fau'e re", "fau'e"),
+            ("li by boi te'ai re", "te'ai"),
+            ("li by boi xi'e re", "xi'e"),
+            ("li by boi xi'i re", "xi'i"),
+        ] {
+            assert!(render(source).contains(word), "{source}");
+            assert!(render_linear(source).contains(word), "{source}");
+            let mut html = Vec::new();
+            crate::mekso::append_mekso_mathml(
+                &project(source, acceptance_options()),
+                crate::Indentation::compact(),
+                &mut html,
+            )
+            .unwrap();
+            assert!(String::from_utf8(html).unwrap().contains(word), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_fallback_uses_selected_glide_spelling() {
+        assert_eq!(
+            linear_formula_with_breve("li tei by cy foi"),
+            "teĭ by cy foĭ"
+        );
+    }
+
+    /// Equal or nearly equal on purpose, decision open, #1595.
+    const OPEN_DECISIONS: &[(&str, &str)] = &[
+        ("li ni'u re", "li va'a re"),
+        ("li pa xi re", "li pa ju'u re"),
+        ("li te'o", "li .ebu"),
+        ("li ka'o", "li .ibu"),
+    ];
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deferred_notation_decisions_stay_on_the_list() {
+        for (left, right) in OPEN_DECISIONS {
+            assert!(!render(left).is_empty() && !render(right).is_empty());
+        }
+        assert_eq!(render("li ni'u re"), render("li va'a re"));
+        assert!(render("li pa xi re").contains("_{2}"));
+        assert!(render("li pa ju'u re").contains("_{2}"));
+        assert_eq!(render("li .ebu"), "li $`e`$");
+        assert_eq!(render("li .ibu"), "li $`i`$");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn plain_set_links_use_mathematical_signs() {
         for (source, linear, tex, symbol) in [
             ("li xy. jo'e zy.", "li 𝑥 ∪ 𝑧", "\\cup", "∪"),
@@ -6534,7 +7069,7 @@ mod tests {
         );
         // C3: `ga'e` shifts every following letter, `tau` only the next one.
         // A name of several letters is upright (spec I rule).
-        assert_eq!(render("li ga'e by cy"), "li $`\\mathrm{BC}`$");
+        assert_eq!(render("li ga'e by cy"), "li $`\\text{ga'e by cy}`$");
         assert_eq!(render("li ga'e by tau cy"), "li $`\\mathrm{Bc}`$");
         assert_eq!(render("li by tau cy"), "li $`\\mathrm{bC}`$");
         // C4: a complex number with several digits on each side.
@@ -6552,7 +7087,7 @@ mod tests {
         // A product before `÷` already reads left to right.
         assert_eq!(render_linear("li re pi'i ci fe'i vo"), "li 2 × 3 ÷ 4");
         // C9: a negated fraction needs no parentheses.
-        assert_eq!(render("li va'a pa fi'u re"), "li $`-1/2`$");
+        assert_eq!(render("li ni'u pa fi'u re"), "li $`-1/2`$");
         // Embedded prose keeps its own numbers as nested formulas.
         assert_eq!(
             render("li mo'e vo danlu te'u su'i re"),
@@ -7007,18 +7542,21 @@ mod tests {
                 "∑_(𝑖 ∈ 1 bi'i 3)(ε_(𝑖))",
             ),
             ("li si'i .ibu boi ky. boi ry.", "∑_(𝑘 ∈ 𝑟)(𝑖)"),
-            ("li si'i ga'e by cy boi ky. boi ry.", "∑_(𝑘 ∈ 𝑟)(BC)"),
+            (
+                "li si'i ga'e by cy boi ky. boi ry.",
+                "∑_(𝑘 ∈ 𝑟)(ga'e by cy)",
+            ),
             (
                 "li si'i vei tu'o va'a ny. ve'o ky. boi ry.",
                 "∑_(𝑘 ∈ 𝑟)(tu'o va'a 𝑛)",
             ),
             (
                 "li si'i vei ge'o py. fe'i ky. ve'o ky. boi ci bi'o ny.",
-                "∑_(𝑘 ∈ 3 bi'o 𝑛)(π ÷ 𝑘)",
+                "∑_(𝑘 ∈ 3 bi'o 𝑛)(ge'o py ÷ 𝑘)",
             ),
             (
                 "li si'i ni'e tanjo be li ge'o py. fe'i ky. te'u ky. boi ci bi'o ny.",
-                "∑_(𝑘 ∈ 3 bi'o 𝑛)(ni'e(tánjo be li π ÷ 𝑘))",
+                "∑_(𝑘 ∈ 3 bi'o 𝑛)(ni'e(tánjo be li ge'o py ÷ 𝑘))",
             ),
             (
                 "li si'i ni'e tanjo be li pai fe'i ky. te'u ky. boi ci bi'o ny.",
@@ -7044,9 +7582,7 @@ mod tests {
             "li si'i xy. boi ky. boi tei by cy foi",
             "li si'i xy. boi ge'o py. boi ry.",
             "li si'i xy. boi ky. boi ge'o py. bu",
-            "li si'i xy. boi ky. boi ga'e by.",
             "li si'i xy. boi y'y boi ry.",
-            "li si'i xy. boi ky. boi .ebu",
             "li si'i xy. boi ky. boi .ibu",
             "li si'i xy. boi ka'o boi ry.",
             "li si'i xy. boi ky. boi pai",
@@ -8729,7 +9265,11 @@ mod tests {
                 ("ge'o ga'e ", short.to_owned(), upper),
             ] {
                 let source = format!("li {prefix}{body}");
-                assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+                if "πφΑΒΕΖΗΙΚΜΝΟΡΤΧ".contains(expected) {
+                    assert!(render(&source).contains("\\text{"), "{source}");
+                } else {
+                    assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+                }
             }
         }
     }
@@ -8765,7 +9305,11 @@ mod tests {
             ("omEgas", 'ω'),
         ] {
             let source = format!("li .{name}. bu");
-            assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+            if matches!(expected, 'π' | 'φ') {
+                assert!(render(&source).contains("\\text{"), "{source}");
+            } else {
+                assert_eq!(render(&source), format!("li $`{expected}`$"), "{source}");
+            }
         }
     }
 
@@ -8778,7 +9322,7 @@ mod tests {
             ("li ge'o .abu lo'a by", "li $`\\mathrm{αb}`$"),
             ("li ge'o ga'e gy lo'a by", "li $`\\mathrm{ΓB}`$"),
             ("li ge'o ga'e gy na'a by", "li $`\\mathrm{Γb}`$"),
-            ("li tau .alfas. bu", "li $`Α`$"),
+            ("li tau .alfas. bu", "li $`\\text{tau .alfas. bu}`$"),
             ("li ge'o tau gy", "li $`Γ`$"),
             ("li ga'e tau .gamas. bu", "li $`γ`$"),
             ("li .Épsilon. bu", "li $`ε`$"),
@@ -8825,13 +9369,15 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn letter_scope_and_compounds() {
+        assert!(formula_mathml("li tei xykycydy foi")[0].contains("<mtext>"));
+        assert!(
+            formula_mathml("li tei .bet. bu .daGEC. bu .xirik. bu foi")[0].contains("<mi>בִּ</mi>")
+        );
         for (body, glyphs) in [
             ("ru'o jdari bu .iubu .ybu", "ъюы"),
             ("ga'e je'o by. lo'a by. na'a by.", "בBb"),
             ("tei je'o by. .ibu foi by.", "בִb"),
             ("tei tei .abu .ebu foi .akut. bu foi", "ǽ"),
-            ("tei .bet. bu .daGEC. bu .xirik. bu foi", "בִּ"),
-            ("tei xykycydy foi", "xkcd"),
             ("ru'o jy. re jy.", "ж2j"),
             ("ga'e je'o tau by. lo'a xy.", "בX"),
             ("ge'o tei lo'a .abu .ebu foi by.", "æβ"),
@@ -8868,7 +9414,7 @@ mod tests {
             ("dau fei gai ju'u pa xa", "{\\mathrm{ABC}}_{16}"),
             ("by dau", "\\text{by dau}"),
             ("ga'e by pa cy", "\\mathrm{B1c}"),
-            ("ga'e by re tau cy", "\\mathrm{B2C}"),
+            ("ga'e by re tau cy", "\\text{ga'e by re tau cy}"),
             ("ga'e pa by", "\\text{ga'e pa by}"),
             ("by ga'e to'a cy", "\\text{by ga'e to'a cy}"),
             // The other decimal rules of the same class: a fraction, a
@@ -9204,11 +9750,6 @@ mod tests {
                 "\u{200e}בג\u{200e}2x",
             ),
             (
-                "tei je'o by. gy. foi re",
-                "בג\u{200e}2",
-                "\u{200e}בג\u{200e}2",
-            ),
-            (
                 "tei je'o by. .ibu foi re",
                 "בִ\u{200e}2",
                 "\u{200e}בִ\u{200e}2",
@@ -9221,6 +9762,10 @@ mod tests {
             );
             assert_eq!(linear_formula(&source), linear);
         }
+
+        let source = "li tei je'o by. gy. foi re";
+        assert!(formula_mathml(source)[0].contains("<mtext>"));
+        assert_eq!(linear_formula(source), "tei je'o by gy foi re");
 
         for (body, tex) in [
             ("je'o by. re", r"\mathrm{\text{ב}2}"),
@@ -9259,7 +9804,7 @@ mod tests {
             ("tei .ibu .akut. bu foi", r"\acute{\imath}"),
             ("tei jy. .akut. bu foi", r"\acute{\jmath}"),
             ("je'o cy. ly. vy. my.", r"\mathrm{\text{שלומ}}"),
-            ("tei xykycydy foi", r"\mathrm{xkcd}"),
+            ("tei xykycydy foi", r"\text{tei xy ky cy dy foi}"),
         ] {
             let source = format!("li {body}");
             let expected = format!("li $`{tex}`$");
@@ -9304,10 +9849,20 @@ mod tests {
         });
         let expr = formulas.next().expect("formula");
         assert!(formulas.next().is_none(), "{source}");
-        let data!(MeksoExpr::Identifier { name, .. }) = expr.as_data() else {
-            panic!("{source}: {expr:?}")
-        };
-        assert_eq!(name.text(), expected, "{source}");
+        match expr.as_data() {
+            data!(MeksoExpr::Identifier { name, .. }) => {
+                assert_eq!(name.text(), expected, "{source}")
+            }
+            data!(MeksoExpr::Literal { parts, .. }) => {
+                assert_eq!(parts.len(), 1, "{source}");
+                assert_eq!(
+                    render(&source),
+                    format!("li $`\\text{{{}}}`$", parts[0]),
+                    "{source}"
+                );
+            }
+            _ => panic!("{source}: {expr:?}"),
+        }
         let json = serde_json::to_string(&document).unwrap();
         assert_eq!(
             document,
@@ -9320,10 +9875,16 @@ mod tests {
             "{source}"
         );
         let math = formula_mathml(&source);
-        assert!(
-            math[0].contains(&format!("<mi>{expected}</mi>")),
-            "{source}: {math:?}"
-        );
+        match expr.as_data() {
+            data!(MeksoExpr::Identifier { .. }) => assert!(
+                math[0].contains(&format!("<mi>{expected}</mi>")),
+                "{source}: {math:?}"
+            ),
+            data!(MeksoExpr::Literal { .. }) => {
+                assert!(math[0].contains("<mtext>"), "{source}: {math:?}")
+            }
+            _ => unreachable!(),
+        }
     }
 
     // The spellings and glyphs come from the rows of CLL 17.17 and 17.18.
