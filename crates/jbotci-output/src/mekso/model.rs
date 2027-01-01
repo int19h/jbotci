@@ -84,6 +84,16 @@ pub enum IndexKind {
     Base,
 }
 
+/// A conventional function selected from the identity of its parsed operator.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StandardFunction {
+    Logarithm,
+    Factorial,
+    AbsoluteValue,
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -289,6 +299,10 @@ pub struct MeksoDocument {
     && body.words().is_some_and(|inner| words.start < inner.start)
     && variable.is_sum_variable() && range.is_sum_range()
     && nest(*words, [&**body, &**variable, &**range]))]
+#[invariant(::StandardFunction { kind, arguments, words } =>
+    (match kind { StandardFunction::Logarithm => (1..=2).contains(&arguments.len()),
+        StandardFunction::Factorial | StandardFunction::AbsoluteValue => arguments.len() == 1 })
+    && nest(*words, arguments))]
 #[invariant(::Call { function, arguments, words } => !arguments.is_empty()
     && nest(*words, std::iter::once(&**function).chain(arguments)))]
 #[invariant(::Vector { elements, words } => !elements.is_empty() && nest(*words, elements))]
@@ -389,6 +403,12 @@ pub enum MeksoExpr {
         range: Box<MeksoExpr>,
         words: WordSpan,
     },
+    /// Arguments remain in spoken order even if a writer presents them in a different order.
+    StandardFunction {
+        kind: StandardFunction,
+        arguments: Vec<MeksoExpr>,
+        words: WordSpan,
+    },
     Call {
         function: Box<MeksoExpr>,
         arguments: Vec<MeksoExpr>,
@@ -432,6 +452,7 @@ pub(super) fn infix_operand_needs_fence(node: &MeksoExpr) -> bool {
         | data!(MeksoExpr::Operator { .. })
         | data!(MeksoExpr::Group { .. })
         | data!(MeksoExpr::Call { .. })
+        | data!(MeksoExpr::StandardFunction { .. })
         | data!(MeksoExpr::Vector { .. }) => false,
         data!(MeksoExpr::Literal { parts, .. }) => parts.len() > 1,
         data!(MeksoExpr::Root { index, .. }) => index.is_some(),
@@ -491,7 +512,7 @@ impl MeksoExpr {
             return None;
         }
         match letter.glyph() {
-            'π' | 'φ' | 'e' | 'A'..='F' => None,
+            'π' | 'φ' => None,
             glyph => Some(glyph),
         }
     }
@@ -587,6 +608,7 @@ impl MeksoExpr {
                 | data!(MeksoExpr::Repeat { words, .. })
                 | data!(MeksoExpr::Interval { words, .. })
                 | data!(MeksoExpr::Sum { words, .. })
+                | data!(MeksoExpr::StandardFunction { words, .. })
                 | data!(MeksoExpr::Call { words, .. })
                 | data!(MeksoExpr::Vector { words, .. })
                 | data!(MeksoExpr::Postfix { words, .. })
@@ -676,6 +698,7 @@ fn set_words(mut data: MeksoExprData, span: WordSpan) -> MeksoExprData {
         | data!(MeksoExpr::Repeat { words, .. })
         | data!(MeksoExpr::Interval { words, .. })
         | data!(MeksoExpr::Sum { words, .. })
+        | data!(MeksoExpr::StandardFunction { words, .. })
         | data!(MeksoExpr::Call { words, .. })
         | data!(MeksoExpr::Vector { words, .. })
         | data!(MeksoExpr::Postfix { words, .. })

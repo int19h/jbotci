@@ -40,7 +40,7 @@ pub(crate) fn recv_until<T>(
 /// Its process id does not change.
 #[invariant(true)]
 pub(crate) struct TestProcess {
-    child: xtask_common::stub_io::StopOnceChild,
+    child: jbotci_test_helpers::stub_io::StopOnceChild,
     readers: Vec<JoinHandle<()>>,
     /// Set only after `join` returns for the readers owned at cleanup.
     joined: Arc<AtomicBool>,
@@ -53,7 +53,7 @@ impl TestProcess {
     #[ensures(true)]
     pub(crate) fn new(child: Child) -> Self {
         Self {
-            child: xtask_common::stub_io::StopOnceChild::new(child),
+            child: jbotci_test_helpers::stub_io::StopOnceChild::new(child),
             readers: Vec::new(),
             joined: Arc::new(AtomicBool::new(false)),
             reaped: Arc::new(AtomicBool::new(false)),
@@ -217,7 +217,7 @@ impl TestProcess {
         let error = self.stop_and_wait();
         self.join_readers_quiet();
         if let Some(error) = error {
-            xtask_common::stub_io::report_child_cleanup_failure(
+            jbotci_test_helpers::stub_io::report_child_cleanup_failure(
                 "LSP process cleanup failed",
                 &error,
             );

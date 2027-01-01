@@ -168,7 +168,10 @@ impl StdinWriter {
             joined.expect("LSP stdin writer finishes");
         }
         if let Some(error) = stop_error {
-            xtask_common::stub_io::report_child_cleanup_failure("LSP stdin cleanup failed", &error);
+            jbotci_test_helpers::stub_io::report_child_cleanup_failure(
+                "LSP stdin cleanup failed",
+                &error,
+            );
         }
     }
 

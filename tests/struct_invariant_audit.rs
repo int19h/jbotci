@@ -10,6 +10,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "apps/jbotci-server/src/lib.rs:CachedEmbeddingError",
+        "The wrapper stores any shared search load failure unchanged.",
+    ),
+    (
+        "apps/jbotci/src/tool.rs:ToolEmbeddingLoadError",
+        "The shared pointer can hold any error from the search loader.",
+    ),
+    (
         "crates/jbotci-cll/src/reading_tests.rs:Copies",
         "The test visitor can check any chunk against any source and accumulates independent observations during traversal.",
     ),
@@ -218,6 +226,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Any captured Tokio handle identifies a source of time.",
     ),
     (
+        "apps/jbotci-server/src/failure.rs:Detail",
+        "The formatter accepts either panic information or no panic information.",
+    ),
+    (
         "apps/jbotci-server/src/discord/transport.rs:DiscordSender",
         "The sender holds its HTTP client and can hold a script in tests.",
     ),
@@ -266,23 +278,23 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The reader returns a connection reset on every read. The call count accepts any usize and has no second field.",
     ),
     (
-        "xtask-common/src/stub_io.rs:StopThenInterrupt",
+        "crates/jbotci-test-helpers/src/stub_io.rs:StopThenInterrupt",
         "The reader/writer sets the stop flag and returns an interrupt. The call count accepts any usize and has no relation to the flag.",
     ),
     (
-        "xtask-common/src/stub_io.rs:StopOnceChild",
+        "crates/jbotci-test-helpers/src/stub_io.rs:StopOnceChild",
         "The stop attempt and wait outcome are separate observations. A child can exit before any stop signal.",
     ),
     (
-        "xtask-common/src/stub_io.rs:InterruptedChild",
+        "crates/jbotci-test-helpers/src/stub_io.rs:InterruptedChild",
         "The fixture tracks the wait, poll, and signal calls independently. The real status arrives in its blocking wait.",
     ),
     (
-        "xtask-common/src/stub_io.rs:HangFlag",
+        "crates/jbotci-test-helpers/src/stub_io.rs:HangFlag",
         "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
     ),
     (
-        "xtask-common/src/stub_io.rs:HangWatch",
+        "crates/jbotci-test-helpers/src/stub_io.rs:HangWatch",
         "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
     ),
     (
@@ -446,11 +458,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A process CPU duration and peak RSS sample can take any representable value.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:StructuredToolError",
+        "apps/jbotci/src/mcp/content.rs:StructuredToolError",
         "The envelope borrows an error detail without another constraint.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ToolErrorDetail",
+        "apps/jbotci/src/mcp/content.rs:ToolErrorDetail",
         "Any borrowed code and message can be serialized as an error detail.",
     ),
     (
@@ -550,11 +562,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The completed outcome retains its acquired context until response delivery ends.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ToolContent",
+        "apps/jbotci/src/mcp/content.rs:ToolContent",
         "A borrowed tool payload is valid in every serializer state.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:EncodedImage",
+        "apps/jbotci/src/mcp/content.rs:EncodedImage",
         "Any borrowed byte slice can be encoded as base64.",
     ),
     (
@@ -862,7 +874,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "tool services owns a channel to the dedicated embedding worker thread",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:JsonRpcMessage",
+        "apps/jbotci/src/mcp.rs:JsonRpcMessage",
         "MCP JSON-RPC message DTO intentionally accepts malformed field combinations so protocol errors can be returned",
     ),
     (

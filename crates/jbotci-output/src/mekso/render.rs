@@ -14,7 +14,7 @@ use super::model::{MeksoExprData, MeksoRunData};
 use super::presentation::{PresentationWriter, Slot, present};
 use super::{
     FractionKind, GroupKind, HorizontalOperator, MathPlacement, MeksoDocument, MeksoExpr,
-    MeksoNumberSign, MeksoPrefix, PlainSpacing,
+    MeksoNumberSign, MeksoPrefix, PlainSpacing, StandardFunction,
 };
 use crate::Indentation;
 
@@ -77,6 +77,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
             Slot::Denominator(FractionKind::Division) => output.write_all(b"}{")?,
             Slot::Exponent => output.write_all(b"^{")?,
+            Slot::LogBase => output.write_all(b"_{")?,
+            Slot::LogArgument => output.write_all(b"(")?,
             Slot::Index(_) => output.write_all(b"_{")?,
             Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"{")?,
             Slot::RootIndex if !is_unsigned_decimal(node) => output.write_all(b"{")?,
@@ -158,6 +160,11 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             } else {
                 b"\\sqrt"
             }),
+            data!(MeksoExpr::StandardFunction { kind, .. }) => output.write_all(match kind {
+                StandardFunction::Logarithm => b"\\log".as_slice(),
+                StandardFunction::Factorial => b"",
+                StandardFunction::AbsoluteValue => b"|",
+            }),
             data!(MeksoExpr::Call { arguments, .. }) => {
                 self.fences.push(group_tex(
                     GroupKind::Parentheses,
@@ -202,6 +209,11 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 kind: FractionKind::Division,
                 ..
             }) => output.write_all(b"}")?,
+            data!(MeksoExpr::StandardFunction { kind, .. }) => output.write_all(match kind {
+                StandardFunction::Logarithm => b"".as_slice(),
+                StandardFunction::Factorial => b"!",
+                StandardFunction::AbsoluteValue => b"|",
+            })?,
             data!(MeksoExpr::Repeat { period, .. }) => {
                 output.write_all(b"\\overline{")?;
                 write_tex_numeral(period, output)?;
@@ -210,9 +222,12 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             _ => {}
         }
         match slot {
-            Slot::SumRange | Slot::Exponent | Slot::Index(_) | Slot::Radicand { .. } => {
-                output.write_all(b"}")
-            }
+            Slot::LogArgument => output.write_all(b")"),
+            Slot::SumRange
+            | Slot::Exponent
+            | Slot::Index(_)
+            | Slot::LogBase
+            | Slot::Radicand { .. } => output.write_all(b"}"),
             Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"}"),
             Slot::RootIndex if !is_unsigned_decimal(node) => output.write_all(b"}"),
             _ => Ok(()),
@@ -302,6 +317,19 @@ fn structural_height(root: &MeksoExpr) -> u8 {
             data!(MeksoExpr::Repeat { prefix, .. }) => {
                 pending.push((prefix, scripts + 1));
                 scripts + 1
+            }
+            data!(MeksoExpr::StandardFunction {
+                kind,
+                arguments,
+                ..
+            }) => {
+                let script = u8::from(*kind == StandardFunction::Logarithm && arguments.len() == 2);
+                pending.extend(
+                    arguments
+                        .iter()
+                        .map(|argument| (argument, scripts + script)),
+                );
+                scripts + script
             }
             data!(MeksoExpr::Call {
                 function,
@@ -1126,7 +1154,9 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                     HorizontalOperator::Ratio => "∶",
                 }),
             )?,
-            Slot::Argument { first: true } | Slot::NamedBody => self.open_fence("(")?,
+            Slot::Argument { first: true } | Slot::NamedBody | Slot::LogArgument => {
+                self.open_fence("(")?
+            }
             Slot::Argument { first: false } | Slot::Element { first: false } => {
                 self.sink.token(MathmlTag::Mo, MathmlText::Plain(","))?
             }
@@ -1175,6 +1205,26 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 MeksoPrefix::LessThan => "<",
                 MeksoPrefix::GreaterThan => ">",
             }),
+            data!(MeksoExpr::StandardFunction {
+                kind,
+                arguments,
+                ..
+            }) => {
+                self.sink.start(MathmlTag::Mrow)?;
+                match kind {
+                    StandardFunction::Logarithm => {
+                        if arguments.len() == 2 {
+                            self.sink.start(MathmlTag::Msub)?;
+                        }
+                        self.sink
+                            .token(MathmlTag::MiUpright, MathmlText::Plain("log"))
+                    }
+                    StandardFunction::Factorial => Ok(()),
+                    StandardFunction::AbsoluteValue => {
+                        self.sink.token(MathmlTag::Mo, MathmlText::Plain("|"))
+                    }
+                }
+            }
             data!(MeksoExpr::Vector { .. }) => self.open_fence("["),
             data!(MeksoExpr::Fraction {
                 kind: FractionKind::Division,
@@ -1219,6 +1269,18 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 GroupKind::Brackets => "]",
                 GroupKind::LinearParentheses => unreachable!(),
             })?,
+            data!(MeksoExpr::StandardFunction { kind, .. }) => {
+                match kind {
+                    StandardFunction::Logarithm => {}
+                    StandardFunction::Factorial => {
+                        self.sink.token(MathmlTag::Mo, MathmlText::Plain("!"))?
+                    }
+                    StandardFunction::AbsoluteValue => {
+                        self.sink.token(MathmlTag::Mo, MathmlText::Plain("|"))?
+                    }
+                }
+                self.sink.end(MathmlTag::Mrow)?;
+            }
             data!(MeksoExpr::Vector { .. }) => self.close_fence("]")?,
             // The arguments sit in a fenced row inside the row of the call.
             data!(MeksoExpr::Call { .. }) => {
@@ -1263,7 +1325,8 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.end(MathmlTag::Mrow)?;
                 self.sink.end(MathmlTag::Msub)
             }
-            Slot::NamedBody => self.close_fence(")"),
+            Slot::NamedBody | Slot::LogArgument => self.close_fence(")"),
+            Slot::LogBase => self.sink.end(MathmlTag::Msub),
             _ => Ok(()),
         }
     }
@@ -1472,9 +1535,9 @@ fn write_linear_name(name: &Name, upright: bool, output: &mut impl Write) -> io:
 /// Whether a linear slot holds a digit string that becomes Unicode
 /// superscript or subscript digits.
 #[requires(true)]
-#[ensures(ret -> matches!(slot, Slot::Exponent | Slot::Index(_)))]
+#[ensures(ret -> matches!(slot, Slot::Exponent | Slot::Index(_) | Slot::LogBase))]
 fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
-    matches!(slot, Slot::Exponent | Slot::Index(_)) && is_unsigned_decimal(node)
+    matches!(slot, Slot::Exponent | Slot::Index(_) | Slot::LogBase) && is_unsigned_decimal(node)
 }
 
 /// Whether a node needs parentheses in its linear slot. Linear text reads
@@ -1485,7 +1548,7 @@ fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
 /// fence any expression without its own clear boundary. A group already
 /// separates its contents, so it never takes another pair.
 #[requires(true)]
-#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::Numerator(_) | Slot::Denominator(_) | Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst | Slot::First | Slot::Radicand { .. } | Slot::RootIndex))]
+#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::LogBase | Slot::Numerator(_) | Slot::Denominator(_) | Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst | Slot::First | Slot::Radicand { .. } | Slot::RootIndex))]
 fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
     match (slot, node.as_data()) {
         (
@@ -1515,13 +1578,13 @@ fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
         // A pair of parentheses around a script, such as a VEI group, already
         // delimits it (§3).
         (
-            Slot::Exponent | Slot::Index(_),
+            Slot::Exponent | Slot::Index(_) | Slot::LogBase,
             data!(MeksoExpr::Group {
                 kind: GroupKind::Parentheses | GroupKind::LinearParentheses,
                 ..
             }),
         ) => false,
-        (Slot::Exponent | Slot::Index(_), _) => !is_unsigned_decimal(node),
+        (Slot::Exponent | Slot::Index(_) | Slot::LogBase, _) => !is_unsigned_decimal(node),
         (Slot::Numerator(kind), data!(MeksoExpr::Chain { links, .. })) => {
             kind == FractionKind::Literal || links[0].operator != HorizontalOperator::Multiply
         }
@@ -1554,7 +1617,10 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
             Slot::Denominator(FractionKind::Division) => output.write_all(" ÷ ".as_bytes())?,
             Slot::Exponent if !linear_script_digits(node, slot) => output.write_all(b"^")?,
-            Slot::Index(_) if !linear_script_digits(node, slot) => output.write_all(b"_")?,
+            Slot::Index(_) | Slot::LogBase if !linear_script_digits(node, slot) => {
+                output.write_all(b"_")?
+            }
+            Slot::LogArgument => output.write_all(b"(")?,
             Slot::RootIndex => output.write_all(b" fe'a ")?,
             Slot::Argument { first: false } | Slot::Element { first: false } => {
                 output.write_all(b", ")?
@@ -1626,6 +1692,11 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             } else {
                 "√(".as_bytes()
             }),
+            data!(MeksoExpr::StandardFunction { kind, .. }) => output.write_all(match kind {
+                StandardFunction::Logarithm => b"log".as_slice(),
+                StandardFunction::Factorial => b"",
+                StandardFunction::AbsoluteValue => b"|",
+            }),
             data!(MeksoExpr::Vector { .. }) => output.write_all(b"["),
             data!(MeksoExpr::Row { .. })
             | data!(MeksoExpr::Chain { .. })
@@ -1656,6 +1727,11 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
                 ..
             })
             | data!(MeksoExpr::Vector { .. }) => output.write_all(b"]")?,
+            data!(MeksoExpr::StandardFunction { kind, .. }) => output.write_all(match kind {
+                StandardFunction::Logarithm => b"".as_slice(),
+                StandardFunction::Factorial => b"!",
+                StandardFunction::AbsoluteValue => b"|",
+            })?,
             data!(MeksoExpr::Repeat { period, .. }) => write!(output, "({period})")?,
             _ => {}
         }
@@ -1663,7 +1739,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             output.write_all(b")")?;
         }
         match slot {
-            Slot::SumRange | Slot::NamedBody => output.write_all(b")"),
+            Slot::SumRange | Slot::NamedBody | Slot::LogArgument => output.write_all(b")"),
             _ => Ok(()),
         }
     }

@@ -65,10 +65,37 @@ fn load<T: DeserializeOwned>(
     cache: &Mutex<HashMap<LoadedCorpusCacheKey, Arc<LoadedCorpus<T>>>>,
 ) -> CorpusState<T> {
     let result = (|| {
-        let (pack_dir, manifest) = load_model_pack_for_search(index_root, spec)?;
-        let corpus = manifest_corpus(&manifest, corpus_id)?;
-        validate_native_corpus_identity(corpus, fingerprint, rows)?;
-        let loaded = load_cached_corpus(cache, &pack_dir, &manifest, corpus)?;
+        let (pack_dir, manifest) =
+            load_model_pack_for_search(index_root, spec).map_err(|source| {
+                if matches!(source, EmbeddingError::MissingCompatiblePack { .. }) {
+                    source
+                } else {
+                    let kind = search_index_failure_kind(&source);
+                    EmbeddingError::SearchIndex {
+                        kind,
+                        source: Box::new(source),
+                    }
+                }
+            })?;
+        let corpus = manifest_corpus(&manifest, corpus_id).map_err(|source| {
+            EmbeddingError::SearchIndex {
+                kind: SearchIndexFailure::Missing,
+                source: Box::new(source),
+            }
+        })?;
+        validate_native_corpus_identity(corpus, fingerprint, rows).map_err(|source| {
+            EmbeddingError::SearchIndex {
+                kind: SearchIndexFailure::Stale,
+                source: Box::new(source),
+            }
+        })?;
+        let loaded = load_cached_corpus(cache, &pack_dir, &manifest, corpus).map_err(|source| {
+            let kind = search_index_failure_kind(&source);
+            EmbeddingError::SearchIndex {
+                kind,
+                source: Box::new(source),
+            }
+        })?;
         Ok(VerifiedCorpus { loaded })
     })();
     match result {

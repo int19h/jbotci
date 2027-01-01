@@ -2,8 +2,7 @@
 //! stop-once child helpers.
 //!
 //! Callers supply their own stop, hang-limit, progress, and error policies.
-//! This module is gated behind the `stub_io` feature of `xtask-common` and is
-//! linked only through `[dev-dependencies]`.
+//! This module is gated behind the `stub_io` feature and is used by tests.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::future::Future;
@@ -448,7 +447,7 @@ impl<S> ChildCleanup<S> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "../../tests/support/wait_after_interrupt.rs"]
+#[path = "../../../tests/support/wait_after_interrupt.rs"]
 mod wait_after_interrupt;
 
 /// Keep a collected status, or wait without sending another signal.
