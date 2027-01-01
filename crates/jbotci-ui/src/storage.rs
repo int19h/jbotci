@@ -131,22 +131,31 @@ pub(super) fn load_vlacku_jvozba_pane_state() -> VlackuJvozbaPaneState {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn save_vlacku_jvozba_pane_state(state: &VlackuJvozbaPaneState) {
-    storage_set(
-        "jbotci.vlacku.jvozba.open.v1",
-        if state.open { "1" } else { "0" },
-    );
-    storage_set(
-        "jbotci.vlacku.jvozba.mode.v1",
-        match state.mode {
-            VlackuJvozbaMode::Lujvo => "lujvo",
-            VlackuJvozbaMode::Cmevla => "cmevla",
-        },
-    );
-    storage_set(
-        "jbotci.vlacku.jvozba.items.v1",
-        &format_vlacku_jvozba_items(&state.items),
-    );
+pub(super) fn save_vlacku_jvozba_pane_state(
+    previous: &VlackuJvozbaPaneState,
+    state: &VlackuJvozbaPaneState,
+) {
+    if previous.open != state.open {
+        storage_set(
+            "jbotci.vlacku.jvozba.open.v1",
+            if state.open { "1" } else { "0" },
+        );
+    }
+    if previous.mode != state.mode {
+        storage_set(
+            "jbotci.vlacku.jvozba.mode.v1",
+            match state.mode {
+                VlackuJvozbaMode::Lujvo => "lujvo",
+                VlackuJvozbaMode::Cmevla => "cmevla",
+            },
+        );
+    }
+    if previous.items != state.items {
+        storage_set(
+            "jbotci.vlacku.jvozba.items.v1",
+            &format_vlacku_jvozba_items(&state.items),
+        );
+    }
 }
 
 #[requires(true)]

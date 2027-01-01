@@ -193,12 +193,14 @@ pub(super) fn settings_view_case(
         let dialect_settings = use_signal(|| dialects.clone());
         let selection = selection.clone();
         let selected_dialect = use_signal(move || selection.clone());
+        let removed_notice = use_signal(|| false);
         let embedding_settings = use_signal(|| embedding.clone());
         let embedding_action = use_callback(|_action: EmbeddingSettingsAction| {});
         settings_page_view(
             settings,
             dialect_settings,
             selected_dialect,
+            removed_notice,
             embedding_settings,
             embedding_action,
         )
@@ -213,8 +215,12 @@ pub(super) fn default_dialect_editor() -> DialectEditorSelection {
 
 #[requires(true)]
 #[ensures(true)]
-fn custom_dialect_editor(index: usize) -> DialectEditorSelection {
-    new!(DialectEditorSelection::Custom { index, draft: None })
+fn custom_dialect_editor(index: usize, name: &str) -> DialectEditorSelection {
+    new!(DialectEditorSelection::Custom {
+        index,
+        name: name.to_owned(),
+        draft: None
+    })
 }
 
 #[test]
@@ -257,7 +263,7 @@ fn settings_find_uses_the_resolved_dialect_editor() {
     let (html, count) = settings_view_case(
         &message,
         dialects.clone(),
-        custom_dialect_editor(usize::MAX),
+        custom_dialect_editor(usize::MAX, "missing"),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 1, "{html}");
@@ -265,7 +271,7 @@ fn settings_find_uses_the_resolved_dialect_editor() {
     let (_, count) = settings_view_case(
         "Definition is valid.",
         dialects,
-        custom_dialect_editor(usize::MAX),
+        custom_dialect_editor(usize::MAX, "missing"),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 0);
@@ -326,7 +332,7 @@ fn assert_dialect_editor_message(definition: &str, message: &str) {
     let (html, _) = settings_view_case(
         "",
         dialects,
-        custom_dialect_editor(0),
+        custom_dialect_editor(0, "draft"),
         EmbeddingSettingsState::default(),
     );
     assert!(
@@ -428,7 +434,7 @@ fn settings_find_indexes_static_text_without_editable_values() {
         let (html, count) = settings_view_case(
             label,
             dialect_settings.clone(),
-            custom_dialect_editor(0),
+            custom_dialect_editor(0, "custom-visible"),
             EmbeddingSettingsState::default(),
         );
         assert!(count >= 1, "missing {label}");
@@ -439,7 +445,7 @@ fn settings_find_indexes_static_text_without_editable_values() {
     let (html, count) = settings_view_case(
         "()",
         dialect_settings,
-        custom_dialect_editor(0),
+        custom_dialect_editor(0, "custom-visible"),
         EmbeddingSettingsState::default(),
     );
     assert_eq!(count, 0, "{html}");
