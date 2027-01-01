@@ -1248,7 +1248,6 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_ids_by_frame: HashMap<SelbriPlaceFrameId, Vec<SumtiPlaceAssignmentId>>,
     assignment_ids_by_frame_slot:
         HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
-    max_numbered_place_by_frame: HashMap<SelbriPlaceFrameId, u8>,
     nonlogical_joins: HashSet<SelbriPlaceFrameId>,
     link_masks: HashMap<SelbriPlaceFrameId, [u64; 4]>,
     // The generated walker returns (). Keep its first error for finish().
@@ -1269,7 +1268,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_ids_by_term: HashMap::new(),
             assignment_ids_by_frame: HashMap::new(),
             assignment_ids_by_frame_slot: HashMap::new(),
-            max_numbered_place_by_frame: HashMap::new(),
             nonlogical_joins: HashSet::new(),
             link_masks: HashMap::new(),
             error: None,
@@ -1297,46 +1295,47 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn analyze_predicate(&mut self, bridi: &'tree generated::BridiSyntax) -> SelbriPlaceFrameId {
-        self.analyze_predicate_with_initial_place(bridi, NextPlace::FIRST)
+        let mut steps = Vec::new();
+        let frame = self.plan_predicate(bridi, &mut steps);
+        let mut cursors = vec![PlaceCursor::new_at(frame, NextPlace::FIRST)];
+        self.run_steps(&steps, &mut cursors);
+        frame
     }
 
+    // Build frames in syntax order. Run the enclosing head before the local
+    // heads, then each tail before the lists shared by its group (CLL §14.9).
     #[requires(true)]
-    #[ensures(true)]
-    fn analyze_predicate_with_initial_place(
+    #[ensures(ret.0 < self.frames.len())]
+    fn plan_predicate(
         &mut self,
         bridi: &'tree generated::BridiSyntax,
-        initial_place: NextPlace,
+        steps: &mut Vec<PlacementOp>,
     ) -> SelbriPlaceFrameId {
-        let leading_terms = generated_bridi_leading_terms(bridi);
-        let tail = generated_bridi_tail(bridi);
-        let branch_initial_place =
-            next_generated_place_after_common_terms(initial_place, leading_terms);
-        let tail = self.analyze_sentence_bridi_tail(tail, branch_initial_place);
-        let predicate_raw = self.raw_for_node(bridi);
-        let shared_branch_terms = tail.branch_cursors.is_some() || tail.frames.len() > 1;
+        let tail = self.analyze_sentence_bridi_tail(generated_bridi_tail(bridi));
+        let shared = tail.shared;
         let predicate_frame = self.add_frame(
-            predicate_raw,
+            self.raw_for_node(bridi),
             PlaceFrameKind::Bridi,
             None,
             None,
             propagation_connective_branches(tail.frames),
         );
-        let mut cursors = vec![PlaceCursor::new_at(predicate_frame, initial_place)];
-        let leading_source = if shared_branch_terms {
-            AssignmentSource::SharedHeadTerm
+        steps.push(PlacementOp::Destination(predicate_frame));
+        self.assign_terms(
+            steps,
+            generated_bridi_leading_terms(bridi),
+            if shared {
+                AssignmentSource::SharedHeadTerm
+            } else {
+                AssignmentSource::SequentialTerm
+            },
+        );
+        if tail.steps.is_empty() {
+            steps.push(PlacementOp::Tail);
+            self.assign_term_refs(steps, &tail.terms, AssignmentSource::SequentialTerm);
         } else {
-            AssignmentSource::SequentialTerm
-        };
-        self.assign_terms(&mut cursors, leading_terms, leading_source);
-        for cursor in &mut cursors {
-            cursor.ensure_next_place_at_least(NextPlace::SECOND);
+            steps.extend(tail.steps);
         }
-        let tail_source = if shared_branch_terms {
-            AssignmentSource::SharedTailTerm
-        } else {
-            AssignmentSource::SequentialTerm
-        };
-        self.assign_term_refs(&mut cursors, &tail.terms, tail_source);
         if let generated::BridiSyntax::ExpTrailedBridi(sentence) = bridi {
             for trailer in &sentence.trailers {
                 self.walk_node(trailer);
@@ -1350,17 +1349,16 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_sentence_bridi_tail(
         &mut self,
         tail: &'tree generated::SentenceBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::SentenceBridiTailSyntax::ExpIntervalConnectedBridiTail(tail) => {
-                self.analyze_interval_connected_bridi_tail(tail, branch_initial_place)
+                self.analyze_interval_connected_bridi_tail(tail)
             }
             generated::SentenceBridiTailSyntax::BridiTailWithPossibleTailTerms(tail) => {
-                self.analyze_bridi_tail_with_possible_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_with_possible_tail_terms(tail)
             }
             generated::SentenceBridiTailSyntax::BridiTailWithoutTailTerms(tail) => {
-                self.analyze_bridi_tail_without_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_without_tail_terms(tail)
             }
         }
     }
@@ -1373,19 +1371,15 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_interval_connected_bridi_tail(
         &mut self,
         tail: &'tree generated::ExpIntervalConnectedBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_bridi_tail(&tail.first, branch_initial_place);
-        let mut branch_cursors =
-            self.consume_branch_tail_cursors(&mut analysis, branch_initial_place);
+        let mut analysis = self.analyze_bridi_tail(&tail.first);
+        self.start_tail(&mut analysis);
         for joint in interval_bridi_tail_joints(tail) {
             if let Some(tense_modal) = joint.tense_modal {
                 self.walk_node(tense_modal);
             }
-            let mut next = self.analyze_bridi_tail(joint.bridi_tail, branch_initial_place);
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            branch_cursors.extend(next_cursors);
-            analysis.frames.extend(next.frames);
+            let next = self.analyze_bridi_tail(joint.bridi_tail);
+            self.join_tails(&mut analysis, next);
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
@@ -1394,11 +1388,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             None,
             propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors: Some(branch_cursors),
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1406,14 +1397,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bridi_tail(
         &mut self,
         tail: &'tree generated::BridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::BridiTailSyntax::BridiTailWithPossibleTailTerms(tail) => {
-                self.analyze_bridi_tail_with_possible_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_with_possible_tail_terms(tail)
             }
             generated::BridiTailSyntax::BridiTailWithoutTailTerms(tail) => {
-                self.analyze_bridi_tail_without_tail_terms(tail, branch_initial_place)
+                self.analyze_bridi_tail_without_tail_terms(tail)
             }
         }
     }
@@ -1423,50 +1413,30 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::BridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let first = self
-            .analyze_afterthought_bridi_tail_without_tail_terms(&tail.first, branch_initial_place);
-        let mut branches = first.frames;
-        let mut terms = first.terms;
-        let mut branch_cursors = first.branch_cursors;
+        let mut analysis = self.analyze_afterthought_bridi_tail_without_tail_terms(&tail.first);
         if let Some(ke_continuation) = tail.ke_continuation.as_deref() {
-            let mut first_branch_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                let mut cursors = self.branch_tail_cursors(&branches, branch_initial_place);
-                self.assign_term_refs(&mut cursors, &terms, AssignmentSource::SequentialTerm);
-                terms.clear();
-                cursors
-            };
+            self.start_tail(&mut analysis);
             if let Some(tense_modal) = ke_continuation.tense_modal.as_deref() {
                 self.walk_node(tense_modal);
             }
-            let mut continuation =
-                self.analyze_bridi_tail(&ke_continuation.bridi_tail, branch_initial_place);
-            let continuation_cursors =
-                self.consume_branch_tail_cursors(&mut continuation, branch_initial_place);
-            branches.extend(continuation.frames);
-            first_branch_cursors.extend(continuation_cursors);
+            let continuation = self.analyze_bridi_tail(&ke_continuation.bridi_tail);
+            self.join_tails(&mut analysis, continuation);
             self.assign_terms(
-                &mut first_branch_cursors,
+                &mut analysis.steps,
                 &ke_continuation.tail_terms,
                 AssignmentSource::SharedTailTerm,
             );
-            branch_cursors = Some(first_branch_cursors);
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(branches),
+            propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms,
-            branch_cursors,
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1474,49 +1444,30 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bridi_tail_with_possible_tail_terms(
         &mut self,
         tail: &'tree generated::BridiTailWithPossibleTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let first = self.analyze_afterthought_bridi_tail(&tail.first, branch_initial_place);
-        let mut branches = first.frames;
-        let mut terms = first.terms;
-        let mut branch_cursors = first.branch_cursors;
+        let mut analysis = self.analyze_afterthought_bridi_tail(&tail.first);
         if let Some(ke_continuation) = tail.ke_continuation.as_deref() {
-            let mut first_branch_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                let mut cursors = self.branch_tail_cursors(&branches, branch_initial_place);
-                self.assign_term_refs(&mut cursors, &terms, AssignmentSource::SequentialTerm);
-                terms.clear();
-                cursors
-            };
+            self.start_tail(&mut analysis);
             if let Some(tense_modal) = ke_continuation.tense_modal.as_deref() {
                 self.walk_node(tense_modal);
             }
-            let mut continuation =
-                self.analyze_bridi_tail(&ke_continuation.bridi_tail, branch_initial_place);
-            let continuation_cursors =
-                self.consume_branch_tail_cursors(&mut continuation, branch_initial_place);
-            branches.extend(continuation.frames);
-            first_branch_cursors.extend(continuation_cursors);
+            let continuation = self.analyze_bridi_tail(&ke_continuation.bridi_tail);
+            self.join_tails(&mut analysis, continuation);
             self.assign_terms(
-                &mut first_branch_cursors,
+                &mut analysis.steps,
                 &ke_continuation.tail_terms,
                 AssignmentSource::SharedTailTerm,
             );
-            branch_cursors = Some(first_branch_cursors);
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
             PlaceFrameKind::BridiTail,
             None,
             None,
-            propagation_connective_branches(branches),
+            propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms,
-            branch_cursors,
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1524,26 +1475,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_afterthought_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::AfterthoughtBridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self
-            .analyze_bo_grouped_bridi_tail_without_tail_terms(&tail.0.first, branch_initial_place);
-        let mut branch_cursors = if tail.0.links.is_empty() {
-            analysis.branch_cursors.take()
-        } else {
-            Some(self.consume_branch_tail_cursors(&mut analysis, branch_initial_place))
-        };
+        let mut analysis = self.analyze_bo_grouped_bridi_tail_without_tail_terms(&tail.0.first);
         for continuation in &tail.0.links {
-            let mut next = self.analyze_bo_grouped_bridi_tail_without_tail_terms(
-                &continuation.bridi_tail,
-                branch_initial_place,
-            );
-            if let Some(cursors) = branch_cursors.as_mut() {
-                let next_cursors =
-                    self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-                cursors.extend(next_cursors);
-            }
-            analysis.frames.extend(next.frames);
+            self.start_tail(&mut analysis);
+            let next =
+                self.analyze_bo_grouped_bridi_tail_without_tail_terms(&continuation.bridi_tail);
+            self.join_tails(&mut analysis, next);
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
@@ -1552,11 +1490,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             None,
             propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1564,28 +1499,17 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_afterthought_bridi_tail(
         &mut self,
         tail: &'tree generated::AfterthoughtBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_bo_grouped_bridi_tail(&tail.0.first, branch_initial_place);
-        let mut branch_cursors = if tail.0.links.is_empty() {
-            analysis.branch_cursors.take()
-        } else {
-            Some(self.consume_branch_tail_cursors(&mut analysis, branch_initial_place))
-        };
+        let mut analysis = self.analyze_bo_grouped_bridi_tail(&tail.0.first);
         for continuation in &tail.0.links {
-            let mut next =
-                self.analyze_bo_grouped_bridi_tail(&continuation.bridi_tail, branch_initial_place);
-            if let Some(cursors) = branch_cursors.as_mut() {
-                let next_cursors =
-                    self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-                cursors.extend(next_cursors);
-                self.assign_terms(
-                    cursors,
-                    &continuation.tail_terms,
-                    AssignmentSource::SharedTailTerm,
-                );
-            }
-            analysis.frames.extend(next.frames);
+            self.start_tail(&mut analysis);
+            let next = self.analyze_bo_grouped_bridi_tail(&continuation.bridi_tail);
+            self.join_tails(&mut analysis, next);
+            self.assign_terms(
+                &mut analysis.steps,
+                &continuation.tail_terms,
+                AssignmentSource::SharedTailTerm,
+            );
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
@@ -1594,11 +1518,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             None,
             propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1606,30 +1527,18 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bo_grouped_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::BoGroupedBridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis =
-            self.analyze_simple_bridi_tail_without_tail_terms(&tail.first, branch_initial_place);
-        let mut branch_cursors = analysis.branch_cursors.take();
+        let mut analysis = self.analyze_simple_bridi_tail_without_tail_terms(&tail.first);
         if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
-            };
+            self.start_tail(&mut analysis);
             let continuation =
                 GeneratedBridiTailBoJointWithoutTailTermsRef::from_joint(continuation);
             if let Some(tense_modal) = continuation.tense_modal {
                 self.walk_node(tense_modal);
             }
-            let mut next = self.analyze_bo_grouped_bridi_tail_without_tail_terms(
-                continuation.bridi_tail,
-                branch_initial_place,
-            );
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            analysis.frames.extend(next.frames);
-            active_cursors.extend(next_cursors);
-            branch_cursors = Some(active_cursors);
+            let next =
+                self.analyze_bo_grouped_bridi_tail_without_tail_terms(continuation.bridi_tail);
+            self.join_tails(&mut analysis, next);
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
@@ -1638,11 +1547,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             None,
             propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1650,31 +1556,21 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_bo_grouped_bridi_tail(
         &mut self,
         tail: &'tree generated::BoGroupedBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_simple_bridi_tail(&tail.first, branch_initial_place);
-        let mut branch_cursors = analysis.branch_cursors.take();
+        let mut analysis = self.analyze_simple_bridi_tail(&tail.first);
         if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
-            };
+            self.start_tail(&mut analysis);
             let continuation = GeneratedBridiTailBoJointRef::from_joint(continuation);
             if let Some(tense_modal) = continuation.tense_modal {
                 self.walk_node(tense_modal);
             }
-            let mut next =
-                self.analyze_bo_grouped_bridi_tail(continuation.bridi_tail, branch_initial_place);
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            analysis.frames.extend(next.frames);
-            active_cursors.extend(next_cursors);
+            let next = self.analyze_bo_grouped_bridi_tail(continuation.bridi_tail);
+            self.join_tails(&mut analysis, next);
             self.assign_terms(
-                &mut active_cursors,
+                &mut analysis.steps,
                 continuation.tail_terms,
                 AssignmentSource::SharedTailTerm,
             );
-            branch_cursors = Some(active_cursors);
         }
         let frame = self.add_frame(
             self.raw_for_node(tail),
@@ -1683,11 +1579,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             None,
             propagation_connective_branches(analysis.frames),
         );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+        analysis.frames = vec![frame];
+        analysis
     }
 
     #[requires(true)]
@@ -1695,7 +1588,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_simple_bridi_tail_without_tail_terms(
         &mut self,
         tail: &'tree generated::SimpleBridiTailWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::SimpleBridiTailWithoutTailTermsSyntax::SelbriSimpleBridiTailWithoutTailTerms(_)
@@ -1704,9 +1596,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     GeneratedSelbriBridiTailWithoutTailTermsRef::from_simple(tail)
                 else {
                     return GeneratedBridiTailAnalysis {
+                    shared: false,
                         frames: Vec::new(),
                         terms: Vec::new(),
-                        branch_cursors: None,
+                        steps: Vec::new(),
                     };
                 };
                 let relation_frame = self.analyze_relation(&selbri_tail.tail.selbri);
@@ -1718,21 +1611,16 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     propagation_forward(relation_frame),
                 );
                 GeneratedBridiTailAnalysis {
+                    shared: false,
                     frames: vec![frame],
                     terms: selbri_tail.prefix_terms().collect(),
-                    branch_cursors: None,
+                    steps: Vec::new(),
                 }
             }
             generated::SimpleBridiTailWithoutTailTermsSyntax::ForethoughtSimpleBridiTailWithoutTailTerms(tail) => {
-                let frames = self.analyze_forethought_bridi_connection_without_tail_terms(
+                self.analyze_forethought_bridi_connection_without_tail_terms(
                     &tail.0,
-                    branch_initial_place,
-                );
-                GeneratedBridiTailAnalysis {
-                    frames,
-                    terms: Vec::new(),
-                    branch_cursors: None,
-                }
+                )
             }
         }
     }
@@ -1742,16 +1630,16 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_simple_bridi_tail(
         &mut self,
         tail: &'tree generated::SimpleBridiTailSyntax,
-        branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
         match tail {
             generated::SimpleBridiTailSyntax::SelbriSimpleBridiTail(_)
             | generated::SimpleBridiTailSyntax::ExpPrefixedSimpleBridiTail(_) => {
                 let Some(selbri_tail) = GeneratedSelbriBridiTailRef::from_simple(tail) else {
                     return GeneratedBridiTailAnalysis {
+                        shared: false,
                         frames: Vec::new(),
                         terms: Vec::new(),
-                        branch_cursors: None,
+                        steps: Vec::new(),
                     };
                 };
                 let relation_frame = self.analyze_relation(&selbri_tail.tail.selbri);
@@ -1760,9 +1648,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     .prefix_terms()
                     .chain(selbri_tail.tail.terms.iter().map(Arc::as_ref))
                     .collect::<Vec<_>>();
+                let mut steps = Vec::new();
                 if let Some(seltau_frame) = self.co_seltau_term_frame(relation_frame) {
-                    let mut cursors = vec![PlaceCursor::new_at(seltau_frame, NextPlace::SECOND)];
-                    self.assign_term_refs(&mut cursors, &terms, AssignmentSource::CoSeltauTerm);
+                    steps.push(PlacementOp::Modifier(seltau_frame));
+                    self.assign_term_refs(&mut steps, &terms, AssignmentSource::CoSeltauTerm);
                     terms.clear();
                 }
                 let frame = self.add_frame(
@@ -1773,19 +1662,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     propagation_forward(relation_frame),
                 );
                 GeneratedBridiTailAnalysis {
+                    shared: false,
                     frames: vec![frame],
                     terms,
-                    branch_cursors: None,
+                    steps,
                 }
             }
             generated::SimpleBridiTailSyntax::ForethoughtSimpleBridiTail(tail) => {
-                let frames =
-                    self.analyze_forethought_bridi_connection(&tail.0, branch_initial_place);
-                GeneratedBridiTailAnalysis {
-                    frames,
-                    terms: Vec::new(),
-                    branch_cursors: None,
-                }
+                self.analyze_forethought_bridi_connection(&tail.0)
             }
         }
     }
@@ -1795,33 +1679,29 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_forethought_bridi_connection(
         &mut self,
         connection: &'tree generated::ForethoughtBridiConnectionSyntax,
-        branch_initial_place: NextPlace,
-    ) -> Vec<SelbriPlaceFrameId> {
+    ) -> GeneratedBridiTailAnalysis<'tree> {
         match connection {
             generated::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(
                 connection,
             ) => {
-                let first_frame = self.analyze_subbridi_frame_with_initial_place(
-                    &connection.first,
-                    branch_initial_place,
-                );
-                let second_frame = self.analyze_subbridi_frame_with_initial_place(
-                    &connection.first_branch.branch,
-                    branch_initial_place,
-                );
-                let branch_frames = vec![first_frame, second_frame];
-                let mut cursors = branch_frames
-                    .iter()
-                    .map(|frame| {
-                        self.cursor_with_existing_assignments(*frame, branch_initial_place)
-                    })
-                    .collect::<Vec<_>>();
+                let mut first = Vec::new();
+                let mut second = Vec::new();
+                let frames = vec![
+                    self.plan_subbridi(&connection.first, &mut first),
+                    self.plan_subbridi(&connection.first_branch.branch, &mut second),
+                ];
+                let mut steps = vec![PlacementOp::Branches([first, second])];
                 self.assign_terms(
-                    &mut cursors,
+                    &mut steps,
                     &connection.tail_terms,
                     AssignmentSource::SharedTailTerm,
                 );
-                branch_frames
+                GeneratedBridiTailAnalysis {
+                    shared: false,
+                    frames,
+                    steps,
+                    terms: Vec::new(),
+                }
             }
             generated::ForethoughtBridiConnectionSyntax::GroupedForethoughtBridiConnection(
                 connection,
@@ -1829,11 +1709,11 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 for tense_modal in &connection.tense_modals {
                     self.walk_node(tense_modal);
                 }
-                self.analyze_forethought_bridi_connection(&connection.inner, branch_initial_place)
+                self.analyze_forethought_bridi_connection(&connection.inner)
             }
             generated::ForethoughtBridiConnectionSyntax::NegatedForethoughtBridiConnection(
                 connection,
-            ) => self.analyze_forethought_bridi_connection(&connection.inner, branch_initial_place),
+            ) => self.analyze_forethought_bridi_connection(&connection.inner),
         }
     }
 
@@ -1842,48 +1722,50 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_forethought_bridi_connection_without_tail_terms(
         &mut self,
         connection: &'tree generated::ForethoughtBridiConnectionWithoutTailTermsSyntax,
-        branch_initial_place: NextPlace,
-    ) -> Vec<SelbriPlaceFrameId> {
+    ) -> GeneratedBridiTailAnalysis<'tree> {
         match connection {
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::DirectForethoughtBridiConnectionWithoutTailTerms(connection) => {
-                let first_frame =
-                    self.analyze_subbridi_frame_with_initial_place(&connection.first, branch_initial_place);
-                let second_frame =
-                    self.analyze_subbridi_frame_with_initial_place(&connection.first_branch.branch, branch_initial_place);
-                let branch_frames = vec![first_frame, second_frame];
-                branch_frames
+                let mut first = Vec::new();
+                let mut second = Vec::new();
+                let frames = vec![
+                    self.plan_subbridi(&connection.first, &mut first),
+                    self.plan_subbridi(&connection.first_branch.branch, &mut second),
+                ];
+                GeneratedBridiTailAnalysis {
+                    shared: false,
+                    frames,
+                    steps: vec![PlacementOp::Branches([first, second])],
+                    terms: Vec::new(),
+                }
             }
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::GroupedForethoughtBridiConnectionWithoutTailTerms(connection) => {
                 for tense_modal in &connection.tense_modals {
                     self.walk_node(tense_modal);
                 }
-                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner, branch_initial_place)
+                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner)
             }
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::NegatedForethoughtBridiConnectionWithoutTailTerms(connection) => {
-                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner, branch_initial_place)
+                self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner)
             }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn analyze_subbridi_frame_with_initial_place(
+    fn plan_subbridi(
         &mut self,
         subbridi: &'tree generated::SubbridiSyntax,
-        initial_place: NextPlace,
+        steps: &mut Vec<PlacementOp>,
     ) -> SelbriPlaceFrameId {
         match subbridi {
             generated::SubbridiSyntax::BridiSubbridi(subbridi) => {
-                self.analyze_predicate_with_initial_place(&subbridi.0, initial_place)
+                self.plan_predicate(&subbridi.0, steps)
             }
             generated::SubbridiSyntax::PrenexSubbridi(subbridi) => {
                 for term in &subbridi.prenex_terms {
                     self.walk_node(term);
                 }
-                self.analyze_subbridi_frame_with_initial_place(
-                    &subbridi.inner_subbridi,
-                    initial_place,
-                )
+                self.plan_subbridi(&subbridi.inner_subbridi, steps)
             }
         }
     }
@@ -2336,12 +2218,12 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_terms(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         terms: &'tree [Arc<generated::TermSyntax>],
         source: AssignmentSource,
     ) {
         for term in terms {
-            self.assign_term(cursors, term, source);
+            self.assign_term(steps, term, source);
         }
     }
 
@@ -2349,12 +2231,12 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_term_refs(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         terms: &[&'tree generated::TermSyntax],
         source: AssignmentSource,
     ) {
         for term in terms {
-            self.assign_term(cursors, term, source);
+            self.assign_term(steps, term, source);
         }
     }
 
@@ -2362,29 +2244,29 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         term: &'tree generated::TermSyntax,
         source: AssignmentSource,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
-            self.assign_simple_term(cursors, term, simple, source);
+            self.assign_simple_term(steps, term, simple, source);
             return;
         }
         match term {
             generated::TermSyntax::PeheTermsetConnection(connection) => {
-                self.assign_cehe_term(cursors, term, &connection.leading_term);
+                self.assign_cehe_term(steps, term, &connection.leading_term);
                 for continuation in &connection.continuations {
-                    self.assign_cehe_term(cursors, term, &continuation.trailing_term);
+                    self.assign_cehe_term(steps, term, &continuation.trailing_term);
                 }
             }
             generated::TermSyntax::TermsetGroup(group) => {
-                self.assign_termset_group(cursors, term, group);
+                self.assign_termset_group(steps, term, group);
             }
             generated::TermSyntax::ConnectedTerm(connected) => {
-                self.assign_connected_term(cursors, term, connected, source);
+                self.assign_connected_term(steps, term, connected, source);
             }
             generated::TermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, term, connection);
+                self.assign_stag_bound_term_connection(steps, term, connection);
             }
             _ => unreachable!("term leaf conversion rejected a non-connection variant"),
         }
@@ -2394,28 +2276,28 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_cehe_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::CeheTermSyntax,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_cehe(term) {
-            self.assign_simple_term(cursors, outer_term, simple, AssignmentSource::TermsetBranch);
+            self.assign_simple_term(steps, outer_term, simple, AssignmentSource::TermsetBranch);
             return;
         }
         match term {
             generated::CeheTermSyntax::TermsetGroup(group) => {
-                self.assign_termset_group(cursors, outer_term, group);
+                self.assign_termset_group(steps, outer_term, group);
             }
             generated::CeheTermSyntax::ConnectedTerm(connected) => {
                 self.assign_connected_term(
-                    cursors,
+                    steps,
                     outer_term,
                     connected,
                     AssignmentSource::TermsetBranch,
                 );
             }
             generated::CeheTermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+                self.assign_stag_bound_term_connection(steps, outer_term, connection);
             }
             _ => unreachable!("CEhE-level leaf conversion rejected a non-connection variant"),
         }
@@ -2425,25 +2307,25 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_loose_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::LooseTermSyntax,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_loose(term) {
-            self.assign_simple_term(cursors, outer_term, simple, AssignmentSource::TermsetBranch);
+            self.assign_simple_term(steps, outer_term, simple, AssignmentSource::TermsetBranch);
             return;
         }
         match term {
             generated::LooseTermSyntax::ConnectedTerm(connected) => {
                 self.assign_connected_term(
-                    cursors,
+                    steps,
                     outer_term,
                     connected,
                     AssignmentSource::TermsetBranch,
                 );
             }
             generated::LooseTermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+                self.assign_stag_bound_term_connection(steps, outer_term, connection);
             }
             _ => unreachable!("loose-level leaf conversion rejected a non-connection variant"),
         }
@@ -2453,25 +2335,25 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_nonabs_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::NonabsTermSyntax,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_nonabs(term) {
-            self.assign_simple_term(cursors, outer_term, simple, AssignmentSource::TermsetBranch);
+            self.assign_simple_term(steps, outer_term, simple, AssignmentSource::TermsetBranch);
             return;
         }
         match term {
             generated::NonabsTermSyntax::ConnectedTerm(connected) => {
                 self.assign_connected_term(
-                    cursors,
+                    steps,
                     outer_term,
                     connected,
                     AssignmentSource::TermsetBranch,
                 );
             }
             generated::NonabsTermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+                self.assign_stag_bound_term_connection(steps, outer_term, connection);
             }
             _ => unreachable!("nonabs-level leaf conversion rejected a non-connection variant"),
         }
@@ -2481,13 +2363,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_termset_group(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         group: &'tree generated::TermsetGroupSyntax,
     ) {
-        self.assign_loose_term(cursors, outer_term, &group.leading_term);
+        self.assign_loose_term(steps, outer_term, &group.leading_term);
         for continuation in &group.continuations {
-            self.assign_nonabs_term(cursors, outer_term, &continuation.trailing_term);
+            self.assign_nonabs_term(steps, outer_term, &continuation.trailing_term);
         }
     }
 
@@ -2495,14 +2377,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_connected_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         connected: &'tree generated::ConnectedTermSyntax,
         source: AssignmentSource,
     ) {
-        self.assign_bound_term(cursors, outer_term, &connected.leading_term, source);
+        self.assign_bound_term(steps, outer_term, &connected.leading_term, source);
         for continuation in &connected.continuations {
-            self.assign_bound_term(cursors, outer_term, &continuation.trailing_term, source);
+            self.assign_bound_term(steps, outer_term, &continuation.trailing_term, source);
         }
     }
 
@@ -2510,19 +2392,19 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_bound_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         term: &'tree generated::BoundTermSyntax,
         source: AssignmentSource,
     ) {
         if let Some(simple) = GeneratedSimpleTermRef::from_bound(term) {
-            self.assign_simple_term(cursors, outer_term, simple, source);
+            self.assign_simple_term(steps, outer_term, simple, source);
             return;
         }
         let generated::BoundTermSyntax::StagBoundTermConnection(connection) = term else {
             unreachable!("bound-term leaf conversion rejected a non-connection variant")
         };
-        self.assign_stag_bound_term_connection(cursors, outer_term, connection);
+        self.assign_stag_bound_term_connection(steps, outer_term, connection);
     }
 
     /// A BO-bound term connection groups its operands, so every operand shares the branch cursor
@@ -2531,19 +2413,19 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_stag_bound_term_connection(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         connection: &'tree generated::StagBoundTermConnectionSyntax,
     ) {
         self.assign_simple_term(
-            cursors,
+            steps,
             outer_term,
             GeneratedSimpleTermRef::from_simple(&connection.leading_term),
             AssignmentSource::TermsetBranch,
         );
         for continuation in &connection.continuations {
             self.assign_simple_term(
-                cursors,
+                steps,
                 outer_term,
                 GeneratedSimpleTermRef::from_simple(bound_term_continuation_operand(continuation)),
                 AssignmentSource::TermsetBranch,
@@ -2555,19 +2437,19 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn assign_simple_term(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         outer_term: &'tree generated::TermSyntax,
         term: GeneratedSimpleTermRef<'tree>,
         source: AssignmentSource,
     ) {
         match term {
             GeneratedSimpleTermRef::SumtiTerm(term) => {
-                self.assign_argument_term_to_cursors(cursors, outer_term, &term.0, source);
+                self.assign_argument_term_to_steps(steps, outer_term, &term.0, source);
             }
             GeneratedSimpleTermRef::PlaceTaggedSumtiTerm(term) => {
                 let slot = generated_fa_place_slot(&term.fa);
-                self.assign_tagged_or_elided_argument_to_cursors(
-                    cursors,
+                self.assign_tagged_or_elided_argument_to_steps(
+                    steps,
                     outer_term,
                     &term.sumti,
                     slot,
@@ -2586,8 +2468,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 let slot = Some(modal_slot(Some(
                     self.raw_for_node(term.tense_modal.as_ref()),
                 )));
-                self.assign_tagged_or_elided_argument_to_cursors(
-                    cursors,
+                self.assign_tagged_or_elided_argument_to_steps(
+                    steps,
                     outer_term,
                     term.sumti,
                     slot,
@@ -2599,8 +2481,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 let slot = Some(modal_slot(Some(
                     self.raw_for_node(term.tense_modal.as_ref()),
                 )));
-                self.assign_tagged_or_elided_argument_to_cursors(
-                    cursors,
+                self.assign_tagged_or_elided_argument_to_steps(
+                    steps,
                     outer_term,
                     &term.sumti,
                     slot,
@@ -2609,7 +2491,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             }
             GeneratedSimpleTermRef::NuhiTermset(term) => {
                 for term in &term.termset {
-                    self.assign_term(cursors, term, AssignmentSource::TermsetBranch);
+                    self.assign_term(steps, term, AssignmentSource::TermsetBranch);
                 }
             }
             GeneratedSimpleTermRef::TaggedSumtiBeforeTagTerm(term) => self.walk_node(term),
@@ -2624,21 +2506,21 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_argument_term_to_cursors(
+    fn assign_argument_term_to_steps(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::SumtiSyntax,
         source: AssignmentSource,
     ) {
-        self.assign_argument_to_cursors(cursors, term, sumti, None, source);
+        self.assign_argument_to_steps(steps, term, sumti, None, source);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_tagged_or_elided_argument_to_cursors(
+    fn assign_tagged_or_elided_argument_to_steps(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::TaggedOrElidedSumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
@@ -2646,19 +2528,19 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) {
         match sumti {
             generated::TaggedOrElidedSumtiSyntax::Sumti(sumti) => {
-                self.assign_argument_to_cursors(cursors, term, sumti, explicit_slot, source);
+                self.assign_argument_to_steps(steps, term, sumti, explicit_slot, source);
             }
             generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(sumti) => {
-                self.assign_elided_argument_to_cursors(cursors, term, sumti, explicit_slot, source);
+                self.assign_elided_argument_to_steps(steps, term, sumti, explicit_slot, source);
             }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_argument_to_cursors(
+    fn assign_argument_to_steps(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::SumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
@@ -2667,19 +2549,19 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         self.walk_node(sumti);
         let argument_id = SumtiNodeId(self.raw_for_node(sumti));
         let term_id = TermNodeId(self.raw_for_node(term));
-        for cursor in cursors {
-            let Some(slot) = self.slot_for_argument(cursor, explicit_slot) else {
-                return;
-            };
-            self.add_assignment(cursor.frame, slot, argument_id, Some(term_id), source);
-        }
+        steps.push(PlacementOp::Argument {
+            sumti: argument_id,
+            term: term_id,
+            explicit: explicit_slot,
+            source,
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_elided_argument_to_cursors(
+    fn assign_elided_argument_to_steps(
         &mut self,
-        cursors: &mut Vec<PlaceCursor>,
+        steps: &mut Vec<PlacementOp>,
         term: &'tree generated::TermSyntax,
         sumti: &'tree generated::TaggedElidedSumtiSyntax,
         explicit_slot: Option<PlaceSlot>,
@@ -2687,12 +2569,12 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) {
         let argument_id = SumtiNodeId(self.raw_for_elided_sumti(sumti));
         let term_id = TermNodeId(self.raw_for_node(term));
-        for cursor in cursors {
-            let Some(slot) = self.slot_for_argument(cursor, explicit_slot) else {
-                return;
-            };
-            self.add_assignment(cursor.frame, slot, argument_id, Some(term_id), source);
-        }
+        steps.push(PlacementOp::Argument {
+            sumti: argument_id,
+            term: term_id,
+            explicit: explicit_slot,
+            source,
+        });
     }
 
     #[requires(true)]
@@ -2891,12 +2773,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             .entry((frame, slot))
             .or_default()
             .push(id);
-        if let Some(place) = slot.numbered_index() {
-            self.max_numbered_place_by_frame
-                .entry(frame)
-                .and_modify(|max_place| *max_place = (*max_place).max(place))
-                .or_insert(place);
-        }
         self.propagate_assignment(frame, slot, sumti, term, source, reading, visited);
     }
 
@@ -3008,193 +2884,82 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         }
     }
 
-    /// Cursors for the terms of each branch of a connected bridi tail. A branch's own terms
-    /// start at `branch_initial_place`, the place after the leading terms that all branches
-    /// share, so that `mi do klama gi'e cadzu ko'a` gives ko'a cadzu's x3 (CLL 2.6). They never
-    /// start at x1, which belongs to the leading position even when it is empty.
     #[requires(true)]
-    #[ensures(ret.len() == frames.len())]
-    #[ensures(ret.iter().all(|cursor| cursor.position.next >= NextPlace::SECOND))]
-    fn branch_tail_cursors(
-        &self,
-        frames: &[SelbriPlaceFrameId],
-        branch_initial_place: NextPlace,
-    ) -> Vec<PlaceCursor> {
-        let start = branch_initial_place.max(NextPlace::SECOND);
-        frames
-            .iter()
-            .copied()
-            .map(|frame| PlaceCursor::new_at(frame, start))
-            .collect()
-    }
-
-    #[requires(true)]
-    #[ensures(ret.position.next >= start)]
-    fn cursor_with_existing_assignments(
-        &self,
-        frame: SelbriPlaceFrameId,
-        start: NextPlace,
-    ) -> PlaceCursor {
-        let mut cursor = PlaceCursor::new_at(frame, start);
-        for place in 1..=self.max_existing_numbered_place_for_frame(frame) {
-            let slot = numbered_slot(NonZeroU8::new(place).expect("range starts at one"));
-            if self.frame_slot_has_existing_assignment(frame, slot) {
-                cursor.mark_filled_slot(slot);
-            }
-        }
-        cursor
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn max_existing_numbered_place_for_frame(&self, frame: SelbriPlaceFrameId) -> u8 {
-        let mut visited = HashSet::new();
-        self.max_existing_numbered_place_for_frame_recursive(frame, &mut visited)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn max_existing_numbered_place_for_frame_recursive(
-        &self,
-        frame: SelbriPlaceFrameId,
-        visited: &mut HashSet<SelbriPlaceFrameId>,
-    ) -> u8 {
-        let mut max_place = self
-            .max_numbered_place_by_frame
-            .get(&frame)
-            .copied()
-            .unwrap_or(0);
-        if self.link_masks.contains_key(&frame) || !visited.insert(frame) {
-            return max_place;
-        }
-        let Some(frame_data) = self.frames.get(frame.0) else {
-            return max_place;
-        };
-        match &frame_data.propagation {
-            PlaceFramePropagation::None => max_place,
-            PlaceFramePropagation::Forward { inner }
-            | PlaceFramePropagation::Compound { head: inner, .. }
-            | PlaceFramePropagation::Co { leading: inner, .. } => {
-                max_place.max(self.max_existing_numbered_place_for_frame_recursive(*inner, visited))
-            }
-            PlaceFramePropagation::Conversion {
-                inner,
-                converted_place,
-            } => {
-                let inner_max =
-                    self.max_existing_numbered_place_for_frame_recursive(*inner, visited);
-                max_place = max_place.max(inner_max);
-                if inner_max > 0 {
-                    max_place = max_place.max(converted_place.get());
-                }
-                max_place
-            }
-            PlaceFramePropagation::Jai { inner } => {
-                let inner_max =
-                    self.max_existing_numbered_place_for_frame_recursive(*inner, visited);
-                if inner_max > 1 {
-                    max_place.max(inner_max)
-                } else {
-                    max_place
-                }
-            }
-            PlaceFramePropagation::ConnectiveBranches { branches } => {
-                branches.iter().fold(max_place, |max_place, branch| {
-                    max_place
-                        .max(self.max_existing_numbered_place_for_frame_recursive(*branch, visited))
-                })
-            }
+    #[ensures(tail.frames.is_empty() || !tail.steps.is_empty())]
+    fn start_tail(&mut self, tail: &mut GeneratedBridiTailAnalysis<'tree>) {
+        if tail.steps.is_empty() {
+            let [frame] = tail.frames.as_slice() else {
+                return;
+            };
+            tail.steps.push(PlacementOp::Destination(*frame));
+            tail.steps.push(PlacementOp::Tail);
+            self.assign_term_refs(
+                &mut tail.steps,
+                &tail.terms,
+                AssignmentSource::SequentialTerm,
+            );
+            tail.terms.clear();
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn frame_slot_has_existing_assignment(
-        &self,
-        frame: SelbriPlaceFrameId,
-        slot: PlaceSlot,
-    ) -> bool {
-        let mut visited = HashSet::new();
-        self.frame_slot_has_existing_assignment_recursive(frame, slot, &mut visited)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn frame_slot_has_existing_assignment_recursive(
-        &self,
-        frame: SelbriPlaceFrameId,
-        slot: PlaceSlot,
-        visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
-    ) -> bool {
-        if self
-            .assignment_ids_by_frame_slot
-            .contains_key(&(frame, slot))
-        {
-            return true;
-        }
-        if self.link_masks.contains_key(&frame) || !visited.insert((frame, slot)) {
-            return false;
-        }
-        let Some(frame_data) = self.frames.get(frame.0) else {
-            return false;
-        };
-        match &frame_data.propagation {
-            PlaceFramePropagation::None => false,
-            PlaceFramePropagation::Forward { inner } => {
-                self.frame_slot_has_existing_assignment_recursive(*inner, slot, visited)
-            }
-            PlaceFramePropagation::Conversion {
-                inner,
-                converted_place,
-            } => self.frame_slot_has_existing_assignment_recursive(
-                *inner,
-                convert_slot(slot, *converted_place),
-                visited,
-            ),
-            PlaceFramePropagation::Jai { inner } => match slot {
-                PlaceSlot::Fai => self.frame_slot_has_existing_assignment_recursive(
-                    *inner,
-                    numbered_slot(NonZeroU8::new(1).expect("literal is non-zero")),
-                    visited,
-                ),
-                PlaceSlot::Numbered(place) if place.get() > 1 => {
-                    self.frame_slot_has_existing_assignment_recursive(*inner, slot, visited)
-                }
-                PlaceSlot::Numbered(_) | PlaceSlot::Modal(_) | PlaceSlot::PlaceQuestion => false,
-            },
-            PlaceFramePropagation::ConnectiveBranches { branches } => {
-                branches.iter().any(|branch| {
-                    self.frame_slot_has_existing_assignment_recursive(*branch, slot, visited)
-                })
-            }
-            PlaceFramePropagation::Compound { head, .. } => {
-                self.frame_slot_has_existing_assignment_recursive(*head, slot, visited)
-            }
-            PlaceFramePropagation::Co { leading, .. } => {
-                self.frame_slot_has_existing_assignment_recursive(*leading, slot, visited)
-            }
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(analysis.branch_cursors.is_none())]
-    #[ensures(analysis.terms.is_empty())]
-    fn consume_branch_tail_cursors(
+    fn join_tails(
         &mut self,
-        analysis: &mut GeneratedBridiTailAnalysis<'tree>,
-        branch_initial_place: NextPlace,
-    ) -> Vec<PlaceCursor> {
-        if let Some(cursors) = analysis.branch_cursors.take() {
-            return cursors;
+        left: &mut GeneratedBridiTailAnalysis<'tree>,
+        mut right: GeneratedBridiTailAnalysis<'tree>,
+    ) {
+        self.start_tail(&mut right);
+        left.shared = true;
+        left.frames.extend(right.frames);
+        left.steps = vec![PlacementOp::Branches([
+            std::mem::take(&mut left.steps),
+            right.steps,
+        ])];
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn run_steps(&mut self, steps: &[PlacementOp], cursors: &mut Vec<PlaceCursor>) {
+        for step in steps {
+            match step {
+                PlacementOp::Branches(arms) => {
+                    let mut exits = Vec::new();
+                    for arm in arms {
+                        let mut branch = cursors.clone();
+                        self.run_steps(arm, &mut branch);
+                        exits.extend(branch);
+                    }
+                    *cursors = exits;
+                }
+                PlacementOp::Destination(frame) => {
+                    for c in &mut *cursors {
+                        c.frame = *frame;
+                    }
+                }
+                PlacementOp::Modifier(frame) => {
+                    *cursors = vec![PlaceCursor::new_at(*frame, NextPlace::SECOND)]
+                }
+                PlacementOp::Tail => {
+                    for c in &mut *cursors {
+                        c.ensure_next_place_at_least(NextPlace::SECOND);
+                    }
+                }
+                PlacementOp::Argument {
+                    sumti,
+                    term,
+                    explicit,
+                    source,
+                } => {
+                    for c in &mut *cursors {
+                        let Some(slot) = self.slot_for_argument(c, *explicit) else {
+                            return;
+                        };
+                        self.add_assignment(c.frame, slot, *sumti, Some(*term), *source);
+                    }
+                }
+            }
         }
-        let mut cursors = self.branch_tail_cursors(&analysis.frames, branch_initial_place);
-        self.assign_term_refs(
-            &mut cursors,
-            &analysis.terms,
-            AssignmentSource::SequentialTerm,
-        );
-        analysis.terms.clear();
-        cursors
     }
 
     #[requires(true)]
@@ -4228,9 +3993,28 @@ impl<'tree> generated::TreeWalker<'tree> for LinkedNormalTermAssigner<'_, '_, 't
 #[derive(Debug, Clone)]
 #[invariant(true)]
 struct GeneratedBridiTailAnalysis<'tree> {
+    shared: bool,
     frames: Vec<SelbriPlaceFrameId>,
     terms: Vec<&'tree generated::TermSyntax>,
-    branch_cursors: Option<Vec<PlaceCursor>>,
+    steps: Vec<PlacementOp>,
+}
+
+#[invariant(::Argument => true)]
+#[invariant(::Branches(_) => true)]
+#[invariant(::Destination(_) => true)]
+#[invariant(::Modifier(_) => true)]
+#[derive(Debug, Clone)]
+enum PlacementOp {
+    Destination(SelbriPlaceFrameId),
+    Modifier(SelbriPlaceFrameId),
+    Tail,
+    Branches([Vec<PlacementOp>; 2]),
+    Argument {
+        sumti: SumtiNodeId,
+        term: TermNodeId,
+        explicit: Option<PlaceSlot>,
+        source: AssignmentSource,
+    },
 }
 
 // Exhaustion sorts after every supported place, so minimum-place updates preserve it.
@@ -4413,6 +4197,7 @@ impl PlaceCursor {
         Ok(step.slot)
     }
 
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(self.position.next >= old(self.position.next))]
     fn mark_filled_slot(&mut self, slot: PlaceSlot) {
@@ -4423,6 +4208,7 @@ impl PlaceCursor {
         }
     }
 
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(self.position.next >= next)]
     fn reset_next_place(&mut self, next: NextPlace) {
@@ -7772,221 +7558,6 @@ fn generated_fa_place_slot<F>(fa: &WithFreeModifiers<Token, F>) -> Option<PlaceS
 
 #[requires(true)]
 #[ensures(true)]
-fn next_generated_place_after_common_terms(
-    start: NextPlace,
-    terms: &[Arc<generated::TermSyntax>],
-) -> NextPlace {
-    let mut cursor = PlaceCursor::new_at(SelbriPlaceFrameId(usize::MAX), start);
-    for term in terms {
-        advance_cursor_for_generated_term_shape(&mut cursor, term);
-    }
-    cursor.position.next
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_term_shape(cursor: &mut PlaceCursor, term: &generated::TermSyntax) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::TermSyntax::PeheTermsetConnection(connection) => {
-            advance_cursor_for_generated_cehe_term_shape(cursor, &connection.leading_term);
-            for continuation in &connection.continuations {
-                advance_cursor_for_generated_cehe_term_shape(cursor, &continuation.trailing_term);
-            }
-        }
-        generated::TermSyntax::TermsetGroup(group) => {
-            advance_cursor_for_generated_termset_group_shape(cursor, group);
-        }
-        generated::TermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::TermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("term leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_cehe_term_shape(
-    cursor: &mut PlaceCursor,
-    term: &generated::CeheTermSyntax,
-) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_cehe(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::CeheTermSyntax::TermsetGroup(group) => {
-            advance_cursor_for_generated_termset_group_shape(cursor, group);
-        }
-        generated::CeheTermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::CeheTermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("CEhE-level leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_loose_term_shape(
-    cursor: &mut PlaceCursor,
-    term: &generated::LooseTermSyntax,
-) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_loose(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::LooseTermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::LooseTermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("loose-level leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_nonabs_term_shape(
-    cursor: &mut PlaceCursor,
-    term: &generated::NonabsTermSyntax,
-) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_nonabs(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::NonabsTermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::NonabsTermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("nonabs-level leaf conversion rejected a non-connection variant"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_termset_group_shape(
-    cursor: &mut PlaceCursor,
-    group: &generated::TermsetGroupSyntax,
-) {
-    advance_cursor_for_generated_loose_term_shape(cursor, &group.leading_term);
-    for continuation in &group.continuations {
-        advance_cursor_for_generated_nonabs_term_shape(cursor, &continuation.trailing_term);
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_connected_term_shape(
-    cursor: &mut PlaceCursor,
-    connected: &generated::ConnectedTermSyntax,
-) {
-    if let Some(leading) = GeneratedSimpleTermRef::from_bound(&connected.leading_term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, leading);
-    }
-    for continuation in &connected.continuations {
-        if let Some(trailing) = GeneratedSimpleTermRef::from_bound(&continuation.trailing_term) {
-            advance_cursor_for_generated_simple_term_shape(cursor, trailing);
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_stag_bound_term_shape(
-    cursor: &mut PlaceCursor,
-    connection: &generated::StagBoundTermConnectionSyntax,
-) {
-    advance_cursor_for_generated_simple_term_shape(
-        cursor,
-        GeneratedSimpleTermRef::from_simple(&connection.leading_term),
-    );
-    for continuation in &connection.continuations {
-        advance_cursor_for_generated_simple_term_shape(
-            cursor,
-            GeneratedSimpleTermRef::from_simple(bound_term_continuation_operand(continuation)),
-        );
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_simple_term_shape(
-    cursor: &mut PlaceCursor,
-    term: GeneratedSimpleTermRef<'_>,
-) {
-    match term {
-        GeneratedSimpleTermRef::SumtiTerm(_) => {
-            advance_cursor_for_generated_argument_term_shape(cursor);
-        }
-        GeneratedSimpleTermRef::PlaceTaggedSumtiTerm(term) => {
-            if let Some(slot) = generated_fa_place_slot(&term.fa) {
-                cursor.advance(Some(slot)).expect("explicit place");
-            } else {
-                advance_cursor_for_generated_argument_term_shape(cursor);
-            }
-        }
-        GeneratedSimpleTermRef::TaggedSumtiTerm(term) => {
-            if matches!(
-                term.sumti.as_ref(),
-                generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(_)
-            ) {
-                return;
-            }
-            cursor
-                .advance(Some(modal_slot(None)))
-                .expect("explicit modal");
-        }
-        GeneratedSimpleTermRef::ForethoughtTermset(term) => {
-            advance_cursor_for_generated_boxed_terms_shape(cursor, &term.terms);
-            advance_cursor_for_generated_boxed_terms_shape(cursor, &term.first_branch.terms);
-        }
-        GeneratedSimpleTermRef::NuhiTermset(term) => {
-            advance_cursor_for_generated_boxed_terms_shape(cursor, &term.termset);
-        }
-        _ => {}
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_boxed_terms_shape<'term, I, T>(cursor: &mut PlaceCursor, terms: I)
-where
-    I: IntoIterator<Item = &'term T>,
-    T: AsRef<generated::TermSyntax> + 'term,
-{
-    for term in terms {
-        advance_cursor_for_generated_term_shape(cursor, term.as_ref());
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn advance_cursor_for_generated_argument_term_shape(cursor: &mut PlaceCursor) {
-    // This pass summarizes the position. The assignment pass reports exhaustion.
-    // Only the real pass reports exhaustion, with the frame that owns the term.
-    if cursor.advance(None).is_err() {
-        cursor.position = cursor
-            .position
-            .with_data(data! { next: NextPlace::Exhausted });
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn generated_argument_wraps_ri(sumti: &generated::SumtiSyntax) -> bool {
     generated_argument_koha_cmavo_with_subscript(sumti)
         .is_some_and(|(cmavo, _subscript)| cmavo == Cmavo::Ri)
@@ -9665,6 +9236,84 @@ mod tests {
         let p = places_for(input);
         assert_places(input, &p, TanruUnit, "zdani", &[("ti", 1)]);
         assert_places(input, &p, TanruUnit, "klama", &[("mi", 1)]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_heads_preserve_occupied_places() {
+        for input in [
+            "fi mi fa do cu klama ta ti gi'e tavla ta ti",
+            "fi mi fa do cu klama ta ti .ije fi mi fa do cu tavla ta ti",
+            "fi mi fa do cu klama ta ti gi'e bo tavla tu ti",
+            "fi mi fa do cu klama ta ti gi'e ke tavla tu ti ke'e",
+            "fi mi fa do cu klama ta ti vau bi'i tavla tu ti",
+        ] {
+            let p = places_for(input);
+            for word in ["klama", "tavla"] {
+                assert_places(
+                    input,
+                    &p,
+                    PlaceFrameKind::TanruUnit,
+                    word,
+                    &[
+                        ("mi", 3),
+                        ("do", 1),
+                        (
+                            if word == "tavla" && input.contains("tu") {
+                                "tu"
+                            } else {
+                                "ta"
+                            },
+                            2,
+                        ),
+                        ("ti", 4),
+                    ],
+                );
+            }
+        }
+        assert_joined(
+            "fi mi fa do cu klama ta ti gi'e tavla tu vau ko'a",
+            "mi:klama3 mi:tavla3 do:klama1 do:tavla1 ta:klama2 ti:klama4 tu:tavla2 ko'a:klama5 ko'a:tavla4",
+        );
+        assert_joined(
+            "fi mi .e ba bo fa do .a fe ti cu klama ta gi'e tavla tu",
+            "mi:klama3 mi:tavla3 do:klama1 do:tavla1 ti:klama2 ti:tavla2 ta:klama4 tu:tavla4",
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_tails_continue_on_the_co_modifier() {
+        for input in [
+            "mi troci co klama be ta gi'e cadzu vau ti",
+            "mi ge troci co klama be ta gi cadzu vau ti",
+            "mi troci co klama be ta gi'e bo cadzu vau ti",
+            "mi troci co klama be ta gi'e ke cadzu ke'e ti",
+            "mi cadzu gi'e troci co klama be ta vau ti",
+        ] {
+            let p = places_for(input);
+            assert_places(input, &p, PlaceFrameKind::TanruUnit, "troci", &[("mi", 1)]);
+            assert_places(
+                input,
+                &p,
+                PlaceFrameKind::TanruUnit,
+                "klama",
+                &[("ta", 2), ("ti", 3)],
+            );
+            assert_places(
+                input,
+                &p,
+                PlaceFrameKind::TanruUnit,
+                "cadzu",
+                &[("mi", 1), ("ti", 2)],
+            );
+        }
+        assert_joined(
+            "mi troci co klama be ta ti gi'e cadzu vau do",
+            "mi:troci1 mi:cadzu1 ta:klama2 ti:klama3 do:klama4 do:cadzu2",
+        );
     }
 
     #[test]
