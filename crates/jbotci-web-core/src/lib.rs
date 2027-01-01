@@ -11941,6 +11941,13 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn termset_slots_have_distinct_markers_and_one_hint() {
+        let success = parse_success("mi klama be nu'i ge fe ti nu'u gi fi ta nu'u be'o do");
+        for (index, label) in ["k<3>", "k<2>"].into_iter().enumerate() {
+            let marker = block_marker(&success, "do", ReferenceMarkerRole::Referent, label);
+            let a = marker.label.alternative.as_ref().unwrap();
+            assert_eq!(a.hint, "klama x3 / klama x2");
+            assert_eq!(a.index, index);
+        }
         let success = parse_success("mi pe'e ja do ce'e lo zarci cu klama lo briju");
         let mut ids = Vec::new();
         for (label, rank) in [("k<2>", 2), ("k<3>", 3)] {

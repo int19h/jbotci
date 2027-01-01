@@ -118,12 +118,11 @@ fn join_label(
 }
 
 /// Mutually exclusive dictionary places for one argument of one predicate.
-#[invariant(!hint.is_empty() && first < last && first <= rank && rank <= last)]
+#[invariant(!self.hint.is_empty() && self.last > 0 && self.index <= self.last)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SlotAlternative {
-    pub rank: u8,
-    pub first: u8,
-    pub last: u8,
+    pub index: usize,
+    pub last: usize,
     pub hint: String,
 }
 
@@ -140,7 +139,7 @@ fn slot_alternative(
     if places.assignments_for_sumti(a.sumti).len() == 1 && discourse.routes(a.id).is_none() {
         return None;
     }
-    let mut ranks = BTreeSet::new();
+    let mut ranks = Vec::new();
     for id in places.assignments_for_sumti(a.sumti) {
         let other = places.assignment(*id)?;
         if a.frame != other.frame {
@@ -148,23 +147,23 @@ fn slot_alternative(
         }
         if let Some(path) = route {
             for p in discourse.routes(*id)? {
-                if p.origin == path.origin {
-                    ranks.insert(p.place.get());
+                if p.origin == path.origin && !ranks.contains(&p.place.get()) {
+                    ranks.push(p.place.get());
                 }
             }
-        } else if let Some(n) = other.slot.numbered_index() {
-            ranks.insert(n);
+        } else if let Some(n) = other.slot.numbered_index()
+            && !ranks.contains(&n)
+        {
+            ranks.push(n);
         }
     }
     if ranks.len() < 2 {
         return None;
     }
-    let first = *ranks.first()?;
-    let last = *ranks.last()?;
+    let index = ranks.iter().position(|&n| n == rank)?;
     Some(new!(SlotAlternative {
-        rank,
-        first,
-        last,
+        index,
+        last: ranks.len() - 1,
         hint: ranks
             .iter()
             .map(|n| format!("{word} x{n}"))
@@ -182,10 +181,10 @@ fn slot_alternative(
 pub struct ReferenceName {
     pub choice: Option<String>,
     pub join: Option<JoinLabel>,
-    pub alternative: Option<SlotAlternative>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
+    pub alternative: Option<SlotAlternative>,
     pub slot: Option<ReferenceSlotName>,
 }
 

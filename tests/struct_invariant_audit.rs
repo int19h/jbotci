@@ -2398,10 +2398,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Both arms can hold any sequence of steps. The walker saves the first at GIK.",
     ),
     (
-        "crates/jbotci-semantics/src/references.rs:LinkedNormalTermAssigner",
-        "the walker borrows the builder and the cursor for one list at any position",
-    ),
-    (
         "crates/jbotci-semantics/src/references.rs:NodeMention",
         "node mention validity is maintained by discourse traversal and resolved through SyntaxIndex ids",
     ),

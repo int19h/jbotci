@@ -3134,7 +3134,7 @@ impl TreeRenderer<'_> {
             for name in &annotations.incoming {
                 if let Some(a) = &name.alternative {
                     self.output
-                        .write_all(if a.rank == a.first { b"{" } else { b"/ " })?;
+                        .write_all(if a.index == 0 { b"{" } else { b"/ " })?;
                 }
                 if name.join.as_ref().is_some_and(|j| j.open) {
                     self.output.write_all(b"[")?;
@@ -3148,7 +3148,7 @@ impl TreeRenderer<'_> {
                 if name.join.as_ref().is_some_and(|j| j.close) {
                     self.output.write_all(b"]")?;
                 }
-                if name.alternative.as_ref().is_some_and(|a| a.rank == a.last) {
+                if name.alternative.as_ref().is_some_and(|a| a.index == a.last) {
                     self.output.write_all(b"}")?;
                 }
                 self.output.write_all(b" ")?;
@@ -5142,6 +5142,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn termset_slots_are_mutually_exclusive() {
+        let output = render_refs(
+            "mi klama be nu'i ge fe ti nu'u gi fi ta nu'u be'o do",
+            false,
+        );
+        assert_eq!(output.matches("{k⟨3⟩→ / k⟨2⟩→}").count(), 1, "{output}");
         let output = render_refs("mi pe'e ja do ce'e lo zarci cu klama lo briju", false);
         assert_eq!(output.matches("{k⟨2⟩→ / k⟨3⟩→}").count(), 1, "{output}");
     }

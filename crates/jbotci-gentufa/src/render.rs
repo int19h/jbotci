@@ -1255,7 +1255,7 @@ fn reference_source_text<'a, Tooltip: 'a>(
 fn reference_label_text(label: &ReferenceLabel, orthography: GentufaOrthography) -> String {
     let mut output = reference_stem_display_text(label, orthography);
     if let Some(a) = &label.alternative {
-        output.insert_str(0, if a.rank == a.first { "{" } else { "/ " });
+        output.insert_str(0, if a.index == 0 { "{" } else { "/ " });
     }
     if label.join.as_ref().is_some_and(|j| j.open) {
         output.insert(0, '[');
@@ -1274,7 +1274,11 @@ fn reference_label_text(label: &ReferenceLabel, orthography: GentufaOrthography)
     if label.join.as_ref().is_some_and(|j| j.close) {
         output.push(']');
     }
-    if label.alternative.as_ref().is_some_and(|a| a.rank == a.last) {
+    if label
+        .alternative
+        .as_ref()
+        .is_some_and(|a| a.index == a.last)
+    {
         output.push('}');
     }
     output

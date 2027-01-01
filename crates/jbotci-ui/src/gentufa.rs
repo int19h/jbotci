@@ -1409,7 +1409,7 @@ pub(super) fn render_reference_label(
         span { class: "spa-cll-math",
             math { class: "math-var", display: "inline",
                 mrow {
-                    if let Some(a)=&label.alternative {if a.rank==a.first {mtext { "{{" }} else {mtext { "/ " }} }
+                    if let Some(a)=&label.alternative {if a.index==0 {mtext { "{{" }} else {mtext { "/ " }} }
                     if label.join.as_ref().is_some_and(|j|j.open) {mtext { "[" }}
                     if let Some(occurrence) = label.occurrence {
                         msub {
@@ -1424,7 +1424,7 @@ pub(super) fn render_reference_label(
                     }
                     if label.choice.is_some() {mtext { "?" }}
                     if label.join.as_ref().is_some_and(|j|j.close) {mtext { "]" }}
-                    if label.alternative.as_ref().is_some_and(|a|a.rank==a.last) {mtext { "}}" }}
+                    if label.alternative.as_ref().is_some_and(|a|a.index==a.last) {mtext { "}}" }}
                 }
             }
         }
