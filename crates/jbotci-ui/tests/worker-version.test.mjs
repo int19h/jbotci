@@ -39,7 +39,7 @@ for (const scenario of ["new", "same", "offline"]) {
     await new Promise((resolve) => setImmediate(resolve));
     await assert.rejects(client.request("b", {}), /load failed/);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(requests, 1);
+    assert.equal(requests, scenario === "new" ? 1 : 2);
     assert.equal(nodes.length, scenario === "new" ? 1 : 0);
   });
 }
@@ -74,3 +74,68 @@ for (const started of [false, true]) {
     assert.equal(requests, started ? 0 : 1);
   });
 }
+
+
+for (const first of ["offline", "same", "bad-status", "unreadable"]) {
+  test(`a later failure retries after ${first}`, async () => {
+    let requests = 0;
+    const nodes = [];
+    globalThis.location = { href: "https://example.test/app/" };
+    globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
+    globalThis.document = {
+      body: { prepend: (node) => nodes.push(node) },
+      createElement: () => ({ style: {}, setAttribute() {}, append() {} }),
+    };
+    globalThis.DOMParser = class {
+      parseFromString(text) {
+        return { querySelector: () => text === "unreadable" ? null : { getAttribute: () => text } };
+      }
+    };
+    globalThis.fetch = async () => {
+      requests++;
+      if (requests === 1 && first === "offline") throw new Error("offline");
+      if (requests === 1 && first === "bad-status") return { ok: false };
+      return { ok: true, text: async () => requests === 1 ? (first === "same" ? "old.js" : "unreadable") : "new.js" };
+    };
+    globalThis.Worker = class {
+      postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, moduleImportFailed: true, error: "load failed" } })); }
+      terminate() {}
+    };
+    const { createWorkerClient } = await import(`../assets/worker-client.js?retry=${first}`);
+    const client = createWorkerClient({ label: "test", defaultWorkerUrl: () => new URL("https://example.test/worker.js"), minIdleWorkers: 0, warmMessage: () => ({}), requestMessage: () => ({}) });
+    await assert.rejects(client.request("a", {}), /load failed/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(nodes.length, 0);
+    await assert.rejects(client.request("b", {}), /load failed/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests, 2);
+    assert.equal(nodes.length, 1);
+    await assert.rejects(client.request("c", {}), /load failed/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests, 2);
+    assert.equal(nodes.length, 1);
+  });
+}
+
+test("simultaneous failures share one version check", async () => {
+  let requests = 0;
+  let finishFetch;
+  const nodes = [];
+  globalThis.location = { href: "https://example.test/app/" };
+  globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
+  globalThis.document = { body: { prepend: (node) => nodes.push(node) }, createElement: () => ({ style: {}, setAttribute() {}, append() {} }) };
+  globalThis.DOMParser = class { parseFromString() { return { querySelector: () => ({ getAttribute: () => "new.js" }) }; } };
+  globalThis.fetch = () => { requests++; return new Promise((resolve) => { finishFetch = resolve; }); };
+  globalThis.Worker = class {
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, moduleImportFailed: true, error: "load failed" } })); }
+    terminate() {}
+  };
+  const { createWorkerClient } = await import("../assets/worker-client.js?concurrent");
+  const client = createWorkerClient({ label: "test", defaultWorkerUrl: () => new URL("https://example.test/worker.js"), minIdleWorkers: 0, warmMessage: () => ({}), requestMessage: () => ({}) });
+  const attempts = [client.request("a", {}), client.request("b", {})];
+  await Promise.all(attempts.map((attempt) => assert.rejects(attempt, /load failed/)));
+  assert.equal(requests, 1);
+  finishFetch({ ok: true, text: async () => "shell" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nodes.length, 1);
+});

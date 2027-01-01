@@ -1,7 +1,8 @@
 let versionCheck = null;
+let versionNoticeShown = false;
 
 function checkForNewVersion() {
-  if (versionCheck !== null) return versionCheck;
+  if (versionNoticeShown || versionCheck !== null) return versionCheck;
   versionCheck = (async () => {
     try {
       const bootstrap = globalThis.JBOTCI_WEB_BOOTSTRAP;
@@ -13,10 +14,11 @@ function checkForNewVersion() {
       const path = doc.querySelector('meta[name="jbotci-main-module"]')?.getAttribute("content");
       if (!path || new URL(path, root).href === new URL(bootstrap.mainModuleUrl, root).href) return;
       showNewVersionNotice();
+      versionNoticeShown = true;
     } catch (_) {
       // A failed or unreadable check leaves the worker error in place.
     }
-  })();
+  })().finally(() => { versionCheck = null; });
   return versionCheck;
 }
 
