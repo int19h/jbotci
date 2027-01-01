@@ -409,6 +409,7 @@ pub enum ReferenceRule {
     GoiX2AttachedSumti,
     #[serde(rename = "CEI assigns a pro-bridi word to the enclosing bridi")]
     CeiAssignsEnclosingBridi,
+    CeiAssignsDescriptionRelation,
     #[serde(rename = "wrapped ri exposes the complete sumti as a reference source")]
     WrappedRiReferenceSource,
     #[serde(rename = "wrapped ke'a exposes the complete sumti as a reference source")]
@@ -435,6 +436,7 @@ pub enum ReferenceRule {
     KohaGoiBinding,
     #[serde(rename = "go'i repeats the previous bridi")]
     GohiPreviousBridi,
+    GohiByRecency,
     #[serde(rename = "the description selects a place of a reused bridi")]
     SelectedBridiPlace,
     #[serde(rename = "go'e repeats the second-prior bridi")]
@@ -4675,7 +4677,16 @@ impl<'index, 'tree> TreeVisitor<'tree>
             self.skip_depth += 1;
             return;
         }
-        if generated_prenex_binding_should_skip_node(node) {
+        // A description has already bound its own relation during the term walk.
+        if generated_prenex_binding_should_skip_node(node)
+            || matches!(
+                node,
+                GeneratedSyntaxNodeRef::SumtiBaseSyntaxDescriptorWithOuterQuantifierSumti(_)
+                    | GeneratedSyntaxNodeRef::SumtiBaseSyntaxDescriptorWithGadriSumti(_)
+                    | GeneratedSyntaxNodeRef::SumtiBaseSyntaxExpDescriptorWithLeadingSumtiSumti(_)
+                    | GeneratedSyntaxNodeRef::SumtiBaseSyntaxDescriptorWithoutGadriSumti(_)
+            )
+        {
             self.skip_depth = 1;
             return;
         }
@@ -4855,7 +4866,8 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
-    cei_bridi_bindings: HashMap<CeiLabel, BridiNodeId>,
+    in_description: bool,
+    cei_bindings: HashMap<CeiLabel, RawSyntaxNodeId>,
     selbri_variable_bindings: HashMap<Cmavo, SelbriNodeId>,
     da_bindings: HashMap<Cmavo, SumtiNodeId>,
     sumti_mentions: Vec<SumtiMention>,
@@ -4901,7 +4913,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             projections: HashMap::new(),
             edges: Vec::new(),
             koha_bindings: HashMap::new(),
-            cei_bridi_bindings: HashMap::new(),
+            in_description: false,
+            cei_bindings: HashMap::new(),
             selbri_variable_bindings: HashMap::new(),
             da_bindings: HashMap::new(),
             sumti_mentions: Vec::new(),
@@ -4997,18 +5010,18 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         match statement {
             generated::StatementBaseSyntax::PrenexStatement(statement) => {
                 let previous_da_bindings = self.da_bindings.clone();
+                let previous_cei_bindings = self.cei_bindings.clone();
                 for term in &statement.prenex_terms {
                     self.walk_node(term);
                 }
                 let previous_selbri_variable_bindings = self.selbri_variable_bindings.clone();
                 self.bind_prenex_relation_variables(&statement.prenex_terms);
-                let previous_cei_bridi_bindings = self.cei_bridi_bindings.clone();
                 self.bind_prenex_cei_predicate_targets_for_statement(
                     &statement.prenex_terms,
                     &statement.inner_statement,
                 );
                 self.visit_statement(&statement.inner_statement);
-                self.cei_bridi_bindings = previous_cei_bridi_bindings;
+                self.cei_bindings = previous_cei_bindings;
                 self.selbri_variable_bindings = previous_selbri_variable_bindings;
                 self.da_bindings = previous_da_bindings;
             }
@@ -5028,18 +5041,18 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             generated::SubbridiSyntax::BridiSubbridi(subbridi) => self.visit_predicate(&subbridi.0),
             generated::SubbridiSyntax::PrenexSubbridi(subbridi) => {
                 let previous_da_bindings = self.da_bindings.clone();
+                let previous_cei_bindings = self.cei_bindings.clone();
                 for term in &subbridi.prenex_terms {
                     self.walk_node(term);
                 }
                 let previous_selbri_variable_bindings = self.selbri_variable_bindings.clone();
                 self.bind_prenex_relation_variables(&subbridi.prenex_terms);
-                let previous_cei_bridi_bindings = self.cei_bridi_bindings.clone();
                 self.bind_prenex_cei_predicate_targets_for_subbridi(
                     &subbridi.prenex_terms,
                     &subbridi.inner_subbridi,
                 );
                 self.visit_subbridi(&subbridi.inner_subbridi);
-                self.cei_bridi_bindings = previous_cei_bridi_bindings;
+                self.cei_bindings = previous_cei_bindings;
                 self.selbri_variable_bindings = previous_selbri_variable_bindings;
                 self.da_bindings = previous_da_bindings;
             }
@@ -5052,6 +5065,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let predicate_id = BridiNodeId(self.raw_for_node(bridi));
         let frames = self.places.frames_for_node(predicate_id.0).to_vec();
         let previous_frames = std::mem::replace(&mut self.current_bridi_frames, frames);
+        let outer_description = std::mem::take(&mut self.in_description);
         let previous_predicate = self.current_bridi.replace(predicate_id);
         let was_top_predicate = self.predicate_stack.is_empty();
         let is_in_abstraction = !self.abstraction_stack.is_empty();
@@ -5069,6 +5083,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         self.predicate_stack.pop();
         self.current_bridi_frames = previous_frames;
         self.current_bridi = previous_predicate;
+        self.in_description = outer_description;
         self.last_bridi = Some(predicate_id);
         if was_top_predicate {
             self.note_predicate_mention(predicate_id.0);
@@ -5367,7 +5382,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         bridi: BridiNodeId,
     ) {
         for source in self.prenex_cei_assignment_sources(terms) {
-            self.cei_bridi_bindings.insert(source.label, bridi);
+            self.cei_bindings.insert(source.label, bridi.0);
             self.add_edge(
                 ReferenceKind::ProBridiAssignment,
                 source.node,
@@ -5826,10 +5841,10 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let outer_predicate_stack = std::mem::take(&mut self.predicate_stack);
         let outer_discourse_predicate_stack = std::mem::take(&mut self.discourse_predicate_stack);
         let outer_current_bridi = self.current_bridi.take();
-        let outer_cei_bridi_bindings = std::mem::take(&mut self.cei_bridi_bindings);
+        let outer_cei_bindings = std::mem::take(&mut self.cei_bindings);
         self.walk_node(text);
         self.flush_unresolved_pending_next_utterance_sources();
-        self.cei_bridi_bindings = outer_cei_bridi_bindings;
+        self.cei_bindings = outer_cei_bindings;
         self.current_bridi = outer_current_bridi;
         self.discourse_predicate_stack = outer_discourse_predicate_stack;
         self.predicate_stack = outer_predicate_stack;
@@ -6068,7 +6083,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         argument: SumtiNodeId,
         relation: &'tree generated::SelbriSyntax,
     ) {
+        let outer = std::mem::replace(&mut self.in_description, true);
         let node = self.visit_relation(relation);
+        self.in_description = outer;
         let [frame] = self.places.frames_for_node(node) else {
             return;
         };
@@ -6207,19 +6224,25 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         self.visit_linked_tanru_unit(&unit.base);
         for assignment in &unit.assignments {
             self.visit_linked_tanru_unit(&assignment.tanru_unit);
-            if let Some(label) = generated_relation_unit_assignment_label(&assignment.tanru_unit)
-                && let Some(predicate_id) = self.current_bridi
-            {
-                self.cei_bridi_bindings.insert(label, predicate_id);
+            let (target, rule) = if self.in_description {
+                (
+                    self.raw_for_node(unit.base.as_ref()),
+                    ReferenceRule::CeiAssignsDescriptionRelation,
+                )
+            } else if let Some(bridi) = self.current_bridi {
+                (bridi.0, ReferenceRule::CeiAssignsEnclosingBridi)
+            } else {
+                continue;
+            };
+            if let Some(label) = generated_relation_unit_assignment_label(&assignment.tanru_unit) {
+                self.cei_bindings.insert(label, target);
             }
-            if let Some(predicate_id) = self.current_bridi {
-                self.add_edge(
-                    ReferenceKind::ProBridiAssignment,
-                    self.raw_for_node(assignment.tanru_unit.as_ref()),
-                    target_resolved_node(predicate_id.0),
-                    ReferenceRule::CeiAssignsEnclosingBridi,
-                );
-            }
+            self.add_edge(
+                ReferenceKind::ProBridiAssignment,
+                self.raw_for_node(assignment.tanru_unit.as_ref()),
+                target_resolved_node(target),
+                rule,
+            );
         }
     }
 
@@ -6283,6 +6306,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     self.raw_for_node(base),
                     self.raw_for_node(unit),
                     unit.goha.value.cmavo(),
+                    &unit.goha.free_modifiers,
                 );
             }
             generated::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(unit) => {
@@ -6290,6 +6314,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     self.raw_for_node(base),
                     self.raw_for_node(unit),
                     unit.0.value.cmavo(),
+                    &unit.0.free_modifiers,
                 );
             }
             generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit) => {
@@ -6835,13 +6860,53 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         base: RawSyntaxNodeId,
         source: RawSyntaxNodeId,
         cmavo: Option<Cmavo>,
+        modifiers: &[Arc<generated::FreeModifierSyntax>],
     ) {
         let Some(cmavo) = cmavo else {
             return;
         };
         match cmavo {
             Cmavo::Gohi => {
-                let prior = self.predicate_mention_target_by_recency(1);
+                // CLL §7.6 equates go'e with go'i xi re.
+                let mut index = None;
+                for modifier in modifiers {
+                    if let generated::FreeModifierSyntax::XiFreeModifier(xi) = modifier.as_ref() {
+                        let generated::XiFreeModifierSyntax::XiNumberFreeModifier(number) =
+                            xi.as_ref()
+                        else {
+                            return;
+                        };
+                        let Some(n @ 1..) =
+                            generated_number_words_to_usize(&number.expression.0.number)
+                        else {
+                            return;
+                        };
+                        if index.replace(n).is_some()
+                            || number
+                                .expression
+                                .0
+                                .free_modifiers
+                                .iter()
+                                .chain(
+                                    number
+                                        .expression
+                                        .0
+                                        .boi
+                                        .iter()
+                                        .flat_map(|boi| &boi.free_modifiers),
+                                )
+                                .any(|m| {
+                                    matches!(
+                                        m.as_ref(),
+                                        generated::FreeModifierSyntax::XiFreeModifier(_)
+                                    )
+                                })
+                        {
+                            return;
+                        }
+                    }
+                }
+                let prior = self.predicate_mention_target_by_recency(index.unwrap_or(1));
                 if let Some(node) = prior {
                     self.bind_row(base, node);
                 }
@@ -6852,7 +6917,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     ReferenceKind::GohaSeries,
                     source,
                     target,
-                    ReferenceRule::GohiPreviousBridi,
+                    if index.is_some() {
+                        ReferenceRule::GohiByRecency
+                    } else {
+                        ReferenceRule::GohiPreviousBridi
+                    },
                 );
             }
             Cmavo::Gohe => {
@@ -6917,13 +6986,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     );
                 }
                 if let Some(label) = CeiLabel::from_buha_cmavo(cmavo)
-                    && let Some(target) = self.cei_bridi_bindings.get(&label).copied()
+                    && let Some(target) = self.cei_bindings.get(&label).copied()
                 {
-                    self.bind_row(base, target.0);
+                    self.bind_row(base, target);
                     self.add_edge(
                         ReferenceKind::BrodaSeries,
                         source,
-                        target_resolved_node(target.0),
+                        target_resolved_node(target),
                         ReferenceRule::CeiBindingProBridi,
                     );
                 }
@@ -6940,12 +7009,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         source: RawSyntaxNodeId,
         label: CeiLabel,
     ) {
-        if let Some(target) = self.cei_bridi_bindings.get(&label).copied() {
-            self.bind_row(base, target.0);
+        if let Some(target) = self.cei_bindings.get(&label).copied() {
+            self.bind_row(base, target);
             self.add_edge(
                 ReferenceKind::BrodaSeries,
                 source,
-                target_resolved_node(target.0),
+                target_resolved_node(target),
                 ReferenceRule::CeiBindingBroda,
             );
         }
@@ -9667,6 +9736,10 @@ mod tests {
     #[ensures(true)]
     fn selection_follows_inheritance_and_local_replacement() {
         for (input, expected) in [
+            (
+                "mi klama do .i ti tavla ta .i lo se go'i xi re ku melbi",
+                "do",
+            ),
             ("ti se klama mi .i lo se go'i ku melbi", "mi"),
             ("mi klama be ta ti .i lo se go'i ku melbi", "ti"),
             (
@@ -9718,10 +9791,42 @@ mod tests {
                 .any(|e| e.kind == ReferenceKind::PlaceSelection)
         );
         for (input, reason) in [
+            (
+                "mi nelci lo klama be ta be'o cei broda ku .i lo se broda ku melbi",
+                "place value unspecified",
+            ),
             ("mi klama .i lo se go'i ku melbi", "place value unspecified"),
             ("mi klama zi'o .i lo se go'i ku melbi", "place deleted"),
         ] {
             assert!(places_for(input).references.iter().any(|e| e.kind==ReferenceKind::PlaceSelection && matches!(&e.target,FixtureReferenceTarget::Unresolved{reason:r} if r==reason)),"{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn description_names_and_numbered_uses_retain_their_origin() {
+        let input = "mi nelci lo klama be ta be'o cei broda ku .i do broda tu";
+        let p = places_for(input);
+        for (word, place) in [("do", 1), ("tu", 3)] {
+            assert!(
+                p.assignments
+                    .iter()
+                    .any(|a| a.sumti == nth_span_key(input, word, 0)
+                        && a.projection.is_some_and(|r| r.place.get() == place
+                            && p.frames[r.origin.0].node == nth_span_key(input, "klama", 0))),
+                "{word}"
+            );
+        }
+        for xi in ["no", "by", "vei re ve'o", "pa xi re", "pa boi xi re"] {
+            let input = format!("mi klama do .i lo se go'i xi {xi} ku melbi");
+            assert!(
+                !places_for(&input).references.iter().any(|e| matches!(
+                    e.kind,
+                    ReferenceKind::PlaceSelection | ReferenceKind::GohaSeries
+                )),
+                "{input}"
+            );
         }
     }
 
