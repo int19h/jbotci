@@ -1987,7 +1987,7 @@ pub(super) fn set_vlacku_jvozba_pane(
     jvozba_pane: &mut Signal<VlackuJvozbaPaneState>,
     state: VlackuJvozbaPaneState,
 ) {
-    save_vlacku_jvozba_pane_state(&state);
+    save_vlacku_jvozba_pane_state(&jvozba_pane.read(), &state);
     jvozba_pane.set(state);
 }
 

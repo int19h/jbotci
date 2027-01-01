@@ -287,6 +287,7 @@ fn use_host_route_page_signals(case: &str) -> (Signal<AppRoute>, RoutePageSignal
         settings_dialect_selection: use_signal(|| {
             initial_dialect_settings_selection(&DialectSettings::default())
         }),
+        dialect_removed_notice: use_signal(|| false),
         embedding_settings,
         activity,
         embedding_action,
@@ -386,6 +387,7 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 .settings_dialect_selection
                 .set(new!(DialectEditorSelection::Custom {
                     index: usize::MAX,
+                    name: "missing".to_owned(),
                     draft: None,
                 }));
             AppRoute::Settings
@@ -403,6 +405,7 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 .settings_dialect_selection
                 .set(new!(DialectEditorSelection::Custom {
                     index: 0,
+                    name: "mirror".to_owned(),
                     draft: None,
                 }));
             AppRoute::Settings

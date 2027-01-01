@@ -10,6 +10,172 @@ const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn jvozba_mode_change_keeps_other_tabs_list() {
+    const CHILD: &str = "JBOTCI_JVOZBA_TABS_CHILD";
+    const TEST: &str = "tests::jvozba_mode_change_keeps_other_tabs_list";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let mut dom = VirtualDom::new(|| rsx! {});
+    dom.rebuild_in_place();
+    dom.in_scope(ScopeId::ROOT, || {
+        let mut first = Signal::new(load_vlacku_jvozba_pane_state());
+        let mut second = Signal::new(load_vlacku_jvozba_pane_state());
+        add_vlacku_jvozba_word(&mut first, "klama".to_owned(), None);
+        set_vlacku_jvozba_mode(&mut second, VlackuJvozbaMode::Cmevla);
+        let saved = load_vlacku_jvozba_pane_state();
+        assert_eq!(saved.items.len(), 1);
+        assert_eq!(saved.items[0].value, "klama");
+        assert_eq!(saved.mode, VlackuJvozbaMode::Cmevla);
+    });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn custom_dialect_lookup_follows_rows_by_name() {
+    let mut settings = DialectSettings::default();
+    append_custom_dialect(&mut settings);
+    append_custom_dialect(&mut settings);
+    assert_eq!(
+        find_custom_dialect(&settings.custom_dialects, 1, "custom-2"),
+        Some(1)
+    );
+    settings.custom_dialects.remove(0);
+    assert_eq!(
+        find_custom_dialect(&settings.custom_dialects, 1, "custom-2"),
+        Some(0)
+    );
+    assert_eq!(
+        find_custom_dialect(&settings.custom_dialects, 0, "custom-1"),
+        None
+    );
+    settings
+        .custom_dialects
+        .push(settings.custom_dialects[0].clone());
+    assert_eq!(
+        find_custom_dialect(&settings.custom_dialects, 1, "custom-2"),
+        Some(1)
+    );
+    assert_eq!(
+        find_custom_dialect(&settings.custom_dialects, 9, "custom-2"),
+        Some(0)
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dialect_changes_follow_the_saved_rows() {
+    let mut saved = DialectSettings::default();
+    append_custom_dialect(&mut saved);
+    append_custom_dialect(&mut saved);
+    assert!(remove_custom_dialect(&mut saved, 0, "custom-1"));
+    assert_eq!(
+        change_custom_definition(&mut saved, 0, "custom-1", "(cbm)"),
+        None
+    );
+    assert_eq!(
+        change_custom_definition(&mut saved, 1, "custom-2", "(cbm)"),
+        Some(0)
+    );
+    assert_eq!(
+        change_custom_visibility(&mut saved, 1, "custom-2", false),
+        Some(0)
+    );
+    assert_eq!(
+        change_custom_name(&mut saved, 1, "custom-2", "personal")
+            .unwrap()
+            .unwrap(),
+        (0, true)
+    );
+    assert_eq!(
+        change_custom_definition(&mut saved, 0, "custom-2", "()"),
+        None
+    );
+    assert_eq!(saved.custom_dialects[0].definition, "(cbm)");
+    assert!(!saved.custom_dialects[0].show_in_gentufa);
+    change_builtin_visibility(&mut saved, "cbm", false);
+    assert!(saved.hidden_builtin_gentufa_dialects.contains("cbm"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn adding_dialect_uses_current_saved_list() {
+    let mut saved = DialectSettings::default();
+    let first = append_custom_dialect(&mut saved);
+    saved.custom_dialects[first].definition = "(cbm)".to_owned();
+    let second = append_custom_dialect(&mut saved);
+    assert_eq!(second, 1);
+    assert_eq!(saved.custom_dialects[0].definition, "(cbm)");
+    assert_eq!(saved.custom_dialects[1].name, "custom-2");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dialect_add_and_builtin_toggle_preserve_other_tab_changes() {
+    const CHILD: &str = "JBOTCI_DIALECT_TABS_CHILD";
+    const TEST: &str = "tests::dialect_add_and_builtin_toggle_preserve_other_tab_changes";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let mut dom = VirtualDom::new(|| rsx! {});
+    dom.rebuild_in_place();
+    dom.in_scope(ScopeId::ROOT, || {
+        let stale = Signal::new(DialectSettings::default());
+        let selection = Signal::new(initial_dialect_settings_selection(
+            &DialectSettings::default(),
+        ));
+        let mut saved = DialectSettings::default();
+        append_custom_dialect(&mut saved);
+        saved.custom_dialects[0].definition = "(cbm)".to_owned();
+        save_dialect_settings(&saved);
+        add_custom_dialect(stale, selection, Signal::new(false));
+        assert_eq!(load_dialect_settings().custom_dialects.len(), 2);
+        let mut newer = load_dialect_settings();
+        append_custom_dialect(&mut newer);
+        save_dialect_settings(&newer);
+        toggle_builtin_dialect_gentufa_visibility(stale, "cbm", true);
+        let result = load_dialect_settings();
+        assert_eq!(result.custom_dialects.len(), 3);
+        assert_eq!(result.custom_dialects[0].definition, "(cbm)");
+        assert!(result.hidden_builtin_gentufa_dialects.contains("cbm"));
+        toggle_builtin_dialect_gentufa_visibility(stale, "cbm", true);
+        assert!(
+            load_dialect_settings()
+                .hidden_builtin_gentufa_dialects
+                .contains("cbm")
+        );
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn settings_changes_keep_other_tabs_values() {
     const CHILD: &str = "JBOTCI_SETTINGS_TABS_CHILD";
     const TEST: &str = "tests::settings_changes_keep_other_tabs_values";
@@ -76,9 +242,11 @@ fn gentufa_applies_saved_dialect_to_stressed_cmavo() {
         });
         let selection = Signal::new(new!(DialectEditorSelection::Custom {
             index: 0,
+            name: "demo".to_owned(),
             draft: None,
         }));
-        update_custom_dialect_definition(settings, selection, "((mI -> dO))");
+        save_dialect_settings(&settings.read());
+        update_custom_dialect_definition(settings, selection, Signal::new(false), "((mI -> dO))");
     });
     let saved = load_dialect_settings();
     assert_eq!(saved.custom_dialects[0].definition, "((mI -> dO))");
