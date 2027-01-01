@@ -724,6 +724,15 @@ impl PlaceAnalysis {
     }
 
     #[requires(true)]
+    #[ensures(ret.len() <= self.assignments.len())]
+    pub fn assignments_for_sumti(&self, sumti: SumtiNodeId) -> &[SumtiPlaceAssignmentId] {
+        self.assignment_ids_by_sumti
+            .get(&sumti)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     pub fn assignment(&self, id: SumtiPlaceAssignmentId) -> Option<&SumtiPlaceAssignment> {
         self.assignments.get(id.0)

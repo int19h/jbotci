@@ -1254,6 +1254,9 @@ fn reference_source_text<'a, Tooltip: 'a>(
 #[ensures(!ret.is_empty())]
 fn reference_label_text(label: &ReferenceLabel, orthography: GentufaOrthography) -> String {
     let mut output = reference_stem_display_text(label, orthography);
+    if label.join.as_ref().is_some_and(|j| j.open) {
+        output.insert(0, '[');
+    }
     if let Some(occurrence) = label.occurrence {
         output.push_str(&subscript_number(occurrence));
     }
@@ -1261,6 +1264,9 @@ fn reference_label_text(label: &ReferenceLabel, orthography: GentufaOrthography)
         output.push('⟨');
         output.push_str(&reference_slot_display_text(slot, orthography));
         output.push('⟩');
+    }
+    if label.join.as_ref().is_some_and(|j| j.close) {
+        output.push(']');
     }
     output
 }

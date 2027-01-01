@@ -3132,12 +3132,18 @@ impl TreeRenderer<'_> {
             .map(|references| references.annotations_for_syntax_ids(syntax_ids));
         if let Some(annotations) = annotations.as_ref() {
             for name in &annotations.incoming {
+                if name.join.as_ref().is_some_and(|j| j.open) {
+                    self.output.write_all(b"[")?;
+                }
                 self.output.write_all(
                     self.reference_name(name, ReferenceRenderRole::Referent)
                         .as_bytes(),
                 )?;
                 self.output
                     .write_all(self.punctuation_token(self.glyphs.arrow()).as_bytes())?;
+                if name.join.as_ref().is_some_and(|j| j.close) {
+                    self.output.write_all(b"]")?;
+                }
                 self.output.write_all(b" ")?;
             }
         }
@@ -5095,6 +5101,17 @@ mod tests {
         assert!(output.contains("Cmavo \"ri\" →ri₁"), "{output}");
         let output = render_refs_with_options("mi ta'i do klama", options);
         assert!(output.contains("k⟨ta'i⟩→ Cmavo \"do\""), "{output}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn joined_text_groups_optional_marks() {
+        let output = render_refs("mi prami je xebni tu'a le cidjrpitsa", false);
+        assert!(output.contains("p⟨1⟩→ x⟨1⟩→ Cmavo \"mi\""), "{output}");
+        assert!(output.contains("[p⟨2⟩→] x⟨2⟩→ LaheSumti {"), "{output}");
+        let output = render_refs("mi klama je tavla je cadzu do", false);
+        assert!(output.contains("[k⟨2⟩→ t⟨2⟩→] c⟨2⟩→"), "{output}");
     }
 
     #[test]

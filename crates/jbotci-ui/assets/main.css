@@ -2449,6 +2449,23 @@ body::-webkit-scrollbar-thumb:hover,
   row-gap: 0.08rem;
 }
 
+.reference-tooltip-trigger[data-reading]:is(:hover, :focus-visible)::after {
+  content: attr(data-reading);
+  position: absolute;
+  z-index: 30;
+  inset: auto 0 100% auto;
+  padding: .4rem .6rem;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid;
+  border-radius: .3rem;
+  width: max-content;
+  max-width: min(24rem, 80vw);
+  white-space: normal;
+  font: 1rem/1.4 system-ui;
+  pointer-events: none;
+}
+
 .parse-page .block-ref-target .ref-line {
   display: inline-flex;
 }

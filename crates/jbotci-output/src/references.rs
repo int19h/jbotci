@@ -26,6 +26,67 @@ use crate::TreeRenderOptions;
 use crate::supplied::supplied_fai;
 use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthography};
 
+/// Keep the assignment order so all the optional marks form one group,
+/// even when the name of the last predicate sorts first.
+#[invariant(!hint.is_empty())]
+#[invariant(reading.shared_only || (!open && !close))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct JoinLabel {
+    pub order: usize,
+    pub reading: jbotci_semantics::references::JoinReading,
+    pub open: bool,
+    pub close: bool,
+    pub hint: String,
+}
+
+#[requires(true)]
+#[ensures(assignment.reading.is_none() -> ret.is_none())]
+fn join_label(
+    places: &PlaceAnalysis,
+    assignment: &SumtiPlaceAssignment,
+    names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
+) -> Option<JoinLabel> {
+    let reading = assignment.reading?;
+    let mut optional = Vec::new();
+    let mut required = Vec::new();
+    let mut first = None;
+    let mut last = None;
+    for id in places.assignments_for_sumti(assignment.sumti) {
+        let a = places.assignment(*id)?;
+        let Some(r) = a.reading else { continue };
+        if r.join != reading.join || r.rank != reading.rank {
+            continue;
+        }
+        let Some(node) = displayed_place_frame_source_from_names(places.frame(a.frame)?, names)
+        else {
+            continue;
+        };
+        let label = format!(
+            "{} x{}",
+            names.get(&node)?.lookup_word,
+            a.slot.numbered_index()?
+        );
+        if r.shared_only {
+            first.get_or_insert(*id);
+            last = Some(*id);
+            optional.push(label);
+        } else {
+            required.push(label);
+        }
+    }
+    if optional.is_empty() || required.is_empty() {
+        return None;
+    }
+    let common = required.join(" + ");
+    Some(new!(JoinLabel {
+        order: assignment.id.0,
+        reading,
+        open: first == Some(assignment.id),
+        close: last == Some(assignment.id),
+        hint: format!("{} + {common} / {common} only", optional.join(" + "))
+    }))
+}
+
 /// A reference name. `stem` is the start of the word that the name stands
 /// for, and `stem_kind` is the kind of that word. A view that writes the
 /// stem in another orthography needs the kind, because Zbalermorna writes
@@ -33,6 +94,7 @@ use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthograph
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[invariant(true)]
 pub struct ReferenceName {
+    pub join: Option<JoinLabel>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
@@ -334,6 +396,7 @@ impl ReferenceDisplayModel {
                     continue;
                 };
                 let mut place_name = base_name.clone();
+                place_name.join = join_label(analysis.place_analysis(), assignment, source_names);
                 place_name.slot = Some(reference_slot_name_for_assignment(
                     analysis, assignment, source, options,
                 ));
@@ -870,6 +933,7 @@ fn number_sources(
                 source.node,
                 new!(ReferenceSourceName {
                     name: ReferenceName {
+                        join: None,
                         stem: prefix.to_owned(),
                         stem_kind: source.word.kind,
                         occurrence: numbered

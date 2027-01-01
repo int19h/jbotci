@@ -11858,6 +11858,35 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn joined_blocks_explain_optional_places() {
+        let success = parse_success("mi prami je xebni tu'a le cidjrpitsa");
+        for key in ["p<2>", "x<2>"] {
+            let markers = success
+                .blocks_layout
+                .blocks
+                .iter()
+                .flat_map(|b| &b.ref_markers)
+                .filter(|m| m.label.latin_text() == key)
+                .collect::<Vec<_>>();
+            assert_eq!(markers.len(), 1);
+            let join = markers[0].label.join.as_ref().unwrap();
+            assert_eq!(join.open, key == "p<2>");
+            assert_eq!(join.close, key == "p<2>");
+            assert_eq!(join.hint, "prami x2 + xebni x2 / xebni x2 only");
+            assert_eq!(markers[0].tooltip.as_ref().unwrap().highlighted_places, [2]);
+        }
+        let plain = parse_success("mi klama");
+        let marker = block_marker(&plain, "mi", ReferenceMarkerRole::Referent, "k<1>");
+        assert!(
+            serde_json::to_value(marker).unwrap()["label"]
+                .get("join")
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn linked_blocks_and_tooltips_use_dictionary_assignments() {
         let input = "mi klama be ta be'o fe ti";
         let success = parse_success(input);

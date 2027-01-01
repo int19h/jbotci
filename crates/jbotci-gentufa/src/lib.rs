@@ -100,6 +100,8 @@ pub struct WebSourceRange {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ReferenceLabel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<jbotci_output::JoinLabel>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
@@ -116,6 +118,7 @@ impl ReferenceLabel {
         slot: Option<ReferenceSlotLabel>,
     ) -> Self {
         new!(ReferenceLabel {
+            join: None,
             stem: stem.to_owned(),
             stem_kind,
             occurrence,
@@ -3956,7 +3959,12 @@ fn box_reference_markers(markers: &[ReferenceMarker]) -> Vec<ReferenceMarker> {
             continue;
         };
         let position = *positions
-            .entry((marker.role, key.source_node(), &marker.label.slot))
+            .entry((
+                marker.role,
+                key.source_node(),
+                &marker.label.slot,
+                marker.label.join.as_ref().map(|j| j.reading),
+            ))
             .or_insert(visible.len());
         if let Some(joined) = visible.get_mut(position) {
             joined.sources.extend(marker.sources.iter().cloned());
@@ -4030,6 +4038,7 @@ fn reference_kind_for_label(label: &ReferenceLabel) -> ReferenceMarkerKind {
 #[ensures(ret.stem == label.stem)]
 pub fn reference_label_from_output(label: &OutputReferenceName) -> ReferenceLabel {
     new!(ReferenceLabel {
+        join: label.join.clone(),
         stem: label.stem.clone(),
         stem_kind: label.stem_kind,
         occurrence: label.occurrence,

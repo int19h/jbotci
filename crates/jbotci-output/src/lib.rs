@@ -93,7 +93,7 @@ pub use recovered::{
     pretty_recovered_syntax_tree_with_options, raw_with_limit,
 };
 pub use references::{
-    ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
+    JoinLabel, ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
     ReferenceDisplayModel, ReferenceLabelWord, ReferenceLabelWordData, ReferenceName,
     ReferenceSlotName, ReferenceSlotWord, ReferenceSlotWordData, ReferenceStemSpelling,
     RichReferenceAnnotation, RichReferenceAnnotations, fai_slot_display_text,
