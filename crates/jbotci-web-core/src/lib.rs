@@ -11858,6 +11858,28 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn selection_tooltip_names_the_inherited_site() {
+        let success = parse_success("mi klama be ta ti .i do go'i .i lo se go'i ku melbi");
+        assert!(
+            success
+                .blocks_layout
+                .blocks
+                .iter()
+                .flat_map(|b| &b.ref_markers)
+                .any(|m| m.role == ReferenceMarkerRole::Reference
+                    && m.sources.iter().any(|s| matches!(
+                        s.as_data(),
+                        data!(ReferenceMarkerSource::DiscourseEdge { .. })
+                    ))
+                    && m.tooltip
+                        .as_ref()
+                        .is_some_and(|t| t.rows.iter().any(|r| r.target_text == "ti")))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reuse_blocks_keep_the_use_and_look_up_the_origin() {
         let success = parse_success("mi klama be ta ti .i do go'i tu");
         let marker = success.blocks_layout.blocks.iter()

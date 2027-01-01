@@ -617,6 +617,7 @@ fn reference_slot_for_discourse_edge_kind(kind: ReferenceKind) -> Option<Referen
         | ReferenceKind::VohaSeries
         | ReferenceKind::DaSeries
         | ReferenceKind::BrodaSeries
+        | ReferenceKind::PlaceSelection
         | ReferenceKind::GohaSeries
         | ReferenceKind::Utterance => None,
     }

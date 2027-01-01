@@ -359,6 +359,7 @@ pub enum ReferenceKind {
     DaSeries,
     BrodaSeries,
     GohaSeries,
+    PlaceSelection,
     Utterance,
 }
 
@@ -434,6 +435,8 @@ pub enum ReferenceRule {
     KohaGoiBinding,
     #[serde(rename = "go'i repeats the previous bridi")]
     GohiPreviousBridi,
+    #[serde(rename = "the description selects a place of a reused bridi")]
+    SelectedBridiPlace,
     #[serde(rename = "go'e repeats the second-prior bridi")]
     GoheSecondPriorBridi,
     #[serde(rename = "this GOhA form is context-sensitive and is not resolved heuristically")]
@@ -5798,7 +5801,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             }
             generated::SumtiBaseSyntax::DescriptorWithoutGadriSumti(sumti) => {
                 self.walk_node(&sumti.quantifier);
-                self.visit_relation(&sumti.selbri);
+                self.visit_description_relation(argument_id, &sumti.selbri);
                 if let Some(clauses) = &sumti.relative_clauses {
                     self.visit_relative_clause_list(argument_id, argument_id, clauses);
                 }
@@ -5882,14 +5885,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     ) {
         match body {
             generated::DescriptionTailBodySyntax::RelationDescriptionTail(tail) => {
-                self.visit_relation(&tail.selbri);
+                self.visit_description_relation(argument_id, &tail.selbri);
                 if let Some(clauses) = &tail.relative_clauses {
                     self.visit_relative_clause_list(argument_id, argument_id, clauses);
                 }
             }
             generated::DescriptionTailBodySyntax::QuantifierRelationDescriptionTail(tail) => {
                 self.walk_node(&tail.quantifier);
-                self.visit_relation(&tail.selbri);
+                self.visit_description_relation(argument_id, &tail.selbri);
                 if let Some(clauses) = &tail.relative_clauses {
                     self.visit_relative_clause_list(argument_id, argument_id, clauses);
                 }
@@ -6185,27 +6188,101 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_relation(&mut self, selbri: &'tree generated::SelbriSyntax) {
-        match selbri {
-            generated::SelbriSyntax::TaggedSelbri(selbri) => {
-                self.walk_node(&selbri.tense_modal);
-                self.visit_untagged_relation(&selbri.inner_selbri);
+    fn visit_description_relation(
+        &mut self,
+        argument: SumtiNodeId,
+        relation: &'tree generated::SelbriSyntax,
+    ) {
+        let node = self.visit_relation(relation);
+        let [frame] = self.places.frames_for_node(node) else {
+            return;
+        };
+        let mut place = FramePlace {
+            frame: *frame,
+            slot: numbered_slot(NonZeroU8::MIN),
+        };
+        while let Ok(Some(inner)) = inner_place(&self.places.frames, self.link_masks, place) {
+            place = inner;
+        }
+        let Some(&row) = self.bindings.get(&place.frame) else {
+            return;
+        };
+        if let Some(target) = self.selected_site(FramePlace {
+            frame: row,
+            slot: place.slot,
+        }) {
+            self.add_edge(
+                ReferenceKind::PlaceSelection,
+                argument.0,
+                target,
+                ReferenceRule::SelectedBridiPlace,
+            );
+        }
+    }
+
+    // A written value replaces the inherited one at this use only.
+    // Follow an earlier binding only if this rank was left open (CLL 7.26, 7.41).
+    #[requires(place.frame.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn selected_site(&self, mut place: FramePlace) -> Option<ReferenceTarget> {
+        loop {
+            match self
+                .places
+                .assignments_for_frame_slot(place.frame, place.slot)
+            {
+                [id] => {
+                    let site = self.places.assignments[id.0].sumti;
+                    return Some(if indexed_koha(self.index, site) == Some(Cmavo::Ziho) {
+                        target_unresolved("place deleted")
+                    } else {
+                        target_resolved_node(site.0)
+                    });
+                }
+                [] => {}
+                _ => return None,
             }
-            generated::SelbriSyntax::UntaggedSelbri(selbri) => {
-                self.visit_untagged_relation(selbri);
+            if let Some(inner) = inner_place(&self.places.frames, self.link_masks, place).ok()? {
+                place = inner;
+            } else if let Some(&row) = self.bindings.get(&place.frame) {
+                place.frame = row;
+            } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
+                &self.places.frames[place.frame.0].propagation
+            {
+                let [only] = branches.as_slice() else {
+                    return None;
+                };
+                place.frame = *only;
+            } else {
+                return Some(target_unresolved("place value unspecified"));
             }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_untagged_relation(&mut self, selbri: &'tree generated::UntaggedSelbriSyntax) {
+    fn visit_relation(&mut self, selbri: &'tree generated::SelbriSyntax) -> RawSyntaxNodeId {
+        match selbri {
+            generated::SelbriSyntax::TaggedSelbri(selbri) => {
+                self.walk_node(&selbri.tense_modal);
+                self.visit_untagged_relation(&selbri.inner_selbri)
+            }
+            generated::SelbriSyntax::UntaggedSelbri(selbri) => self.visit_untagged_relation(selbri),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_untagged_relation(
+        &mut self,
+        selbri: &'tree generated::UntaggedSelbriSyntax,
+    ) -> RawSyntaxNodeId {
         match selbri {
             generated::UntaggedSelbriSyntax::NegatedSelbri(selbri) => {
-                self.visit_relation(&selbri.inner_selbri);
+                self.visit_relation(&selbri.inner_selbri)
             }
             generated::UntaggedSelbriSyntax::CoSelbri(selbri) => {
                 self.visit_co_selbri(selbri);
+                self.raw_for_node(selbri.as_ref())
             }
         }
     }
@@ -8312,6 +8389,12 @@ fn generated_argument_koha_cmavo_from_index(
     index: &GeneratedSyntaxIndex<'_>,
     sumti: SumtiNodeId,
 ) -> Option<Cmavo> {
+    indexed_koha(index, sumti).filter(|cmavo| is_assignable_koha(*cmavo))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn indexed_koha(index: &GeneratedSyntaxIndex<'_>, sumti: SumtiNodeId) -> Option<Cmavo> {
     let (cmavo, _subscript) = match index.node(sumti.0)? {
         GeneratedSyntaxNodeRef::SumtiSyntax(sumti) => {
             generated_argument_koha_cmavo_with_subscript(sumti)
@@ -8321,7 +8404,7 @@ fn generated_argument_koha_cmavo_from_index(
         }
         _ => None,
     }?;
-    is_assignable_koha(cmavo).then_some(cmavo)
+    Some(cmavo)
 }
 
 #[requires(true)]
@@ -9648,6 +9731,69 @@ mod tests {
             ),
         ] {
             assert_joined(input, expected);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn selection_follows_inheritance_and_local_replacement() {
+        for (input, expected) in [
+            ("ti se klama mi .i lo se go'i ku melbi", "mi"),
+            ("mi klama be ta ti .i lo se go'i ku melbi", "ti"),
+            (
+                "mi klama be ta be'o cei broda ti .i lo se broda ku melbi",
+                "ti",
+            ),
+            (
+                "mi klama be ta be'o cei broda ti .i do broda .i lo se broda ku melbi",
+                "ti",
+            ),
+            (
+                "mi klama be ta be'o cei broda ti .i do broda tu .i lo se go'i ku melbi",
+                "tu",
+            ),
+            (
+                "mi klama be ta be'o cei broda ti .i do broda tu .i lo se broda ku melbi",
+                "ti",
+            ),
+            ("mi klama do .i ti go'i .i lo se go'i ku melbi", "do"),
+            ("mi klama be ta ti .i do go'i .i lo se go'i ku melbi", "ti"),
+        ] {
+            let p = places_for(input);
+            let selections = p
+                .references
+                .iter()
+                .filter(|e| e.kind == ReferenceKind::PlaceSelection)
+                .collect::<Vec<_>>();
+            assert_eq!(selections.len(), 1, "{input}");
+            let edge = selections[0];
+            assert_eq!(
+                edge.target,
+                FixtureReferenceTarget::ResolvedNode {
+                    node: nth_span_key(input, expected, 0)
+                },
+                "{input}"
+            );
+            assert!(p.assignments.iter().any(|a| a.sumti == edge.source
+                && a.frame_node == nth_span_key(input, "melbi", 0)
+                && a.slot == FixturePlaceSlot::Numbered { place: 1 }));
+            assert!(p.references.iter().any(|e| matches!(
+                e.kind,
+                ReferenceKind::GohaSeries | ReferenceKind::BrodaSeries
+            )));
+        }
+        assert!(
+            !places_for("lo se go'i ku melbi")
+                .references
+                .iter()
+                .any(|e| e.kind == ReferenceKind::PlaceSelection)
+        );
+        for (input, reason) in [
+            ("mi klama .i lo se go'i ku melbi", "place value unspecified"),
+            ("mi klama zi'o .i lo se go'i ku melbi", "place deleted"),
+        ] {
+            assert!(places_for(input).references.iter().any(|e| e.kind==ReferenceKind::PlaceSelection && matches!(&e.target,FixtureReferenceTarget::Unresolved{reason:r} if r==reason)),"{input}");
         }
     }
 
