@@ -4165,11 +4165,11 @@ dependencies = [
  "jbotci-morphology",
  "jbotci-source",
  "jbotci-syntax",
+ "jbotci-test-helpers",
  "jbotci-tree",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "xtask-common",
 ]
 
 [[package]]
@@ -4242,6 +4242,7 @@ dependencies = [
  "jbotci-process-table",
  "jbotci-source",
  "jbotci-syntax-macros",
+ "jbotci-test-helpers",
  "jbotci-tree",
  "rustc-hash 2.1.3",
  "serde",
@@ -4250,7 +4251,6 @@ dependencies = [
  "stacker",
  "thiserror 2.0.21",
  "vec1",
- "xtask-common",
 ]
 
 [[package]]
@@ -4269,6 +4269,16 @@ dependencies = [
  "syn 3.0.10",
  "trybuild",
  "vec1",
+]
+
+[[package]]
+name = "jbotci-test-helpers"
+version = "0.4.0"
+dependencies = [
+ "bityzba",
+ "jbotci-interrupt",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -9651,15 +9661,14 @@ dependencies = [
  "jbotci-diagnostics",
  "jbotci-dialect",
  "jbotci-hex",
- "jbotci-interrupt",
  "jbotci-morphology",
  "jbotci-orthography",
+ "jbotci-test-helpers",
  "rayon",
  "serde",
  "serde_json",
  "serde_stacker",
  "thiserror 2.0.21",
- "tokio",
  "toml 1.2.3+spec-1.1.0",
  "walkdir",
 ]
