@@ -4062,16 +4062,18 @@ fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr 
     })
 }
 
-/// Parentheses after a sign keep a literal slash fraction together; a
-/// stacked division, power or subscript stays bare.
+/// A fraction, power or subscript stays bare after a sign.
 #[requires(true)]
 #[ensures(true)]
 fn signed_body(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
-        data!(MeksoExpr::Fraction {
-            kind: FractionKind::Literal,
-            ..
-        }) => parenthesized(expression),
+        data!(MeksoExpr::Row { items, .. })
+            if matches!(items.as_slice(), [first, last]
+                if matches!(first.as_data(), data!(MeksoExpr::Group { body, .. }) if matches!(body.as_data(), data!(MeksoExpr::Fraction { kind: FractionKind::Literal, .. })))
+                    && matches!(last.as_data(), data!(MeksoExpr::Operator { text, .. }) if text == "%")) =>
+        {
+            expression
+        }
         data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
@@ -4117,6 +4119,7 @@ fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
 #[ensures(true)]
 fn script_base(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
+        data!(MeksoExpr::Root { index: Some(_), .. }) => parenthesized(expression),
         data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
@@ -4213,7 +4216,7 @@ fn parse_pa_items(
         _ => (false, body),
     };
     let mut expression = parse_unsigned_pa(body, body_first, occurrences)?;
-    if (percent || sign.is_some())
+    if percent
         && matches!(
             expression.as_data(),
             data!(MeksoExpr::Fraction {
@@ -4950,6 +4953,19 @@ mod tests {
                 output.push_str("</mrow>");
             }
             data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                numerator,
+                denominator,
+                ..
+            }) => {
+                output.push_str("<mrow>");
+                expected_mathml_body(numerator, output);
+                output.push_str("<mo>/</mo>");
+                expected_mathml_body(denominator, output);
+                output.push_str("</mrow>");
+            }
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
                 numerator,
                 denominator,
                 ..
@@ -5257,10 +5273,7 @@ mod tests {
             ("li pa vu'u re bi'e vu'u ci", "li $`1-(2-3)`$"),
             ("li vei pa su'i re ve'o pi'i ci", "li $`(1+2) \\times 3`$"),
             ("li ni'u re te'a ci", "li $`(-2)^{3}`$"),
-            (
-                "li fi'u ze su'i re fe'i mu",
-                "li $`\\frac{\\frac{1}{7}+2}{5}`$",
-            ),
+            ("li fi'u ze su'i re fe'i mu", "li $`\\frac{1/7+2}{5}`$"),
             ("li so fe'a re", "li $`\\sqrt[2]{9}`$"),
             ("li zy du li ma'o fy boi xy", "li $`z`$ du li $`f(x)`$"),
             ("li jo'i pa boi re te'u", "li $`[1,2]`$"),
@@ -5288,7 +5301,7 @@ mod tests {
                 "pi ci mu ra'e pa vo re bi mu ze",
                 "$`.35\\overline{142857}`$",
             ),
-            ("re fi'u ze", "$`\\frac{2}{7}`$"),
+            ("re fi'u ze", "$`2/7`$"),
             ("ni'u pa", "$`-1`$"),
             ("ci mu ce'i", "$`35\\%`$"),
             ("ci ka'o re", "$`3\\;\\text{ka'o}\\;2`$"),
@@ -5369,7 +5382,7 @@ mod tests {
             ("pi ki'o re re", "$`.022`$"),
             ("pi pa ki'o pa re ki'o pa", "$`.001012001`$"),
             ("pi ra'e ci", "$`.\\overline{3}`$"),
-            ("fi'u ze", "$`\\frac{1}{7}`$"),
+            ("fi'u ze", "$`1/7`$"),
             ("fi'u", "$`φ`$"),
             ("ma'u ci'i", "$`+∞`$"),
             ("pai", "$`π`$"),
@@ -5557,12 +5570,76 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn linear_repeat_and_indexed_root_keep_their_notation() {
+        assert_eq!(render_linear("li no pi ra'e ci"), "li 0.(3)");
+        assert_eq!(render_linear("li re fe'a ci"), "li 2 fe'a 3");
+        assert_eq!(render_linear("li re fe'a ci su'i vo"), "li (2 fe'a 3) + 4");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indexed_roots_bound_compound_operands() {
+        for (source, expected) in [
+            ("li ni'u pa fe'a re", "li (−1) fe'a 2"),
+            ("li me'i re fe'a ci", "li (<2) fe'a 3"),
+            (
+                "li pa bi'i re fe'a ci bi'i vo",
+                "li (1 bi'i 2) fe'a (3 bi'i 4)",
+            ),
+            ("li pa fe'a re ka'o ci", "li 1 fe'a (2 ka'o 3)"),
+            ("li pa fe'a ni'u re", "li 1 fe'a (−2)"),
+            ("li pa fe'a me'i re", "li 1 fe'a (<2)"),
+            ("li vei ni'u pa ve'o fe'a re", "li (−1) fe'a 2"),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fraction_display_examples() {
+        for source in [
+            "li ni'u pa fi'u re",
+            "li va'a pa fi'u re",
+            "li ni'u pa fi'u re ce'i",
+            "li va'a pa fi'u re ce'i",
+            "li ni'u pa fi'u re pi'i ci",
+            "li ni'u pa fi'u re te'a ci",
+            "li pa fi'u re pi'i ci",
+            "li ci pi'i pa fi'u re",
+            "li pa fi'u re te'a ci",
+            "li ci te'a pa fi'u re",
+            "li pa fi'u re xi ci",
+            "li pa fi'u re su'i ci",
+            "li fi'u re",
+            "re fi'u ci prenu cu klama",
+            "li no pi ra'e ci",
+            "li re fe'a ci",
+            "li re fe'a ci su'i vo",
+        ] {
+            println!(
+                "EXAMPLE\t{source}\t{:?}\t{:?}\t{:?}",
+                render(source),
+                render_linear(source),
+                formula_mathml(source)
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn literal_fraction_has_a_slash_in_each_form() {
         for (source, tex, linear) in [
             ("li pa fi'u re", "1/2", "1/2"),
             ("li fi'u re", "1/2", "1/2"),
             ("li pa fi'u re ce'i", "(1/2)\\%", "(1/2)%"),
-            ("li ni'u pa fi'u re", "-(1/2)", "−(1/2)"),
+            ("li ni'u pa fi'u re", "-1/2", "−1/2"),
+            ("li va'a pa fi'u re", "-1/2", "−1/2"),
+            ("li ni'u pa fi'u re ce'i", "-(1/2)\\%", "−(1/2)%"),
+            ("li va'a pa fi'u re ce'i", "-(1/2)\\%", "−(1/2)%"),
         ] {
             assert!(render(source).contains(tex), "{source}");
             assert!(render_linear(source).contains(linear), "{source}");
@@ -5693,7 +5770,7 @@ mod tests {
         // A product before `÷` already reads left to right.
         assert_eq!(render_linear("li re pi'i ci fe'i vo"), "li 2 × 3 ÷ 4");
         // C9: a negated fraction needs no parentheses.
-        assert_eq!(render("li va'a pa fi'u re"), "li $`-\\frac{1}{2}`$");
+        assert_eq!(render("li va'a pa fi'u re"), "li $`-1/2`$");
         // Embedded prose keeps its own numbers as nested formulas.
         assert_eq!(
             render("li mo'e vo danlu te'u su'i re"),
@@ -6536,7 +6613,9 @@ mod tests {
             ("li re fe'i ci bi'e ju'u xy", "2 ÷ (3 ju'u 𝑥)"),
             ("li vei re fe'i ci ve'o gei vo", "(2 ÷ 3) geĭ 4"),
             ("li re fe'i ci bi'e pa'i vo", "2 ÷ (3 ∶ 4)"),
-            ("li re fi'u ci gei vo", "2/3 geĭ 4"),
+            ("li re fi'u ci gei vo", "(2/3) geĭ 4"),
+            ("li ni'u pa gei re", "(−1) geĭ 2"),
+            ("li pa gei ni'u re", "1 geĭ (−2)"),
             ("li re ka'o ci fe'i vo", "2 ka'o 3 ÷ 4"),
             ("li pe'o gei re boi ci ku'e fe'i vo", "geĭ(2, 3) ÷ 4"),
             ("li fu'a re boi ci fe'i vo gei", "fu'a 2 3 ÷ 4 geĭ"),
@@ -6692,7 +6771,14 @@ mod tests {
         // One loose operator, with one primary on each side.
         if let Some(operator) = parse_linear_loose_operator(tokens, next) {
             let right = parse_linear_primary(tokens, next)?;
-            return Some(format!("({operator} {first} {right})"));
+            return Some(format!(
+                "({} {first} {right})",
+                if operator == "fe'a" {
+                    "root"
+                } else {
+                    &operator
+                }
+            ));
         }
         let mut left = parse_linear_product_rest(tokens, next, first)?;
         loop {
