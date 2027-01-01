@@ -3767,7 +3767,7 @@ fn numeral(text: String, words: WordSpan) -> MeksoExpr {
     })
 }
 
-/// A numeral that no word stands for, such as the 1 of `ji'i` alone (§3.3).
+/// A numeral that no word stands for, such as the 1 of `su'o` alone (§3.3).
 #[requires(!text.is_empty())]
 #[ensures(ret.words().is_none())]
 fn supplied_numeral(text: String) -> MeksoExpr {
@@ -4144,9 +4144,12 @@ fn parse_unsigned_pa(
     ] = items
     {
         // `ji'i` and the four inequality bounds take a decimal integer or a
-        // decimal fraction with one point (§2.1). A bound word alone bounds a
-        // 1 that no word stands for (§3.3).
+        // decimal fraction with one point (§2.1). Only `su'o`, `su'e` and
+        // `za'u` alone supply one; `ji'i` and `me'i` keep their words (§18.9).
         let body = if rest.is_empty() {
+            if matches!(prefix, Cmavo::Jihi | Cmavo::Mehi) {
+                return None;
+            }
             Some(supplied_numeral("1".to_owned()))
         } else {
             decimal_with_point(rest).map(|text| numeral(text, part(1..items.len())))
@@ -5408,6 +5411,97 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn bare_approximation_and_less_than_keep_their_words() {
+        for word in ["ji'i", "me'i"] {
+            let bare = format!("li {word}");
+            assert_eq!(render_linear(&bare), bare);
+            assert_eq!(render(&bare), format!("li $`\\text{{{word}}}`$"));
+            assert!(
+                formula_mathml(&bare)
+                    .iter()
+                    .all(|math| !math.contains("<mn>1</mn>"))
+            );
+            for source in [
+                format!("li {word}"),
+                format!("li {word} ce'i"),
+                format!("li pa {word}"),
+            ] {
+                assert!(render(&source).contains(word), "{source}");
+                assert!(render_linear(&source).contains(word), "{source}");
+                assert!(
+                    formula_mathml(&source)
+                        .iter()
+                        .any(|math| math.contains(word)),
+                    "{source}"
+                );
+            }
+        }
+        for (source, expected) in [
+            ("li ji'i pa", "≈1"),
+            ("li me'i pa", "<1"),
+            ("li su'o", "≥1"),
+            ("li su'e", "≤1"),
+            ("li za'u", ">1"),
+        ] {
+            assert!(render_linear(source).contains(expected), "{source}");
+        }
+        for (source, expected) in [
+            ("li ji'i pa re", "≈12"),
+            ("li me'i pa re", "<12"),
+            ("li ji'i pa ce'i", "≈1%"),
+            ("li me'i pa ce'i", "<1%"),
+        ] {
+            assert!(render_linear(source).contains(expected), "{source}");
+            let tex = render(source);
+            assert!(
+                tex.contains(if expected.starts_with('≈') {
+                    "≈"
+                } else {
+                    "<"
+                }),
+                "{source}"
+            );
+            let number = if expected.contains("12") { "12" } else { "1" };
+            assert!(tex.contains(number), "{source}");
+            if expected.ends_with('%') {
+                assert!(tex.contains('%'), "{source}");
+            }
+            let math = formula_mathml(source).join("");
+            assert!(
+                math.contains(if expected.starts_with('≈') {
+                    "≈"
+                } else {
+                    "&lt;"
+                }),
+                "{source}"
+            );
+            assert!(math.contains(number), "{source}");
+            if expected.ends_with('%') {
+                assert!(math.contains('%'), "{source}");
+            }
+        }
+        for word in ["ji'i", "me'i"] {
+            let source = format!("{word} prenu cu klama");
+            assert!(render(&source).contains(word), "{source}");
+            assert!(render_linear(&source).contains(word), "{source}");
+            let document = project(&source, acceptance_options());
+            let mut mathml = Vec::new();
+            crate::mekso::append_mekso_mathml(
+                &document,
+                crate::Indentation::compact(),
+                &mut mathml,
+            )
+            .expect("MathML");
+            assert!(
+                String::from_utf8(mathml).unwrap().contains(word),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn renders_advisor_defect_cases() {
         // C2: a ratio fences its chain operands.
         assert_eq!(
@@ -5814,9 +5908,9 @@ mod tests {
             formula_outlines("li vei ci ve'o su'i re"),
             ["chain 1..6 (written-group 1..4 (num 3 2..3), num 2 5..6)"]
         );
-        // `ji'i` alone supplies the 1 that it qualifies.
+        // `ji'i` alone stays as a word.
         // li0 ji'i1
-        assert_eq!(formula_outlines("li ji'i"), ["prefix 1..2 (num 1 -)"]);
+        assert_eq!(formula_outlines("li ji'i"), ["text ji'i 1..2"]);
         // `fi'u re` supplies the numerator 1.
         // li0 fi'u1 re2
         assert_eq!(
