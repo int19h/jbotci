@@ -6374,6 +6374,15 @@ impl<'tokens> ParserState<'tokens> {
         self.trace.should_record(level, label)
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn trace_token_observable(&self) -> bool {
+        !self.trace.is_truncated()
+            && self
+                .trace
+                .should_record(TraceLevel::Primitives, TraceEventKind::Token.name())
+    }
+
     #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
@@ -17538,6 +17547,102 @@ mod recovery_lifetime_tests {
                 .sum::<usize>(),
             1
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn untraced_memo_advances_do_not_step_through_tokens() {
+        let mut previous: Option<(crate::RecoveryWork, u64)> = None;
+        for size in [32usize, 64, 128] {
+            let source = format!("mi klama {}", "lo nu mi klama ".repeat(size));
+            let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+            let tokens = syntax_tokens(&words);
+            let counted = with_parser_work_budget(
+                crate::ParserWorkBudget {
+                    trials: None,
+                    recovery_memo_stores: None,
+                    syntax_memo_stores: None,
+                },
+                || {
+                    with_recovery_work(|| {
+                        crate::parse_syntax_tokens_with_recovery_indexed(
+                            &tokens,
+                            &jbotci_source::IndexedSource::borrowed(&source),
+                            &ParseOptions::default(),
+                        )
+                    })
+                },
+            );
+            let run = counted.result;
+            assert!(counted.work.syntax_memo_stores > 0);
+            assert_eq!(counted.work.recovery_memo_stores, 0);
+            let data!(SyntaxRecoveryParse::Valid { parse }) = run.result.result.into_data() else {
+                panic!("W({size}) should parse without recovery");
+            };
+            assert!(parse.warnings.is_empty());
+            assert_eq!(run.work.trials, 0);
+            assert_eq!(run.work.context_comparison_requests, 0);
+            assert_eq!(
+                run.work.memo_advance_scalar_steps, 0,
+                "W({size}): {:?}",
+                run.work
+            );
+            assert!(run.work.memo_advance_requests > 0 && run.work.memo_advance_distance > 0);
+            if let Some((before, stores)) = previous {
+                for (a, b) in [
+                    (stores, counted.work.syntax_memo_stores),
+                    (before.token_reads, run.work.token_reads),
+                    (before.distinct_grammar_keys, run.work.distinct_grammar_keys),
+                    (before.memo_advance_requests, run.work.memo_advance_requests),
+                ] {
+                    assert!(
+                        u128::from(b) * 100 <= u128::from(a) * 225,
+                        "W({size}): {a} -> {b}"
+                    );
+                }
+            }
+            previous = Some((run.work, counted.work.syntax_memo_stores));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn strict_w_context_work_stops_at_shared_tails() {
+        let mut previous: Option<crate::RecoveryWork> = None;
+        for size in [32usize, 64, 128] {
+            let source = format!("mi klama {}", "lo nu mi klama ".repeat(size));
+            let words = jbotci_morphology::segment_words_with_modifiers(&source).unwrap();
+            let run = with_recovery_work(|| {
+                crate::parse_syntax_tree_with_source_and_options(
+                    &words,
+                    &source,
+                    &ParseOptions::default(),
+                )
+            });
+            assert!(run.result.is_ok(), "W({size}) must parse strictly");
+            assert!(run.work.context_comparison_requests > 0);
+            assert!(run.work.context_shared_tail_stops > 0);
+            if let Some(before) = previous {
+                for (a, b) in [
+                    (
+                        before.context_comparison_requests,
+                        run.work.context_comparison_requests,
+                    ),
+                    (
+                        before.context_value_comparisons,
+                        run.work.context_value_comparisons,
+                    ),
+                ] {
+                    assert!(
+                        u128::from(b) * 100 <= u128::from(a) * 225,
+                        "W({size}): {a} -> {b}"
+                    );
+                }
+            }
+            previous = Some(run.work);
+        }
     }
 
     #[test]
