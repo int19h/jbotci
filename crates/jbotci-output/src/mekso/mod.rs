@@ -10,7 +10,7 @@ mod serde;
 pub use model::{
     ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MathPlacement,
     MeksoDocument, MeksoExpr, MeksoNumberSign, MeksoPrefix, MeksoRun, NotationOrigin, PlainLeaf,
-    PlainOccurrence, PlainSpacing, WordSpan,
+    PlainOccurrence, PlainSpacing, StandardFunction, WordSpan,
 };
 #[doc(hidden)]
 pub use model::{
