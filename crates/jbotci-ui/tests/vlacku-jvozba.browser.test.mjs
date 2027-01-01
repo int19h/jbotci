@@ -70,8 +70,11 @@ async function openPopulatedJvozba(page) {
   const toggle = page.locator("[data-jvozba-toggle='1']");
   await toggle.waitFor(WAIT);
   await toggle.click();
-  await page.locator("[data-jvozba-pane='1'][data-jvozba-open='1']").waitFor(WAIT);
-  await page.waitForTimeout(250);
+  const pane = page.locator("[data-jvozba-pane='1'][data-jvozba-open='1']");
+  await pane.waitFor(WAIT);
+  await pane.evaluate((el) => getComputedStyle(el).gridTemplateColumns);
+  await page.waitForFunction(() => document.querySelector("[data-jvozba-pane='1'][data-jvozba-open='1']")
+    ?.getAnimations().every((animation) => !Number.isFinite(animation.effect?.getComputedTiming().endTime) || animation.playState === "finished" || animation.playState === "idle"), null, WAIT);
 
   const headwordButton = page
     .locator("button.dictionary-headword-link.dictionary-jvozba-highlighted-word", { hasText: /^klama$/ })
