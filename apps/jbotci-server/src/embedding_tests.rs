@@ -125,10 +125,35 @@ impl ServerEmbeddingSearch for FixtureService {
 #[requires(true)]
 #[ensures(true)]
 fn fixture_dir() -> tempfile::TempDir {
-    let root = std::env::var_os("CARGO_TARGET_DIR")
+    let root = std::env::var_os(FIXTURE_PARENT_ENV)
+        .or_else(|| std::env::var_os("CARGO_TARGET_DIR"))
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     tempfile::tempdir_in(root).unwrap()
+}
+
+pub(super) const FIXTURE_PARENT_ENV: &str = "JBOTCI_EMBEDDING_FIXTURE_PARENT";
+
+/// The spawning test owns this directory, including every child fixture.
+#[requires(true)]
+#[ensures(ret.path().is_dir())]
+pub(super) fn fixture_parent() -> tempfile::TempDir {
+    let parent = fixture_dir();
+    let spec = model_spec(SERVER_DEFAULT_EMBEDDING_MODEL_KEY).unwrap();
+    let mut backend = UnitBackend {
+        dimensions: NonZeroUsize::new(spec.dimensions).unwrap(),
+        calls: 0,
+    };
+    build_embedding_pack(
+        &mut backend,
+        jbotci_dictionary_data::english(),
+        cll_search_all_chunks(embedded_cll_site().unwrap()),
+        &parent.path().join("pack"),
+        &spec,
+        false,
+    )
+    .unwrap();
+    parent
 }
 
 #[requires(source.is_dir())]
@@ -253,21 +278,9 @@ pub(super) fn fixture_cache(
 ) {
     let spec = model_spec(SERVER_DEFAULT_EMBEDDING_MODEL_KEY).unwrap();
     let source = fixture_dir();
-    let mut backend = UnitBackend {
-        dimensions: NonZeroUsize::new(spec.dimensions).unwrap(),
-        calls: 0,
-    };
-    build_embedding_pack(
-        &mut backend,
-        jbotci_dictionary_data::english(),
-        cll_search_all_chunks(embedded_cll_site().unwrap()),
-        source.path(),
-        &spec,
-        false,
-    )
-    .unwrap();
+    let parent = std::env::var_os(FIXTURE_PARENT_ENV).expect("parent-owned fixture directory");
     let (original_root, original) =
-        read_latest_pack_manifest(source.path(), &spec.model_key).unwrap();
+        read_latest_pack_manifest(&PathBuf::from(parent).join("pack"), &spec.model_key).unwrap();
     let index = fixture_dir();
     let other = if corpus == VLACKU_CORPUS_ID {
         CUKTA_CORPUS_ID

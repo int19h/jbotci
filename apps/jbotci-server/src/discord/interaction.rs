@@ -4626,9 +4626,11 @@ mod tests {
             });
             return;
         }
+        let fixture_parent = crate::embedding_tests::fixture_parent();
         for state in ["up", "down"] {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "discord::interaction::tests::invalid_discord_search_does_not_depend_on_service_availability", "--nocapture"])
+                .env(crate::embedding_tests::FIXTURE_PARENT_ENV, fixture_parent.path())
                 .env(CHILD, state).output().unwrap();
             assert!(
                 child.status.success(),
@@ -4784,6 +4786,7 @@ mod tests {
             });
             return;
         }
+        let fixture_parent = crate::embedding_tests::fixture_parent();
         for mode in [
             "panic",
             "assembly",
@@ -4816,6 +4819,7 @@ mod tests {
         ] {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "discord::interaction::tests::discord_search_failure_process_redacts_log_and_correlates_reference", "--nocapture"])
+                .env(crate::embedding_tests::FIXTURE_PARENT_ENV, fixture_parent.path())
                 .env(CHILD, mode).output().unwrap();
             assert!(
                 child.status.success(),
