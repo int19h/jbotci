@@ -231,6 +231,17 @@ An explicit `null` disables the limit, and zero reports an immediate timeout.
 Semantic tests pass `null` explicitly, and timeout tests pass zero.
 Timing tests remain separate from semantic tests and keep their existing thresholds and CI activation rules.
 
+If the completion worker fails for the current document, the server returns JSON-RPC error `-32603`.
+A closed document returns `null`. A successful search with no matches returns an empty list.
+
+To diagnose a missing list, set `JBOTCI_TRACE_COMPLETION=1` before you start the server.
+Each `LSP completion` line on stderr contains a JSON object with the request ID.
+The first line records the URI, cursor, open epoch, generation and version.
+The worker records the grammar stop reason or `null` for a complete list.
+The server records the join outcome when it receives the worker result.
+A panic before the grammar result leaves no grammar line.
+The trace includes file paths. Remove the variable to turn it off.
+
 The adapter inserts bare words without automatic pause periods.
 It assigns completion kinds and reason text.
 Brivla use Function, pro-sumti use Variable, cmavo and letter words use Keyword, cmevla use Value, and terminators use Operator.

@@ -68,7 +68,7 @@ impl DocumentSnapshot {
     /// Analyze a complete immutable document with the default Gentufa dialect options.
     #[requires(true)]
     #[ensures(ret.version == version)]
-    #[ensures(ret.text.as_ref() == ret.line_index.text())]
+    #[ensures(std::ptr::eq(ret.text.as_ref(), ret.line_index.text()))]
     pub fn new(text: String, version: i64) -> Self {
         let line_index = LineIndex::new(Arc::from(text));
         let options = GentufaWebOptions::default();
@@ -93,7 +93,7 @@ impl DocumentSnapshot {
     #[requires(true)]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
     #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.version == version))]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.text.as_ref() == snapshot.line_index.text()))]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| std::ptr::eq(snapshot.text.as_ref(), snapshot.line_index.text())))]
     pub(super) fn from_analysis(
         line_index: LineIndex,
         version: i64,

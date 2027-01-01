@@ -9,13 +9,30 @@
 
 use std::io;
 use std::process::{Child, ExitStatus};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
+
+/// A queued value can arrive before the deadline and reach the caller too late.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn recv_until<T>(
+    receiver: &mpsc::Receiver<T>,
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    let remaining = jbotci_interrupt::remaining_before(now(), deadline)
+        .ok_or(mpsc::RecvTimeoutError::Timeout)?;
+    let value = receiver.recv_timeout(remaining)?;
+    if now() >= deadline {
+        return Err(mpsc::RecvTimeoutError::Timeout);
+    }
+    Ok(value)
+}
 
 /// A child process and the threads that read its pipes.
 ///
@@ -86,18 +103,27 @@ impl TestProcess {
 
     /// Poll until the child exits or `deadline` passes.
     ///
-    /// `Ok(None)` means the deadline passed and the child was still running.
+    /// A late exit still reaps the child but counts as a timeout.
     /// The caller reports that miss.
     /// Each sleep is the time left, and at most 20 ms.
     #[requires(true)]
     #[ensures(!matches!(ret, Ok(Some(_))) || self.reaped.load(Ordering::SeqCst))]
     pub(crate) fn wait_until(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+        self.wait_until_with_clock(deadline, Instant::now)
+    }
+
+    #[requires(true)]
+    #[ensures(!matches!(ret, Ok(Some(_))) || self.reaped.load(Ordering::SeqCst))]
+    pub(crate) fn wait_until_with_clock(
+        &mut self,
+        deadline: Instant,
+        mut now: impl FnMut() -> Instant,
+    ) -> io::Result<Option<ExitStatus>> {
         loop {
             if let Some(status) = self.try_wait()? {
-                return Ok(Some(status));
+                return Ok((now() < deadline).then_some(status));
             }
-            let Some(remaining) = jbotci_interrupt::remaining_before(Instant::now(), deadline)
-            else {
+            let Some(remaining) = jbotci_interrupt::remaining_before(now(), deadline) else {
                 return Ok(None);
             };
             thread::sleep(remaining.min(Duration::from_millis(20)));
@@ -147,19 +173,27 @@ impl TestProcess {
 
     /// Join every reader when all of them finish before `deadline`.
     ///
-    /// `false` means that a reader still ran at the deadline.
-    /// Then no reader is joined, and later cleanup joins them.
+    /// A late join counts as a timeout. Cleanup joins any unfinished readers.
     /// A reader panic fails the caller, as in `join_readers_strict`.
     #[requires(true)]
-    #[ensures(ret == self.readers.is_empty())]
+    #[ensures(!ret || self.readers.is_empty())]
     pub(crate) fn join_readers_until(&mut self, deadline: Instant) -> bool {
+        self.join_readers_until_with_clock(deadline, Instant::now)
+    }
+
+    #[requires(true)]
+    #[ensures(!ret || self.readers.is_empty())]
+    pub(crate) fn join_readers_until_with_clock(
+        &mut self,
+        deadline: Instant,
+        mut now: impl FnMut() -> Instant,
+    ) -> bool {
         loop {
             if self.readers.iter().all(JoinHandle::is_finished) {
                 self.join_readers_strict();
-                return true;
+                return now() < deadline;
             }
-            let Some(remaining) = jbotci_interrupt::remaining_before(Instant::now(), deadline)
-            else {
+            let Some(remaining) = jbotci_interrupt::remaining_before(now(), deadline) else {
                 return false;
             };
             thread::sleep(remaining.min(Duration::from_millis(20)));
