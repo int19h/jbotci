@@ -157,6 +157,7 @@ fn tree_options(phonemes: PhonemeRenderOptions, decompose_lujvo: bool) -> TreeRe
         glyphs: GlyphStyle::Unicode,
         show_spans: false,
         show_refs: false,
+        place_notation: jbotci_output::PlaceNotation::Display,
         decompose_lujvo,
         show_elided: false,
         orthography: LojbanOrthography::Latin,

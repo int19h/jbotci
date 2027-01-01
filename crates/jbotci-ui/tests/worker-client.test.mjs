@@ -610,7 +610,7 @@ test("a failed session start retires the worker for search and setup", async () 
       const failed = embeddingWorkers[0];
       assert.equal(failed.terminated, true, `${name} retires the worker`);
       assert.equal(failed.posted.filter((message) => message.kind !== "warm").length, 1, name);
-      assert.equal(failed.sent.some((message) => message.fatal === true), true, name);
+      assert.equal(failed.sent.some((message) => message.fatal === true && message.startupFailed === true), true, name);
       const second = client.request("embedding-setup", embeddingSetupPayload());
       const value = await second;
       assert.ok(value, name);
@@ -692,6 +692,7 @@ for (const [stage, fault, fatal] of [
       f.passive([]);
       assert.equal(embeddingWorkers.length, 1);
       assert.equal(embeddingWorkers[0].terminated, fatal);
+      assert.equal(embeddingWorkers[0].sent.some((message) => message.startupFailed === true), false);
       const repeat = stage === "embed";
       if (repeat) {
         await assert.rejects(search(), error => error === (fault.message ?? fault));
@@ -708,3 +709,24 @@ for (const [stage, fault, fatal] of [
     }
   });
 }
+
+
+test("an old tab reports repeated embedding module import failures", async () => {
+  const restore = useEmbeddingWorkers();
+  try {
+    embeddingModes.length = 0;
+    embeddingWorkers.length = 0;
+    embeddingModes.push("fatal", "fatal");
+    const client = embeddingClient();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(client.request("embedding-setup", embeddingSetupPayload()), /Dioxus app module did not load/);
+      const worker = embeddingWorkers[attempt];
+      assert.equal(worker.terminated, true);
+      assert.ok(worker.sent.some((message) => message.fatal === true && message.startupFailed === true));
+    }
+    assert.equal(embeddingWorkers.length, 2);
+    client.terminateAllWorkers();
+  } finally {
+    restore();
+  }
+});
