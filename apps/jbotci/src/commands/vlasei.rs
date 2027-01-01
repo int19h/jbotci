@@ -153,6 +153,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                     show_spans: input.show_spans,
                     // Morphology has no place-structure references.
                     show_refs: false,
+                    place_notation: jbotci_output::PlaceNotation::Display,
                     decompose_lujvo: input.decompose_lujvo,
                     show_elided: false,
                     orthography: input.orthography.into(),
@@ -225,6 +226,7 @@ fn render_recovered_vlasei_output(
                 glyphs,
                 show_spans: input.show_spans,
                 show_refs: false,
+                place_notation: jbotci_output::PlaceNotation::Display,
                 decompose_lujvo: input.decompose_lujvo,
                 show_elided: false,
                 orthography: input.orthography.into(),

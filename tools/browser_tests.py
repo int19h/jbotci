@@ -264,6 +264,7 @@ def run_browser_tests(
 
         env = {k: v for k, v in os.environ.items() if k not in {"NO_COLOR", "FORCE_COLOR"}}
         env["JBOTCI_TEST_URL"] = f"http://127.0.0.1:{app_port}/"
+        env["JBOTCI_TEST_PUBLIC"] = str(public_dir)
         env["JBOTCI_TEST_BROWSER"] = args.browser or env.get("JBOTCI_TEST_BROWSER") or "chromium"
         if args.playwright_module is not None:
             env["JBOTCI_PLAYWRIGHT_MODULE"] = args.playwright_module

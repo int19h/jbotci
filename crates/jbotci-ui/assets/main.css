@@ -7855,6 +7855,41 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 @media (pointer: coarse) {
+  /* iOS zooms when a smaller field receives focus. The matching copies of
+     the Gentufa inputs must use the same font size as their fields. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select,
+  .parse-page .gentufa-text-sizer,
+  .parse-page .gentufa-text-overlay,
+  .settings-dialect-definition-highlight {
+    font-size: 16px !important;
+  }
+
+  .cll-page .cll-sidebar-toggle {
+    width: 44px;
+    height: 44px;
+    left: env(safe-area-inset-left, 0px);
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .cll-page .cll-toc-head {
+    padding-left: calc(44px + env(safe-area-inset-left, 0px));
+  }
+
+  /* Main padding and child margins vary by layout. These dimensions keep
+     text and controls clear of the button in each layout. */
+  .cll-page .cll-shell.cll-toc-autohide .cll-main::before {
+    content: "";
+    float: left;
+    width: calc(40px + env(safe-area-inset-left, 0px));
+    height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
   .dictionary-page .dictionary-empty-action { min-block-size: 2.75rem; }
 }
 
@@ -8043,3 +8078,37 @@ dialog.settings-confirmation-popout:not([open]),
 dialog.gimfihi-ipa-help-overlay:not([open]) { display: none; }
 dialog.settings-confirmation-popout::backdrop,
 dialog.gimfihi-ipa-help-overlay::backdrop { background: transparent; }
+
+.jbotci-update-notice {
+  --app-accent: #934316;
+  position: fixed;
+  inset: auto max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  width: auto;
+  max-width: 36rem;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 1rem;
+  color: #231b15;
+  background: #f0e7d8;
+  border: 1px solid #c7b8a1;
+  border-radius: 6px;
+}
+
+body:has(.spa-shell.theme-night) .jbotci-update-notice {
+  --app-accent: #de9b54;
+  color: #f1e4d2;
+  background: #231c16;
+  border-color: #4a3d31;
+}
+
+@media (prefers-color-scheme: dark) {
+  body:has(.spa-shell.theme-auto) .jbotci-update-notice {
+    --app-accent: #de9b54;
+    color: #f1e4d2;
+    background: #231c16;
+    border-color: #4a3d31;
+  }
+}

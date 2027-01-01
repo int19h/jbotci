@@ -336,6 +336,7 @@ enum EmbeddingJob {
     },
     Vlacku {
         request: ToolVlackuRequest,
+        place_notation: jbotci_output::PlaceNotation,
         limits: jbotci_cli::ToolExecutionLimits,
         reply: oneshot::Sender<Result<ToolRenderedOutput>>,
     },
@@ -418,15 +419,17 @@ impl EmbeddingJob {
             }
             Self::Vlacku {
                 request,
+                place_notation,
                 limits,
                 reply,
             } => {
                 let _ = reply.send(run_with_embedding_cache(cache, |context| {
-                    jbotci_cli::run_tool_vlacku_with_limits(
+                    jbotci_cli::run_tool_vlacku_with_notation_and_limits(
                         request,
                         Some(context),
                         &limits,
                         &admission.token(),
+                        place_notation,
                     )
                 }));
             }
@@ -674,7 +677,8 @@ impl ToolServices {
         request: ToolVlackuRequest,
     ) -> Result<ToolRenderedOutput> {
         let context = self.execution.admit(None).await?;
-        self.run_vlacku_admitted(request, &context).await
+        self.run_vlacku_admitted(request, &context, jbotci_output::PlaceNotation::Display)
+            .await
     }
 
     #[requires(true)]
@@ -683,12 +687,14 @@ impl ToolServices {
         &self,
         request: ToolVlackuRequest,
         context: &AdmittedWorkContext,
+        place_notation: jbotci_output::PlaceNotation,
     ) -> Result<ToolRenderedOutput> {
         if request.uses_semantic_search() {
             let (reply, received) = oneshot::channel();
             self.admit_with_context(
                 EmbeddingJob::Vlacku {
                     request,
+                    place_notation,
                     reply,
                     limits: context.execution.policy.tool_limits(),
                 },
@@ -702,7 +708,13 @@ impl ToolServices {
             let cancellation = context.token();
             context
                 .run(move || {
-                    jbotci_cli::run_tool_vlacku_with_limits(request, None, &limits, &cancellation)
+                    jbotci_cli::run_tool_vlacku_with_notation_and_limits(
+                        request,
+                        None,
+                        &limits,
+                        &cancellation,
+                        place_notation,
+                    )
                 })
                 .await?
         }
@@ -3117,6 +3129,7 @@ mod tests {
         let (reply, received) = oneshot::channel();
         EmbeddingJob::Vlacku {
             request,
+            place_notation: jbotci_output::PlaceNotation::Display,
             reply,
             limits: ServerPolicy::default().tool_limits(),
         }
@@ -4110,8 +4123,7 @@ mod tests {
         let instructions = initialize_json["result"]["instructions"]
             .as_str()
             .expect("server instructions");
-        assert!(instructions.contains("jbotci is a Lojban toolkit"));
-        assert!(instructions.contains("`gentufa` to parse a sentence's grammar"));
+        assert!(instructions.contains("always use gentufa with format tree and show-refs true"));
 
         let tools = post_json(
             app,
@@ -4161,7 +4173,7 @@ mod tests {
             .as_str()
             .expect("gentufa listing description");
         assert!(
-            gentufa_listing_desc.contains("except `png`, which returns diagnostics only"),
+            gentufa_listing_desc.contains("PNG returns only diagnostics on recovery"),
             "{gentufa_listing_desc}"
         );
         let gentufa_schema = tool_input_schema(tools_array, "gentufa");
@@ -4208,7 +4220,7 @@ mod tests {
             .as_str()
             .expect("show-refs description");
         assert!(
-            gentufa_refs_desc.contains("ignored for other formats"),
+            gentufa_refs_desc.contains("Ignored in all other formats"),
             "{gentufa_refs_desc}"
         );
         let gentufa_schema_text = serde_json::to_string(&gentufa_schema).expect("schema JSON");
@@ -5011,6 +5023,8 @@ mod tests {
         let contents = &read_json["result"]["contents"][0];
         assert_eq!(contents["uri"], uri);
         let text = contents["text"].as_str().expect("grammar text");
+        assert_eq!(text, include_str!("../resources/lojban-grammar.ebnf"));
+        assert_eq!(contents["mimeType"], "text/plain; charset=utf-8");
         // Spot-check that the real grammar made it through verbatim.
         assert!(
             text.contains("bridi-tail ="),
@@ -5032,6 +5046,288 @@ mod tests {
         .await;
         let unknown_json = response_json(unknown).await;
         assert_eq!(unknown_json["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_guidance_and_skill_resources() {
+        let skill_expected = r###"---
+name: lojban
+description: Interpret or write Lojban, check places and references, and look up or build words.
+---
+For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.
+Parse the original in context and every final Lojban text. Of the text formats, only tree shows places and references.
+For places without a sentence, parse a short example with ko'a, ko'e, ko'i, ko'o, ko'u as needed.
+Check diagnostics even with a tree. A fragment can parse. Report anything unchecked.
+For a numbered place such as b:x2, put the argument at the same x-number in the vlacku definition of that predicate. Other arrows link words, for example ri to its antecedent.
+Keep notes separate. Do not invent labels or assign slots to an unnumbered entry.
+For anaphora read [reference checks](references/checks.md) directly if possible. Never invoke this skill again to read a file.
+Check who wants or believes what. Do not assert an embedded event as fact.
+Use cukta for rules and named diagnostics. Cite the edition and section. Separate context from grammar.
+Use vlasei on the original spelling for word boundaries. Use vlacku in lujvo mode to take compounds apart.
+Build compounds with jvozba. Check the entry. For a new root use gimfihi and the gismu-making skill if installed.
+A preset selects weights. Report root and affix collisions separately. Call inventions proposals.
+Send only relevant text. Ask for missing input.
+"###;
+        let checks_expected = r###"Check the matching section with cukta. Read each link in context.
+7.6: ri skips most pronouns. ra depends on context and excludes the last sumti when ri was used. go'i can keep arguments the speaker did not repeat.
+7.8: Check vo'a against the outermost bridi. A tree may link it to the inner one. State the conflict and prefer an explicit name when writing.
+8.1: Identify the head of ke'a and its place inside the relative clause.
+6.2: Repeating a description alone does not guarantee the same referent.
+Report unresolved links and distinguish a likely reading from a required one.
+"###;
+        let app = router(test_config(test_static_dir()));
+        let initialize = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let instructions = initialize["result"]["instructions"].as_str().unwrap();
+        let rule = "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.";
+        assert!(instructions.starts_with(rule));
+        assert!(instructions.chars().count() <= 512);
+        assert!(skill_expected.contains(&format!("\n{rule}\n")));
+        let package_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/skills/lojban");
+        assert_eq!(
+            std::fs::read_to_string(package_dir.join("references/checks.md")).unwrap(),
+            checks_expected
+        );
+        assert_eq!(
+            url::Url::parse("skill://lojban/SKILL.md")
+                .unwrap()
+                .join("references/checks.md")
+                .unwrap()
+                .as_str(),
+            "skill://lojban/references/checks.md"
+        );
+        assert_eq!(
+            instructions,
+            "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the original in context and every final text. With no sentence, parse an example using ko'a through ko'u as needed. Check diagnostics. Use vlacku for definitions and cukta for rules. Check nested vo'a against section 7.8. Text and JSON escape private-use characters. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."
+        );
+        let gentufa_description = r###"For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the exact Lojban text. Tree and references are the defaults. Other formats ignore show-refs. Match b:x2 to place x2 of predicate b. A partial tree can contain errors. PNG returns only diagnostics on recovery. Use show-defs false to skip dictionary cards. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."###;
+        let vlacku_description = r###"For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Look up dictionary entries and numbered definitions. Match each argument to its x-number. Word mode looks up spelling, meaning mode searches by sense, lujvo mode analyzes a compound. Use cukta for grammar. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."###;
+        let tools = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 5, "method": "tools/list"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let tools = tools["result"]["tools"].as_array().unwrap();
+        for name in ["gentufa", "vlacku"] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            assert!(tool["description"].as_str().unwrap().starts_with(rule));
+            assert_eq!(
+                tool["description"],
+                if name == "gentufa" {
+                    gentufa_description
+                } else {
+                    vlacku_description
+                }
+            );
+            if name == "gentufa" {
+                assert_eq!(
+                    tool["inputSchema"]["properties"]["show-refs"]["description"],
+                    "Show place and anaphora links in tree, for example k:x1. On by default in tree. Ignored in all other formats."
+                );
+            }
+        }
+        let list = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "resources/list"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let resources = list["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 3);
+        assert_eq!(resources[0]["uri"], "jbotci:///grammar/lojban.ebnf");
+        let templates = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 6, "method": "resources/templates/list"
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            templates["result"]["resourceTemplates"],
+            serde_json::json!([])
+        );
+        for (uri, name) in [
+            ("skill://lojban/SKILL.md", "SKILL.md"),
+            ("skill://lojban/references/checks.md", "checks.md"),
+        ] {
+            let resource = resources
+                .iter()
+                .find(|r| r["uri"] == uri)
+                .expect("skill listed");
+            assert_eq!(resource["name"], name);
+            assert_eq!(resource["mimeType"], "text/markdown");
+            let read = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": uri}
+            })).await).await;
+            assert_eq!(read["result"]["contents"][0]["uri"], uri);
+            assert_eq!(read["result"]["contents"][0]["mimeType"], "text/markdown");
+            let expected = if name == "SKILL.md" {
+                skill_expected
+            } else {
+                checks_expected
+            };
+            assert_eq!(read["result"]["contents"][0]["text"], expected);
+        }
+        let unknown = response_json(post_json(app, "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "skill://lojban/extra.md"}
+        })).await).await;
+        assert_eq!(unknown["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_notation() {
+        let app = router(test_config(test_static_dir()));
+        let lookup = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "vlacku", "arguments": {"query": "benji"}}
+        })).await).await;
+        let text = lookup["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("x1 transfers/sends/transmits x2 to receiver x3 from transmitter/origin x4 via means/medium x5."), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_tree() {
+        let app = router(test_config(test_static_dir()));
+        let tree = response_json(post_json(app, "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gentufa", "arguments": {"text": "mi benji ta do ti la .internet.", "show-defs": false}}
+        })).await).await;
+        let text = tree["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("b:x2→ Cmavo \"ta\""), "{text}");
+        assert!(text.contains("b:x4→ Cmavo \"ti\""), "{text}");
+        assert!(text.contains("b:x5→ NameSumti"), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_cards() {
+        let app = router(test_config(test_static_dir()));
+        let cards: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/mcp-place-cards.json")).unwrap();
+        for word in ["benji", "klama", "tavla", "selbri", "ui"] {
+            let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": word, "method": "tools/call", "params": {"name": "vlacku", "arguments": {"query": word, "count": 1}}
+            })).await).await;
+            assert_eq!(
+                response["result"]["content"][0]["text"], cards[word],
+                "{word}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally installed embedding model and index"]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_meaning_search() {
+        let app = router_with_policy(
+            test_config(test_static_dir()),
+            ServerPolicy::default().with_deadline_for_probe(std::time::Duration::from_secs(120)),
+        );
+        let response = response_json(post_json(app, "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "vlacku", "arguments": {"mode": "meaning", "query": "send transfer transmit", "count": 8}}
+        })).await).await;
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("x1 transfers/sends/transmits x2 to receiver x3 from transmitter/origin x4 via means/medium x5."), "{text}");
+        assert!(text.contains("[x5 carrier]"), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_reference_options() {
+        let app = router(test_config(test_static_dir()));
+        let mut results = Vec::new();
+        for arguments in [
+            serde_json::json!({"text": "mi benji ta do ti la .internet."}),
+            serde_json::json!({"text": "mi benji ta do ti la .internet.", "format": "tree", "show-refs": true}),
+            serde_json::json!({"text": "mi benji ta do ti la .internet.", "format": "tree", "show-refs": true, "show-defs": false}),
+            serde_json::json!({"text": "mi benji ta do ti la .internet.", "format": "tree", "show-refs": false, "show-defs": false}),
+        ] {
+            let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gentufa", "arguments": arguments}
+            })).await).await;
+            results.push(
+                response["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        assert_eq!(results[0], results[1]);
+        assert!(results[0].contains("x1 transfers/sends/transmits x2"));
+        assert!(results[2].contains("b:x2→ Cmavo \"ta\""));
+        assert!(!results[2].contains("x1 transfers/sends/transmits"));
+        assert!(!results[3].contains("b:x2→"));
+        for format in ["plain", "brackets"] {
+            let mut outputs = Vec::new();
+            for flag in [false, true] {
+                let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gentufa", "arguments": {"text": "mi benji ta", "format": format, "show-refs": flag, "show-defs": false}}
+                })).await).await;
+                outputs.push(
+                    response["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+            assert_eq!(outputs[0], outputs[1]);
+            assert!(!outputs[0].contains("b:x"));
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_recovery_and_reference_variants() {
+        let app = router(test_config(test_static_dir()));
+        for (input, expected) in [
+            ("mi klama kei", "Cmavo \"mi\""),
+            ("mi klama do i do klama mi", "k₂:x2→ Cmavo \"mi\""),
+            ("mi ta'i do klama", "k⟨ta'i⟩→ Cmavo \"do\""),
+        ] {
+            let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gentufa", "arguments": {"text": input, "show-defs": false}}
+            })).await).await;
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(expected), "{input}: {text}");
+            if input == "mi klama kei" {
+                assert!(text.contains("error[syntax."), "{text}");
+                assert!(!text.contains("k:x"), "{text}");
+                assert!(!text.contains("k⟨"), "{text}");
+            }
+        }
     }
 
     #[tokio::test]
