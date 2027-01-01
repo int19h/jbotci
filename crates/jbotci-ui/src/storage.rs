@@ -49,6 +49,25 @@ pub(super) fn load_dialect_settings() -> DialectSettings {
 
 #[requires(true)]
 #[ensures(true)]
+pub(super) fn load_dialect_settings_for_action(displayed: &DialectSettings) -> DialectSettings {
+    dialect_settings_for_action(
+        storage_get(DIALECT_SETTINGS_STORAGE_KEY).as_deref(),
+        displayed,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn dialect_settings_for_action(
+    raw: Option<&str>,
+    displayed: &DialectSettings,
+) -> DialectSettings {
+    raw.and_then(|raw| serde_json::from_str::<DialectSettings>(raw).ok())
+        .unwrap_or_else(|| displayed.clone())
+}
+
+#[requires(true)]
+#[ensures(true)]
 pub(super) fn save_dialect_settings(settings: &DialectSettings) {
     if let Ok(raw) = serde_json::to_string(settings) {
         storage_set(DIALECT_SETTINGS_STORAGE_KEY, &raw);

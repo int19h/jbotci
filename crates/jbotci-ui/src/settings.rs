@@ -1,5 +1,35 @@
 use super::*;
 
+static NEXT_DIALECT_EDITOR_KEY: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(1);
+
+#[requires(true)]
+#[ensures(true)]
+fn next_dialect_editor_key() -> usize {
+    NEXT_DIALECT_EDITOR_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn open_dialect_editor(selection: DialectEditorSelection) -> DialectEditorSelection {
+    match selection.into_data() {
+        data!(DialectEditorSelection::Custom {
+            index,
+            name,
+            draft,
+            ..
+        }) => new!(DialectEditorSelection::Custom {
+            index,
+            name,
+            key: next_dialect_editor_key(),
+            draft
+        }),
+        data!(DialectEditorSelection::Builtin { name }) => {
+            new!(DialectEditorSelection::Builtin { name })
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.is_none_or(|found| found < rows.len() && rows[found].name == name))]
 pub(super) fn find_custom_dialect(
@@ -95,6 +125,7 @@ pub(super) enum DialectEditorSelection {
     Custom {
         index: usize,
         name: String,
+        key: usize,
         draft: Option<String>,
     },
 }
@@ -391,6 +422,7 @@ pub(super) fn dialect_settings_view(
                 new!(DialectEditorSelection::Custom {
                     index,
                     name: custom.name.clone(),
+                    key: 0,
                     draft: None
                 }),
             )
@@ -441,17 +473,11 @@ pub(super) fn dialect_settings_view(
         }
     };
     // A new key builds new fields, so undo history stays on one row.
-    // The occurrence distinguishes old duplicate names. Unrelated list
-    // changes must not rebuild the editor and blur a name draft.
+    // The name and definition stay out of the key. Renames and unrelated
+    // list changes must not rebuild a field and remove its focus.
     let editor_key = match resolved.as_data() {
         data!(DialectEditorSelection::Builtin { name }) => format!("builtin:{name}"),
-        data!(DialectEditorSelection::Custom { index, name, .. }) => {
-            let occurrence = current.custom_dialects[..*index]
-                .iter()
-                .filter(|row| row.name == *name)
-                .count();
-            format!("custom:{name}:{occurrence}")
-        }
+        data!(DialectEditorSelection::Custom { key, .. }) => format!("custom:{key}"),
     };
     page_find_wrap(
         page_find_seq(vec![
@@ -1317,6 +1343,7 @@ pub(super) fn initial_dialect_settings_selection(
         new!(DialectEditorSelection::Custom {
             index: 0,
             name: settings.custom_dialects[0].name.clone(),
+            key: 0,
             draft: None,
         })
     }
@@ -1337,16 +1364,20 @@ pub(super) fn resolve_dialect_editor(
         data!(DialectEditorSelection::Builtin { name }) if find_builtin_dialect(name).is_some() => {
             selection.clone()
         }
-        data!(DialectEditorSelection::Custom { index, name, draft }) => {
-            match find_custom_dialect(&settings.custom_dialects, *index, name) {
-                Some(index) => new!(DialectEditorSelection::Custom {
-                    index,
-                    name: name.clone(),
-                    draft: draft.clone()
-                }),
-                None => initial_dialect_settings_selection(settings),
-            }
-        }
+        data!(DialectEditorSelection::Custom {
+            index,
+            name,
+            key,
+            draft
+        }) => match find_custom_dialect(&settings.custom_dialects, *index, name) {
+            Some(index) => new!(DialectEditorSelection::Custom {
+                index,
+                name: name.clone(),
+                key: *key,
+                draft: draft.clone()
+            }),
+            None => initial_dialect_settings_selection(settings),
+        },
         _ => initial_dialect_settings_selection(settings),
     }
 }
@@ -1398,13 +1429,14 @@ pub(super) fn add_custom_dialect(
     removed_notice: Signal<bool>,
 ) {
     settle_dialect_name_draft(dialect_settings, selected_dialect, removed_notice, true);
-    let mut next = load_dialect_settings();
+    let mut next = load_dialect_settings_for_action(&dialect_settings.read());
     let index = append_custom_dialect(&mut next);
     let name = next.custom_dialects[index].name.clone();
     set_dialect_settings(dialect_settings, next);
     selected_dialect.set(new!(DialectEditorSelection::Custom {
         index,
         name,
+        key: next_dialect_editor_key(),
         draft: None
     }));
 }
@@ -1449,14 +1481,16 @@ pub(super) fn delete_custom_dialect(
         return;
     };
     let index = *index;
-    let mut next = load_dialect_settings();
+    let mut next = load_dialect_settings_for_action(&dialect_settings.read());
     if !remove_custom_dialect(&mut next, index, name) {
-        selected_dialect.set(initial_dialect_settings_selection(&next));
+        selected_dialect.set(open_dialect_editor(initial_dialect_settings_selection(
+            &next,
+        )));
         removed_notice.set(true);
         dialect_settings.set(next);
         return;
     }
-    let selected = initial_dialect_settings_selection(&next);
+    let selected = open_dialect_editor(initial_dialect_settings_selection(&next));
     set_dialect_settings(dialect_settings, next);
     selected_dialect.set(selected);
 }
@@ -1469,13 +1503,15 @@ fn set_dialect_name_draft(
     value: String,
 ) {
     let selection = selected_dialect.read().clone();
-    let data!(DialectEditorSelection::Custom { name, .. }) = selection.as_data() else {
+    let data!(DialectEditorSelection::Custom { name, key, .. }) = selection.as_data() else {
         return;
     };
     let name = name.clone();
+    let key = *key;
     selected_dialect.set(new!(DialectEditorSelection::Custom {
         index,
         name,
+        key,
         draft: Some(value),
     }));
 }
@@ -1487,14 +1523,17 @@ fn clear_dialect_name_draft(mut selected_dialect: Signal<DialectEditorSelection>
     if let data!(DialectEditorSelection::Custom {
         index,
         name,
+        key,
         draft: Some(_),
     }) = selection.as_data()
     {
         let index = *index;
         let name = name.clone();
+        let key = *key;
         selected_dialect.set(new!(DialectEditorSelection::Custom {
             index,
             name,
+            key,
             draft: None
         }));
     }
@@ -1515,14 +1554,17 @@ fn settle_dialect_name_draft(
     let data!(DialectEditorSelection::Custom {
         index,
         name,
+        key,
         draft: Some(draft),
     }) = selection.into_data()
     else {
         return;
     };
-    let mut next = load_dialect_settings();
+    let mut next = load_dialect_settings_for_action(&dialect_settings.read());
     let Some(result) = change_custom_name(&mut next, index, &name, &draft) else {
-        selected_dialect.set(initial_dialect_settings_selection(&next));
+        selected_dialect.set(open_dialect_editor(initial_dialect_settings_selection(
+            &next,
+        )));
         removed_notice.set(true);
         dialect_settings.set(next);
         return;
@@ -1548,6 +1590,7 @@ fn settle_dialect_name_draft(
     selected_dialect.set(new!(DialectEditorSelection::Custom {
         index,
         name,
+        key,
         draft: None
     }));
 }
@@ -1561,7 +1604,7 @@ fn select_dialect_editor(
     target: DialectEditorSelection,
 ) {
     settle_dialect_name_draft(dialect_settings, selected_dialect, removed_notice, true);
-    selected_dialect.set(target);
+    selected_dialect.set(open_dialect_editor(target));
 }
 
 #[requires(true)]
@@ -1573,21 +1616,35 @@ pub(super) fn update_custom_dialect_definition(
     definition: &str,
 ) {
     let selection = selected_dialect.read().clone();
-    let data!(DialectEditorSelection::Custom { index, name, draft }) = selection.as_data() else {
+    let data!(DialectEditorSelection::Custom {
+        index,
+        name,
+        key,
+        draft
+    }) = selection.as_data()
+    else {
         return;
     };
     let index = *index;
-    let mut next = load_dialect_settings();
+    let mut next = load_dialect_settings_for_action(&dialect_settings.read());
     let Some(index) = change_custom_definition(&mut next, index, name, definition) else {
-        selected_dialect.set(initial_dialect_settings_selection(&next));
+        selected_dialect.set(open_dialect_editor(initial_dialect_settings_selection(
+            &next,
+        )));
         removed_notice.set(true);
         dialect_settings.set(next);
         return;
     };
     let name = name.clone();
+    let key = *key;
     let draft = draft.clone();
     set_dialect_settings(dialect_settings, next);
-    selected_dialect.set(new!(DialectEditorSelection::Custom { index, name, draft }));
+    selected_dialect.set(new!(DialectEditorSelection::Custom {
+        index,
+        name,
+        key,
+        draft
+    }));
 }
 
 #[requires(true)]
@@ -1599,21 +1656,35 @@ pub(super) fn toggle_custom_dialect_gentufa_visibility(
     visible: bool,
 ) {
     let selection = selected_dialect.read().clone();
-    let data!(DialectEditorSelection::Custom { index, name, draft }) = selection.as_data() else {
+    let data!(DialectEditorSelection::Custom {
+        index,
+        name,
+        key,
+        draft
+    }) = selection.as_data()
+    else {
         return;
     };
     let index = *index;
-    let mut next = load_dialect_settings();
+    let mut next = load_dialect_settings_for_action(&dialect_settings.read());
     let Some(index) = change_custom_visibility(&mut next, index, name, visible) else {
-        selected_dialect.set(initial_dialect_settings_selection(&next));
+        selected_dialect.set(open_dialect_editor(initial_dialect_settings_selection(
+            &next,
+        )));
         removed_notice.set(true);
         dialect_settings.set(next);
         return;
     };
     let name = name.clone();
+    let key = *key;
     let draft = draft.clone();
     set_dialect_settings(dialect_settings, next);
-    selected_dialect.set(new!(DialectEditorSelection::Custom { index, name, draft }));
+    selected_dialect.set(new!(DialectEditorSelection::Custom {
+        index,
+        name,
+        key,
+        draft
+    }));
 }
 
 #[requires(true)]
@@ -1623,7 +1694,7 @@ pub(super) fn toggle_builtin_dialect_gentufa_visibility(
     name: &str,
     currently_visible: bool,
 ) {
-    let mut next = load_dialect_settings();
+    let mut next = load_dialect_settings_for_action(&dialect_settings.read());
     change_builtin_visibility(&mut next, name, !currently_visible);
     set_dialect_settings(dialect_settings, next);
 }

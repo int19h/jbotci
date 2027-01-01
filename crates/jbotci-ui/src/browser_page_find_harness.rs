@@ -388,6 +388,7 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 .set(new!(DialectEditorSelection::Custom {
                     index: usize::MAX,
                     name: "missing".to_owned(),
+                    key: 0,
                     draft: None,
                 }));
             AppRoute::Settings
@@ -406,6 +407,7 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
                 .set(new!(DialectEditorSelection::Custom {
                     index: 0,
                     name: "mirror".to_owned(),
+                    key: 0,
                     draft: None,
                 }));
             AppRoute::Settings

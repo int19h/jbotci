@@ -6,6 +6,33 @@ use std::num::NonZeroUsize;
 
 const EMBEDDINGS_JS: &str = include_str!("../assets/embeddings.js");
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dialect_actions_use_displayed_list_without_storage() {
+    let mut displayed = DialectSettings::default();
+    let mut next = dialect_settings_for_action(None, &displayed);
+    append_custom_dialect(&mut next);
+    displayed = next;
+    let mut next = dialect_settings_for_action(None, &displayed);
+    assert_eq!(
+        change_custom_definition(&mut next, 0, "custom-1", "(cbm)"),
+        Some(0)
+    );
+    displayed = next;
+    let mut next = dialect_settings_for_action(None, &displayed);
+    assert_eq!(
+        change_custom_name(&mut next, 0, "custom-1", "personal")
+            .unwrap()
+            .unwrap(),
+        (0, true)
+    );
+    displayed = next;
+    let mut next = dialect_settings_for_action(None, &displayed);
+    assert!(remove_custom_dialect(&mut next, 0, "personal"));
+    assert!(next.custom_dialects.is_empty());
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[requires(true)]
@@ -243,6 +270,7 @@ fn gentufa_applies_saved_dialect_to_stressed_cmavo() {
         let selection = Signal::new(new!(DialectEditorSelection::Custom {
             index: 0,
             name: "demo".to_owned(),
+            key: 0,
             draft: None,
         }));
         save_dialect_settings(&settings.read());

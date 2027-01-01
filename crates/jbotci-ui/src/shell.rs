@@ -32,14 +32,21 @@ fn use_dialect_storage_listener(
                         return;
                     }
                     let saved = load_dialect_settings();
+                    let mut removed = false;
                     if let data!(DialectEditorSelection::Custom { index, name, .. }) =
                         selection.read().as_data()
                     {
                         if find_custom_dialect(&saved.custom_dialects, *index, name).is_none() {
                             removed_notice.set(true);
+                            removed = true;
                         }
                     }
                     let resolved = resolve_dialect_editor(&saved, &selection.read());
+                    let resolved = if removed {
+                        open_dialect_editor(resolved)
+                    } else {
+                        resolved
+                    };
                     selection.set(resolved);
                     dialect_settings.set(saved);
                 })

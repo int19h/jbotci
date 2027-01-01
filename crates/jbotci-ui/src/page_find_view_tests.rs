@@ -219,6 +219,7 @@ fn custom_dialect_editor(index: usize, name: &str) -> DialectEditorSelection {
     new!(DialectEditorSelection::Custom {
         index,
         name: name.to_owned(),
+        key: 0,
         draft: None
     })
 }

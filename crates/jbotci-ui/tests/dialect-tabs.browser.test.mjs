@@ -53,3 +53,58 @@ test("tabs keep added dialects and show a removal", { skip: !baseUrl }, async ()
     await browser.close();
   }
 });
+
+test("renaming keeps focus in the editor", { skip: !baseUrl }, async () => {
+  const drivers = createRequire(import.meta.url)(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const browser = await drivers[process.env.JBOTCI_TEST_BROWSER || "chromium"].launch({ headless: true, ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}) });
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(new URL("/settings", baseUrl).href);
+    await page.getByRole("button", { name: "Add dialect", exact: true }).click();
+    const name = page.getByLabel("Dialect name");
+    const definition = page.getByLabel("Dialect definition", { exact: true });
+    await name.click();
+    await name.press("ControlOrMeta+A");
+    await name.pressSequentially("personal");
+    await definition.click();
+    await definition.press("ControlOrMeta+A");
+    await definition.pressSequentially("(cbm)");
+    assert.equal(await definition.inputValue(), "(cbm)");
+    assert.equal(await definition.evaluate((field) => document.activeElement === field), true);
+    assert.equal((await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), storageKey))["custom-dialects"][0].name, "personal");
+    await name.click();
+    await name.press("ControlOrMeta+A");
+    await name.pressSequentially("private");
+    await name.press("Enter");
+    assert.equal(await name.evaluate((field) => document.activeElement === field), true);
+    assert.equal((await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), storageKey))["custom-dialects"][0].name, "private");
+  } finally { await context.close(); await browser.close(); }
+});
+
+test("a draft keeps focus when another tab changes other rows", { skip: !baseUrl }, async () => {
+  const drivers = createRequire(import.meta.url)(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const browser = await drivers[process.env.JBOTCI_TEST_BROWSER || "chromium"].launch({ headless: true, ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}) });
+  const context = await browser.newContext();
+  try {
+    const a = await context.newPage();
+    const b = await context.newPage();
+    await Promise.all([a.goto(new URL("/settings", baseUrl).href), b.goto(new URL("/settings", baseUrl).href)]);
+    await a.getByRole("button", { name: "Add dialect", exact: true }).click();
+    await a.getByRole("button", { name: "Add dialect", exact: true }).click();
+    await b.getByRole("button", { name: "custom-2", exact: true }).click();
+    const name = b.getByLabel("Dialect name");
+    await name.click();
+    await name.press("ControlOrMeta+A");
+    await name.pressSequentially("draft name");
+    await a.getByRole("button", { name: "Add dialect", exact: true }).click();
+    await b.getByRole("button", { name: "custom-3", exact: true }).waitFor();
+    assert.equal(await name.inputValue(), "draft name");
+    assert.equal(await name.evaluate((field) => document.activeElement === field), true);
+    await a.getByRole("button", { name: "custom-1", exact: true }).click();
+    await a.getByRole("button", { name: "Delete custom dialect" }).click();
+    await b.getByRole("button", { name: "custom-1", exact: true }).waitFor({ state: "detached" });
+    assert.equal(await name.inputValue(), "draft name");
+    assert.equal(await name.evaluate((field) => document.activeElement === field), true);
+  } finally { await context.close(); await browser.close(); }
+});
