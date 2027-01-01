@@ -1883,10 +1883,9 @@ impl DiscordService {
         let context = service.tools.execution.admit(None).await.unwrap();
         let account = context.memory_account();
         let error = ResultError::Operation {
-            error: OperationError::Internal {
+            error: OperationError::Invalid(operations::RequestValidationError::Dialect {
                 message: reason,
-                cause: crate::failure::Cause::InternalFailure,
-            },
+            }),
             context: context.clone(),
         };
         let target = Target {
