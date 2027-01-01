@@ -4097,6 +4097,89 @@ mod tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn mcp_html_negotiation_and_inventory() {
+        let app = router(test_config(test_static_dir()));
+        let request = |method: Method, accept: &str| {
+            Request::builder()
+                .method(method)
+                .uri("/mcp")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let browser_accept =
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+        let get = app
+            .clone()
+            .oneshot(request(Method::GET, browser_accept))
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        assert_eq!(get.headers()["vary"], "Accept");
+        assert_eq!(get.headers()["cache-control"], "no-store");
+        let headers = get.headers().clone();
+        let page = String::from_utf8(
+            axum::body::to_bytes(get.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        let head = app
+            .clone()
+            .oneshot(request(Method::HEAD, browser_accept))
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers(), &headers);
+        assert!(
+            axum::body::to_bytes(head.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for accept in ["text/event-stream", "*/*"] {
+            let response = app
+                .clone()
+                .oneshot(request(Method::GET, accept))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(response.headers()["vary"], "Accept");
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                b"MCP Streamable HTTP SSE is not supported by this stateless endpoint."
+            );
+        }
+        for (method, field) in [("tools/list", "tools"), ("resources/list", "resources")] {
+            let result = response_json(
+                post_json(
+                    app.clone(),
+                    "/mcp",
+                    serde_json::json!({"jsonrpc":"2.0", "id":1, "method":method}),
+                )
+                .await,
+            )
+            .await;
+            for entry in result["result"][field].as_array().unwrap() {
+                let key = if field == "tools" { "name" } else { "uri" };
+                assert!(
+                    page.replace("<wbr>", "")
+                        .replace("<span class=\"resource-part\">", "")
+                        .replace("</span>", "")
+                        .contains(entry[key].as_str().unwrap()),
+                    "missing {entry}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn mcp_initialize_and_tool_listing_follow_protocol_shape() {
         let app = router(test_config(test_static_dir()));
         let initialize = post_json(
