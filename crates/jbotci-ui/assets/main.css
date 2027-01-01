@@ -7855,6 +7855,41 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 @media (pointer: coarse) {
+  /* iOS zooms when a smaller field receives focus. The matching copies of
+     the Gentufa inputs must use the same font size as their fields. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select,
+  .parse-page .gentufa-text-sizer,
+  .parse-page .gentufa-text-overlay,
+  .settings-dialect-definition-highlight {
+    font-size: 16px !important;
+  }
+
+  .cll-page .cll-sidebar-toggle {
+    width: 44px;
+    height: 44px;
+    left: env(safe-area-inset-left, 0px);
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .cll-page .cll-toc-head {
+    padding-left: calc(44px + env(safe-area-inset-left, 0px));
+  }
+
+  /* Main padding and child margins vary by layout. These dimensions keep
+     text and controls clear of the button in each layout. */
+  .cll-page .cll-shell.cll-toc-autohide .cll-main::before {
+    content: "";
+    float: left;
+    width: calc(40px + env(safe-area-inset-left, 0px));
+    height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
   .dictionary-page .dictionary-empty-action { min-block-size: 2.75rem; }
 }
 
