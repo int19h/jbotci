@@ -71,6 +71,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 HorizontalOperator::Multiply => b" \\times ",
                 HorizontalOperator::Ratio => b" \\mathbin{:} ",
             })?,
+            Slot::SumVariable => output.write_all(b"\\sum_{")?,
+            Slot::SumRange => output.write_all(b"\\in ")?,
             Slot::Denominator(_) => output.write_all(b"}{")?,
             Slot::Exponent => output.write_all(b"^{")?,
             Slot::Index(_) => output.write_all(b"_{")?,
@@ -168,6 +170,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             | data!(MeksoExpr::Power { .. })
             | data!(MeksoExpr::Index { .. })
             | data!(MeksoExpr::Repeat { .. })
+            | data!(MeksoExpr::Sum { .. })
+            | data!(MeksoExpr::Interval { .. })
             | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::Postfix { .. }) => Ok(()),
         }
@@ -192,7 +196,9 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             _ => {}
         }
         match slot {
-            Slot::Exponent | Slot::Index(_) | Slot::Radicand { .. } => output.write_all(b"}"),
+            Slot::SumRange | Slot::Exponent | Slot::Index(_) | Slot::Radicand { .. } => {
+                output.write_all(b"}")
+            }
             Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"}"),
             Slot::RootIndex if !is_unsigned_decimal(node) => output.write_all(b"}"),
             _ => Ok(()),
@@ -301,7 +307,24 @@ fn structural_height(root: &MeksoExpr) -> u8 {
                 pending.push((body, scripts));
                 scripts
             }
-            data!(MeksoExpr::NamedInfix {
+            data!(MeksoExpr::Sum {
+                body,
+                variable,
+                range,
+                ..
+            }) => {
+                pending.push((body, scripts));
+                pending.push((variable, scripts + 1));
+                pending.push((range, scripts + 1));
+                scripts + 1
+            }
+            data!(MeksoExpr::Interval {
+                left,
+                operator,
+                right,
+                ..
+            })
+            | data!(MeksoExpr::NamedInfix {
                 left,
                 operator,
                 right,
@@ -640,6 +663,7 @@ enum MathmlTag {
     Mo,
     /// An operator that stretches over its base.
     MoStretchy,
+    MoMovableLimits,
     Mtext,
     /// A quarter em of space.
     Mspace,
@@ -661,7 +685,7 @@ impl MathmlTag {
     #[requires(true)]
     #[ensures((ret == MathmlContent::Text) == matches!(
         self,
-        MathmlTag::Mi | MathmlTag::MiUpright | MathmlTag::Mn | MathmlTag::Mo | MathmlTag::MoStretchy | MathmlTag::Mtext
+        MathmlTag::Mi | MathmlTag::MiUpright | MathmlTag::Mn | MathmlTag::Mo | MathmlTag::MoStretchy | MathmlTag::MoMovableLimits | MathmlTag::Mtext
     ))]
     #[ensures((ret == MathmlContent::Empty) == (self == MathmlTag::Mspace))]
     fn content(self) -> MathmlContent {
@@ -679,6 +703,7 @@ impl MathmlTag {
             | MathmlTag::Mn
             | MathmlTag::Mo
             | MathmlTag::MoStretchy
+            | MathmlTag::MoMovableLimits
             | MathmlTag::Mtext => MathmlContent::Text,
             MathmlTag::Mspace => MathmlContent::Empty,
         }
@@ -704,6 +729,7 @@ impl MathmlTag {
             MathmlTag::MiUpright => "<mi mathvariant=\"normal\">",
             MathmlTag::Mn => "<mn>",
             MathmlTag::Mo => "<mo>",
+            MathmlTag::MoMovableLimits => "<mo movablelimits=\"true\">",
             MathmlTag::MoStretchy => "<mo stretchy=\"true\">",
             MathmlTag::Mtext => "<mtext>",
             MathmlTag::Mspace => "<mspace width=\"0.25em\"/>",
@@ -726,7 +752,7 @@ impl MathmlTag {
             MathmlTag::Mover => "</mover>",
             MathmlTag::Mi | MathmlTag::MiUpright => "</mi>",
             MathmlTag::Mn => "</mn>",
-            MathmlTag::Mo | MathmlTag::MoStretchy => "</mo>",
+            MathmlTag::Mo | MathmlTag::MoStretchy | MathmlTag::MoMovableLimits => "</mo>",
             MathmlTag::Mtext => "</mtext>",
             MathmlTag::Mspace => "",
         }
@@ -1052,6 +1078,13 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
 
     fn open(&mut self, node: &MeksoExpr, slot: Slot) -> io::Result<()> {
         match slot {
+            Slot::SumVariable => {
+                self.sink.start(MathmlTag::Msub)?;
+                self.sink
+                    .token(MathmlTag::MoMovableLimits, MathmlText::Plain("∑"))?;
+                self.sink.start(MathmlTag::Mrow)?;
+            }
+            Slot::SumRange => self.sink.token(MathmlTag::Mo, MathmlText::Plain("∈"))?,
             Slot::Operand(operator) => self.sink.token(
                 MathmlTag::Mo,
                 MathmlText::Plain(match operator {
@@ -1119,6 +1152,8 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             | data!(MeksoExpr::Repeat { .. })
             | data!(MeksoExpr::Call { .. })
             | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::Sum { .. })
+            | data!(MeksoExpr::Interval { .. })
             | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => self.sink.start(MathmlTag::Mrow),
         }
@@ -1162,10 +1197,16 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             | data!(MeksoExpr::Prefix { .. })
             | data!(MeksoExpr::Chain { .. })
             | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::Sum { .. })
+            | data!(MeksoExpr::Interval { .. })
             | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => self.sink.end(MathmlTag::Mrow)?,
         }
         match slot {
+            Slot::SumRange => {
+                self.sink.end(MathmlTag::Mrow)?;
+                self.sink.end(MathmlTag::Msub)
+            }
             Slot::NamedBody => self.close_fence(")"),
             _ => Ok(()),
         }
@@ -1398,7 +1439,7 @@ fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
         ) => true,
         (
             Slot::Numerator(FractionKind::Division) | Slot::Denominator(FractionKind::Division),
-            data!(MeksoExpr::NamedInfix { .. }),
+            data!(MeksoExpr::Interval { .. }) | data!(MeksoExpr::NamedInfix { .. }),
         ) => true,
         // A pair of parentheses around a script, such as a VEI group, already
         // delimits it (§3).
@@ -1437,6 +1478,8 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
                 }
                 .as_bytes(),
             )?,
+            Slot::SumVariable => output.write_all("∑_(".as_bytes())?,
+            Slot::SumRange => output.write_all(" ∈ ".as_bytes())?,
             Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
             Slot::Denominator(FractionKind::Division) => output.write_all(" ÷ ".as_bytes())?,
             Slot::Exponent if !linear_script_digits(node, slot) => output.write_all(b"^")?,
@@ -1520,6 +1563,8 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             | data!(MeksoExpr::Repeat { .. })
             | data!(MeksoExpr::Call { .. })
             | data!(MeksoExpr::Postfix { .. })
+            | data!(MeksoExpr::Sum { .. })
+            | data!(MeksoExpr::Interval { .. })
             | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => Ok(()),
         }
@@ -1546,7 +1591,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             output.write_all(b")")?;
         }
         match slot {
-            Slot::NamedBody => output.write_all(b")"),
+            Slot::SumRange | Slot::NamedBody => output.write_all(b")"),
             _ => Ok(()),
         }
     }
