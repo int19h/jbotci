@@ -4432,6 +4432,7 @@ mod tests {
             serde_json::json!({"jsonrpc":"2.0","id":73,"method":"resources/read","params":{"uri":"skill://missing"}}),
             serde_json::json!({"jsonrpc":"2.0","id":74,"method":"resources/read"}),
             serde_json::json!({"jsonrpc":"2.0","id":75,"method":"not-a-method"}),
+            serde_json::json!({"jsonrpc":"2.0","id":76,"method":"server/discover"}),
         ]);
         for request in requests {
             send(&mut stdin, &request);

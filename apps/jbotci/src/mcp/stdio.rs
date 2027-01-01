@@ -94,7 +94,11 @@ impl Session {
         }
         let id = id.unwrap_or(Value::Null);
         if method == "server/discover" {
-            return Action::Reply(json_rpc_error(id, -32601, "Method not found"));
+            return Action::Reply(json_rpc_error(
+                id,
+                -32601,
+                "Unsupported MCP method: server/discover",
+            ));
         }
         if method == "initialize" {
             if self.state != State::New {
