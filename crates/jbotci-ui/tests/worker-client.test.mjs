@@ -708,3 +708,24 @@ for (const [stage, fault, fatal] of [
     }
   });
 }
+
+
+test("an old tab reports repeated embedding module import failures", async () => {
+  const restore = useEmbeddingWorkers();
+  try {
+    embeddingModes.length = 0;
+    embeddingWorkers.length = 0;
+    embeddingModes.push("fatal", "fatal");
+    const client = embeddingClient();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(client.request("embedding-setup", embeddingSetupPayload()), /Dioxus app module did not load/);
+      const worker = embeddingWorkers[attempt];
+      assert.equal(worker.terminated, true);
+      assert.ok(worker.sent.some((message) => message.fatal === true && message.moduleImportFailed === true));
+    }
+    assert.equal(embeddingWorkers.length, 2);
+    client.terminateAllWorkers();
+  } finally {
+    restore();
+  }
+});
