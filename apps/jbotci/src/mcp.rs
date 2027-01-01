@@ -471,3 +471,5 @@ pub fn run_gimfihi(
         cancellation,
     )
 }
+
+mod stdio;
