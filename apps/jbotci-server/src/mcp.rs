@@ -40,6 +40,38 @@ const LOJBAN_GRAMMAR_DESCRIPTION: &str = "The formal EBNF grammar of Lojban — 
      prefixed with a guide to its non-standard notation (`&`, `...`, `//`, `#`). Read this to \
      understand or generate Lojban syntax.";
 
+#[invariant(!uri.is_empty() && !name.is_empty() && !mime.is_empty() && !text.is_empty())]
+struct Resource {
+    uri: &'static str,
+    name: &'static str,
+    mime: &'static str,
+    text: &'static str,
+}
+
+static RESOURCES: jbotci_process_table::ProcessTable<[Resource; 3]> =
+    jbotci_process_table::ProcessTable::new(|| {
+        [
+            new!(Resource {
+                uri: LOJBAN_GRAMMAR_URI,
+                name: LOJBAN_GRAMMAR_NAME,
+                mime: LOJBAN_GRAMMAR_MIME,
+                text: LOJBAN_GRAMMAR_EBNF,
+            }),
+            new!(Resource {
+                uri: "skill://lojban/SKILL.md",
+                name: "SKILL.md",
+                mime: "text/markdown",
+                text: include_str!("../resources/skills/lojban/SKILL.md"),
+            }),
+            new!(Resource {
+                uri: "skill://lojban/references/checks.md",
+                name: "checks.md",
+                mime: "text/markdown",
+                text: include_str!("../resources/skills/lojban/references/checks.md"),
+            }),
+        ]
+    });
+
 #[invariant(true)]
 #[derive(Debug, Deserialize)]
 struct JsonRpcMessage {
@@ -126,9 +158,12 @@ pub(crate) async fn mcp_post(
                 .as_ref()
                 .and_then(|params| params.get("uri"))
                 .and_then(Value::as_str);
-            match uri {
-                Some(LOJBAN_GRAMMAR_URI) => grammar_resource_contents(),
-                Some(other) => {
+            match (
+                uri,
+                uri.and_then(|uri| RESOURCES.iter().find(|resource| resource.uri == uri)),
+            ) {
+                (_, Some(resource)) => resource_contents(resource),
+                (Some(other), None) => {
                     return formatted_protocol_error(
                         StatusCode::OK,
                         id,
@@ -137,7 +172,7 @@ pub(crate) async fn mcp_post(
                         &state.tool_services.execution.policy,
                     );
                 }
-                None => {
+                (None, None) => {
                     return json_response(
                         StatusCode::OK,
                         json_rpc_error(id, -32602, "`resources/read` requires a `uri`"),
@@ -229,7 +264,7 @@ fn initialize_result() -> Value {
             "title": SERVER_TITLE,
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "jbotci is a Lojban toolkit. Choose a tool by task: `cukta` for the reference grammar (CLL), `vlacku` for dictionary word lookups, `gentufa` to parse a sentence's grammar, `vlasei` for word-level morphology, `jvozba` to build a compound word, `gimfihi` to invent a new root word. Tools default to a readable text (or image) format. Private Use Area characters, such as Zbalermorna letters, are escaped in every text and JSON tool result (images, SVG included, stay unchanged): text shows `\\u{ED8A}` (uppercase hex), and JSON uses the JSON escape `\\uED8A`, which decodes to the real character."
+        "instructions": "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the original in context and every final text. With no sentence, parse an example using ko'a through ko'u as needed. Check diagnostics. Use vlacku for definitions and cukta for rules. Check nested vo'a against section 7.8. Text and JSON escape private-use characters. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once."
     })
 }
 
@@ -264,9 +299,7 @@ fn mcp_tools() -> Vec<Value> {
         tool_definition(
             "vlacku",
             "Lojban dictionary lookup",
-            "Look up words in the Lojban dictionary (jbovlaste): definitions, place structure, \
-             rafsi, glosses, and notes. Use it for \"what does this word mean\" or \"what's the word \
-             for X\" — not for grammar rules (use `cukta`). Returns readable cards.",
+            "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Look up dictionary entries and numbered definitions. Match each argument to its x-number. Word mode looks up spelling, meaning mode searches by sense, lujvo mode analyzes a compound. Use cukta for grammar. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once.",
             tool_request_schema::<ToolVlackuRequest>(),
         ),
         tool_definition(
@@ -289,15 +322,8 @@ fn mcp_tools() -> Vec<Value> {
         tool_definition(
             "gentufa",
             "Parse Lojban grammar",
-            "Parse Lojban text into its grammar (syntax) tree — the authoritative way to see how a \
-             sentence is structured and which word fills each role. For word-level analysis only use \
-             `vlasei`. Recoverable errors return the partial result in the requested format plus \
-             diagnostics, except `png`, which returns diagnostics only. Defaults \
-             to a readable tree with place references. Use `plain` for normalized words without \
-             structural brackets. Use `mekso/gfm` for normalized words with TeX math in \
-             GitHub-flavored Markdown, or `mekso/mathml` for normalized words with MathML formulas \
-             in an HTML fragment. Set `orthography` to write the words in Cyrillic or Zbalermorna.",
-            tool_request_schema::<ToolGentufaRequest>(),
+            "For places or anaphora in reading or writing, always use gentufa with format tree and show-refs true. Parse the exact Lojban text. Tree and references are the defaults. Other formats ignore show-refs. Match b:x2 to place x2 of predicate b. A partial tree can contain errors. PNG returns only diagnostics on recovery. Use show-defs false to skip dictionary cards. If guidance is not loaded, use the local lojban skill once or, if absent, read skill://lojban/SKILL.md once.",
+            mcp_gentufa_schema(),
         ),
         tool_definition(
             "gimfihi",
@@ -311,29 +337,40 @@ fn mcp_tools() -> Vec<Value> {
 }
 
 #[requires(true)]
+#[ensures(ret.is_object())]
+fn mcp_gentufa_schema() -> Value {
+    let mut schema = tool_request_schema::<ToolGentufaRequest>();
+    schema["properties"]["show-refs"]["description"] = json!(
+        "Show place and anaphora links in tree, for example k:x1. On by default in tree. Ignored in all other formats."
+    );
+    schema
+}
+
+#[requires(true)]
 #[ensures(!ret.is_empty())]
 fn mcp_resources() -> Vec<Value> {
-    vec![json!({
-        "uri": LOJBAN_GRAMMAR_URI,
-        "name": LOJBAN_GRAMMAR_NAME,
-        "title": LOJBAN_GRAMMAR_TITLE,
-        "description": LOJBAN_GRAMMAR_DESCRIPTION,
-        "mimeType": LOJBAN_GRAMMAR_MIME,
-    })]
+    RESOURCES
+        .iter()
+        .map(|resource| {
+            let mut item =
+                json!({"uri": resource.uri, "name": resource.name, "mimeType": resource.mime});
+            if resource.uri == LOJBAN_GRAMMAR_URI {
+                item["title"] = json!(LOJBAN_GRAMMAR_TITLE);
+                item["description"] = json!(LOJBAN_GRAMMAR_DESCRIPTION);
+            }
+            item
+        })
+        .collect()
 }
 
 #[requires(true)]
 #[ensures(ret.is_object())]
-fn grammar_resource_contents() -> Value {
-    json!({
-        "contents": [{
-            "uri": LOJBAN_GRAMMAR_URI,
-            "name": LOJBAN_GRAMMAR_NAME,
-            "title": LOJBAN_GRAMMAR_TITLE,
-            "mimeType": LOJBAN_GRAMMAR_MIME,
-            "text": LOJBAN_GRAMMAR_EBNF,
-        }]
-    })
+fn resource_contents(resource: &Resource) -> Value {
+    let mut content = json!({"uri": resource.uri, "name": resource.name, "mimeType": resource.mime, "text": resource.text});
+    if resource.uri == LOJBAN_GRAMMAR_URI {
+        content["title"] = json!(LOJBAN_GRAMMAR_TITLE);
+    }
+    json!({"contents": [content]})
 }
 
 #[requires(!name.trim().is_empty())]
