@@ -207,6 +207,10 @@ pub struct RecoveryWork {
     pub trial_context_frames_compared: u64,
     pub trial_payload_group_elements_cloned: u64,
     pub checkpoint_elements_copied: u64,
+    /// Direct checkpoint records in tracked strict parses.
+    pub strict_checkpoint_records: u64,
+    /// Distinct rule-instance and token sites inserted by tracked strict parses.
+    pub strict_checkpoint_sites: u64,
     pub checkpoint_deferred_roots: u64,
     pub checkpoint_nodes_visited: u64,
     pub checkpoint_records_selected: u64,
