@@ -75,7 +75,9 @@ export async function importAppModule(moduleUrl, options = {}) {
   try {
     appModule = await import(moduleUrl);
   } catch (error) {
-    finish("fail", new Error(`${label} did not load: ${errorText(error)}`));
+    const failure = new Error(`${label} did not load: ${errorText(error)}`);
+    failure.moduleImportFailed = true;
+    finish("fail", failure);
   }
   await started;
   return appModule;
