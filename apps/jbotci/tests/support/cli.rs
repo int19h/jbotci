@@ -6699,6 +6699,7 @@ fn vlacku_colors_card_labels_dividers_and_rich_text() {
             output_terminal_width: None,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 
@@ -6752,6 +6753,7 @@ fn vlacku_raw_places_keep_dollar_spans_and_color_equals() {
             output_terminal_width: None,
             places: CliPlaces::Raw,
             show_etymology: false,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 
@@ -6795,6 +6797,7 @@ fn vlacku_raw_places_keep_gloss_and_etymology_references() {
             output_terminal_width: None,
             places: CliPlaces::Raw,
             show_etymology: true,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 
@@ -6938,6 +6941,7 @@ fn vlacku_ascii_renders_index_places_and_official_votes_as_ascii() {
             output_terminal_width: None,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 
@@ -6981,6 +6985,7 @@ fn vlacku_unknown_gismu_shaped_word_renders_not_in_dictionary_note() {
             output_terminal_width: None,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 
@@ -7043,6 +7048,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
             output_terminal_width: None,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 
@@ -7098,6 +7104,7 @@ fn vlacku_known_card_rendering_is_byte_identical_to_before_known_flag() {
             output_terminal_width: None,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: jbotci_output::PlaceNotation::Display,
         }),
     );
 

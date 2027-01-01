@@ -808,6 +808,7 @@ fn render_tree_value_with_budget_and_trace(
     let mut renderer = TreeRenderer {
         color: options.color,
         glyphs: options.glyphs,
+        place_notation: options.place_notation,
         orthography: options.orthography,
         phonemes: options.view_phonemes(),
         indent_step: options.indent,
@@ -3038,6 +3039,7 @@ pub(crate) fn collapse_value_with_provenance(
 struct TreeRenderer<'references> {
     color: bool,
     glyphs: GlyphStyle,
+    place_notation: crate::places::PlaceNotation,
     orthography: LojbanOrthography,
     phonemes: PhonemeRenderOptions,
     indent_step: Indentation,
@@ -3524,7 +3526,13 @@ impl TreeRenderer<'_> {
             ));
         }
         if let Some(slot) = &name.slot {
-            output.push_str(&self.punctuation_token(self.glyphs.slot_open()));
+            let model_number = self.place_notation == crate::places::PlaceNotation::Model
+                && matches!(slot, crate::references::ReferenceSlotName::Numbered(_));
+            output.push_str(&self.punctuation_token(if model_number {
+                ":x"
+            } else {
+                self.glyphs.slot_open()
+            }));
             let text = match slot {
                 crate::references::ReferenceSlotName::Fai => {
                     crate::references::fai_slot_display_text(self.orthography, self.phonemes)
@@ -3532,7 +3540,9 @@ impl TreeRenderer<'_> {
                 _ => slot.text(),
             };
             output.push_str(&self.color_token(&text, ColorRole::ReferenceSlot));
-            output.push_str(&self.punctuation_token(self.glyphs.slot_close()));
+            if !model_number {
+                output.push_str(&self.punctuation_token(self.glyphs.slot_close()));
+            }
         }
         output
     }
@@ -5062,6 +5072,29 @@ mod tests {
     fn renders_modal_place_labels() {
         let output = render_refs("mi ta'i do klama", false);
         assert!(output.contains("k⟨ta'i⟩→ Cmavo \"do\""));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn model_notation_preserves_reference_identity_and_modal_slots() {
+        let options = TreeRenderOptions {
+            show_refs: true,
+            place_notation: crate::PlaceNotation::Model,
+            ..TreeRenderOptions::default()
+        };
+        let output = render_refs_with_options("mi klama do i do klama mi", options);
+        assert!(output.contains("k₁:x1→ Cmavo \"mi\""), "{output}");
+        assert!(output.contains("Gismu \"kláma\" →k₁"), "{output}");
+        assert!(output.contains("k₂:x2→ Cmavo \"mi\""), "{output}");
+        let output = render_refs_with_options("mi klama le zarci i do klama ri", options);
+        assert!(
+            output.contains("k₁:x2→ ri₁→ DescriptorWithGadriSumti"),
+            "{output}"
+        );
+        assert!(output.contains("Cmavo \"ri\" →ri₁"), "{output}");
+        let output = render_refs_with_options("mi ta'i do klama", options);
+        assert!(output.contains("k⟨ta'i⟩→ Cmavo \"do\""), "{output}");
     }
 
     #[test]
