@@ -168,7 +168,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
                 self.assertEqual(exported["GIT_CONFIG_GLOBAL"], str(Path(temporary) / "jbotci-gitconfig"))
                 for variable in ("CARGO_HOME", "CARGO_TARGET_DIR"):
                     self.assertFalse(Path(exported[variable]).is_relative_to(workspace))
-                    self.assertEqual(workflow.count(f"path: ${{{{ env.{variable} }}}}"), 3 if lane == "test" else 2)
+                    self.assertEqual(workflow.count(f"path: ${{{{ env.{variable} }}}}"), 3 if lane == "test" and variable == "CARGO_HOME" else 2)
                 if lane == "deploy":
                     self.assertEqual(exported["DIOXUS_HOME"], str(Path(temporary) / "dioxus-home"))
                     self.assertEqual(exported["DIOXUS_CLI_ROOT"], str(Path(temporary) / "dioxus-cli/0.7.10"))
@@ -425,16 +425,12 @@ class CiWorkflowSplitTests(unittest.TestCase):
             self.assertEqual(job["env"]["CARGO_PROFILE_RELEASE_LTO"], "off")
             restore = next(step for step in job["steps"] if step.get("id") == "target-cache")
             self.assertTrue(restore["with"]["key"].startswith("jbotci-1592-off-"))
-            self.assertNotIn("restore-keys", restore["with"])
+            self.assertEqual(len(restore["with"]["restore-keys"].splitlines()), 1)
         steps = jobs["cargo-test"]["steps"]
-        prepare = next(step for step in steps if step.get("name") == "Prepare trial cache save")
-        save = next(step for step in steps if step.get("name") == "Save test target cache")
-        self.assertEqual(save["uses"], "./.github/trial-1592/generated-action")
-        self.assertEqual(prepare["if"], "${{ false }}")
-        self.assertEqual(save["if"], "${{ false }}")
+        self.assertFalse(any(step.get("name") == "Save test target cache" for step in steps))
         for name in ("cargo-test", "text-programs"):
             check = next(step for step in jobs[name]["steps"] if step.get("name") == "Require the trial target cache")
-            self.assertIn("cache-hit != 'true'", check["if"])
+            self.assertIn("cache-matched-key == ''", check["if"])
 
     def test_target_cache_saves_require_a_successful_job(self) -> None:
         # Restored units are checked against inputs and all tests run again.
@@ -500,7 +496,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
                     if "Cargo.lock" not in key:
                         continue
                     if workflow_path.name == "test.yml" and job_name in ("cargo-test", "text-programs") and key.startswith("jbotci-1592-off-"):
-                        self.assertNotIn("restore-keys", with_map)
+                        self.assertIn("jbotci-1592-off-", with_map["restore-keys"])
                         continue
                     checked_lock_caches += 1
                     restore_keys = [
