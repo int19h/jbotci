@@ -158,23 +158,12 @@ pub(super) fn settings_page_view(
     let current = *settings.read();
     let dialects = dialect_settings.read().clone();
     let embedding = embedding_settings.read().clone();
-    let removed = *removed_notice.read();
     freeze_page_find_view(page_find_wrap(
         page_find_seq(vec![
             settings_header_view(),
             embedding_settings_view(&embedding, embedding_action),
             parsing_settings_view(settings, current),
             output_settings_view(settings, current),
-            if removed {
-                page_find_wrap(
-                    page_find_text("This dialect was removed or renamed in another tab."),
-                    |children| {
-                        rsx! { p { class: "settings-help-text", {children} } }
-                    },
-                )
-            } else {
-                page_find_seq(Vec::new())
-            },
             dialect_settings_view(
                 dialect_settings,
                 &dialects,
@@ -610,6 +599,7 @@ pub(super) fn builtin_dialect_editor_view(
         page_find_seq(vec![
             page_find_wrap(
                 page_find_seq(vec![
+                    dialect_removed_notice_view(*removed_notice.read()),
                     page_find_wrap(
                         page_find_seq(vec![
                             settings_field_label_view("Name"),
@@ -697,6 +687,7 @@ pub(super) fn custom_dialect_editor_view(
                 page_find_seq(vec![
                     page_find_wrap(
                         page_find_seq(vec![
+                            dialect_removed_notice_view(*removed_notice.read()),
                             page_find_wrap(
                                 page_find_seq(vec![
                                     settings_field_label_view("Name"),
@@ -817,6 +808,19 @@ pub(super) fn custom_dialect_editor_view(
         ]),
         |children| rsx! { div { class: "settings-dialect-form", {children} } },
     )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn dialect_removed_notice_view(removed: bool) -> PageFindNode {
+    if removed {
+        page_find_wrap(
+            page_find_text("This dialect was removed or renamed in another tab."),
+            |children| rsx! { p { class: "settings-help-text", role: "status", {children} } },
+        )
+    } else {
+        page_find_seq(Vec::new())
+    }
 }
 
 #[requires(true)]
