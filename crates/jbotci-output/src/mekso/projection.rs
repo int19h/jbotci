@@ -382,7 +382,7 @@ enum Value {
     Prose(MeksoExpr),
     /// The argument of one XI that the grammar attaches to a number or letter
     /// base. Only the reduction of that base reads it (§2.1, §4).
-    Index(MeksoExpr),
+    Index((MeksoExpr, usize)),
 }
 
 /// The values that the children of one node pushed, in source order.
@@ -2999,23 +2999,18 @@ impl Projection<'_> {
         if !matches!(inner.as_data(), data!(MeksoExpr::StandardFunction { .. })) {
             return self.fail_interleaved(None);
         }
-        let Some(Value::Index(first)) = children.values.as_slice().first() else {
+        let Some(Value::Index((_, end))) = children.values.as_slice().first() else {
             return self.fail();
         };
-        let Some(end) = first.words().and_then(|span| span.start.checked_sub(1)) else {
-            return self.fail();
-        };
+        let end = *end;
         let Ok(group_words) = try_new!(WordSpan {
             start: words.start,
             end
         }) else {
             return self.fail();
         };
-        self.push_operand(written_parentheses(group_words, body), false);
-        for value in children.values {
-            self.push(value);
-        }
-        self.reduce_subscripted(frame);
+        let group = written_parentheses(group_words, body);
+        self.finish_subscripted(frame, group, children, false);
     }
 
     #[requires(self.building())]
@@ -3067,7 +3062,7 @@ impl Projection<'_> {
         else {
             return self.fail();
         };
-        self.push(Value::Index(index));
+        self.push(Value::Index((index, frame.start)));
     }
 
     /// Build-mode walk of a base: the modifiers that its own
@@ -3097,16 +3092,29 @@ impl Projection<'_> {
             return;
         }
         let mut children = self.all_children(frame.base);
-        let null_place = children.values.len() == 1 && children.starts_with_null();
+        let null_place = children.starts_with_null();
         let Some(base) = children.expr() else {
             return self.fail();
         };
+        self.finish_subscripted(frame, base, children, null_place);
+    }
+
+    /// Fold the indices already read by a base, keeping its null status.
+    #[requires(frame.base <= self.values.len() && frame.start <= self.cursor && base.words().is_some())]
+    #[ensures(true)]
+    fn finish_subscripted(
+        &mut self,
+        frame: Frame,
+        base: MeksoExpr,
+        children: Children,
+        null_place: bool,
+    ) {
         // The base reads exactly the XI arguments that its own modifier
         // lists attach, each as one index value, in source order.
         let mut scripts = Vec::with_capacity(children.values.len() + 1);
         scripts.push(base);
         for value in children.values {
-            let Value::Index(index) = value else {
+            let Value::Index((index, _)) = value else {
                 return self.fail();
             };
             scripts.push(index);
@@ -5961,14 +5969,17 @@ mod tests {
             for operand in operands {
                 let call = format!("pe'o {operator} {operand} ku'e");
                 let bounded_call = format!("pe'o {operator} vei {operand} ve'o ku'e");
-                for source in [
+                for (position, source) in [
                     format!("li {call}"),
                     format!("li {bounded_call} te'a re"),
                     format!("li {bounded_call} pi'i ci"),
                     format!("li {bounded_call} fe'i ci"),
                     format!("li vei {bounded_call} ve'o xi ci"),
                     format!("li si'i vei {bounded_call} ve'o ky. boi ry."),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let linear = render_linear(&source);
                     let tex = render(&source);
                     let mathml = formula_mathml(&source).join("");
@@ -5986,7 +5997,71 @@ mod tests {
                         assert!(linear.contains(expected), "{source}: {linear}");
                     }
                     assert_eq!(tex, render_recovered(&source, false), "{source}");
-                    assert!(!linear.is_empty() && !mathml.is_empty(), "{source}");
+                    if position > 0 && !(position == 4 && operand == "tu'o") {
+                        let (linear_marker, tex_marker, mathml_marker) = match position {
+                            1 => ("²", "^{2}", "<msup>"),
+                            2 => (" × 3", "\\times 3", "<mo>×</mo>"),
+                            3 => (" ÷ 3", "\\frac{", "<mfrac>"),
+                            4 => ("₃", "_{3}", "<msub>"),
+                            5 => ("∑_", "\\sum_", "∑"),
+                            _ => unreachable!(),
+                        };
+                        assert!(linear.contains(linear_marker), "{source}: {linear}");
+                        assert!(tex.contains(tex_marker), "{source}: {tex}");
+                        assert!(mathml.contains(mathml_marker), "{source}: {mathml}");
+                        if operand != "tu'o" {
+                            let sign = match operator {
+                                "de'o" => "log",
+                                "ne'o" => "!",
+                                "cu'a" => "|",
+                                _ => unreachable!(),
+                            };
+                            assert!(
+                                linear.contains(sign)
+                                    && tex.contains(sign)
+                                    && mathml.contains(sign),
+                                "{source}"
+                            );
+                            if position == 1 || position == 4 {
+                                assert!(
+                                    linear.rfind(sign) < linear.rfind(linear_marker),
+                                    "{source}: {linear}"
+                                );
+                                assert!(tex.rfind(sign) < tex.rfind(tex_marker), "{source}: {tex}");
+                                assert!(
+                                    mathml.find(mathml_marker) < mathml.find(sign),
+                                    "{source}: {mathml}"
+                                );
+                            } else if position == 2 {
+                                assert!(
+                                    linear.rfind(sign) < linear.rfind(linear_marker),
+                                    "{source}: {linear}"
+                                );
+                                assert!(tex.rfind(sign) < tex.rfind(tex_marker), "{source}: {tex}");
+                                assert!(
+                                    mathml.rfind(sign) < mathml.rfind(mathml_marker),
+                                    "{source}: {mathml}"
+                                );
+                            } else {
+                                if position == 3 {
+                                    assert!(
+                                        linear.rfind(sign) < linear.rfind(linear_marker),
+                                        "{source}: {linear}"
+                                    );
+                                } else {
+                                    assert!(
+                                        linear.find(linear_marker) < linear.find(sign),
+                                        "{source}: {linear}"
+                                    );
+                                }
+                                assert!(tex.find(tex_marker) < tex.find(sign), "{source}: {tex}");
+                                assert!(
+                                    mathml.find(mathml_marker) < mathml.find(sign),
+                                    "{source}: {mathml}"
+                                );
+                            }
+                        }
+                    }
                     println!("{source}\t{linear}\t{tex}\t{mathml}");
                 }
             }
@@ -6089,6 +6164,12 @@ mod tests {
             ("li cu'a tu'o", "cu'a"),
             ("li tu'o de'o re", "de'o"),
             ("li re de'o tu'o", "de'o"),
+            ("li ne'o tu'o boi xi pa", "ne'o"),
+            ("li ne'o vei tu'o boi xi pa ve'o", "ne'o"),
+            ("li cu'a tu'o xi pa", "cu'a"),
+            ("li de'o tu'o boi xi pa", "de'o"),
+            ("li re de'o tu'o boi xi pa", "de'o"),
+            ("li pe'o de'o re boi tu'o boi xi pa ku'e", "de'o"),
             ("li ne'o re boi ci", "ne'o"),
             ("li cu'a re boi ci", "cu'a"),
             ("li se ne'o re", "se"),
@@ -6098,6 +6179,10 @@ mod tests {
             assert!(render(source).contains(word), "{source}");
             assert!(formula_mathml(source).join("").contains(word), "{source}");
         }
+        let real_base = "li ne'o re boi xi tu'o";
+        assert!(render_linear(real_base).contains('!'));
+        assert!(render(real_base).contains('!'));
+        assert!(formula_mathml(real_base).join("").contains("<mo>!</mo>"));
     }
 
     #[test]
