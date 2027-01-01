@@ -5675,23 +5675,38 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             }
             generated::SumtiBaseSyntax::DescriptorWithOuterQuantifierSumti(sumti) => {
                 self.walk_node(&sumti.outer_quantifier);
-                self.visit_description_tail(argument_id, &sumti.tail);
+                self.visit_description_tail(
+                    argument_id,
+                    SumtiNodeId(self.raw_for_node(sumti.as_ref())),
+                    &sumti.tail,
+                );
                 false
             }
             generated::SumtiBaseSyntax::DescriptorWithGadriSumti(sumti) => {
-                self.visit_description_tail(argument_id, &sumti.tail);
+                self.visit_description_tail(
+                    argument_id,
+                    SumtiNodeId(self.raw_for_node(sumti.as_ref())),
+                    &sumti.tail,
+                );
                 false
             }
             // camxes-exp's full-sumti leading element: the leading sumti is an argument in its
             // own right, and the body is the shared one.
             generated::SumtiBaseSyntax::ExpDescriptorWithLeadingSumtiSumti(sumti) => {
                 self.visit_argument(&sumti.tail.leading_sumti);
-                self.visit_description_tail_body(argument_id, sumti.tail.tail.as_ref());
+                self.visit_description_tail_body(
+                    argument_id,
+                    SumtiNodeId(self.raw_for_node(sumti.as_ref())),
+                    sumti.tail.tail.as_ref(),
+                );
                 false
             }
             generated::SumtiBaseSyntax::DescriptorWithoutGadriSumti(sumti) => {
                 self.walk_node(&sumti.quantifier);
-                self.visit_description_relation(argument_id, &sumti.selbri);
+                self.visit_description_relation(
+                    SumtiNodeId(self.raw_for_node(sumti.as_ref())),
+                    &sumti.selbri,
+                );
                 if let Some(clauses) = &sumti.relative_clauses {
                     self.visit_relative_clause_list(argument_id, argument_id, clauses);
                 }
@@ -5748,6 +5763,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     fn visit_description_tail(
         &mut self,
         argument_id: SumtiNodeId,
+        description: SumtiNodeId,
         tail: &'tree generated::DescriptionTailSyntax,
     ) {
         let mut current_relative_head = None;
@@ -5762,7 +5778,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 self.visit_relative_clause_list_without_head(clauses);
             }
         }
-        self.visit_description_tail_body(argument_id, tail.tail.as_ref());
+        self.visit_description_tail_body(argument_id, description, tail.tail.as_ref());
     }
 
     /// The shared body of a description tail, whichever leading-element route reached it.
@@ -5771,18 +5787,19 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     fn visit_description_tail_body(
         &mut self,
         argument_id: SumtiNodeId,
+        description: SumtiNodeId,
         body: &'tree generated::DescriptionTailBodySyntax,
     ) {
         match body {
             generated::DescriptionTailBodySyntax::RelationDescriptionTail(tail) => {
-                self.visit_description_relation(argument_id, &tail.selbri);
+                self.visit_description_relation(description, &tail.selbri);
                 if let Some(clauses) = &tail.relative_clauses {
                     self.visit_relative_clause_list(argument_id, argument_id, clauses);
                 }
             }
             generated::DescriptionTailBodySyntax::QuantifierRelationDescriptionTail(tail) => {
                 self.walk_node(&tail.quantifier);
-                self.visit_description_relation(argument_id, &tail.selbri);
+                self.visit_description_relation(description, &tail.selbri);
                 if let Some(clauses) = &tail.relative_clauses {
                     self.visit_relative_clause_list(argument_id, argument_id, clauses);
                 }
@@ -6119,7 +6136,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             empty |= ids.is_empty();
             for id in ids {
                 let site = self.places.assignments[id.0].sumti;
-                if indexed_koha(self.index, site) != Some(Cmavo::Ziho) {
+                if matches!(
+                    self.index.node(site.0),
+                    Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
+                ) {
+                    empty = true;
+                } else if indexed_koha(self.index, site) != Some(Cmavo::Ziho) {
                     sites.push(site.0);
                 }
             }
@@ -9680,6 +9702,31 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn selections_leave_each_description_separately() {
+        let input = "mi klama do .i lo go'i ku .e lo se go'i ku melbi";
+        let p = places_for(input);
+        for (description, target) in [("lo go'i ku", "mi"), ("lo se go'i ku", "do")] {
+            assert!(
+                p.references
+                    .iter()
+                    .any(|e| e.kind == ReferenceKind::PlaceSelection
+                        && e.source == nth_span_key(input, description, 0)
+                        && e.target
+                            == FixtureReferenceTarget::ResolvedNode {
+                                node: nth_span_key(input, target, 0)
+                            }),
+                "{description}"
+            );
+        }
+        assert!(p.assignments.iter().any(|a| a.sumti
+            == nth_span_key(input, "lo go'i ku .e lo se go'i ku", 0)
+            && a.frame_node == nth_span_key(input, "melbi", 0)
+            && a.slot == FixturePlaceSlot::Numbered { place: 1 }));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn selection_keeps_distinct_sites_and_empty_tails() {
         for (input, words, empty) in [
             (
@@ -9694,6 +9741,16 @@ mod tests {
             ),
             (
                 "mi klama ti gi'e tavla .i lo se go'i ku melbi",
+                &[("ti", 0)],
+                true,
+            ),
+            (
+                "mi klama ti gi'e tavla fe ku .i lo se go'i ku melbi",
+                &[("ti", 0)],
+                true,
+            ),
+            (
+                "mi klama ti gi'e tavla fe .i lo se go'i ku melbi",
                 &[("ti", 0)],
                 true,
             ),
@@ -9793,6 +9850,10 @@ mod tests {
         for (input, reason) in [
             (
                 "mi nelci lo klama be ta be'o cei broda ku .i lo se broda ku melbi",
+                "place value unspecified",
+            ),
+            (
+                "mi klama fe ku .i lo se go'i ku melbi",
                 "place value unspecified",
             ),
             ("mi klama .i lo se go'i ku melbi", "place value unspecified"),
