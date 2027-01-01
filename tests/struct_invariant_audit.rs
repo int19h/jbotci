@@ -2462,6 +2462,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:UseProjection",
+        "NonZeroU8 ensures a positive rank. Only the place analysis can check the origin frame.",
+    ),
+    (
         "apps/jbotci/tests/excerpt_sweep.rs:SweepOutput",
         "The sweep compares every exit status and pair of output streams.",
     ),

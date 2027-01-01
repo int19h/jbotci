@@ -671,6 +671,7 @@ pub fn analyze_generated_references<'tree>(
     let discourse_references = DiscourseReferences::analyze_generated(
         &syntax_index,
         &place_analysis,
+        &link_masks,
         syntax,
         cancellation,
     )?;
@@ -774,9 +775,20 @@ impl PlaceAnalysis {
     }
 }
 
+/// The base of a reused predicate. The assignment itself keeps the
+/// frame and rank at the use (CLL §§7.5–7.6 and int19h/cll#658).
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct UseProjection {
+    pub origin: SelbriPlaceFrameId,
+    pub place: NonZeroU8,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct DiscourseReferences {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    projections: HashMap<SumtiPlaceAssignmentId, UseProjection>,
     edges: Vec<ReferenceEdge>,
 }
 
@@ -865,6 +877,8 @@ pub struct FixtureSumtiAssignment {
     pub source: AssignmentSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<JoinReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<UseProjection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1037,6 +1051,7 @@ fn generated_fixture_assignment(
             .and_then(|term| fixture_span_key_for_generated_node(&analysis.syntax_index, term.0)),
         source: assignment.source,
         reading: assignment.reading,
+        projection: analysis.discourse_references.projection(assignment.id),
     })
 }
 
@@ -1172,16 +1187,31 @@ fn fixture_span_key_for_generated_node(
 impl DiscourseReferences {
     #[requires(true)]
     #[ensures(true)]
+    pub fn projection(&self, id: SumtiPlaceAssignmentId) -> Option<UseProjection> {
+        self.projections.get(&id).copied()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn dictionary_slot(&self, assignment: &SumtiPlaceAssignment) -> PlaceSlot {
+        self.projection(assignment.id)
+            .map_or(assignment.slot, |p| numbered_slot(p.place))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn analyze_generated<'tree>(
         index: &GeneratedSyntaxIndex<'tree>,
         places: &PlaceAnalysis,
+        link_masks: &HashMap<SelbriPlaceFrameId, [u64; 4]>,
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
         if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
-        let mut builder = GeneratedDiscourseReferenceBuilder::new(index, places, cancellation);
+        let mut builder =
+            GeneratedDiscourseReferenceBuilder::new(index, places, link_masks, cancellation);
         {
             let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
                 "semantics.discourse",
@@ -4944,6 +4974,9 @@ fn generated_prenex_binding_should_skip_node(node: GeneratedSyntaxNodeRef<'_>) -
 struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     places: &'index PlaceAnalysis,
+    link_masks: &'index HashMap<SelbriPlaceFrameId, [u64; 4]>,
+    bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
+    projections: HashMap<SumtiPlaceAssignmentId, UseProjection>,
     edges: Vec<ReferenceEdge>,
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
     cei_bridi_bindings: HashMap<CeiLabel, BridiNodeId>,
@@ -4979,11 +5012,15 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     fn new(
         index: &'index GeneratedSyntaxIndex<'tree>,
         places: &'index PlaceAnalysis,
+        link_masks: &'index HashMap<SelbriPlaceFrameId, [u64; 4]>,
         cancellation: &CancellationToken,
     ) -> Self {
         Self {
             index,
             places,
+            link_masks,
+            bindings: HashMap::new(),
+            projections: HashMap::new(),
             edges: Vec::new(),
             koha_bindings: HashMap::new(),
             cei_bridi_bindings: HashMap::new(),
@@ -5026,7 +5063,10 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         if self.cancellation.is_cancelled_exit() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
-        Ok(DiscourseReferences { edges: self.edges })
+        Ok(DiscourseReferences {
+            edges: self.edges,
+            projections: self.projections,
+        })
     }
 
     #[requires(true)]
@@ -6292,17 +6332,29 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn visit_tanru_unit_atom_base(&mut self, unit: &'tree generated::TanruUnitAtomBaseSyntax) {
-        match unit {
+    fn visit_tanru_unit_atom_base(&mut self, base: &'tree generated::TanruUnitAtomBaseSyntax) {
+        match base {
             generated::TanruUnitAtomBaseSyntax::ProBridiTanruUnit(unit) => {
-                self.resolve_goha_source(self.raw_for_node(unit), unit.goha.value.cmavo());
+                self.resolve_goha_source(
+                    self.raw_for_node(base),
+                    self.raw_for_node(unit),
+                    unit.goha.value.cmavo(),
+                );
             }
             generated::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(unit) => {
-                self.resolve_goha_source(self.raw_for_node(unit), unit.0.value.cmavo());
+                self.resolve_goha_source(
+                    self.raw_for_node(base),
+                    self.raw_for_node(unit),
+                    unit.0.value.cmavo(),
+                );
             }
             generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit) => {
                 if let Some(label) = CeiLabel::from_broda_word_like(unit.0.value.core_word()) {
-                    self.resolve_broda_source(self.raw_for_node(unit), label);
+                    self.resolve_broda_source(
+                        self.raw_for_node(base),
+                        self.raw_for_node(unit),
+                        label,
+                    );
                 }
             }
             generated::TanruUnitAtomBaseSyntax::ScalarNegatedTanruUnit(unit) => {
@@ -6686,14 +6738,81 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn resolve_goha_source(&mut self, source: RawSyntaxNodeId, cmavo: Option<Cmavo>) {
+    fn bind_row(&mut self, base: RawSyntaxNodeId, target: RawSyntaxNodeId) {
+        let ([use_frame], [row]) = (
+            self.places.frames_for_node(base),
+            self.places.frames_for_node(target),
+        ) else {
+            return;
+        };
+        // An enclosing bridi can already have a CEI name. It is still
+        // being defined and cannot supply a completed row to itself.
+        if row >= use_frame {
+            return;
+        }
+        self.bindings.insert(*use_frame, *row);
+        for id in self.places.assignments_for_frame(*use_frame) {
+            let slot = self.places.assignments[id.0].slot;
+            if let PlaceSlot::Numbered(_) = slot
+                && let Some(origin) = self.dictionary_place(FramePlace { frame: *row, slot })
+            {
+                self.projections.insert(*id, origin);
+            }
+        }
+    }
+
+    #[requires(place.frame.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn dictionary_place(&self, mut place: FramePlace) -> Option<UseProjection> {
+        loop {
+            if let Some(next) = inner_place(&self.places.frames, self.link_masks, place).ok()? {
+                place = next;
+                continue;
+            }
+            let frame = &self.places.frames[place.frame.0];
+            if let Some(row) = self.bindings.get(&place.frame) {
+                place.frame = *row;
+            } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
+                &frame.propagation
+            {
+                let [only] = branches.as_slice() else {
+                    return None;
+                };
+                place.frame = *only;
+            } else {
+                let PlaceSlot::Numbered(rank) = place.slot else {
+                    return None;
+                };
+                return matches!(
+                    self.index.node(frame.node),
+                    Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_))
+                )
+                .then_some(UseProjection {
+                    origin: place.frame,
+                    place: rank,
+                });
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn resolve_goha_source(
+        &mut self,
+        base: RawSyntaxNodeId,
+        source: RawSyntaxNodeId,
+        cmavo: Option<Cmavo>,
+    ) {
         let Some(cmavo) = cmavo else {
             return;
         };
         match cmavo {
             Cmavo::Gohi => {
-                let target = self
-                    .predicate_mention_target_by_recency(1)
+                let prior = self.predicate_mention_target_by_recency(1);
+                if let Some(node) = prior {
+                    self.bind_row(base, node);
+                }
+                let target = prior
                     .map(target_resolved_node)
                     .unwrap_or_else(|| target_unresolved("go'i has no prior bridi"));
                 self.add_edge(
@@ -6767,6 +6886,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 if let Some(label) = CeiLabel::from_buha_cmavo(cmavo)
                     && let Some(target) = self.cei_bridi_bindings.get(&label).copied()
                 {
+                    self.bind_row(base, target.0);
                     self.add_edge(
                         ReferenceKind::BrodaSeries,
                         source,
@@ -6781,8 +6901,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn resolve_broda_source(&mut self, source: RawSyntaxNodeId, label: CeiLabel) {
+    fn resolve_broda_source(
+        &mut self,
+        base: RawSyntaxNodeId,
+        source: RawSyntaxNodeId,
+        label: CeiLabel,
+    ) {
         if let Some(target) = self.cei_bridi_bindings.get(&label).copied() {
+            self.bind_row(base, target.0);
             self.add_edge(
                 ReferenceKind::BrodaSeries,
                 source,
@@ -9522,6 +9648,45 @@ mod tests {
             ),
         ] {
             assert_joined(input, expected);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reuse_keeps_use_ranks_and_dictionary_origins() {
+        assert!(
+            places_for("go'i .i do go'i")
+                .assignments
+                .iter()
+                .all(|a| a.projection.is_none())
+        );
+        for (input, first) in [
+            ("mi klama be ta ti .i do go'i tu", 1),
+            ("mi klama be ta be'o cei broda ti .i do broda tu", 1),
+            ("mi se klama be ta be'o cei broda ti .i do broda tu", 2),
+        ] {
+            let p = places_for(input);
+            let sites = p
+                .assignments
+                .iter()
+                .filter_map(|a| {
+                    let origin = a.projection?;
+                    assert_eq!(
+                        p.frames[origin.origin.0].node,
+                        nth_span_key(input, "klama", 0)
+                    );
+                    let FixturePlaceSlot::Numbered { place } = a.slot else {
+                        panic!()
+                    };
+                    Some((
+                        &input[a.sumti.offset..a.sumti.offset + a.sumti.length],
+                        place,
+                        origin.place.get(),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sites, [("do", 1, first), ("tu", 2, 3)], "{input}");
         }
     }
 

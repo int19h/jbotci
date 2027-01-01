@@ -311,7 +311,7 @@ impl ReferenceDisplayModel {
             incoming_by_node: BTreeMap::new(),
             outgoing_by_node: BTreeMap::new(),
         };
-        model.add_place_annotations(analysis, source, options, &source_names);
+        model.add_place_annotations(analysis, tree, source, options, &source_names);
         model.add_discourse_annotations(analysis, tree, &source_names);
         model
     }
@@ -357,6 +357,7 @@ impl ReferenceDisplayModel {
     fn add_place_annotations<'tree, A>(
         &mut self,
         analysis: &A,
+        tree: &TreeValue,
         source: &str,
         options: TreeRenderOptions,
         source_names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
@@ -379,6 +380,15 @@ impl ReferenceDisplayModel {
                 continue;
             };
             let base_name = source_name.name.clone();
+            let lookup_word = analysis
+                .place_analysis()
+                .assignments_for_frame(frame.id)
+                .iter()
+                .find_map(|id| analysis.discourse_references().projection(*id))
+                .and_then(|p| analysis.place_analysis().frame(p.origin))
+                .and_then(|origin| word_for_syntax_id(tree, origin.node))
+                .map(|word| canonicalize_text(&word.text))
+                .unwrap_or_else(|| source_name.lookup_word.clone());
             self.outgoing_by_node
                 .entry(source_node)
                 .or_default()
@@ -388,7 +398,7 @@ impl ReferenceDisplayModel {
                         frame: frame.id,
                         source_node,
                         display_word: source_name.display_word.clone(),
-                        lookup_word: source_name.lookup_word.clone(),
+                        lookup_word: lookup_word.clone(),
                     }),
                 }));
             for assignment_id in analysis.place_analysis().assignments_for_frame(frame.id) {
@@ -411,7 +421,7 @@ impl ReferenceDisplayModel {
                             source_node,
                             target_node: assignment.sumti.0,
                             display_word: source_name.display_word.clone(),
-                            lookup_word: source_name.lookup_word.clone(),
+                            lookup_word: lookup_word.clone(),
                         }),
                     }));
             }
@@ -1032,7 +1042,8 @@ fn reference_slot_name_for_assignment<'tree, A>(
 where
     A: ReferenceAnalysisView<'tree>,
 {
-    let slot = governed_termset_display_slot(analysis, assignment).unwrap_or(assignment.slot);
+    let slot = governed_termset_display_slot(analysis, assignment)
+        .unwrap_or_else(|| analysis.discourse_references().dictionary_slot(assignment));
     analysis
         .syntax_index()
         .reference_slot_name_for_place_slot(slot, source, options)

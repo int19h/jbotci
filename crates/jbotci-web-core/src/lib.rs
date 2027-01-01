@@ -1813,7 +1813,7 @@ fn generated_reference_tooltip_for_marker(
                     .place_analysis
                     .assignment(SumtiPlaceAssignmentId(*assignment))?;
                 word = Some(lookup_word);
-                slots.push(assignment.slot);
+                slots.push(analysis.discourse_references.dictionary_slot(assignment));
             }
             (
                 ReferenceMarkerRole::Reference,
@@ -1832,9 +1832,9 @@ fn generated_reference_tooltip_for_marker(
                     else {
                         continue;
                     };
-                    slots.push(assignment.slot);
+                    slots.push(analysis.discourse_references.dictionary_slot(assignment));
                     let slot = generated_reference_slot_label_for_place_slot(
-                        assignment.slot,
+                        analysis.discourse_references.dictionary_slot(assignment),
                         analysis,
                         source,
                         options,
@@ -11853,6 +11853,24 @@ mod tests {
         assert!(referents.contains("k<1>"));
         assert!(references.contains("k"));
         assert!(references.contains("b"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reuse_blocks_keep_the_use_and_look_up_the_origin() {
+        let success = parse_success("mi klama be ta ti .i do go'i tu");
+        let marker = success.blocks_layout.blocks.iter()
+            .flat_map(|block| &block.ref_markers)
+            .find(|marker| {
+                marker.label.latin_text().ends_with("<3>") &&
+                marker.sources.iter().any(|source| {
+                    matches!(source.as_data(),
+                        data!(ReferenceMarkerSource::PlaceAssignment { display_word, lookup_word, .. })
+                            if display_word == "go'i" && lookup_word == "klama")
+                })
+            }).unwrap();
+        assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [3]);
     }
 
     #[test]
