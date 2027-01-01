@@ -1265,6 +1265,9 @@ fn reference_label_text(label: &ReferenceLabel, orthography: GentufaOrthography)
         output.push_str(&reference_slot_display_text(slot, orthography));
         output.push('⟩');
     }
+    if label.choice.is_some() {
+        output.push('?');
+    }
     if label.join.as_ref().is_some_and(|j| j.close) {
         output.push(']');
     }

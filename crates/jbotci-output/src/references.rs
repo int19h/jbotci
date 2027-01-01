@@ -94,6 +94,7 @@ fn join_label(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[invariant(true)]
 pub struct ReferenceName {
+    pub choice: Option<String>,
     pub join: Option<JoinLabel>,
     pub stem: String,
     pub stem_kind: WordKind,
@@ -312,7 +313,7 @@ impl ReferenceDisplayModel {
             outgoing_by_node: BTreeMap::new(),
         };
         model.add_place_annotations(analysis, tree, source, options, &source_names);
-        model.add_discourse_annotations(analysis, tree, &source_names);
+        model.add_discourse_annotations(analysis, tree, source, &source_names);
         model
     }
 
@@ -434,44 +435,64 @@ impl ReferenceDisplayModel {
         &mut self,
         analysis: &A,
         tree: &TreeValue,
+        source: &str,
         source_names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
     ) where
         A: ReferenceAnalysisView<'tree>,
     {
         for edge in analysis.discourse_references().edges() {
-            let Some(target) = resolved_reference_target_node(analysis, &edge.target) else {
-                continue;
+            let targets = reference_targets(analysis, &edge.target);
+            let choice = if matches!(edge.target, ReferenceTarget::AmbiguousNodes(_)) {
+                let mut hints = Vec::new();
+                for &id in targets {
+                    if let Some(meta) = analysis.syntax_index().metadata(id)
+                        && let (Some(first), Some(last)) =
+                            (&meta.first_source_span, &meta.last_source_span)
+                        && let Some(text) = source.get(first.byte_start..last.byte_end)
+                    {
+                        hints.push(format!("{text} [{}..{}]", first.char_start, last.char_end));
+                    }
+                }
+                if edge.includes_unspecified {
+                    hints.push("unspecified".to_owned());
+                }
+                Some(hints.join(" / "))
+            } else {
+                None
             };
-            if !contains_syntax_id(tree, target) {
-                continue;
+            for &target in targets {
+                if !contains_syntax_id(tree, target) {
+                    continue;
+                }
+                let Some(source_name) = source_names.get(&edge.source).cloned() else {
+                    continue;
+                };
+                let source_name = source_name.into_data();
+                let mut name = source_name.name;
+                name.choice = choice.clone();
+                name.slot = reference_slot_for_discourse_edge_kind(edge.kind.clone());
+                // Both ends get the same record, so each end knows the edge that
+                // joins it to the other.
+                let annotation = new!(RichReferenceAnnotation {
+                    name,
+                    source: new!(ReferenceAnnotationSource::DiscourseEdge {
+                        edge: edge.id,
+                        kind: edge.kind,
+                        source_node: edge.source,
+                        target_node: target,
+                        display_word: source_name.display_word,
+                        lookup_word: source_name.lookup_word,
+                    }),
+                });
+                self.outgoing_by_node
+                    .entry(edge.source)
+                    .or_default()
+                    .push(annotation.clone());
+                self.incoming_by_node
+                    .entry(target)
+                    .or_default()
+                    .push(annotation);
             }
-            let Some(source_name) = source_names.get(&edge.source).cloned() else {
-                continue;
-            };
-            let source_name = source_name.into_data();
-            let mut name = source_name.name;
-            name.slot = reference_slot_for_discourse_edge_kind(edge.kind.clone());
-            // Both ends get the same record, so each end knows the edge that
-            // joins it to the other.
-            let annotation = new!(RichReferenceAnnotation {
-                name,
-                source: new!(ReferenceAnnotationSource::DiscourseEdge {
-                    edge: edge.id,
-                    kind: edge.kind,
-                    source_node: edge.source,
-                    target_node: target,
-                    display_word: source_name.display_word,
-                    lookup_word: source_name.lookup_word,
-                }),
-            });
-            self.outgoing_by_node
-                .entry(edge.source)
-                .or_default()
-                .push(annotation.clone());
-            self.incoming_by_node
-                .entry(target)
-                .or_default()
-                .push(annotation);
         }
     }
 }
@@ -669,10 +690,10 @@ where
         }
     }
     for edge in analysis.discourse_references().edges() {
-        let Some(target) = resolved_reference_target_node(analysis, &edge.target) else {
-            continue;
-        };
-        if !contains_syntax_id(tree, target) {
+        if !reference_targets(analysis, &edge.target)
+            .iter()
+            .any(|&target| contains_syntax_id(tree, target))
+        {
             continue;
         }
         let is_pro_cmavo = edge.kind != ReferenceKind::BrodaSeries
@@ -944,6 +965,7 @@ fn number_sources(
                 source.node,
                 new!(ReferenceSourceName {
                     name: ReferenceName {
+                        choice: None,
                         join: None,
                         stem: prefix.to_owned(),
                         stem_kind: source.word.kind,
@@ -962,22 +984,21 @@ fn number_sources(
 
 #[requires(true)]
 #[ensures(true)]
-fn resolved_reference_target_node<'tree, A>(
-    analysis: &A,
-    target: &ReferenceTarget,
-) -> Option<RawSyntaxNodeId>
+fn reference_targets<'a, 'tree, A>(
+    analysis: &'a A,
+    target: &'a ReferenceTarget,
+) -> &'a [RawSyntaxNodeId]
 where
     A: ReferenceAnalysisView<'tree>,
 {
     match target {
-        ReferenceTarget::ResolvedNode(node) => Some(*node),
+        ReferenceTarget::ResolvedNode(node) => std::slice::from_ref(node),
         ReferenceTarget::ResolvedFrame(frame) => analysis
             .place_analysis()
             .frame(*frame)
-            .map(|frame| frame.node),
-        ReferenceTarget::AmbiguousNodes(_)
-        | ReferenceTarget::Unresolved(_)
-        | ReferenceTarget::Vague(_) => None,
+            .map_or(&[], |f| std::slice::from_ref(&f.node)),
+        ReferenceTarget::AmbiguousNodes(nodes) => nodes,
+        ReferenceTarget::Unresolved(_) | ReferenceTarget::Vague(_) => &[],
     }
 }
 

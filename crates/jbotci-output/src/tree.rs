@@ -3550,6 +3550,9 @@ impl TreeRenderer<'_> {
                 output.push_str(&self.punctuation_token(self.glyphs.slot_close()));
             }
         }
+        if name.choice.is_some() {
+            output.push('?');
+        }
         output
     }
 
@@ -5101,6 +5104,15 @@ mod tests {
         assert!(output.contains("Cmavo \"ri\" →ri₁"), "{output}");
         let output = render_refs_with_options("mi ta'i do klama", options);
         assert!(output.contains("k⟨ta'i⟩→ Cmavo \"do\""), "{output}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn selection_marks_each_alternative_and_one_source() {
+        let text = render_refs("mi klama ti gi'e tavla ta .i lo se go'i ku melbi", false);
+        assert_eq!(text.matches("?→").count(), 2, "{text}");
+        assert_eq!(text.matches('?').count(), 3, "{text}");
     }
 
     #[test]

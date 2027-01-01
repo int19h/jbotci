@@ -1045,7 +1045,7 @@ pub(super) fn render_ref_marker(
                 button {
                     r#type: "button",
                     class: "reference-tooltip-trigger",
-                    "data-reading": marker.label.join.as_ref().map(|j|j.hint.clone()),
+                    "data-reading": marker.label.choice.clone().or_else(||marker.label.join.as_ref().map(|j|j.hint.clone())),
                     aria_expanded: reference_tooltip_matches_marker(marker, &hover_state.cards_open),
                     aria_controls: "reference-tooltip-overlay",
                     aria_haspopup: "dialog",
@@ -1421,6 +1421,7 @@ pub(super) fn render_reference_label(
                     if let Some(text) = slot_text.as_deref() {
                         mtext { "⟨{text}⟩" }
                     }
+                    if label.choice.is_some() {mtext { "?" }}
                     if label.join.as_ref().is_some_and(|j|j.close) {mtext { "]" }}
                 }
             }

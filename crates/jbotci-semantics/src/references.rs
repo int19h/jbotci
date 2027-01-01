@@ -456,6 +456,8 @@ pub enum ReferenceRule {
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReferenceEdge {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub includes_unspecified: bool,
     pub id: ReferenceEdgeId,
     pub kind: ReferenceKind,
     pub source: RawSyntaxNodeId,
@@ -898,6 +900,8 @@ pub struct FixtureSelbriPlace {
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
 pub struct FixtureReferenceEdge {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub includes_unspecified: bool,
     pub kind: ReferenceKind,
     pub source: FixtureSpanKey,
     pub target: FixtureReferenceTarget,
@@ -1084,6 +1088,7 @@ fn generated_fixture_reference_edge(
     edge: &ReferenceEdge,
 ) -> Option<FixtureReferenceEdge> {
     Some(FixtureReferenceEdge {
+        includes_unspecified: edge.includes_unspecified,
         kind: edge.kind,
         source: fixture_span_key_for_generated_node(&analysis.syntax_index, edge.source)?,
         target: generated_fixture_reference_target(analysis, &edge.target)?,
@@ -6207,55 +6212,73 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let Some(&row) = self.bindings.get(&place.frame) else {
             return;
         };
-        if let Some(target) = self.selected_site(FramePlace {
-            frame: row,
-            slot: place.slot,
-        }) {
-            self.add_edge(
-                ReferenceKind::PlaceSelection,
-                argument.0,
-                target,
-                ReferenceRule::SelectedBridiPlace,
-            );
-        }
+        self.select_sites(
+            argument,
+            FramePlace {
+                frame: row,
+                slot: place.slot,
+            },
+        );
     }
 
-    // A written value replaces the inherited one at this use only.
-    // Follow an earlier binding only if this rank was left open (CLL 7.26, 7.41).
-    #[requires(place.frame.0 < self.places.frames.len())]
+    // Follow each bridi tail separately. A written site replaces the
+    // inherited value only on that path (CLL 7.26, 7.41 and int19h/cll#658).
+    #[requires(start.frame.0 < self.places.frames.len())]
     #[ensures(true)]
-    fn selected_site(&self, mut place: FramePlace) -> Option<ReferenceTarget> {
-        loop {
-            match self
-                .places
-                .assignments_for_frame_slot(place.frame, place.slot)
+    fn select_sites(&mut self, argument: SumtiNodeId, start: FramePlace) {
+        let mut pending = vec![start];
+        let mut sites = Vec::new();
+        let mut empty = false;
+        while let Some(place) = pending.pop() {
+            let frame = &self.places.frames[place.frame.0];
+            if frame.kind != PlaceFrameKind::ConnectiveBranching
+                && let PlaceFramePropagation::ConnectiveBranches { branches } = &frame.propagation
             {
-                [id] => {
-                    let site = self.places.assignments[id.0].sumti;
-                    return Some(if indexed_koha(self.index, site) == Some(Cmavo::Ziho) {
-                        target_unresolved("place deleted")
-                    } else {
-                        target_resolved_node(site.0)
-                    });
-                }
-                [] => {}
-                _ => return None,
+                pending.extend(branches.iter().map(|&frame| FramePlace {
+                    frame,
+                    slot: place.slot,
+                }));
+                continue;
             }
-            if let Some(inner) = inner_place(&self.places.frames, self.link_masks, place).ok()? {
-                place = inner;
+            let ids = self
+                .places
+                .assignments_for_frame_slot(place.frame, place.slot);
+            if !ids.is_empty() {
+                for id in ids {
+                    let site = self.places.assignments[id.0].sumti;
+                    if indexed_koha(self.index, site) != Some(Cmavo::Ziho) {
+                        sites.push(site.0);
+                    }
+                }
             } else if let Some(&row) = self.bindings.get(&place.frame) {
-                place.frame = row;
-            } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
-                &self.places.frames[place.frame.0].propagation
-            {
-                let [only] = branches.as_slice() else {
-                    return None;
-                };
-                place.frame = *only;
+                pending.push(FramePlace {
+                    frame: row,
+                    slot: place.slot,
+                });
             } else {
-                return Some(target_unresolved("place value unspecified"));
+                match inner_place(&self.places.frames, self.link_masks, place) {
+                    Ok(Some(inner)) => pending.push(inner),
+                    Ok(None) => empty = true,
+                    Err(_) => return,
+                }
             }
         }
+        sites.sort_by_key(|&node| self.index.metadata(node).map(|m| m.preorder));
+        sites.dedup();
+        let includes_unspecified = empty && !sites.is_empty();
+        let target = match sites.as_slice() {
+            [] if empty => target_unresolved("place value unspecified"),
+            [] => target_unresolved("place deleted"),
+            [only] if !empty => target_resolved_node(*only),
+            _ => ReferenceTarget::AmbiguousNodes(sites),
+        };
+        self.push_edge(
+            ReferenceKind::PlaceSelection,
+            argument.0,
+            target,
+            ReferenceRule::SelectedBridiPlace,
+            includes_unspecified,
+        );
     }
 
     #[requires(true)]
@@ -7004,8 +7027,22 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         target: ReferenceTarget,
         rule: ReferenceRule,
     ) {
+        self.push_edge(kind, source, target, rule, false);
+    }
+
+    #[requires(!includes_unspecified || matches!(target, ReferenceTarget::AmbiguousNodes(_)))]
+    #[ensures(self.edges.len() == old(self.edges.len()) + 1)]
+    fn push_edge(
+        &mut self,
+        kind: ReferenceKind,
+        source: RawSyntaxNodeId,
+        target: ReferenceTarget,
+        rule: ReferenceRule,
+        includes_unspecified: bool,
+    ) {
         let id = ReferenceEdgeId(self.edges.len());
         self.edges.push(ReferenceEdge {
+            includes_unspecified,
             id,
             kind,
             source,
@@ -9731,6 +9768,60 @@ mod tests {
             ),
         ] {
             assert_joined(input, expected);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn selection_keeps_distinct_sites_and_empty_tails() {
+        for (input, words, empty) in [
+            (
+                "mi klama ti gi'e tavla ta .i lo se go'i ku melbi",
+                &[("ti", 0), ("ta", 1)][..],
+                false,
+            ),
+            (
+                "mi klama ti gi'e tavla ti .i lo se go'i ku melbi",
+                &[("ti", 0), ("ti", 1)],
+                false,
+            ),
+            (
+                "mi klama ti gi'e tavla .i lo se go'i ku melbi",
+                &[("ti", 0)],
+                true,
+            ),
+            (
+                "mi klama ti gi'e tavla zi'o .i lo se go'i ku melbi",
+                &[("ti", 0)],
+                false,
+            ),
+            (
+                "mi klama je tavla ti .i lo se go'i ku melbi",
+                &[("ti", 0)],
+                false,
+            ),
+        ] {
+            let p = places_for(input);
+            let edges = p
+                .references
+                .iter()
+                .filter(|e| e.kind == ReferenceKind::PlaceSelection)
+                .collect::<Vec<_>>();
+            assert_eq!(edges.len(), 1, "{input}");
+            let nodes = words
+                .iter()
+                .map(|&(word, n)| nth_span_key(input, word, n))
+                .collect::<Vec<_>>();
+            assert_eq!(edges[0].includes_unspecified, empty, "{input}");
+            let expected = if nodes.len() == 1 && !empty {
+                FixtureReferenceTarget::ResolvedNode {
+                    node: nodes[0].clone(),
+                }
+            } else {
+                FixtureReferenceTarget::AmbiguousNodes { nodes }
+            };
+            assert_eq!(edges[0].target, expected, "{input}");
         }
     }
 

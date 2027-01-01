@@ -11858,6 +11858,48 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn selection_blocks_share_one_edge_and_list_the_sites() {
+        for (input, hint, count) in [
+            (
+                "mi klama ti gi'e tavla ta .i lo se go'i ku melbi",
+                "ti [9..11] / ta [23..25]",
+                2,
+            ),
+            (
+                "mi klama ti gi'e tavla .i lo se go'i ku melbi",
+                "ti [9..11] / unspecified",
+                1,
+            ),
+        ] {
+            let success = parse_success(input);
+            let markers = success
+                .blocks_layout
+                .blocks
+                .iter()
+                .flat_map(|b| &b.ref_markers)
+                .filter(|m| m.label.choice.is_some())
+                .collect::<Vec<_>>();
+            assert_eq!(markers.len(), count + 1, "{input}");
+            let mut ids = Vec::new();
+            for marker in markers {
+                assert_eq!(marker.label.choice.as_deref(), Some(hint));
+                assert!(marker.label.latin_text().ends_with('?'));
+                for source in &marker.sources {
+                    let data!(ReferenceMarkerSource::DiscourseEdge { edge, .. }) = source.as_data()
+                    else {
+                        panic!()
+                    };
+                    ids.push(*edge);
+                }
+            }
+            assert_eq!(ids.len(), count * 2);
+            assert!(ids.windows(2).all(|pair| pair[0] == pair[1]));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn selection_tooltip_names_the_inherited_site() {
         let success = parse_success("mi klama be ta ti .i do go'i .i lo se go'i ku melbi");
         assert!(

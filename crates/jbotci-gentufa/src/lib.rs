@@ -101,6 +101,8 @@ pub struct WebSourceRange {
 #[serde(rename_all = "kebab-case")]
 pub struct ReferenceLabel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<jbotci_output::JoinLabel>,
     pub stem: String,
     pub stem_kind: WordKind,
@@ -118,6 +120,7 @@ impl ReferenceLabel {
         slot: Option<ReferenceSlotLabel>,
     ) -> Self {
         new!(ReferenceLabel {
+            choice: None,
             join: None,
             stem: stem.to_owned(),
             stem_kind,
@@ -138,6 +141,9 @@ impl ReferenceLabel {
             text.push('<');
             text.push_str(&slot.text());
             text.push('>');
+        }
+        if self.choice.is_some() {
+            text.push('?');
         }
         text
     }
@@ -4038,6 +4044,7 @@ fn reference_kind_for_label(label: &ReferenceLabel) -> ReferenceMarkerKind {
 #[ensures(ret.stem == label.stem)]
 pub fn reference_label_from_output(label: &OutputReferenceName) -> ReferenceLabel {
     new!(ReferenceLabel {
+        choice: label.choice.clone(),
         join: label.join.clone(),
         stem: label.stem.clone(),
         stem_kind: label.stem_kind,
