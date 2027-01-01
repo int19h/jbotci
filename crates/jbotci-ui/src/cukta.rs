@@ -332,8 +332,8 @@ pub(super) fn render_cukta_page(
                 onmouseleave: move |_| toc_resize.set(None),
                 aside {
                     class: "cll-sidebar",
-                    onmouseleave: move |_| {
-                        if toc_hides_on_leave {
+                    onpointerleave: move |event| {
+                        if reference_pointer_hovers(&event.pointer_type()) && toc_hides_on_leave {
                             toc_overlay_visible.set(false);
                         }
                     },
@@ -343,8 +343,8 @@ pub(super) fn render_cukta_page(
                         title: "{toc_button_title}",
                         aria_label: "{toc_button_title}",
                         aria_pressed: pressed_attr(toc_button_state == CuktaTocButtonState::PinnedVisible),
-                        onmouseenter: move |_| {
-                            if toc_button_state == CuktaTocButtonState::Hidden {
+                        onpointerenter: move |event| {
+                            if reference_pointer_hovers(&event.pointer_type()) && toc_button_state == CuktaTocButtonState::Hidden {
                                 toc_overlay_visible.set(true);
                             }
                         },
@@ -359,8 +359,8 @@ pub(super) fn render_cukta_page(
                     }
                     div {
                         class: "cll-toc-popup",
-                        onmouseenter: move |_| {
-                            if toc_button_state == CuktaTocButtonState::Hidden {
+                        onpointerenter: move |event| {
+                            if reference_pointer_hovers(&event.pointer_type()) && toc_button_state == CuktaTocButtonState::Hidden {
                                 toc_overlay_visible.set(true);
                             }
                         },
