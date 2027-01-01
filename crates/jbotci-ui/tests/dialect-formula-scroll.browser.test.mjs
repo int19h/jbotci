@@ -399,10 +399,40 @@ function assertAtStart(state, label, { allowPaddingScroll = false } = {}) {
 }
 
 async function moveToEnd(page, ta) {
+  await ta.evaluate((element) => { delete element.__testEndPosition; });
   await ta.click({ position: { x: 10, y: 15 } });
   await ta.press("Home");
   await ta.press("End");
-  await painted(page);
+  await page.waitForFunction(() => {
+    const ta = document.querySelector(".gentufa-dialect-formula-input");
+    const wrap = document.querySelector(".gentufa-dialect-formula-wrap");
+    const viewport = document.querySelector(".gentufa-dialect-formula-viewport");
+    const pre = document.querySelector(".gentufa-dialect-formula-highlight");
+    const style = getComputedStyle(wrap);
+    const scroller = ["auto", "scroll"].includes(style.overflowX) ? wrap : ta;
+    const bounds = (viewport || wrap).getBoundingClientRect();
+    const left = bounds.left + (viewport ? 0 : parseFloat(style.borderLeftWidth));
+    const right = bounds.right - (viewport ? 0 : parseFloat(style.borderRightWidth));
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    let remaining = ta.value.length;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (remaining > 0 && remaining <= node.textContent.length) {
+        const range = document.createRange();
+        range.setStart(node, remaining - 1);
+        range.setEnd(node, remaining);
+        const rect = range.getBoundingClientRect();
+        const current = [scroller.scrollLeft, rect.left, rect.right];
+        const previous = ta.__testEndPosition;
+        ta.__testEndPosition = current;
+        return previous && current.every((value, index) => Math.abs(value - previous[index]) < 0.01) &&
+          ta.selectionStart === ta.value.length &&
+          (scroller.scrollWidth <= scroller.clientWidth || scroller.scrollLeft > 0) &&
+          rect.left >= left - 0.5 && rect.right <= right + 0.5;
+      }
+      remaining -= node.textContent.length;
+    }
+    return false;
+  });
 }
 
 test("dialect formula and Settings dialect editor keep colored copy aligned", async (t) => {
