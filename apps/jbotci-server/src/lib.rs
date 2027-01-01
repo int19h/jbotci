@@ -4302,6 +4302,14 @@ mod tests {
         );
 
         let gimfihi_schema = tool_input_schema(tools_array, "gimfihi");
+        let gimfihi = tools_array
+            .iter()
+            .find(|tool| tool["name"] == "gimfihi")
+            .unwrap();
+        assert_eq!(
+            gimfihi["description"],
+            "Propose Lojban roots from weighted IPA sources. The scorer defaults to classic. Choose phonetic for the alternative. Use show-collisions to inspect rejected roots. For instructions use the installed gismu-making skill or, if absent, read skill://gismu-making/SKILL.md once. Use vlacku for existing words."
+        );
         assert_string_enum_property(gimfihi_schema, "format", &["table", "json"]);
         assert_string_enum_property(
             gimfihi_schema,
@@ -4310,6 +4318,15 @@ mod tests {
         );
         // Sources are a typed array of objects, fully inlined (no `$ref`).
         let gimfihi_source = &gimfihi_schema["properties"]["sources"]["items"];
+        let word_description = gimfihi_source["properties"]["word"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(word_description.starts_with("Supply the pronunciation in phonetic IPA using the supported inventory. Include positional sound changes. Drop grammatical endings where appropriate (Spanish *gato* → `ɡat`). The tool rejects `ə`."));
+        assert!(
+            word_description.ends_with(
+                "Reason carefully about pronunciation. Ask for missing or uncertain IPA."
+            )
+        );
         assert!(gimfihi_source["properties"]["language"].is_object());
         assert!(gimfihi_source["properties"]["word"].is_object());
         assert!(gimfihi_source["properties"]["weight"].is_object());
@@ -5000,6 +5017,10 @@ mod tests {
             .iter()
             .find(|resource| resource["name"] == "lojban-grammar")
             .expect("grammar resource listed");
+        assert_eq!(
+            grammar["description"],
+            "Lojban EBNF grammar with a guide to its notation. Use gentufa to check actual input."
+        );
         let uri = grammar["uri"].as_str().expect("resource uri");
         assert!(
             grammar["description"]
@@ -5156,7 +5177,7 @@ Report unresolved links and distinguish a likely reading from a required one.
         )
         .await;
         let resources = list["result"]["resources"].as_array().unwrap();
-        assert_eq!(resources.len(), 3);
+        assert_eq!(resources.len(), 6);
         assert_eq!(resources[0]["uri"], "jbotci:///grammar/lojban.ebnf");
         let templates = response_json(
             post_json(
@@ -5199,6 +5220,73 @@ Report unresolved links and distinguish a likely reading from a required one.
             "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "skill://lojban/extra.md"}
         })).await).await;
         assert_eq!(unknown["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_gismu_skill_resources_and_examples() {
+        let app = router(test_config(test_static_dir()));
+        let skill = include_str!("../resources/skills/gismu-making/SKILL.md");
+        let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
+        assert!(skill.starts_with(prefix));
+        let listing = response_json(
+            post_json(
+                app.clone(),
+                "/mcp",
+                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"resources/list"}),
+            )
+            .await,
+        )
+        .await;
+        for (uri, name, expected) in [
+            ("skill://gismu-making/SKILL.md", "SKILL.md", skill),
+            (
+                "skill://gismu-making/references/presets.md",
+                "presets.md",
+                include_str!("../resources/skills/gismu-making/references/presets.md"),
+            ),
+            (
+                "skill://gismu-making/references/ipa-transcription.md",
+                "ipa-transcription.md",
+                include_str!("../resources/skills/gismu-making/references/ipa-transcription.md"),
+            ),
+        ] {
+            let resource = listing["result"]["resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["uri"] == uri)
+                .unwrap();
+            assert_eq!(resource["name"], name);
+            assert_eq!(resource["mimeType"], "text/markdown");
+            let read = response_json(post_json(app.clone(), "/mcp", serde_json::json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":uri}})).await).await;
+            assert_eq!(read["result"]["contents"][0]["text"], expected);
+            assert_eq!(read["result"]["contents"][0]["mimeType"], "text/markdown");
+        }
+        let unknown = response_json(post_json(app, "/mcp", serde_json::json!({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"skill://gismu-making/extra.md"}})).await).await;
+        assert_eq!(unknown["error"]["code"], -32602);
+        let parts: Vec<_> = skill.split("```").collect();
+        assert!(parts.len() > 1 && parts.len() % 2 == 1);
+        for block in parts.into_iter().skip(1).step_by(2) {
+            let json = block.strip_prefix("json\n").expect("JSON fence");
+            let mut value: serde_json::Value = serde_json::from_str(json).expect("strict JSON");
+            let request: ToolGimfihiRequest =
+                serde_json::from_value(value.clone()).expect("gimfihi request");
+            let output = jbotci_cli::run_tool_gimfihi(request, GimfihiSourceWordKind::Ipa).unwrap();
+            assert!(output.stdout_text().unwrap().contains("winner: katli"));
+            value["show-collisions"] = serde_json::json!(true);
+            value["count"] = serde_json::json!(512);
+            let request: ToolGimfihiRequest = serde_json::from_value(value).unwrap();
+            let output = jbotci_cli::run_tool_gimfihi(request, GimfihiSourceWordKind::Ipa).unwrap();
+            let text = output.stdout_text().unwrap();
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("katma")
+                        && line.contains("[~ katna: similar consonant]")),
+                "{text}"
+            );
+        }
     }
 
     #[tokio::test]

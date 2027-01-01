@@ -1,6 +1,6 @@
 # Transcribing source words as IPA for `gimfihi`
 
-Each source word you pass to `gimfihi` is a **broad phonetic IPA transcription**
+Each source word you pass to `gimfihi` is a **phonetic IPA transcription using the supported inventory**
 of how the word is actually pronounced in its language — its *sounds*, not its
 phonemes, and definitely not its spelling. `gimfihi` scores candidate gismu by
 the letters they share with these transcriptions, so an inaccurate transcription
