@@ -1899,6 +1899,26 @@ mod budget_integration_tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn wordless_gentufa_text_formats_reach_mcp() {
+        let tools = services(crate::ServerPolicy::default());
+        for text in ["", "y", "mi klama sa y"] {
+            for format in ["brackets", "plain", "mekso/gfm", "mekso/mathml"] {
+                let result = call_tool(
+                    params(
+                        "gentufa",
+                        json!({ "text": text, "format": format, "show-defs": false }),
+                    ),
+                    tools.clone(),
+                )
+                .await;
+                assert_eq!(content_texts(&result), ["\n"], "{text:?} {format}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn cukta_zbalermorna_section_reaches_mcp_escaped() {
         let tools = services(crate::ServerPolicy::default());
         for format in ["markdown", "html", "raw"] {
