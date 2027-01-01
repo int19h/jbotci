@@ -1477,7 +1477,7 @@ impl ParserStateFinish {
     #[requires(matches!(self.recovery_checkpoints, RecoveryCheckpointStorage::Strict(_)))]
     #[ensures(self.recovery_checkpoints.is_none())]
     fn tracked_recovery_checkpoints(&mut self) -> RecoveryCheckpointIndex {
-        match self.recovery_checkpoints.take() {
+        match std::mem::take(&mut self.recovery_checkpoints) {
             RecoveryCheckpointStorage::Strict(index) => index,
             _ => panic!("a strict failure must carry its own checkpoint index"),
         }
@@ -1503,8 +1503,9 @@ impl ParserStateFinish {
 #[invariant(::None => true)]
 #[invariant(::Strict(_) => true)]
 #[invariant(::Full(_) => true)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) enum RecoveryCheckpointStorage {
+    #[default]
     None,
     Strict(RecoveryCheckpointIndex),
     Full(RecoveryCheckpointCollection),
@@ -1538,22 +1539,6 @@ impl RecoveryCheckpointStorage {
         match self {
             Self::Full(collection) => Some(collection),
             _ => None,
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(self.is_none())]
-    fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::None)
-    }
-
-    #[cfg(test)]
-    #[requires(true)]
-    #[ensures(true)]
-    fn expect(self, message: &str) -> RecoveryCheckpointCollection {
-        match self {
-            Self::Full(collection) => collection,
-            _ => panic!("{message}"),
         }
     }
 }
@@ -1737,7 +1722,7 @@ struct RecoveryCheckpointSite {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct RecoveryCheckpointIndex {
     minimum_field_indices: FxHashMap<RecoveryCheckpointSite, usize>,
     #[cfg(any(test, feature = "expensive_contracts"))]
@@ -1747,18 +1732,6 @@ pub(super) struct RecoveryCheckpointIndex {
 }
 
 impl RecoveryCheckpointIndex {
-    #[requires(true)]
-    #[ensures(ret.minimum_field_indices.is_empty())]
-    fn new() -> Self {
-        Self {
-            minimum_field_indices: FxHashMap::default(),
-            #[cfg(any(test, feature = "expensive_contracts"))]
-            checkpoints: Vec::new(),
-            #[cfg(any(test, feature = "expensive_contracts"))]
-            checkpoint_set: FxHashSet::default(),
-        }
-    }
-
     #[requires(true)]
     #[ensures(self.minimum_field_indices.get(&old(checkpoint.site())).is_some_and(|minimum| *minimum <= old(checkpoint.field_index)))]
     fn record(&mut self, checkpoint: RecoveryCheckpoint) {
@@ -1782,7 +1755,7 @@ impl RecoveryCheckpointIndex {
         })
     ))]
     pub(super) fn from_checkpoints(checkpoints: Vec<RecoveryCheckpoint>) -> Self {
-        let mut index = Self::new();
+        let mut index = Self::default();
         for checkpoint in checkpoints {
             index.record(checkpoint);
         }
@@ -1792,11 +1765,7 @@ impl RecoveryCheckpointIndex {
     #[requires(true)]
     #[ensures(true)]
     #[cfg_attr(feature = "expensive_contracts", expensive_ensures(
-        ret == self.checkpoints.iter().any(|checkpoint| {
-            checkpoint.instance == instance
-                && checkpoint.token_index == token_index
-                && checkpoint.field_index <= resume_field
-        })
+        ret == self.contains_witness(instance, token_index, resume_field)
     ))]
     fn contains_local_exact_site(
         &self,
@@ -1812,16 +1781,28 @@ impl RecoveryCheckpointIndex {
             .minimum_field_indices
             .get(&site)
             .is_some_and(|minimum| *minimum <= resume_field);
-        #[cfg(test)]
+        #[cfg(all(test, not(feature = "expensive_contracts")))]
         assert_eq!(
             found,
-            self.checkpoints.iter().any(|checkpoint| {
-                checkpoint.instance == instance
-                    && checkpoint.token_index == token_index
-                    && checkpoint.field_index <= resume_field
-            })
+            self.contains_witness(instance, token_index, resume_field)
         );
         found
+    }
+
+    #[cfg(any(test, feature = "expensive_contracts"))]
+    #[requires(true)]
+    #[ensures(true)]
+    fn contains_witness(
+        &self,
+        instance: RuleInstance,
+        token_index: TokenLocation,
+        resume_field: usize,
+    ) -> bool {
+        self.checkpoints.iter().any(|checkpoint| {
+            checkpoint.instance == instance
+                && checkpoint.token_index == token_index
+                && checkpoint.field_index <= resume_field
+        })
     }
 
     #[cfg(feature = "expensive_contracts")]
@@ -3646,8 +3627,7 @@ pub(super) struct ParserState<'tokens> {
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.effective_fail_token_indices.len() == trial.consumed_directives))]
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.consumed_directives <= trial.directives.len()))]
 #[invariant(!matches!(self.recovery_checkpoint_collection, RecoveryCheckpointStorage::Strict(_)) || self.recovery_trial.is_none())]
-#[invariant(!matches!(self.recovery_checkpoint_collection, RecoveryCheckpointStorage::Full(_)) || (self.recovery_trial.is_some() && self.failure_reporting == FailureReporting::Full))]
-#[invariant(self.recovery_trial.is_none() || (matches!(self.recovery_checkpoint_collection, RecoveryCheckpointStorage::Full(_)) == (self.failure_reporting == FailureReporting::Full)))]
+#[invariant(matches!(self.recovery_checkpoint_collection, RecoveryCheckpointStorage::Full(_)) == (self.recovery_trial.is_some() && self.failure_reporting == FailureReporting::Full))]
 #[invariant(!matches!(self.syntax_failure_memo, StrictFailureMemo::Sites(_)) || (
     self.failure_reporting == FailureReporting::Recognition
         && self.recovery_trial.is_none()
@@ -3815,7 +3795,7 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn new_with_recovery_branches(words: &[Token], options: &ParseOptions) -> Self {
         let mut state = Self::new(words, options);
         state.recovery_checkpoint_collection =
-            RecoveryCheckpointStorage::Strict(RecoveryCheckpointIndex::new());
+            RecoveryCheckpointStorage::Strict(RecoveryCheckpointIndex::default());
         state
     }
 
@@ -6183,7 +6163,7 @@ impl<'tokens> ParserState<'tokens> {
                 deduped.push(warning);
             }
         }
-        let recovery_checkpoints = self.recovery_checkpoint_collection.take();
+        let recovery_checkpoints = std::mem::take(&mut self.recovery_checkpoint_collection);
         ParserStateFinish {
             warnings: deduped,
             accepted_construction_trace: self.construction_trace.into_accepted_trace(),
@@ -6348,41 +6328,37 @@ impl<'tokens> ParserState<'tokens> {
         field_index: usize,
         kind: RecoveryCheckpointKind,
     ) {
-        #[cfg(any(test, feature = "parser_work_counters"))]
-        if self.recovery_trial.is_none() && self.recovery_checkpoint_collection.is_some() {
-            update_recovery_work(|work| work.strict_checkpoint_records += 1);
-        }
-        let active_frame_start = self
-            .syntax_memo_rule_frames
-            .last()
-            .and_then(|frame| frame.recovery_checkpoint.as_ref())
-            .map(|frame| frame.recovery_checkpoint_observation_range.start);
-        if let RecoveryCheckpointStorage::Strict(index) = &mut self.recovery_checkpoint_collection {
-            #[cfg(any(test, feature = "parser_work_counters"))]
-            let previous_site_count = index.minimum_field_indices.len();
-            index.record(RecoveryCheckpoint::new(
-                instance,
-                token_index,
-                field_index,
-                kind,
-            ));
-            #[cfg(any(test, feature = "parser_work_counters"))]
-            if index.minimum_field_indices.len() > previous_site_count {
-                update_recovery_work(|work| work.strict_checkpoint_sites += 1);
+        match &mut self.recovery_checkpoint_collection {
+            RecoveryCheckpointStorage::None => {}
+            RecoveryCheckpointStorage::Strict(index) => {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                let previous_site_count = index.minimum_field_indices.len();
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                update_recovery_work(|work| work.strict_checkpoint_records += 1);
+                index.record(RecoveryCheckpoint::new(
+                    instance,
+                    token_index,
+                    field_index,
+                    kind,
+                ));
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                if index.minimum_field_indices.len() > previous_site_count {
+                    update_recovery_work(|work| work.strict_checkpoint_sites += 1);
+                }
             }
-        } else if let RecoveryCheckpointStorage::Full(collection) =
-            &mut self.recovery_checkpoint_collection
-        {
-            // Interning keeps the flat observation log compact while still
-            // retaining an observation in every dynamic subtree that needs
-            // one. A memo entry must replay a checkpoint even when an
-            // ancestor or an earlier trial already observed the same site.
-            // Rule frames capture ranges of typed IDs, so recording never
-            // propagates checkpoint data through ancestors.
-            collection.record(
-                RecoveryCheckpoint::new(instance, token_index, field_index, kind),
-                active_frame_start,
-            );
+            RecoveryCheckpointStorage::Full(collection) => {
+                // Each memoized subtree must retain its own observation even
+                // when an ancestor or an earlier trial recorded the same site.
+                let active_frame_start = self
+                    .syntax_memo_rule_frames
+                    .last()
+                    .and_then(|frame| frame.recovery_checkpoint.as_ref())
+                    .map(|frame| frame.recovery_checkpoint_observation_range.start);
+                collection.record(
+                    RecoveryCheckpoint::new(instance, token_index, field_index, kind),
+                    active_frame_start,
+                );
+            }
         }
     }
 
@@ -13399,7 +13375,7 @@ mod tests {
     fn incremental_checkpoint_index_keeps_minimum_and_ordered_unique_witness() {
         let instance = RuleInstance::new("observed", synthetic_location(7));
         let token = synthetic_location(11);
-        let mut index = RecoveryCheckpointIndex::new();
+        let mut index = RecoveryCheckpointIndex::default();
         for (field, kind) in [
             (5, RecoveryCheckpointKind::FieldStart),
             (2, RecoveryCheckpointKind::Trailing),
@@ -13667,10 +13643,10 @@ mod tests {
         state.replay_syntax_memo_side_effects(&replay.side_effects);
         state.finish_syntax_memo_rule_frame();
         assert_eq!(
-            state
-                .recovery_checkpoint_collection
-                .expect("the recovery state tracks checkpoint observations")
-                .into_checkpoints(),
+            match state.recovery_checkpoint_collection {
+                RecoveryCheckpointStorage::Full(collection) => collection.into_checkpoints(),
+                _ => panic!("the recovery state tracks checkpoint observations"),
+            },
             [parent_checkpoint, child_checkpoint],
         );
     }
@@ -13751,10 +13727,10 @@ mod tests {
         state.replay_syntax_memo_side_effects(&replay.side_effects);
         state.finish_syntax_memo_rule_frame();
         assert_eq!(
-            state
-                .recovery_checkpoint_collection
-                .expect("the recovery state tracks checkpoint observations")
-                .into_checkpoints(),
+            match state.recovery_checkpoint_collection {
+                RecoveryCheckpointStorage::Full(collection) => collection.into_checkpoints(),
+                _ => panic!("the recovery state tracks checkpoint observations"),
+            },
             [checkpoint],
             "a fresh trial receives the checkpoint from the memo replay",
         );
