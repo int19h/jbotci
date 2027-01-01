@@ -764,7 +764,9 @@ async fn call_tool_with_deadline(
                 execution,
                 deadline,
                 move |request, context| async move {
-                    tool_services.run_vlacku_admitted(request, &context).await
+                    tool_services
+                        .run_vlacku_admitted(request, &context, jbotci_output::PlaceNotation::Model)
+                        .await
                 },
             )
             .await
@@ -797,7 +799,12 @@ async fn call_tool_with_deadline(
                 execution,
                 deadline,
                 move |request, cancellation| {
-                    jbotci_cli::run_tool_gentufa_with_limits(request, &limits, cancellation)
+                    jbotci_cli::run_tool_gentufa_with_notation_and_limits(
+                        request,
+                        &limits,
+                        cancellation,
+                        jbotci_output::PlaceNotation::Model,
+                    )
                 },
             )
             .await

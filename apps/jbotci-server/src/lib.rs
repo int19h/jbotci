@@ -336,6 +336,7 @@ enum EmbeddingJob {
     },
     Vlacku {
         request: ToolVlackuRequest,
+        place_notation: jbotci_output::PlaceNotation,
         limits: jbotci_cli::ToolExecutionLimits,
         reply: oneshot::Sender<Result<ToolRenderedOutput>>,
     },
@@ -418,15 +419,17 @@ impl EmbeddingJob {
             }
             Self::Vlacku {
                 request,
+                place_notation,
                 limits,
                 reply,
             } => {
                 let _ = reply.send(run_with_embedding_cache(cache, |context| {
-                    jbotci_cli::run_tool_vlacku_with_limits(
+                    jbotci_cli::run_tool_vlacku_with_notation_and_limits(
                         request,
                         Some(context),
                         &limits,
                         &admission.token(),
+                        place_notation,
                     )
                 }));
             }
@@ -674,7 +677,8 @@ impl ToolServices {
         request: ToolVlackuRequest,
     ) -> Result<ToolRenderedOutput> {
         let context = self.execution.admit(None).await?;
-        self.run_vlacku_admitted(request, &context).await
+        self.run_vlacku_admitted(request, &context, jbotci_output::PlaceNotation::Display)
+            .await
     }
 
     #[requires(true)]
@@ -683,12 +687,14 @@ impl ToolServices {
         &self,
         request: ToolVlackuRequest,
         context: &AdmittedWorkContext,
+        place_notation: jbotci_output::PlaceNotation,
     ) -> Result<ToolRenderedOutput> {
         if request.uses_semantic_search() {
             let (reply, received) = oneshot::channel();
             self.admit_with_context(
                 EmbeddingJob::Vlacku {
                     request,
+                    place_notation,
                     reply,
                     limits: context.execution.policy.tool_limits(),
                 },
@@ -702,7 +708,13 @@ impl ToolServices {
             let cancellation = context.token();
             context
                 .run(move || {
-                    jbotci_cli::run_tool_vlacku_with_limits(request, None, &limits, &cancellation)
+                    jbotci_cli::run_tool_vlacku_with_notation_and_limits(
+                        request,
+                        None,
+                        &limits,
+                        &cancellation,
+                        place_notation,
+                    )
                 })
                 .await?
         }
@@ -3117,6 +3129,7 @@ mod tests {
         let (reply, received) = oneshot::channel();
         EmbeddingJob::Vlacku {
             request,
+            place_notation: jbotci_output::PlaceNotation::Display,
             reply,
             limits: ServerPolicy::default().tool_limits(),
         }
@@ -5032,6 +5045,134 @@ mod tests {
         .await;
         let unknown_json = response_json(unknown).await;
         assert_eq!(unknown_json["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_notation() {
+        let app = router(test_config(test_static_dir()));
+        let lookup = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "vlacku", "arguments": {"query": "benji"}}
+        })).await).await;
+        let text = lookup["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("x1 transfers/sends/transmits x2 to receiver x3 from transmitter/origin x4 via means/medium x5."), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_tree() {
+        let app = router(test_config(test_static_dir()));
+        let tree = response_json(post_json(app, "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gentufa", "arguments": {"text": "mi benji ta do ti la .internet.", "show-defs": false}}
+        })).await).await;
+        let text = tree["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("b:x2→ Cmavo \"ta\""), "{text}");
+        assert!(text.contains("b:x4→ Cmavo \"ti\""), "{text}");
+        assert!(text.contains("b:x5→ NameSumti"), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_cards() {
+        let app = router(test_config(test_static_dir()));
+        let cards: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/mcp-place-cards.json")).unwrap();
+        for word in ["benji", "klama", "tavla", "selbri", "ui"] {
+            let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": word, "method": "tools/call", "params": {"name": "vlacku", "arguments": {"query": word, "count": 1}}
+            })).await).await;
+            assert_eq!(
+                response["result"]["content"][0]["text"], cards[word],
+                "{word}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally installed embedding model and index"]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_meaning_search() {
+        let app = router_with_policy(
+            test_config(test_static_dir()),
+            ServerPolicy::default().with_deadline_for_probe(std::time::Duration::from_secs(120)),
+        );
+        let response = response_json(post_json(app, "/mcp", serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "vlacku", "arguments": {"mode": "meaning", "query": "send transfer transmit", "count": 8}}
+        })).await).await;
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("x1 transfers/sends/transmits x2 to receiver x3 from transmitter/origin x4 via means/medium x5."), "{text}");
+        assert!(text.contains("[x5 carrier]"), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_reference_options() {
+        let app = router(test_config(test_static_dir()));
+        let mut results = Vec::new();
+        for arguments in [
+            serde_json::json!({"text": "mi benji ta do ti la .internet."}),
+            serde_json::json!({"text": "mi benji ta do ti la .internet.", "format": "tree", "show-refs": true}),
+            serde_json::json!({"text": "mi benji ta do ti la .internet.", "format": "tree", "show-refs": true, "show-defs": false}),
+            serde_json::json!({"text": "mi benji ta do ti la .internet.", "format": "tree", "show-refs": false, "show-defs": false}),
+        ] {
+            let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gentufa", "arguments": arguments}
+            })).await).await;
+            results.push(
+                response["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        assert_eq!(results[0], results[1]);
+        assert!(results[0].contains("x1 transfers/sends/transmits x2"));
+        assert!(results[2].contains("b:x2→ Cmavo \"ta\""));
+        assert!(!results[2].contains("x1 transfers/sends/transmits"));
+        assert!(!results[3].contains("b:x2→"));
+        for format in ["plain", "brackets"] {
+            let mut outputs = Vec::new();
+            for flag in [false, true] {
+                let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gentufa", "arguments": {"text": "mi benji ta", "format": format, "show-refs": flag, "show-defs": false}}
+                })).await).await;
+                outputs.push(
+                    response["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+            assert_eq!(outputs[0], outputs[1]);
+            assert!(!outputs[0].contains("b:x"));
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_model_place_recovery_and_reference_variants() {
+        let app = router(test_config(test_static_dir()));
+        for (input, expected) in [
+            ("mi klama kei", "Cmavo \"mi\""),
+            ("mi klama do i do klama mi", "k₂:x2→ Cmavo \"mi\""),
+            ("mi ta'i do klama", "k⟨ta'i⟩→ Cmavo \"do\""),
+        ] {
+            let response = response_json(post_json(app.clone(), "/mcp", serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gentufa", "arguments": {"text": input, "show-defs": false}}
+            })).await).await;
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(expected), "{input}: {text}");
+            if input == "mi klama kei" {
+                assert!(text.contains("error[syntax."), "{text}");
+                assert!(!text.contains("k:x"), "{text}");
+            }
+        }
     }
 
     #[tokio::test]
