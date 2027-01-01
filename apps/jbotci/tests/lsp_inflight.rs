@@ -317,7 +317,6 @@ fn initialize_params() -> Value {
         "processId": null,
         "capabilities": {
             "general": { "positionEncodings": ["utf-16"] },
-            "workspace": { "diagnostic": { "refreshSupport": true } },
             "textDocument": {
                 "diagnostic": { "dynamicRegistration": false },
                 "publishDiagnostics": { "relatedInformation": true }

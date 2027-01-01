@@ -239,7 +239,7 @@ fn run_incomplete_input(guard: &Arc<HangGuard>) {
     let mut clock = ReaderClock {
         readers: BTreeMap::new(),
     };
-    let confirmed = DocumentSnapshot::new("mi klama".to_owned(), 1);
+
     let mi_open = DocumentSnapshot::new("mi".to_owned(), 3);
     for case in &cases {
         let input = case.text.clone();
@@ -255,7 +255,7 @@ fn run_incomplete_input(guard: &Arc<HangGuard>) {
         });
         time_reader(&mut clock, "gentufa", &input, || read_gentufa(case));
         time_reader(&mut clock, "snapshot", &input, || {
-            read_snapshot(case, &confirmed, &mi_open);
+            read_snapshot(case, &mi_open);
         });
     }
     // Each reader runs its good input once after the 184 unfinished inputs.
@@ -884,10 +884,9 @@ fn gentufa_page(text: &str) -> (GentufaWebResult, PageMeta) {
 
 #[requires(true)]
 #[ensures(true)]
-fn read_snapshot(case: &InputCase, confirmed: &DocumentSnapshot, mi_open: &DocumentSnapshot) {
+fn read_snapshot(case: &InputCase, mi_open: &DocumentSnapshot) {
     trace("snapshot-v2", &case.text);
     let prepared = PreparedDocumentAnalysis::prepare_indexed(
-        Some(confirmed),
         LineIndex::new(std::sync::Arc::from(case.text.as_str())),
         2,
         &CancellationToken::never(),
@@ -901,7 +900,6 @@ fn read_snapshot(case: &InputCase, confirmed: &DocumentSnapshot, mi_open: &Docum
     fresh_open_matches(&version_two);
     trace("snapshot-v3", "mi");
     let prepared = PreparedDocumentAnalysis::prepare_indexed(
-        Some(&version_two),
         LineIndex::new(std::sync::Arc::from("mi")),
         3,
         &CancellationToken::never(),

@@ -29,10 +29,7 @@ pub use completion::{
     completion_documentation_markdown,
 };
 pub use hover::HoverContent;
-pub use incremental_diagnostics::{
-    DiagnosticSnapshot, IncrementalAnalysisTimings, IncrementalDiagnosticGate,
-    PreparedDocumentAnalysis,
-};
+pub use incremental_diagnostics::{DiagnosticSnapshot, PreparedDocumentAnalysis};
 pub use inlays::{Inlay, InlayKind, InlayOptions, StructureBracketInlayOptions};
 pub use semantic_tokens::{SemanticToken, SemanticTokenKind};
 use structure_inlays::{DecorationFragment, build_decoration_fragments};
