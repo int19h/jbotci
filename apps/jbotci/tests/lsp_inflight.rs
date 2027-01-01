@@ -415,18 +415,13 @@ fn wait_for_id(
     server: &RunningServer,
 ) -> Value {
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "timed out waiting for LSP id {id}. stderr: {}",
-            server.stderr_text(),
-        );
-        let message = messages.recv_timeout(remaining).unwrap_or_else(|_| {
-            panic!(
-                "timed out waiting for LSP id {id}. stderr: {}",
-                server.stderr_text(),
-            )
-        });
+        let message =
+            test_process::recv_until(messages, deadline, Instant::now).unwrap_or_else(|_| {
+                panic!(
+                    "timed out waiting for LSP id {id}. stderr: {}",
+                    server.stderr_text(),
+                )
+            });
         if reply_to_server_request(stdin, &message, deadline) {
             continue;
         }
@@ -518,22 +513,15 @@ fn drive_stdio_server(
     let mut responses = HashMap::new();
     let mut arrival = Vec::new();
     while responses.len() < expected.len() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "timed out with {} of {} burst responses. stderr: {}",
-            responses.len(),
-            expected.len(),
-            server.stderr_text(),
-        );
-        let message = messages.recv_timeout(remaining).unwrap_or_else(|_| {
-            panic!(
-                "timed out with {} of {} burst responses. stderr: {}",
-                responses.len(),
-                expected.len(),
-                server.stderr_text(),
-            )
-        });
+        let message =
+            test_process::recv_until(&messages, deadline, Instant::now).unwrap_or_else(|_| {
+                panic!(
+                    "timed out with {} of {} burst responses. stderr: {}",
+                    responses.len(),
+                    expected.len(),
+                    server.stderr_text(),
+                )
+            });
         if reply_to_server_request(&stdin, &message, deadline) || message.get("method").is_some() {
             continue;
         }
@@ -790,18 +778,13 @@ fn drive_confirmed_hover(
     );
 
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "timed out waiting for the confirmed hover. stderr: {}",
-            server.stderr_text(),
-        );
-        let message = messages.recv_timeout(remaining).unwrap_or_else(|_| {
-            panic!(
-                "timed out waiting for the confirmed hover. stderr: {}",
-                server.stderr_text(),
-            )
-        });
+        let message =
+            test_process::recv_until(messages, deadline, Instant::now).unwrap_or_else(|_| {
+                panic!(
+                    "timed out waiting for the confirmed hover. stderr: {}",
+                    server.stderr_text(),
+                )
+            });
         if reply_to_server_request(stdin, &message, deadline) || message.get("method").is_some() {
             continue;
         }

@@ -366,9 +366,7 @@ impl LspClient {
             }
             Err(error) => return Err(format!("poll LSP server: {error}")),
         };
-        let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)
-            .ok_or_else(|| "LSP shutdown deadline passed before stderr end of file".to_owned())?;
-        let stderr = match self.stderr.recv_timeout(remaining) {
+        let stderr = match test_process::recv_until(&self.stderr, deadline, Instant::now) {
             Ok(Ok(stderr)) => stderr,
             Ok(Err(error)) => return Err(format!("read LSP stderr: {error}")),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -413,10 +411,9 @@ fn next_message_until(
     deadline: Instant,
     waited_for: &str,
 ) -> Option<Value> {
-    let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)?;
-    match messages.recv_timeout(remaining) {
-        Ok(message) if Instant::now() < deadline => Some(message),
-        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => None,
+    match test_process::recv_until(messages, deadline, Instant::now) {
+        Ok(message) => Some(message),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("LSP server closed stdout before {waited_for}");
         }
@@ -3307,4 +3304,71 @@ fn server_survives_socketpair_stdio() {
         process.join_readers_strict();
     }
     drop(writer);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn queued_value_deadline() {
+    let deadline = Instant::now();
+    let early = deadline - Duration::from_nanos(1);
+    for observed in [early, deadline] {
+        let (send, receive) = mpsc::channel();
+        send.send(()).unwrap();
+        let mut ticks = [early, observed].into_iter();
+        let result = test_process::recv_until(&receive, deadline, || ticks.next().unwrap());
+        assert_eq!(
+            result,
+            if observed < deadline {
+                Ok(())
+            } else {
+                Err(mpsc::RecvTimeoutError::Timeout)
+            }
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn exited_child_deadline() {
+    let deadline = Instant::now();
+    for observed in [deadline - Duration::from_nanos(1), deadline] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_jbotci"))
+            .arg("--version")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        let mut process = test_process::TestProcess::new(child);
+        let status = process
+            .wait_until_with_clock(deadline, || observed)
+            .unwrap();
+        assert!(process.reaped_flag().load(Ordering::SeqCst));
+        assert_eq!(status.is_some(), observed < deadline);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn finished_reader_deadline() {
+    let child = Command::new(env!("CARGO_BIN_EXE_jbotci"))
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut process = test_process::TestProcess::new(child);
+    let deadline = Instant::now();
+    for observed in [deadline - Duration::from_nanos(1), deadline] {
+        let reader = thread::spawn(|| {});
+        while !reader.is_finished() {
+            thread::yield_now();
+        }
+        process.add_reader(reader);
+        let joined = process.join_readers_until_with_clock(deadline, || observed);
+        assert_eq!(process.reader_count(), 0);
+        assert!(process.joined_flag().load(Ordering::SeqCst));
+        assert_eq!(joined, observed < deadline);
+    }
 }
