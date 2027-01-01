@@ -197,6 +197,12 @@ jobs:
           path: ${{ env.CARGO_TARGET_DIR }}
           key: jbotci-1592-off-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}
 
+      - name: Require the trial target cache
+        if: ${{ steps.target-cache.outputs.cache-hit != 'true' }}
+        run: |
+          echo "::error::The trial target cache is missing; reseed before measuring."
+          exit 1
+
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore
 
@@ -274,10 +280,10 @@ jobs:
           path: ${{ env.CARGO_HOME }}
           key: ${{ steps.cargo-home-cache.outputs.cache-primary-key }}
       - name: Prepare trial cache save
-        if: ${{ success() && github.event_name == 'pull_request' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ false }}
         run: python3 .github/trial-1592/prepare_action.py
       - name: Save test target cache
-        if: ${{ success() && github.event_name == 'pull_request' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ false }}
         uses: ./.github/trial-1592/generated-action
         env:
           GH_TOKEN: ${{ github.token }}
@@ -372,6 +378,12 @@ jobs:
         with:
           path: ${{ env.CARGO_TARGET_DIR }}
           key: jbotci-1592-off-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Require the trial target cache
+        if: ${{ steps.target-cache.outputs.cache-hit != 'true' }}
+        run: |
+          echo "::error::The trial target cache is missing; reseed before measuring."
+          exit 1
 
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore

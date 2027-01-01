@@ -430,9 +430,11 @@ class CiWorkflowSplitTests(unittest.TestCase):
         prepare = next(step for step in steps if step.get("name") == "Prepare trial cache save")
         save = next(step for step in steps if step.get("name") == "Save test target cache")
         self.assertEqual(save["uses"], "./.github/trial-1592/generated-action")
-        self.assertEqual(prepare["if"], save["if"])
-        self.assertIn("success()", save["if"])
-        self.assertIn("cache-hit != 'true'", save["if"])
+        self.assertEqual(prepare["if"], "${{ false }}")
+        self.assertEqual(save["if"], "${{ false }}")
+        for name in ("cargo-test", "text-programs"):
+            check = next(step for step in jobs[name]["steps"] if step.get("name") == "Require the trial target cache")
+            self.assertIn("cache-hit != 'true'", check["if"])
 
     def test_target_cache_saves_require_a_successful_job(self) -> None:
         # Restored units are checked against inputs and all tests run again.
