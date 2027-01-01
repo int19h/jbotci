@@ -77,7 +77,7 @@ struct TreeRegion {
     foldable: bool,
 }
 
-#[invariant(regions.windows(2).all(|pair| {
+#[expensive_invariant(regions.windows(2).all(|pair| {
     (pair[0].span.byte_start, pair[0].span.byte_end)
         < (pair[1].span.byte_start, pair[1].span.byte_end)
 }), "tree regions must be source-ordered and deduplicated")]
@@ -93,7 +93,7 @@ impl TreeRegionProjection {
     /// The result is `Interrupted` only when that flag is set.
     #[requires(!matches!(parse.as_data(), SyntaxRecoveryParseData::Interrupted))]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|projection| projection.ranges_are_within(line_index.byte_len(), line_index.char_len())))]
+    #[expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|projection| projection.ranges_are_within(line_index.byte_len(), line_index.char_len())))]
     pub(super) fn build(
         parse: &SyntaxRecoveryParse,
         words: &[WordLike],
@@ -171,7 +171,7 @@ impl DocumentSnapshot {
 
     /// Return source-ordered, encoding-independent multiline folding regions.
     #[requires(true)]
-    #[ensures(ret.iter().all(|range| range.start_line < range.end_line))]
+    #[expensive_ensures(ret.iter().all(|range| range.start_line < range.end_line))]
     pub fn folding_ranges(&self) -> Vec<FoldingRange> {
         let mut lines = BTreeSet::new();
         for region in &self.tree_regions.regions {
@@ -273,7 +273,7 @@ struct NodeFrame {
     contains_lohu_quote: bool,
 }
 
-#[invariant(nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "every open traversal frame names its generated constructor")]
+#[expensive_invariant(nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "every open traversal frame names its generated constructor")]
 struct TreeRegionCollector<'index> {
     line_index: &'index LineIndex,
     nodes: RefCell<Vec<NodeFrame>>,
@@ -365,7 +365,7 @@ impl<'index> TreeRegionCollector<'index> {
 }
 
 /// The walk stops at its next event after `cancellation` is set.
-#[invariant(collector.nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "the valid-tree visitor preserves collector frame names")]
+#[expensive_invariant(collector.nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "the valid-tree visitor preserves collector frame names")]
 struct ValidTreeRegionVisitor<'index> {
     collector: TreeRegionCollector<'index>,
     cancellation: &'index CancellationToken,
@@ -407,7 +407,7 @@ impl<'tree> TreeVisitor<'tree> for ValidTreeRegionVisitor<'_> {
 }
 
 /// The walk stops at its next event after `cancellation` is set.
-#[invariant(collector.nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "the recovered-tree visitor preserves collector frame names")]
+#[expensive_invariant(collector.nodes.borrow().iter().all(|node| !node.constructor.is_empty()), "the recovered-tree visitor preserves collector frame names")]
 struct RecoveredTreeRegionVisitor<'index> {
     collector: TreeRegionCollector<'index>,
     cancellation: &'index CancellationToken,
@@ -457,7 +457,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredTreeRegionVisitor<'_> {
     }
 }
 
-#[invariant(runs.borrow().iter().all(|run| !run.is_empty()), "syntax recovery never records empty skipped-token runs")]
+#[expensive_invariant(runs.borrow().iter().all(|run| !run.is_empty()), "syntax recovery never records empty skipped-token runs")]
 struct SkippedTokenRunCollector<'tree> {
     runs: RefCell<Vec<&'tree [Token]>>,
 }
@@ -478,7 +478,7 @@ impl<'tree> generated_model::recovered::TreeWalker<'tree> for SkippedTokenRunCol
 /// The result is `Interrupted` only when that flag is set.
 #[requires(!matches!(parse.as_data(), SyntaxRecoveryParseData::Interrupted))]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
-#[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|regions| regions.iter().all(|region| region.span.byte_end <= line_index.byte_len())))]
+#[expensive_ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|regions| regions.iter().all(|region| region.span.byte_end <= line_index.byte_len())))]
 fn collect_parse_regions(
     parse: &SyntaxRecoveryParse,
     line_index: &LineIndex,
@@ -689,6 +689,23 @@ mod tests {
     use super::*;
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reversed_regions_require_expensive_contracts() {
+        let regions = [1, 0]
+            .into_iter()
+            .map(|start| {
+                new!(TreeRegion {
+                    span: SourceSpan::new(None, start, start + 1, start, start + 1).unwrap(),
+                    foldable: false,
+                })
+            })
+            .collect();
+        let result = bityzba::try_new!(TreeRegionProjection { regions });
+        assert_eq!(result.is_err(), cfg!(feature = "expensive_contracts"));
+    }
 
     #[requires(true)]
     #[ensures(ret.len() == chain.spans.len())]
