@@ -2745,6 +2745,21 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if !visited.insert((frame, slot)) {
             return;
         }
+        self.record_assignment(frame, slot, sumti, term, source, reading);
+        self.propagate_assignment(frame, slot, sumti, term, source, reading, visited);
+    }
+
+    #[requires(frame.0 < self.frames.len())]
+    #[ensures(self.assignments.len() == old(self.assignments.len()) + 1)]
+    fn record_assignment(
+        &mut self,
+        frame: SelbriPlaceFrameId,
+        slot: PlaceSlot,
+        sumti: SumtiNodeId,
+        term: Option<TermNodeId>,
+        source: AssignmentSource,
+        reading: Option<JoinReading>,
+    ) {
         let id = SumtiPlaceAssignmentId(self.assignments.len());
         self.assignments.push(new!(SumtiPlaceAssignment {
             id: id,
@@ -2773,7 +2788,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             .entry((frame, slot))
             .or_default()
             .push(id);
-        self.propagate_assignment(frame, slot, sumti, term, source, reading, visited);
     }
 
     // Check the dictionary number after this side's own SE and links.
@@ -2899,6 +2913,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 AssignmentSource::SequentialTerm,
             );
             tail.terms.clear();
+        } else if let [frame] = tail.frames.as_slice()
+            && matches!(tail.steps.first(), Some(PlacementOp::Branches(_)))
+        {
+            tail.steps.push(PlacementOp::Wrapper(*frame));
         }
     }
 
@@ -2932,6 +2950,16 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     }
                     *cursors = exits;
                 }
+                PlacementOp::Wrapper(frame) => {
+                    for c in &mut *cursors {
+                        if matches!(
+                            self.frames[c.frame.0].kind,
+                            PlaceFrameKind::Bridi | PlaceFrameKind::BridiTail
+                        ) {
+                            c.wrappers.push(*frame);
+                        }
+                    }
+                }
                 PlacementOp::Destination(frame) => {
                     for c in &mut *cursors {
                         c.frame = *frame;
@@ -2951,11 +2979,29 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     explicit,
                     source,
                 } => {
+                    let cursors_len = cursors.len();
+                    let mut emitted = HashSet::new();
                     for c in &mut *cursors {
                         let Some(slot) = self.slot_for_argument(c, *explicit) else {
                             return;
                         };
-                        self.add_assignment(c.frame, slot, *sumti, Some(*term), *source);
+                        // A wrapper records the union, but each branch receives
+                        // only the slot reached by its own cursor (CLL 14.54).
+                        for &wrapper in &c.wrappers {
+                            if emitted.insert((wrapper, slot)) {
+                                self.record_assignment(
+                                    wrapper,
+                                    slot,
+                                    *sumti,
+                                    Some(*term),
+                                    *source,
+                                    None,
+                                );
+                            }
+                        }
+                        if cursors_len == 1 || emitted.insert((c.frame, slot)) {
+                            self.add_assignment(c.frame, slot, *sumti, Some(*term), *source);
+                        }
                     }
                 }
             }
@@ -4001,10 +4047,12 @@ struct GeneratedBridiTailAnalysis<'tree> {
 
 #[invariant(::Argument => true)]
 #[invariant(::Branches(_) => true)]
+#[invariant(::Wrapper(_) => true)]
 #[invariant(::Destination(_) => true)]
 #[invariant(::Modifier(_) => true)]
 #[derive(Debug, Clone)]
 enum PlacementOp {
+    Wrapper(SelbriPlaceFrameId),
     Destination(SelbriPlaceFrameId),
     Modifier(SelbriPlaceFrameId),
     Tail,
@@ -4171,6 +4219,7 @@ fn advance_place(position: PlacePosition, explicit: Option<PlaceSlot>) -> Option
 #[invariant(true)]
 #[derive(Debug, Clone)]
 struct PlaceCursor {
+    wrappers: Vec<SelbriPlaceFrameId>,
     frame: SelbriPlaceFrameId,
     position: PlacePosition,
 }
@@ -4181,6 +4230,7 @@ impl PlaceCursor {
     fn new_at(frame: SelbriPlaceFrameId, start: NextPlace) -> Self {
         Self {
             frame,
+            wrappers: Vec::new(),
             position: PlacePosition::empty(start),
         }
     }
@@ -9236,6 +9286,47 @@ mod tests {
         let p = places_for(input);
         assert_places(input, &p, TanruUnit, "zdani", &[("ti", 1)]);
         assert_places(input, &p, TanruUnit, "klama", &[("mi", 1)]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn forethought_exits_and_linked_heads_keep_their_ranks() {
+        assert_joined(
+            "fi mi fa do cu ge klama ta gi tavla tu vau ko'a",
+            "mi:klama3 mi:tavla3 do:klama1 do:tavla1 ta:klama2 tu:tavla2 ko'a:klama4 ko'a:tavla4",
+        );
+        assert_joined(
+            "mi ge klama fi ta gi tavla tu vau do",
+            "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 do:klama4 do:tavla3",
+        );
+        for input in [
+            "mi do cu klama be ta be'o ti gi'e tavla tu",
+            "mi do cu klama be ta be'o ti .ije mi do cu tavla tu",
+        ] {
+            let p = places_for(input);
+            assert_places(
+                input,
+                &p,
+                PlaceFrameKind::TanruUnit,
+                "klama",
+                &[("mi", 1), ("do", 3), ("ta", 2), ("ti", 4)],
+            );
+            assert_places(
+                input,
+                &p,
+                PlaceFrameKind::TanruUnit,
+                "tavla",
+                &[("mi", 1), ("do", 2), ("tu", 3)],
+            );
+            for a in &p.assignments {
+                if p.frames[a.frame].kind == PlaceFrameKind::Bridi
+                    && &input[a.sumti.offset..a.sumti.offset + a.sumti.length] == "do"
+                {
+                    assert_eq!(a.slot, FixturePlaceSlot::Numbered { place: 2 });
+                }
+            }
+        }
     }
 
     #[test]
