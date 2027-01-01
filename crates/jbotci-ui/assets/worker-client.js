@@ -21,6 +21,8 @@ function checkForNewVersion() {
 }
 
 function showNewVersionNotice() {
+  // A popover over a modal is inert and can pass clicks to the dialog.
+  if (document.querySelector("dialog:modal")) return;
   const notice = document.createElement("div");
   notice.id = "jbotci-update-notice";
   notice.setAttribute("role", "alert");
@@ -28,15 +30,11 @@ function showNewVersionNotice() {
   notice.className = "jbotci-update-notice";
   const text = document.createElement("span");
   text.textContent = "jbotci has a new version. Copy any text that you want to keep, then reload the page.";
-  const button = document.createElement("button");
-  button.textContent = "Reload";
-  button.className = "btn-parse";
-  button.onclick = () => globalThis.location.reload();
   const close = document.createElement("button");
   close.textContent = "Close";
   close.className = "btn-parse";
   close.onclick = () => notice.remove();
-  notice.append(text, button, close);
+  notice.append(text, close);
   document.body.append(notice);
   notice.showPopover();
 }

@@ -3,6 +3,7 @@ import test from "node:test";
 
 function fakeDocument(nodes) {
   return {
+    querySelector: () => null,
     getElementById: (id) => nodes.find((node) => node.id === id) ?? null,
     body: { classList: { add() {} }, append: (node) => nodes.push(node), prepend: (node) => nodes.push(node) },
     createElement: () => ({
@@ -122,7 +123,9 @@ for (const first of ["offline", "same", "bad-status", "unreadable"]) {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(requests, 2);
     assert.equal(nodes.length, 1);
-    nodes[0].children[2].onclick();
+    assert.equal(nodes[0].children.length, 2);
+    assert.equal(nodes[0].children[1].textContent, "Close");
+    nodes[0].children[1].onclick();
     assert.equal(nodes.length, 0);
     await assert.rejects(client.request("d", {}), /load failed/);
     await new Promise((resolve) => setImmediate(resolve));
@@ -151,5 +154,32 @@ test("simultaneous failures share one version check", async () => {
   assert.equal(requests, 1);
   finishFetch({ ok: true, text: async () => "shell" });
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nodes.length, 1);
+});
+
+
+test("a modal suppresses the notice until a later failure", async () => {
+  const nodes = [];
+  let modal = true;
+  let requests = 0;
+  globalThis.location = { href: "https://example.test/app/" };
+  globalThis.JBOTCI_WEB_BOOTSTRAP = { appRootUrl: "https://example.test/app/", mainModuleUrl: "https://example.test/app/old.js" };
+  globalThis.document = fakeDocument(nodes);
+  globalThis.document.querySelector = (selector) => selector === "dialog:modal" && modal ? {} : null;
+  globalThis.DOMParser = class { parseFromString() { return { querySelector: () => ({ getAttribute: () => "new.js" }) }; } };
+  globalThis.fetch = async () => { requests++; return { ok: true, text: async () => "shell" }; };
+  globalThis.Worker = class {
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: "ready", ok: false, startupFailed: true, error: "load failed" } })); }
+    terminate() {}
+  };
+  const { createWorkerClient } = await import("../assets/worker-client.js?modal");
+  const client = createWorkerClient({ label: "test", defaultWorkerUrl: () => new URL("https://example.test/worker.js"), minIdleWorkers: 0, warmMessage: () => ({}), requestMessage: () => ({}) });
+  await assert.rejects(client.request("a", {}), /load failed/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nodes.length, 0);
+  modal = false;
+  await assert.rejects(client.request("b", {}), /load failed/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests, 2);
   assert.equal(nodes.length, 1);
 });

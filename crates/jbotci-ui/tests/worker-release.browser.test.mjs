@@ -47,6 +47,21 @@ for (const changed of [true, false]) {
       const browser = await require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core")[engine].launch({ headless: true });
       try {
         const page = await browser.newPage({ viewport: { width, height: pageKind === "gentufa" ? 800 : 660 }, serviceWorkers: "block" });
+        await page.addInitScript(() => {
+          const originalFetch = globalThis.fetch;
+          globalThis.fetch = async (...args) => {
+            const response = await originalFetch(...args);
+            if (new URL(response.url).pathname === "/gentufa") {
+              const text = response.text.bind(response);
+              response.text = async () => {
+                const body = await text();
+                window.__versionBodyRead = true;
+                return body;
+              };
+            }
+            return response;
+          };
+        });
         await page.goto(`${url}/${pageKind}${pageKind === "gimfihi" ? "?preset=1995" : pageKind === "cukta" ? "/section/3.1" : ""}`);
         if (pageKind === "cukta") {
           await page.locator("article.cll-section-content").waitFor({ timeout: 120000 });
@@ -56,26 +71,41 @@ for (const changed of [true, false]) {
           : pageKind === "cukta" ? page.getByPlaceholder("Search sections") : page.locator("#gentufa-text");
         await field.waitFor({ timeout: 120000 });
         const fields = pageKind === "gimfihi" ? page.locator(".gimfihi-word-input") : field;
-        const input = pageKind === "gentufa" ? "mi klama do" : "klama";
+        const input = pageKind === "gentufa" ? "mi klama do" : pageKind === "gimfihi" ? "klama" : "";
         for (let i = 0; i < await fields.count(); i++) {
           await fields.nth(i).click();
           await fields.nth(i).press("ControlOrMeta+A");
           await fields.nth(i).press("Backspace");
-          await fields.nth(i).pressSequentially(input);
+          if (input) await fields.nth(i).pressSequentially(input);
         }
         const before = await page.locator(".spa-shell").boundingBox();
+        let versionResponse;
+        if (pageKind === "gimfihi") {
+          await page.getByRole("button", { name: "Open IPA input quick reference" }).click();
+          await page.getByRole("dialog", { name: "IPA input quick reference" }).waitFor();
+          versionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/gentufa" && response.request().resourceType() === "fetch");
+        }
         released = true;
         await page.evaluate(async (modulePath) => {
           const compute = await import(modulePath);
           compute.jbotciComputeConfigureWorker(`/assets/compute-worker.js?release-test=1`);
         }, `/wasm/snippets/${ui}/assets/compute.js`);
+        if (pageKind === "gimfihi") {
+          await versionResponse;
+          await page.waitForFunction(() => window.__versionBodyRead === true);
+          assert.equal(await page.locator("#jbotci-update-notice").count(), 0);
+          await page.getByRole("button", { name: "Close IPA input quick reference" }).click();
+        }
         if (pageKind === "cukta") {
           await page.evaluate(async (modulePath) => {
             const compute = await import(modulePath);
             await compute.jbotciComputeRequest("release-test", "{}").catch(() => {});
           }, `/wasm/snippets/${ui}/assets/compute.js`);
         } else {
-          if (pageKind === "gimfihi") await page.locator("button.gimfihi-generate-button").click();
+          if (pageKind === "gimfihi") {
+            await page.locator("button.gimfihi-generate-button").focus();
+            await page.keyboard.press("Enter");
+          }
           else await page.getByRole("button", { name: "Parse", exact: true }).click();
           const failure = page.locator(pageKind === "gimfihi" ? ".dictionary-error" : ".gentufa-diagnostics-pane").filter({ hasText: missing === "wasm" ? "Dioxus app module wasm initialization failed" : "Dioxus app module did not load" });
           await failure.waitFor({ timeout: 30000 });
@@ -88,14 +118,18 @@ for (const changed of [true, false]) {
             const after = await page.locator(".spa-shell").boundingBox();
             assert.deepEqual(after, before);
             const pane = page.locator(pageKind === "cukta" ? ".cll-toc-scroll" : ".spa-main");
+            if (pageKind === "cukta") assert.equal(await pane.evaluate((node) => node.scrollHeight > node.clientHeight), true);
+            const offsets = [];
             for (const end of ["top", "bottom"]) {
               await pane.evaluate((node, end) => { node.scrollTop = end === "top" ? 0 : node.scrollHeight; }, end);
+              offsets.push(await pane.evaluate((node) => node.scrollTop));
               const box = await notice.boundingBox();
               assert.ok(box && box.y >= 0 && box.y + box.height <= 660 && box.x >= 0 && box.x + box.width <= 390);
             }
-            const reload = notice.getByRole("button", { name: "Reload" });
+            if (pageKind === "cukta") assert.ok(offsets[1] > offsets[0]);
             const close = notice.getByRole("button", { name: "Close" });
-            for (const button of [reload, close]) {
+            assert.equal(await notice.getByRole("button").count(), 1);
+            for (const button of [close]) {
               const box = await button.boundingBox();
               assert.ok(box);
               assert.equal(await button.evaluate((node) => { const r = node.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === node; }), true);
@@ -108,9 +142,7 @@ for (const changed of [true, false]) {
               await compute.jbotciComputeRequest("release-retry", "{}").catch(() => {});
             }, `/wasm/snippets/${ui}/assets/compute.js`);
             await notice.waitFor({ timeout: 30000 });
-            const navigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
-            await notice.getByRole("button", { name: "Reload" }).click();
-            await navigation;
+            assert.equal(await notice.getByRole("button").count(), 1);
           }
           if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, `worker-release-${width}.png`) });
         } else {
