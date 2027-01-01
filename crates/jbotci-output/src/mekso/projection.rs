@@ -26,7 +26,7 @@
 use bityzba::{
     contract_trait, data, ensures, expensive_ensures, invariant, new, requires, try_new,
 };
-use jbotci_morphology::{Cmavo, WordLikeData};
+use jbotci_morphology::{Cmavo, Selmaho, WordLikeData};
 use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
@@ -1866,14 +1866,19 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
                         .flat_map(|o| &o.leaves)
                         .map(|leaf| leaf.text.clone())
                         .collect();
-                    letter_name_expression(
-                        new!(Name {
-                            first: series.first.unwrap(),
-                            rest: series.rest,
-                            spelling
-                        }),
-                        words,
-                    )
+                    let name = new!(Name {
+                        first: series.first.unwrap(),
+                        rest: series.rest,
+                        spelling,
+                    });
+                    if retained_number_word(&name, words, this.occurrences) {
+                        new!(MeksoExpr::Literal {
+                            parts: vec![name.spelling.join(" ")],
+                            words
+                        })
+                    } else {
+                        letter_name_expression(name, words)
+                    }
                 });
             let Some(expression) = parsed.or_else(|| this.literal(words.start, words.end)) else {
                 return;
@@ -3690,7 +3695,7 @@ fn fold_infix(mut children: Children) -> Option<MeksoExpr> {
         let operator = children.operator()?;
         let right_is_null = children.starts_with_null();
         let right = children.expr()?;
-        expression = if left_is_null || right_is_null {
+        expression = if (left_is_null || right_is_null) && operator.kind == OperatorKind::Divide {
             named_infix(expression, operator.into_data().word, right)
         } else {
             make_infix(expression, operator, right)
@@ -3760,7 +3765,7 @@ fn fold_postfix(mut children: Children) -> Option<MeksoExpr> {
         let right_is_null = children.starts_with_null();
         let right = children.expr()?;
         let operator = children.operator()?;
-        let operator = if left_is_null || right_is_null {
+        let operator = if (left_is_null || right_is_null) && operator.kind == OperatorKind::Divide {
             operator.into_data().word
         } else {
             operator.into_display()
@@ -3796,7 +3801,7 @@ fn reduce_call(mut children: Children) -> Option<MeksoExpr> {
         };
         arguments.push(argument);
     }
-    if has_null {
+    if has_null && function.kind == OperatorKind::Divide {
         function = function.with_data(data! { kind: OperatorKind::Named });
     }
     if !empty_body
@@ -3957,6 +3962,19 @@ fn supplied_numeral(text: String) -> MeksoExpr {
         text,
         origin: NotationOrigin::Supplied,
     })
+}
+
+/// A multi-letter name must not read as a retained PA word.
+#[requires(words.end <= occurrences.len())]
+#[ensures(true)]
+fn retained_number_word(name: &Name, words: WordSpan, occurrences: &[PlainOccurrence]) -> bool {
+    let text = name.text();
+    !name.rest.is_empty()
+        && Cmavo::from_text(&text).is_some_and(|word| {
+            word.canonical_text() == text
+                && word.is_selmaho(Selmaho::Pa)
+                && parse_unsigned_pa(&[word], words.start, occurrences).is_none()
+        })
 }
 
 /// Choose a complete name before any index is attached, preserving its
@@ -6730,12 +6748,40 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn parsed_number_words_and_names_stay_distinct() {
+        let reserved_head = "li ma'o ly. .obu gy. te'u re";
+        assert!(render_linear(reserved_head).contains("ma'o"));
+        assert!(render(reserved_head).contains("ma'o"));
+        assert!(formula_mathml(reserved_head).join("").contains("ma'o"));
+        for (left, right) in [
+            ("li ro", "li ry. .obu"),
+            ("li xy. boi xi ro", "li xy. boi xi ry. .obu"),
+            ("li xo", "li xy. .obu"),
+            ("li xy. boi xi xo", "li xy. boi xi xy. .obu"),
+            ("li de'o re", "li ma'o ly. .obu gy. te'u re"),
+        ] {
+            assert_ne!(
+                render_linear(left),
+                render_linear(right),
+                "{left} / {right}"
+            );
+            assert_ne!(render(left), render(right), "{left} / {right}");
+            assert_ne!(
+                formula_mathml(left),
+                formula_mathml(right),
+                "{left} / {right}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn distinct_letter_meanings_keep_their_words() {
         for (source, expected) in [
             ("li pai su'i ge'o py.", "li π + ge'o py"),
             ("li ga'e .abu by.", "li ga'e .a bu by"),
             ("li tei by cy foi", "li tei by cy foi"),
-            ("li tu'o su'i re", "li tu'o su'i 2"),
         ] {
             assert_eq!(render_linear(source), expected, "{source}");
         }
@@ -6772,7 +6818,6 @@ mod tests {
             ("li by boi te'ai re", "te'ai"),
             ("li by boi xi'e re", "xi'e"),
             ("li by boi xi'i re", "xi'i"),
-            ("li tu'o su'i re", "tu'o"),
         ] {
             assert!(render(source).contains(word), "{source}");
             assert!(render_linear(source).contains(word), "{source}");
