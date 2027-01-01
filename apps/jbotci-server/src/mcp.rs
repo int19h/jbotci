@@ -36,9 +36,8 @@ const LOJBAN_GRAMMAR_URI: &str = "jbotci:///grammar/lojban.ebnf";
 const LOJBAN_GRAMMAR_NAME: &str = "lojban-grammar";
 const LOJBAN_GRAMMAR_TITLE: &str = "Lojban EBNF grammar";
 const LOJBAN_GRAMMAR_MIME: &str = "text/plain; charset=utf-8";
-const LOJBAN_GRAMMAR_DESCRIPTION: &str = "The formal EBNF grammar of Lojban — the official machine grammar that `gentufa` implements, \
-     prefixed with a guide to its non-standard notation (`&`, `...`, `//`, `#`). Read this to \
-     understand or generate Lojban syntax.";
+const LOJBAN_GRAMMAR_DESCRIPTION: &str =
+    "Lojban EBNF grammar with a guide to its notation. Use gentufa to check actual input.";
 
 #[invariant(!uri.is_empty() && !name.is_empty() && !mime.is_empty() && !text.is_empty())]
 struct Resource {
@@ -48,7 +47,7 @@ struct Resource {
     text: &'static str,
 }
 
-static RESOURCES: jbotci_process_table::ProcessTable<[Resource; 3]> =
+static RESOURCES: jbotci_process_table::ProcessTable<[Resource; 6]> =
     jbotci_process_table::ProcessTable::new(|| {
         [
             new!(Resource {
@@ -68,6 +67,26 @@ static RESOURCES: jbotci_process_table::ProcessTable<[Resource; 3]> =
                 name: "checks.md",
                 mime: "text/markdown",
                 text: include_str!("../resources/skills/lojban/references/checks.md"),
+            }),
+            new!(Resource {
+                uri: "skill://gismu-making/SKILL.md",
+                name: "SKILL.md",
+                mime: "text/markdown",
+                text: include_str!("../resources/skills/gismu-making/SKILL.md"),
+            }),
+            new!(Resource {
+                uri: "skill://gismu-making/references/presets.md",
+                name: "presets.md",
+                mime: "text/markdown",
+                text: include_str!("../resources/skills/gismu-making/references/presets.md"),
+            }),
+            new!(Resource {
+                uri: "skill://gismu-making/references/ipa-transcription.md",
+                name: "ipa-transcription.md",
+                mime: "text/markdown",
+                text: include_str!(
+                    "../resources/skills/gismu-making/references/ipa-transcription.md"
+                ),
             }),
         ]
     });
@@ -328,9 +347,7 @@ fn mcp_tools() -> Vec<Value> {
         tool_definition(
             "gimfihi",
             "Invent candidate gismu",
-            "Propose new candidate gismu (root words) from source-language words using the standard \
-             gismu-creation algorithm. This *creates* roots; it does not look up existing words (use \
-             `vlacku`). Returns a ranked table.",
+            "Propose Lojban roots from weighted IPA sources. The scorer defaults to classic. Choose phonetic for the alternative. Use show-collisions to inspect rejected roots. For instructions use the installed gismu-making skill or, if absent, read skill://gismu-making/SKILL.md once. Use vlacku for existing words.",
             tool_request_schema::<ToolGimfihiRequest>(),
         ),
     ]

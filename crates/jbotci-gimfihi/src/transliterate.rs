@@ -863,23 +863,6 @@ mod tests {
             let json = block
                 .strip_prefix("json\n")
                 .expect("unrecognized example fence");
-            // The introductory example contains a full-line placeholder comment.
-            let json = json
-                .lines()
-                .filter(|line| {
-                    if line.trim_start().starts_with("//") {
-                        assert_eq!(
-                            line.trim(),
-                            "// ... one per preset language",
-                            "unrecognized JSON comment"
-                        );
-                        false
-                    } else {
-                        true
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
             let value: serde_json::Value =
                 serde_json::from_str(&json).expect("unrecognized JSON example");
             let sources = value
