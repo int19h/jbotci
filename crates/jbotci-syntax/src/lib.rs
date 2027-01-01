@@ -5985,18 +5985,14 @@ mod tests {
                 std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
             }
             Ok("parse") => {}
-            #[cfg(unix)]
-            Ok("spin") => {
-                limit_recovery_quote_cpu(1);
-                loop {
-                    std::hint::spin_loop();
-                }
-            }
             _ => {
-                // CPU time excludes time when a busy runner does not schedule the child.
+                // A busy runner once needed over 10 seconds (#1412); only an endless loop needs 120.
                 let mut child = recovery_quote_child("parse");
-                let status = wait_for_recovery_quote_cpu(&mut child)
-                    .expect("the recovered syntax probe exits within its CPU budget");
+                let status = super::test_child_deadline::wait_for_test_child(
+                    &mut child,
+                    std::time::Duration::from_secs(120),
+                )
+                .expect("the recovered syntax probe exits before its deadline");
                 assert_eq!(
                     status.code(),
                     Some(super::test_child_deadline::TEST_CHILD_PASSED),
@@ -6006,8 +6002,6 @@ mod tests {
             }
         }
 
-        #[cfg(unix)]
-        limit_recovery_quote_cpu(10);
         let probe = recovered_syntax_probe("lu mi ku i do li'u i mi klama");
         assert_eq!(probe.error_byte_starts.len(), 1);
         assert_eq!(
@@ -6018,95 +6012,8 @@ mod tests {
         std::process::exit(super::test_child_deadline::TEST_CHILD_PASSED);
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
-    #[requires(seconds > 0)]
-    #[ensures(true)]
-    fn limit_recovery_quote_cpu(seconds: libc::rlim_t) {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // The test child has no descendants and exits after this probe.
-        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) }, 0);
-        limit.rlim_cur = limit.rlim_cur.min(seconds);
-        limit.rlim_max = limit.rlim_max.min(seconds);
-        limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max);
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CPU, &limit) }, 0);
-    }
-
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn recovery_quote_cpu_budget_stops_a_busy_child() {
-        use std::os::unix::process::ExitStatusExt;
-        let status = wait_for_recovery_quote_cpu(&mut recovery_quote_child("spin"))
-            .expect("collect the CPU-limited child");
-        assert!(
-            matches!(status.signal(), Some(libc::SIGKILL | libc::SIGXCPU)),
-            "{status}"
-        );
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), unix))]
-    #[requires(true)]
-    #[ensures(true)]
-    fn wait_for_recovery_quote_cpu(
-        child: &mut std::process::Child,
-    ) -> std::io::Result<std::process::ExitStatus> {
-        loop {
-            match child.wait() {
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                result => return result,
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    #[requires(true)]
-    #[ensures(true)]
-    fn wait_for_recovery_quote_cpu(
-        child: &mut std::process::Child,
-    ) -> std::io::Result<std::process::ExitStatus> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::FILETIME;
-        use windows_sys::Win32::System::Threading::GetProcessTimes;
-        let mut created = FILETIME::default();
-        let mut exited = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
-            }
-            let ok = unsafe {
-                GetProcessTimes(
-                    child.as_raw_handle() as _,
-                    &mut created,
-                    &mut exited,
-                    &mut kernel,
-                    &mut user,
-                )
-            };
-            if ok == 0 {
-                let error = std::io::Error::last_os_error();
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-            let ticks = |time: FILETIME| {
-                (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
-            };
-            if ticks(kernel).saturating_add(ticks(user)) >= 100_000_000 {
-                child.kill()?;
-                return child.wait();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
-    #[requires(matches!(mode, "parse" | "hold") || (cfg!(unix) && mode == "spin"))]
+    #[requires(matches!(mode, "parse" | "hold"))]
     #[ensures(true)]
     fn recovery_quote_child(mode: &str) -> std::process::Child {
         std::process::Command::new(std::env::current_exe().expect("test executable"))

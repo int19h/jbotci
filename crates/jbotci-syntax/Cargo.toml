@@ -43,12 +43,6 @@ jbotci-budget = { workspace = true, features = ["test_work_counter"] }
 jbotci-interrupt = { workspace = true, features = ["cancellation_test_hook"] }
 jbotci-test-helpers.workspace = true
 
-[target.'cfg(unix)'.dev-dependencies]
-libc.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
-
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }
 
