@@ -1438,14 +1438,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The unit variant is a closed indentation-support mode with no payload.",
     ),
     (
-        "apps/jbotci/src/lsp.rs:BoundPoll::Pending",
-        "the pending look carries the subscription taken before the lock opens",
-    ),
-    (
-        "apps/jbotci/src/lsp.rs:BoundPoll::Ready",
-        "the ready look carries the confirmed snapshot and the subscription taken before the lock opens",
-    ),
-    (
         "apps/jbotci/src/lsp.rs:DocumentWait::Ready",
         "the ready variant carries the stored document value",
     ),

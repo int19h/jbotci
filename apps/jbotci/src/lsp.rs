@@ -36,7 +36,7 @@ use jbotci_ide::{
     CompletionItem as JbotciCompletion, CompletionKind, CompletionResult, CompletionResultData,
     DecorationProfile, DiagnosticSnapshot, DocumentSnapshot, InlayOptions, LineIndex,
     MAX_POSITION_VALUE, Position, PositionEncoding, PositionRange, PreparedDocumentAnalysis,
-    SelectionRangeChain, SemanticTokenKind, StructureBracketInlayOptions,
+    SelectionRangeChain, SemanticTokenKind, StructureBracketInlayOptions, WordSnapshot,
     completion_documentation_markdown,
 };
 use jbotci_interrupt::{CancellationSource, CancellationToken, Interrupted};
@@ -47,8 +47,10 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::AbortHandle;
 use tower::ServiceBuilder;
 
+mod display;
 #[path = "lsp_admission.rs"]
 mod lsp_admission;
+use display::{DisplayJobs, Projection};
 
 const DIAGNOSTIC_IDENTIFIER: &str = "jbotci";
 const SERVER_NAME: &str = "jbotci";
@@ -247,26 +249,24 @@ enum DocumentWait<T> {
     Ready(T),
 }
 
-/// One locked look at the revision a feature request captured.
-#[invariant(::Ready { .. } => true)]
-#[invariant(::Pending(_) => true)]
-#[derive(Debug)]
-enum BoundPoll {
-    /// The bound revision is gone.
-    Stale,
-    /// This generation failed before confirmation.
-    Failed,
-    /// The confirmed tree is the captured version.
-    ///
-    /// `invalidation` is present when the caller subscribed before the unlock.
-    Ready {
-        snapshot: Arc<DocumentSnapshot>,
-        invalidation: Option<watch::Receiver<()>>,
-    },
-    /// The revision is still open and is not confirmed at the captured version.
-    ///
-    /// The receiver was subscribed before the lock was released.
-    Pending(watch::Receiver<()>),
+impl<T> DocumentWait<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_result(self) -> Result<T, ResponseError> {
+        match self {
+            Self::Ready(value) => Ok(value),
+            Self::Failed => Err(analysis_failed_response()),
+            Self::Stale => Err(content_modified_response()),
+        }
+    }
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Demand {
+    Words,
+    Report,
+    Grammar,
 }
 
 #[invariant(true)]
@@ -414,18 +414,22 @@ struct DocumentRevision {
     Some(diagnostics) => diagnostics.snapshot.text.as_ref() == text_index.text(),
     None => true,
 })]
+#[invariant(words.as_ref().is_none_or(|w| w.version == i64::from(revision.version) && std::ptr::eq(w.text.as_ref(), text_index.text())))]
+#[invariant(*phase != AnalysisPhase::Ready || words.is_some())]
 struct DocumentState {
+    words: Option<Arc<WordSnapshot>>,
+    display: DisplayJobs,
     text_index: LineIndex,
     revision: DocumentRevision,
     confirmed_snapshot: Option<Arc<DocumentSnapshot>>,
     /// During debounce each receiver represents a live request for the tree.
     confirmed: watch::Sender<()>,
-    /// Wakes pulls when preparation finishes, even without a report.
+    /// Wake word readers and pulls on preparation, even without a report.
     preparation: watch::Sender<()>,
     /// Wakes the debounce of this generation.
     ///
-    /// A feature request calls `notify_one`, even before preparation ends.
-    /// The analysis task races that signal against the 200 ms deadline.
+    /// A tree request can signal demand even before preparation ends.
+    /// Only a missing report also needs a 200 ms deadline.
     /// The next edit, reopen, or close installs a new signal.
     demand: Arc<Notify>,
     phase: AnalysisPhase,
@@ -579,6 +583,14 @@ where
 
 impl DocumentTable {
     #[requires(true)]
+    #[ensures(ret.is_none_or(|d| d.revision.identity == target.identity && d.revision.version == target.version))]
+    fn current(&self, target: &FeatureTarget) -> Option<&DocumentState> {
+        self.documents.get(&target.uri).filter(|d| {
+            d.revision.identity == target.identity && d.revision.version == target.version
+        })
+    }
+
+    #[requires(true)]
     #[ensures(ret.next_epoch == 1)]
     #[ensures(ret.documents.is_empty())]
     fn empty() -> Self {
@@ -674,6 +686,8 @@ impl DocumentStore {
                 data.documents.insert(
                     uri.clone(),
                     new!(DocumentState {
+                        words: None,
+                        display: DisplayJobs::default(),
                         text_index: LineIndex::new(Arc::from(text)),
                         revision: new!(DocumentRevision {
                             identity,
@@ -742,6 +756,8 @@ impl DocumentStore {
                     latest_diagnostics: None,
                 });
                 state.phase = AnalysisPhase::Preparing;
+                state.words = None;
+                state.display = DisplayJobs::default();
                 state.confirmed_snapshot = None;
                 // Dropping the old senders wakes the retired requests. Their
                 // subscriptions must never count as demand for this edit.
@@ -813,6 +829,7 @@ impl DocumentStore {
         let permits = Arc::clone(&self.worker_permits);
         let cancellation = CancellationSource::new();
         let prepare_cancellation = cancellation.token();
+        let word_cancellation = cancellation.token();
         let confirm_cancellation = cancellation.token();
         let debounce_deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
         let task = tokio::spawn(async move {
@@ -838,16 +855,23 @@ impl DocumentStore {
                 // The owner that called it already replaced this generation.
                 Ok(Err(Interrupted)) | Err(_) => return,
             };
-            if !store.finish_preparation(
-                &task_uri,
-                identity,
-                version,
-                prepared.final_morphology_report(),
-                &publisher,
-            ) {
+            let report = prepared.final_morphology_report();
+            let needs_report = report.is_none();
+            if !store.finish_preparation(&task_uri, identity, version, report, &publisher) {
                 return;
             }
-            if identity.generation > 1 {
+            // Publish the final spelling report before computing spans and colors.
+            let Ok(Ok(prepared)) = run_with_worker_permit(Arc::clone(&permits), move || {
+                prepared.index_words(&word_cancellation)
+            })
+            .await
+            else {
+                return;
+            };
+            if !store.store_words(&task_uri, identity, Arc::clone(&prepared.words)) {
+                return;
+            }
+            if identity.generation > 1 || !needs_report {
                 #[cfg(test)]
                 if let Some(ready) = tests::DEBOUNCE_STARTED.take() {
                     let _ = ready.send(());
@@ -858,7 +882,7 @@ impl DocumentStore {
                 // under the same lock that protects registration and edits.
                 loop {
                     tokio::select! {
-                        () = tokio::time::sleep_until(debounce_deadline) => break,
+                        () = tokio::time::sleep_until(debounce_deadline), if needs_report => break,
                         () = demand.notified() => {
                             let table = store.lock_documents();
                             let Some(document) = table.documents.get(&task_uri) else { return };
@@ -1008,6 +1032,31 @@ impl DocumentStore {
         true
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    fn store_words(&self, uri: &Url, identity: AnalysisIdentity, words: Arc<WordSnapshot>) -> bool {
+        self.edit_documents(|data| {
+            let Some(document) = data.documents.get(uri) else {
+                return false;
+            };
+            if document.revision.identity != identity
+                || document.phase != AnalysisPhase::Confirming
+                || document.words.is_some()
+            {
+                return false;
+            }
+            let document = data.documents.remove(uri).expect("current document");
+            data.documents.insert(
+                uri.clone(),
+                document.edit(|state| {
+                    state.words = Some(words);
+                    state.preparation.send_replace(());
+                }),
+            );
+            true
+        })
+    }
+
     #[requires(snapshot.version == i64::from(version))]
     #[ensures(ret.as_ref().is_none_or(|publication| publication.identity == identity
         && publication.version == version
@@ -1119,118 +1168,121 @@ impl DocumentStore {
         })
     }
 
-    /// Read the bound revision without waiting.
-    ///
-    /// Missing or different identity is stale.
-    /// Failure comes next.
-    /// Ready requires a confirmed tree at the captured version.
-    /// This read does not demand confirmation.
+    /// Return any committed product before considering failure of a later stage.
+    /// Register the wait under the same lock as the check. Only tree consumers
+    /// and reports still missing after preparation can bypass the idle timer.
+    #[requires(true)]
+    #[ensures(true)]
+    async fn wait_for<T>(
+        &self,
+        target: &FeatureTarget,
+        demand: Demand,
+        read: impl Fn(&DocumentState) -> Option<T>,
+    ) -> DocumentWait<T> {
+        loop {
+            let mut signal = {
+                let table = self.lock_documents();
+                let Some(document) = table.current(target) else {
+                    return DocumentWait::Stale;
+                };
+                if let Some(product) = read(document) {
+                    return DocumentWait::Ready(product);
+                }
+                if document.phase == AnalysisPhase::Failed {
+                    return DocumentWait::Failed;
+                }
+                if demand == Demand::Words
+                    || (demand == Demand::Report && document.phase == AnalysisPhase::Preparing)
+                {
+                    document.preparation.subscribe()
+                } else {
+                    document.demand.notify_one();
+                    document.confirmed.subscribe()
+                }
+            };
+            if signal.changed().await.is_err() {
+                return DocumentWait::Stale;
+            }
+        }
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn classify_bound(&self, target: &FeatureTarget) -> DocumentWait<()> {
-        match self.inspect_bound(target, false, false) {
-            BoundPoll::Stale | BoundPoll::Pending(_) => DocumentWait::Stale,
-            BoundPoll::Failed => DocumentWait::Failed,
-            BoundPoll::Ready { .. } => DocumentWait::Ready(()),
+        match self.lock_documents().current(target).map(|d| d.phase) {
+            Some(AnalysisPhase::Ready) => DocumentWait::Ready(()),
+            Some(AnalysisPhase::Failed) => DocumentWait::Failed,
+            _ => DocumentWait::Stale,
         }
     }
 
-    /// Inspect the bound revision under the document lock.
-    ///
-    /// `demand` calls `notify_one` only when the revision is still waiting.
-    /// `subscribe_when_ready` subscribes before the lock is released.
-    /// The caller waits only after this function returns.
+    #[requires(true)]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|words| words.version == i64::from(target.version)))]
+    async fn words(&self, target: &FeatureTarget) -> Result<Arc<WordSnapshot>, ResponseError> {
+        self.wait_for(target, Demand::Words, |d| d.words.clone())
+            .await
+            .into_result()
+    }
+
     #[requires(true)]
     #[ensures(true)]
-    fn inspect_bound(
-        &self,
-        target: &FeatureTarget,
-        demand: bool,
-        subscribe_when_ready: bool,
-    ) -> BoundPoll {
-        let table = self.lock_documents();
-        let Some(document) = table.documents.get(&target.uri) else {
-            return BoundPoll::Stale;
-        };
-        if document.revision.identity != target.identity
-            || document.revision.version != target.version
-        {
-            return BoundPoll::Stale;
-        }
-        if document.phase == AnalysisPhase::Failed {
-            return BoundPoll::Failed;
-        }
-        if document.phase == AnalysisPhase::Ready {
-            let snapshot = document
-                .confirmed_snapshot
-                .as_ref()
-                .expect("ready job owns a tree");
-            let invalidation = subscribe_when_ready.then(|| document.confirmed.subscribe());
-            return BoundPoll::Ready {
-                snapshot: Arc::clone(snapshot),
-                invalidation,
-            };
-        }
-        if demand {
-            document.demand.notify_one();
-        }
-        BoundPoll::Pending(document.confirmed.subscribe())
+    fn still_current(&self, target: &FeatureTarget) -> Result<(), ResponseError> {
+        self.lock_documents()
+            .current(target)
+            .map(|_| ())
+            .ok_or_else(content_modified_response)
     }
 
-    /// Wait until the captured revision is confirmed.
-    ///
-    /// A missing document or a different identity is stale.
-    /// Ready is a tree at the captured version.
-    /// The wait demands confirmation and then subscribes.
-    /// It repeats after a wake or after the sender is dropped.
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     async fn snapshot_for_features(
         &self,
         target: &FeatureTarget,
     ) -> DocumentWait<Arc<DocumentSnapshot>> {
-        loop {
-            match self.inspect_bound(target, true, false) {
-                BoundPoll::Stale => return DocumentWait::Stale,
-                BoundPoll::Failed => return DocumentWait::Failed,
-                BoundPoll::Ready { snapshot, .. } => return DocumentWait::Ready(snapshot),
-                BoundPoll::Pending(mut confirmed) => {
-                    if confirmed.changed().await.is_err() {
-                        return DocumentWait::Stale;
-                    }
-                }
-            }
-        }
+        self.wait_for(target, Demand::Grammar, |d| d.confirmed_snapshot.clone())
+            .await
     }
 
-    /// Wait for the captured revision, then subscribe to the next invalidation.
-    ///
-    /// The subscription is taken under the same lock that observes Ready.
-    /// Completion races that subscription against the worker.
     #[requires(true)]
     #[ensures(true)]
     async fn ready_for_completion(
         &self,
         target: &FeatureTarget,
     ) -> Result<(Arc<DocumentSnapshot>, watch::Receiver<()>), ResponseError> {
-        loop {
-            match self.inspect_bound(target, true, true) {
-                BoundPoll::Stale => return Err(content_modified_response()),
-                BoundPoll::Failed => return Err(analysis_failed_response()),
-                BoundPoll::Ready {
-                    snapshot,
-                    invalidation,
-                } => {
-                    return Ok((
-                        snapshot,
-                        invalidation.expect("completion subscribes while the revision is ready"),
-                    ));
-                }
-                BoundPoll::Pending(mut confirmed) => {
-                    if confirmed.changed().await.is_err() {
-                        return Err(content_modified_response());
-                    }
-                }
+        self.wait_for(target, Demand::Grammar, |d| {
+            Some((d.confirmed_snapshot.clone()?, d.confirmed.subscribe()))
+        })
+        .await
+        .into_result()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    async fn projection(
+        &self,
+        target: &FeatureTarget,
+        projection: Projection,
+    ) -> Result<Arc<DocumentSnapshot>, ResponseError> {
+        let (snapshot, mut job, mut invalidation) = self
+            .wait_for(target, Demand::Grammar, |d| {
+                let snapshot = d.confirmed_snapshot.as_ref()?;
+                Some((
+                    Arc::clone(snapshot),
+                    d.display
+                        .request(projection, snapshot, &self.worker_permits),
+                    d.confirmed.subscribe(),
+                ))
+            })
+            .await
+            .into_result()?;
+        tokio::select! {
+            biased;
+            _ = invalidation.changed() => Err(content_modified_response()),
+            ready = job.wait_for(|ready| *ready) => {
+                self.still_current(target)?;
+                drop(ready.map_err(|_| analysis_failed_response())?);
+                Ok(snapshot)
             }
         }
     }
@@ -1251,34 +1303,10 @@ impl DocumentStore {
         &self,
         target: &FeatureTarget,
     ) -> DocumentWait<Arc<PublishedDiagnostics>> {
-        loop {
-            let mut signal = {
-                let table = self.lock_documents();
-                let Some(document) = table.documents.get(&target.uri) else {
-                    return DocumentWait::Stale;
-                };
-                if document.revision.identity != target.identity
-                    || document.revision.version != target.version
-                {
-                    return DocumentWait::Stale;
-                }
-                if let Some(report) = &document.revision.latest_diagnostics {
-                    return DocumentWait::Ready(Arc::clone(report));
-                }
-                if document.phase == AnalysisPhase::Failed {
-                    return DocumentWait::Failed;
-                }
-                if document.phase == AnalysisPhase::Preparing {
-                    document.preparation.subscribe()
-                } else {
-                    // Only a pull that still lacks a report needs the tree.
-                    document.demand.notify_one();
-                    document.confirmed.subscribe()
-                }
-            };
-            // A dropped sender also requires a fresh identity check.
-            let _ = signal.changed().await;
-        }
+        self.wait_for(target, Demand::Report, |d| {
+            d.revision.latest_diagnostics.clone()
+        })
+        .await
     }
 }
 
@@ -1812,24 +1840,6 @@ fn content_modified_response() -> ResponseError {
     ResponseError::new(ErrorCode::CONTENT_MODIFIED, CONTENT_MODIFIED_MESSAGE)
 }
 
-/// Wait until the captured revision is confirmed.
-///
-/// A missing target is handled by the caller.
-/// Stale and closed are content modified.
-/// Failure is an internal error.
-#[requires(true)]
-#[ensures(true)]
-async fn confirmed_snapshot(
-    documents: &DocumentStore,
-    target: &FeatureTarget,
-) -> Result<Arc<DocumentSnapshot>, ResponseError> {
-    match documents.snapshot_for_features(target).await {
-        DocumentWait::Ready(snapshot) => Ok(snapshot),
-        DocumentWait::Failed => Err(analysis_failed_response()),
-        DocumentWait::Stale => Err(content_modified_response()),
-    }
-}
-
 /// Read the bound revision again before a handler returns.
 ///
 /// The check uses the same order as the wait.
@@ -1860,20 +1870,20 @@ async fn document_hover(
     };
     let encoding = encoding.to_position_encoding();
     let position = params.text_document_position_params.position;
-    let snapshot = confirmed_snapshot(&documents, &target).await?;
+    let snapshot = documents.words(&target).await?;
     let char_offset = snapshot.line_index.char_offset_for_position(
         Position::new(position.line as usize, position.character as usize),
         encoding,
     );
     let Some(hover) = snapshot.hover(char_offset) else {
-        revision_still_ready(&documents, &target)?;
+        documents.still_current(&target)?;
         return Ok(None);
     };
     let hover = hover.into_data();
     let range = snapshot
         .line_index
         .positions_for_span(&hover.span, encoding);
-    revision_still_ready(&documents, &target)?;
+    documents.still_current(&target)?;
     Ok(Some(lsp_types::Hover {
         contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
             kind: lsp_types::MarkupKind::Markdown,
@@ -1895,7 +1905,7 @@ async fn document_selection_ranges(
     let Some(target) = target else {
         return Ok(None);
     };
-    let snapshot = confirmed_snapshot(&documents, &target).await?;
+    let snapshot = documents.projection(&target, Projection::Regions).await?;
     let offsets = params
         .positions
         .iter()
@@ -1948,7 +1958,7 @@ async fn document_folding_ranges(
     let Some(target) = target else {
         return Ok(None);
     };
-    let snapshot = confirmed_snapshot(&documents, &target).await?;
+    let snapshot = documents.projection(&target, Projection::Regions).await?;
     let ranges = snapshot
         .folding_ranges()
         .into_iter()
@@ -2232,12 +2242,12 @@ async fn document_semantic_tokens(
     let Some(target) = target else {
         return Ok(None);
     };
-    let snapshot = confirmed_snapshot(&documents, &target).await?;
+    let snapshot = documents.words(&target).await?;
     let tokens = lsp_types::SemanticTokensResult::Tokens(lsp_types::SemanticTokens {
         result_id: None,
         data: snapshot_semantic_tokens(&snapshot, encoding),
     });
-    revision_still_ready(&documents, &target)?;
+    documents.still_current(&target)?;
     Ok(Some(tokens))
 }
 
@@ -2268,18 +2278,24 @@ async fn document_inlay_hints(
     let Some(target) = target else {
         return Ok(None);
     };
-    let snapshot = confirmed_snapshot(&documents, &target).await?;
     let requested_positions = PositionRange::new(start, end);
-    let requested_span =
-        snapshot
-            .line_index
-            .span_for_positions(&requested_positions, encoding, None);
-    let inlays = snapshot
-        .inlays(&options, &requested_span)
+    let words = documents.words(&target).await?;
+    let requested_span = words
+        .line_index
+        .span_for_positions(&requested_positions, encoding, None);
+    let inlays = if options.structure_brackets.enabled {
+        documents
+            .projection(&target, Projection::Brackets)
+            .await?
+            .inlays(&options, &requested_span)
+    } else {
+        words.word_inlays(&options, &requested_span)
+    };
+    let inlays = inlays
         .into_iter()
         .map(|inlay| {
             let inlay = inlay.into_data();
-            let position = snapshot
+            let position = words
                 .line_index
                 .positions_for_span(&inlay.anchor, encoding)
                 .start;
@@ -2295,14 +2311,14 @@ async fn document_inlay_hints(
             }
         })
         .collect();
-    revision_still_ready(&documents, &target)?;
+    documents.still_current(&target)?;
     Ok(Some(inlays))
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn snapshot_semantic_tokens(
-    snapshot: &DocumentSnapshot,
+    snapshot: &WordSnapshot,
     encoding: ServerPositionEncoding,
 ) -> Vec<lsp_types::SemanticToken> {
     let encoding = encoding.to_position_encoding();
@@ -2541,6 +2557,7 @@ mod tests {
             const { std::cell::Cell::new(SHUTDOWN_CONFIRMATION_VERSION) };
         pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<ConfirmationHook>> =
             const { std::cell::Cell::new(None) };
+        pub(super) static DISPLAY_HOOK: std::cell::Cell<Option<CompletionJobHook>> = const { std::cell::Cell::new(None) };
         pub(super) static COMPLETION_JOB_HOOK: std::cell::Cell<Option<CompletionJobHook>> =
             const { std::cell::Cell::new(None) };
     }
@@ -2557,6 +2574,7 @@ mod tests {
             GRAMMAR_STARTS.take();
             DEBOUNCE_STARTED.take();
             CONFIRMATION_HOOK.take();
+            DISPLAY_HOOK.take();
             COMPLETION_JOB_HOOK.take();
         }
     }
@@ -2788,6 +2806,8 @@ mod tests {
         let (confirmed, _) = watch::channel(());
         let (preparation, _) = watch::channel(());
         bityzba::try_new!(DocumentState {
+            words: None,
+            display: DisplayJobs::default(),
             text_index: LineIndex::new(Arc::from("coi")),
             revision: new!(DocumentRevision {
                 identity: new!(AnalysisIdentity {
@@ -2869,6 +2889,8 @@ mod tests {
         let (confirmed, _) = watch::channel(());
         let (preparation, _) = watch::channel(());
         bityzba::try_new!(DocumentState {
+            words: None,
+            display: DisplayJobs::default(),
             text_index: LineIndex::new(Arc::from(text)),
             revision: new!(DocumentRevision {
                 identity: new!(AnalysisIdentity {
@@ -4185,8 +4207,8 @@ mod tests {
     }
 
     /// A flag set during the bracket walk of a parsed document ends the
-    /// confirmation job, and the job releases its worker permit.
-    #[tokio::test(flavor = "current_thread")]
+    /// display job, and the job releases its worker permit.
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_flag_set_inside_the_bracket_walk_releases_the_permit() {
@@ -4208,7 +4230,7 @@ mod tests {
                 let stage = jbotci_interrupt::CancellationStage::new("output.sexpr-build");
                 let observer = jbotci_interrupt::StageObserver::begin();
                 observer.arm_at_first_work(&source, stage);
-                let confirmed = prepared.confirm(&token);
+                let confirmed = prepared.confirm(&token).unwrap().prepare_brackets(&token);
                 assert!(observer.trigger_fired(), "recovered={recovered}");
                 assert!(
                     observer.work_saw(stage, &token),
@@ -4217,7 +4239,7 @@ mod tests {
                 confirmed
             })
             .await
-            .expect("the confirmation worker does not panic");
+            .expect("the display worker does not panic");
             assert_eq!(confirmed.err(), Some(Interrupted), "recovered={recovered}");
             assert_eq!(
                 permits.available_permits(),
@@ -4730,7 +4752,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn unpolled_features_report_content_modified_before_confirmation_is_released() {
@@ -4771,6 +4793,9 @@ mod tests {
                 no_diagnostics_publisher(),
                 PreparedDocumentAnalysis::prepare_indexed,
             ));
+            let pending = store.feature_target(&uri).unwrap();
+            let mut tree = Box::pin(store.snapshot_for_features(&pending));
+            assert!(poll_now(tree.as_mut()).is_pending());
             wait_for_signal(held.started, "version 2 confirmation did not start").await;
             let target = store
                 .feature_target(&uri)
@@ -4939,14 +4964,9 @@ mod tests {
             wait_for_signal(prepare_rx, "preparation did not start").await;
             let target = store.feature_target(&uri).expect("version 2 is open");
             if demand_before_prepare {
-                let mut hover = std::pin::pin!(document_hover(
-                    store.clone(),
-                    Some(target),
-                    ServerPositionEncoding::Utf16,
-                    hover_at(&uri, 2, 5),
-                ));
+                let mut tree = std::pin::pin!(store.snapshot_for_features(&target));
                 assert!(
-                    poll_now(hover.as_mut()).is_pending(),
+                    poll_now(tree.as_mut()).is_pending(),
                     "the feature waits during preparation"
                 );
                 assert!(
@@ -4960,8 +4980,8 @@ mod tests {
                 )
                 .await;
                 held.release.send(()).expect("release confirmation");
-                let hover = xtask_common::stub_io::wait_for_worker("demanded hover", hover).await;
-                assert!(hover.expect("hover").is_none());
+                let tree = xtask_common::stub_io::wait_for_worker("demanded tree", tree).await;
+                assert!(matches!(tree, DocumentWait::Ready(_)));
             } else {
                 prepare_release_tx.send(()).expect("release preparation");
                 wait_for_signal(started, "debounce starts").await;
@@ -4970,14 +4990,9 @@ mod tests {
                     held.started.try_recv().is_err(),
                     "confirmation waits during the debounce"
                 );
-                let mut hover = std::pin::pin!(document_hover(
-                    store.clone(),
-                    Some(target),
-                    ServerPositionEncoding::Utf16,
-                    hover_at(&uri, 2, 5),
-                ));
+                let mut tree = std::pin::pin!(store.snapshot_for_features(&target));
                 assert!(
-                    poll_now(hover.as_mut()).is_pending(),
+                    poll_now(tree.as_mut()).is_pending(),
                     "the feature waits during the debounce"
                 );
                 wait_for_signal(
@@ -4986,8 +5001,8 @@ mod tests {
                 )
                 .await;
                 held.release.send(()).expect("release confirmation");
-                let hover = xtask_common::stub_io::wait_for_worker("demanded hover", hover).await;
-                assert!(hover.expect("hover").is_none());
+                let tree = xtask_common::stub_io::wait_for_worker("demanded tree", tree).await;
+                assert!(matches!(tree, DocumentWait::Ready(_)));
             }
             assert_eq!(clock.elapsed(), Duration::ZERO);
         }
@@ -5021,7 +5036,7 @@ mod tests {
                     lsp_types::Position::new(2, 8),
                 )),
                 range_length: None,
-                text: "kl".to_owned(),
+                text: "cadzu".to_owned(),
             }],
             ServerPositionEncoding::Utf16,
             no_diagnostics_publisher(),
@@ -5255,7 +5270,7 @@ mod tests {
         .await
         .expect("the protocol exchange finishes");
     }
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn protocol_features_stay_on_the_captured_revision() {
@@ -5340,7 +5355,7 @@ mod tests {
                     }),
                 )
                 .await;
-                wait_for_signal(held.started, "version 2 confirmation did not start").await;
+
 
                 write_message(
                     &mut output,
@@ -5358,6 +5373,7 @@ mod tests {
                     }),
                 )
                 .await;
+                wait_for_signal(held.started, "version 2 confirmation did not start").await;
                 held.release
                     .send(())
                     .expect("release version 2 confirmation");
@@ -5467,7 +5483,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn protocol_invalidation_failure_and_cancel_use_the_lsp_error_codes() {
@@ -5542,9 +5558,15 @@ mod tests {
                         }),
                     )
                     .await;
-                    wait_for_signal(held.started, "version 2 confirmation did not start").await;
                     write_features(&mut output, URI, 10).await;
-                        match kind {
+                    wait_for_signal(held.started, "version 2 confirmation did not start").await;
+                    let mut words = std::collections::BTreeSet::from([10, 14]);
+                    while !words.is_empty() {
+                        let reply = read_response(&mut input).await;
+                        assert!(words.remove(&reply["id"].as_i64().unwrap()), "{reply}");
+                        assert!(reply.get("result").is_some(), "{reply}");
+                    }
+                    match kind {
                         "change" => {
                             write_message(
                                 &mut output,
@@ -5590,13 +5612,11 @@ mod tests {
                         }
                         _ => unreachable!("the loop lists the three invalidations"),
                     }
-                    let mut seen = [false; 6];
-                    for _ in 0..6 {
+                    let mut pending = std::collections::BTreeSet::from([11, 12, 13, 15]);
+                    while !pending.is_empty() {
                         let message = read_response(&mut input).await;
                         let id = message["id"].as_i64().expect("response id");
-                        assert!((10..16).contains(&id), "{message}");
-                        assert!(!seen[(id - 10) as usize], "duplicate {id}");
-                        seen[(id - 10) as usize] = true;
+                        assert!(pending.remove(&id), "{message}");
                         assert_json_error(&message, id, -32801, CONTENT_MODIFIED_MESSAGE);
                     }
                     held.release.send(()).expect("release confirmation");
@@ -5621,7 +5641,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_rejected_edit_stays_pending_and_failure_ends_the_pull() {
@@ -5739,7 +5759,11 @@ mod tests {
                     let message = read_response(&mut input).await;
                     let id = message["id"].as_i64().expect("response id");
                     assert!(pending.remove(&id), "{message}");
-                    assert_json_error(&message, id, -32603, ANALYSIS_FAILED_MESSAGE);
+                    if matches!(id, 10 | 14) {
+                        assert!(message.get("result").is_some(), "{message}");
+                    } else {
+                        assert_json_error(&message, id, -32603, ANALYSIS_FAILED_MESSAGE);
+                    }
                 }
                 write_message(
                     &mut output,
@@ -6071,7 +6095,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
-    async fn word_pulls_on_both_sides_of_preparation_wait_for_idle_grammar() {
+    async fn word_pulls_on_both_sides_of_preparation_leave_grammar_idle() {
         check_edit_demand("mi klma", false, false).await;
     }
 
@@ -6092,7 +6116,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
-    async fn only_live_hover_demands_grammar_for_a_word_error() {
+    async fn hover_never_demands_grammar_for_a_word_error() {
         check_edit_demand("mi klma", false, true).await;
         check_edit_demand("mi klma", true, true).await;
     }
@@ -6196,10 +6220,16 @@ mod tests {
                 feature.await.unwrap();
             }
         }
-        let immediate = !cancel && (hover || text == "mi ku");
+        let immediate = !cancel && text == "mi ku";
         if !immediate {
             assert_eq!(start.elapsed(), Duration::ZERO);
             tokio::time::advance(DEBOUNCE_DELAY).await;
+        }
+        if text == "mi klma" {
+            tokio::task::yield_now().await;
+            assert!(times.try_recv().is_err());
+            assert!(store.close(&uri));
+            return;
         }
         let mut tree = store.lock_documents().documents[&uri].confirmed.subscribe();
         while store.lock_documents().documents[&uri]
@@ -6215,5 +6245,261 @@ mod tests {
         };
         assert_eq!(times.try_recv().unwrap() - start, expected);
         assert!(times.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn alice_hover_and_tokens_precede_grammar() {
+        let _guard = ConfirmationVersionGuard;
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///chapter.jbo").unwrap();
+        store.open(
+            uri.clone(),
+            "mi klama".into(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        expect_ready(store.diagnostics_for_current(&uri).await, "open");
+        let chapter = include_str!("../../../tests/fixtures/corpus/alis/texts/full-alice.lojban")
+            .split_inclusive('\n')
+            .take(179)
+            .collect::<String>();
+        let text = format!("ku le{}", &chapter[2..]);
+        let held = arm_confirmation_hook(false);
+        let (ready, prepared) = std::sync::mpsc::channel();
+        DEBOUNCE_STARTED.set(Some(ready));
+        assert!(store.change(
+            &uri,
+            2,
+            vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text,
+            }],
+            ServerPositionEncoding::Utf16,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed
+        ));
+        let target = store.feature_target(&uri);
+        DISPLAY_HOOK.set(Some(Box::new(|| panic!("words started a display walk"))));
+        let mut hover = Box::pin(document_hover(
+            store.clone(),
+            target.clone(),
+            ServerPositionEncoding::Utf16,
+            hover_at(&uri, 0, 10),
+        ));
+        assert!(poll_now(hover.as_mut()).is_pending());
+        wait_for_signal(prepared, "word commit").await;
+        let std::task::Poll::Ready(Ok(Some(card))) = poll_now(hover.as_mut()) else {
+            panic!("hover waited for grammar")
+        };
+        let lsp_types::HoverContents::Markup(markup) = card.contents else {
+            panic!()
+        };
+        assert!(markup.value.contains("selfri"));
+        let expected = DocumentSnapshot::new("ku le selfri".into(), 1)
+            .hover(10)
+            .unwrap();
+        assert_eq!(markup.value, expected.markdown);
+        assert_eq!(
+            card.range,
+            Some(Range::new(
+                lsp_types::Position::new(0, 6),
+                lsp_types::Position::new(0, 12)
+            ))
+        );
+        let mut tokens = Box::pin(document_semantic_tokens(
+            store.clone(),
+            target.clone(),
+            ServerPositionEncoding::Utf16,
+            lsp_types::SemanticTokensParams {
+                text_document: text_document(&uri),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+        ));
+        assert!(matches!(
+            poll_now(tokens.as_mut()),
+            std::task::Poll::Ready(Ok(Some(_)))
+        ));
+        assert!(
+            CONFIRMATION_HOOK.take().is_some(),
+            "word requests started grammar"
+        );
+        assert!(DISPLAY_HOOK.take().is_some());
+        drop(held);
+        let params = lsp_types::InlayHintParams {
+            text_document: text_document(&uri),
+            range: Range::new(
+                lsp_types::Position::new(0, 0),
+                lsp_types::Position::new(180, 0),
+            ),
+            work_done_progress_params: Default::default(),
+        };
+        let hints = || {
+            document_inlay_hints(
+                store.clone(),
+                target.clone(),
+                ServerPositionEncoding::Utf16,
+                InlayOptions::default(),
+                params.clone(),
+            )
+        };
+        let (first, second) = tokio::join!(hints(), hints());
+        let first = first.unwrap().unwrap();
+        assert_eq!(first.len(), 5078);
+        assert_eq!(json!(first), json!(second.unwrap().unwrap()));
+    }
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cancelled_word_waiter_does_not_affect_other_readers() {
+        for change in [
+            None,
+            Some(BoundInvalidation::Change),
+            Some(BoundInvalidation::Close),
+            Some(BoundInvalidation::CloseReopen),
+        ] {
+            let store = DocumentStore::new();
+            let uri = Url::parse("file:///words.jbo").unwrap();
+            let (release, held) = std::sync::mpsc::channel();
+            let (started, running) = std::sync::mpsc::channel();
+            store.open(
+                uri.clone(),
+                "mi klama".into(),
+                1,
+                no_diagnostics_publisher(),
+                move |index, version, token| {
+                    started.send(()).unwrap();
+                    held.recv().unwrap();
+                    PreparedDocumentAnalysis::prepare_indexed(index, version, token)
+                },
+            );
+            let target = store.feature_target(&uri).unwrap();
+            wait_for_signal(running, "word job").await;
+            let mut first = Box::pin(store.words(&target));
+            let mut second = Box::pin(store.words(&target));
+            assert!(poll_now(first.as_mut()).is_pending());
+            assert!(poll_now(second.as_mut()).is_pending());
+            drop(first);
+            if let Some(change) = change {
+                invalidate_bound(&store, &uri, change);
+                assert_content_modified(&second.await.unwrap_err());
+                let _ = release.send(());
+            } else {
+                release.send(()).unwrap();
+                assert_eq!(second.await.unwrap().version, 1);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn display_jobs_share_success_and_failure_and_retire_with_the_revision() {
+        let _guard = ConfirmationVersionGuard;
+        for kind in [Projection::Brackets, Projection::Regions] {
+            for (change, fail) in [
+                (None, false),
+                (None, true),
+                (Some(BoundInvalidation::Change), false),
+                (Some(BoundInvalidation::Close), false),
+                (Some(BoundInvalidation::CloseReopen), false),
+            ] {
+                let store = DocumentStore::new();
+                let uri = Url::parse("file:///display.jbo").unwrap();
+                store.open(
+                    uri.clone(),
+                    "mi klama".into(),
+                    1,
+                    no_diagnostics_publisher(),
+                    PreparedDocumentAnalysis::prepare_indexed,
+                );
+                expect_ready(store.diagnostics_for_current(&uri).await, "open");
+                let target = store.feature_target(&uri).unwrap();
+                let (release, held) = std::sync::mpsc::channel();
+                let (started, running) = std::sync::mpsc::channel();
+                DISPLAY_HOOK.set(Some(Box::new(move || {
+                    started.send(()).unwrap();
+                    held.recv().unwrap();
+                    assert!(!fail, "injected display failure");
+                })));
+                let mut first = Box::pin(store.projection(&target, kind));
+                assert!(poll_now(first.as_mut()).is_pending());
+                wait_for_signal(running, "display job").await;
+                DISPLAY_HOOK.set(Some(Box::new(|| panic!("duplicate display job"))));
+                let mut second = Box::pin(store.projection(&target, kind));
+                assert!(poll_now(second.as_mut()).is_pending());
+                drop(first);
+                if let Some(change) = change {
+                    invalidate_bound(&store, &uri, change);
+                    assert_content_modified(&second.await.unwrap_err());
+                    release.send(()).unwrap();
+                } else {
+                    release.send(()).unwrap();
+                    let result = second.await;
+                    let again = store.projection(&target, kind).await;
+                    if fail {
+                        assert_analysis_failed(&result.unwrap_err());
+                        assert_analysis_failed(&again.unwrap_err());
+                    } else {
+                        assert!(Arc::ptr_eq(&result.unwrap(), &again.unwrap()));
+                    }
+                    assert_eq!(store.words(&target).await.unwrap().version, 1);
+                    expect_ready(
+                        store.snapshot_for_features(&target).await,
+                        "grammar survives",
+                    );
+                }
+                assert!(DISPLAY_HOOK.take().is_some());
+                if fail {
+                    let other = match kind {
+                        Projection::Brackets => Projection::Regions,
+                        Projection::Regions => Projection::Brackets,
+                    };
+                    store
+                        .projection(&target, other)
+                        .await
+                        .expect("independent display");
+                }
+            }
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn spelling_report_precedes_word_index_and_needs_no_tree() {
+        let _guard = ConfirmationVersionGuard;
+        let permits = Arc::new(Semaphore::new(1));
+        let store = DocumentStore::with_worker_permits(permits.clone());
+        let uri = Url::parse("file:///spelling.jbo").unwrap();
+        // Hold the only worker slot as soon as the report is published.
+        let (sent, mut permit) = mpsc::unbounded_channel();
+        let (started, mut grammar) = mpsc::unbounded_channel();
+        GRAMMAR_STARTS.replace(Some(started));
+        store.open(
+            uri.clone(),
+            "mi klma".into(),
+            1,
+            Arc::new(move |_| {
+                sent.send(permits.clone().try_acquire_owned().unwrap())
+                    .unwrap();
+            }),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let target = store.feature_target(&uri).unwrap();
+        let mut words = Box::pin(store.words(&target));
+        assert!(poll_now(words.as_mut()).is_pending());
+        let held = permit.recv().await.unwrap();
+        let report = expect_ready(store.diagnostics_for_target(&target).await, "spelling");
+        assert_eq!(report.phase, PublishedDiagnosticPhase::Morphology);
+        assert!(poll_now(words.as_mut()).is_pending());
+        drop(held);
+        assert_eq!(words.await.unwrap().version, 1);
+        tokio::time::advance(DEBOUNCE_DELAY).await;
+        assert!(grammar.try_recv().is_err());
+        assert!(store.close(&uri));
     }
 }

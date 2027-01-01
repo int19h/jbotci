@@ -183,8 +183,12 @@ impl DocumentSnapshot {
         range: &SourceSpan,
     ) -> Vec<StructureInlay> {
         let mut inlays = Vec::new();
+        self.prepare_brackets(&CancellationToken::never())
+            .expect("uncancelled brackets");
         collect_structure_inlays(
-            &self.structure_fragments,
+            self.structure_fragments
+                .get()
+                .expect("initialized fragments"),
             profile,
             range,
             &self.line_index,
