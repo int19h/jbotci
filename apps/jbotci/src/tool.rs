@@ -1403,7 +1403,24 @@ pub struct ToolGimfihiSource {
     /// language may appear only once. With a `preset`, the code must be exactly
     /// one the preset lists (see the `preset` field).
     pub language: String,
-    /// Supply the pronunciation in phonetic IPA using the supported inventory. Include positional sound changes. Drop grammatical endings where appropriate (Spanish *gato* → `ɡat`). The tool rejects `ə`.
+    /// The word for this concept as a **broad phonetic IPA transcription** of how it
+    /// is pronounced in this language — its sounds, not its phonemes, and definitely
+    /// not its spelling.
+    ///
+    /// Transcribe carefully:
+    /// - Work at the **narrow phonetic** level to the extent permitted by the
+    ///   inventory provided. For example, if some phoneme has allophones which map to
+    ///   different IPA symbols in the inventory, then use those different symbols
+    ///   according to the actual pronunciation. Apply the language's own vowel
+    ///   weakening and reduction rules such as akanye, final devoicing, consonant
+    ///   assimilation such as nb→mb or kz→gz, effect of adjacent phonemes on each
+    ///   other etc, and pick positional allophones according to how the language is
+    ///   actually spoken.
+    /// - Drop grammatical endings (Spanish noun -o/-a: *gato* → `ɡat`).
+    /// - **Do not use the schwa `ə`** — it is rejected. Where you would use it, instead
+    ///   use the nearest full vowel in the provided IPA symbol inventory corresponding
+    ///   to the actual allophone of schwa in this position, based on the language's
+    ///   actual pronunciation of this word.
     ///
     /// Use standard IPA from this inventory; the tie bar `◌͡◌`, length `ː`,
     /// nasalization `◌̃`, palatalization `ʲ`, labialization `ʷ`, aspiration `ʰ`,
@@ -1419,7 +1436,12 @@ pub struct ToolGimfihiSource {
     /// *ḥasan* → `ħasan`; Russian *мягко* → `mʲaxkʌ`, *мялись* → `mʲælʲɪsʲ`, *спасибо*
     /// → `spɐsʲibʌ`.
     ///
-    /// Reason carefully about pronunciation. Ask for missing or uncertain IPA.
+    /// Reason carefully about the precise transcription and double-check to make sure
+    /// that you didn't use morphological or orthographic representation masquerading
+    /// as IPA; enumerate all the relevant features of the language phonology, such as
+    /// vowel reduction, devoicing, assimilation etc, and make sure that you have
+    /// correctly represented their effects in all positions. If in doubt, look the
+    /// word up in Wiktionary and check Wikipedia articles on the language's phonology.
     pub word: String,
     /// Optional blending weight (1–999). Required for every source unless
     /// `preset` supplies the weights. Use presets unless user specifically requests

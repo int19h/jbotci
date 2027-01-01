@@ -6,7 +6,7 @@ For places or anaphora in reading or writing, always use gentufa with format tre
 Check existing words with vlacku first. Use jvozba for compounds.
 Confirm the intended concept and source words. Use cukta §4.14 for the traditional method.
 Read [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.
-Read [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Ask about doubtful input.
+Read [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Write sounds as spoken, with vowel reduction and final devoicing. Replace ə with the nearest full vowel. Ask about doubtful input.
 Run gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots.
 List occupied rafsi separately. Label any new root a proposal. No word is registered.
 

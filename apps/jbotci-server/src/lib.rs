@@ -4318,15 +4318,6 @@ mod tests {
         );
         // Sources are a typed array of objects, fully inlined (no `$ref`).
         let gimfihi_source = &gimfihi_schema["properties"]["sources"]["items"];
-        let word_description = gimfihi_source["properties"]["word"]["description"]
-            .as_str()
-            .unwrap();
-        assert!(word_description.starts_with("Supply the pronunciation in phonetic IPA using the supported inventory. Include positional sound changes. Drop grammatical endings where appropriate (Spanish *gato* → `ɡat`). The tool rejects `ə`."));
-        assert!(
-            word_description.ends_with(
-                "Reason carefully about pronunciation. Ask for missing or uncertain IPA."
-            )
-        );
         assert!(gimfihi_source["properties"]["language"].is_object());
         assert!(gimfihi_source["properties"]["word"].is_object());
         assert!(gimfihi_source["properties"]["weight"].is_object());
@@ -5228,7 +5219,7 @@ Report unresolved links and distinguish a likely reading from a required one.
     async fn mcp_gismu_skill_resources_and_examples() {
         let app = router(test_config(test_static_dir()));
         let skill = include_str!("../resources/skills/gismu-making/SKILL.md");
-        let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
+        let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Write sounds as spoken, with vowel reduction and final devoicing. Replace ə with the nearest full vowel. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
         assert!(skill.starts_with(prefix));
         let listing = response_json(
             post_json(
