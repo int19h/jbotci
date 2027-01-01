@@ -390,6 +390,27 @@ fn encode_reply_with_limit<T: serde::Serialize>(
 
 #[requires(true)]
 #[ensures(true)]
+fn load_once<T>(service: &mut Option<T>, load: impl FnOnce() -> Option<T>) {
+    if service.is_none() {
+        *service = load();
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn prepare_model<T>(
+    service: &mut Option<T>,
+    token: &jbotci_interrupt::CancellationToken,
+    load: impl FnOnce() -> Option<T>,
+) -> bool {
+    if !token.is_cancelled() {
+        load_once(service, load);
+    }
+    !token.is_cancelled()
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn execute_tool(
     job: Job,
     token: jbotci_interrupt::CancellationToken,
@@ -424,9 +445,15 @@ fn execute_tool(
         ToolCall::Vlacku(request) => request.uses_semantic_search(),
         _ => false,
     };
-    if semantic && service.is_none() && !token.is_cancelled() {
-        *service =
-            crate::ToolEmbeddingSearchService::load(crate::DEFAULT_MODEL_KEY, None, None).ok();
+    if semantic
+        && !prepare_model(service, &token, || {
+            crate::ToolEmbeddingSearchService::load(crate::DEFAULT_MODEL_KEY, None, None).ok()
+        })
+    {
+        return Ok(Vec::new());
+    }
+    if token.is_cancelled() {
+        return Ok(Vec::new());
     }
     let mut context = match (semantic, service.as_mut()) {
         (true, Some(service)) => ToolExecutionContext::with_embedding_search(service),
@@ -472,14 +499,19 @@ fn execute_tool(
             }
         }
     };
-    encode_reply(
+    let bytes = encode_reply(
         &job.id,
         &ToolReply {
             jsonrpc: "2.0",
             id: &job.id,
             result: payload,
         },
-    )
+    )?;
+    if token.is_cancelled() {
+        Ok(Vec::new())
+    } else {
+        Ok(bytes)
+    }
 }
 
 #[requires(true)]
@@ -500,6 +532,77 @@ pub(crate) fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn model_load_finishes_after_cancellation_without_starting_work() {
+        use std::sync::mpsc;
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let (started, starts) = mpsc::channel();
+        let (release, releases) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut service = None;
+            let ready = prepare_model(&mut service, &token, || {
+                started.send(()).unwrap();
+                releases
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                Some(7)
+            });
+            (ready, service)
+        });
+        starts
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        source.cancel();
+        release.send(()).unwrap();
+        let (ready, service) = worker.join().unwrap();
+        assert!(!ready);
+        assert_eq!(service, Some(7));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cancellation_at_parser_checkpoint_discards_reply() {
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        let stage = jbotci_interrupt::CancellationStage::new("syntax.parse");
+        observer.arm_at_first_work(&source, stage);
+        let job = Job {
+            id: serde_json::json!(3),
+            params: Some(serde_json::json!({"name":"gentufa", "arguments":{"text":"mi klama"}})),
+        };
+        let bytes = execute_tool(job, token.clone(), &mut None).unwrap();
+        assert!(observer.work_saw(stage, &token));
+        assert!(source.is_cancelled());
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn failed_model_load_is_retried_and_success_is_cached() {
+        let mut service = None;
+        let mut loads = 0;
+        load_once(&mut service, || {
+            loads += 1;
+            None::<u8>
+        });
+        load_once(&mut service, || {
+            loads += 1;
+            Some(7)
+        });
+        load_once(&mut service, || {
+            loads += 1;
+            Some(8)
+        });
+        assert_eq!(loads, 2);
+        assert_eq!(service, Some(7));
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -561,6 +664,7 @@ mod tests {
         queue.cancel(&serde_json::json!(7));
         assert!(token.is_cancelled());
         assert!(!queue.complete());
+        queue.cancel(&serde_json::json!(7)); // A late cancellation has no effect.
         assert!(queue.start().is_none());
         queue.submit(Job {
             id: serde_json::json!(8),
@@ -570,6 +674,49 @@ mod tests {
         queue.shutdown();
         assert!(token.is_cancelled());
         assert!(!queue.complete());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn eof_cancels_active_work_and_joins_the_worker() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let (mut input, server_input) = UnixStream::pair().unwrap();
+        let (server_output, output) = UnixStream::pair().unwrap();
+        output
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut output = io::BufReader::new(output);
+        let (started, starts) = mpsc::channel();
+        let (observed, observations) = mpsc::channel();
+        let runner = std::thread::spawn(move || {
+            drive(
+                io::BufReader::new(server_input),
+                server_output,
+                move |_, token| {
+                    started.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !token.is_cancelled() && Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    observed.send(token.is_cancelled()).unwrap();
+                    Ok(Vec::new())
+                },
+            )
+        });
+        input
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}\n")
+            .unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        input.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n").unwrap();
+        starts.recv_timeout(Duration::from_secs(10)).unwrap();
+        input.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(observations.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(runner.join().unwrap().is_ok());
     }
 
     #[cfg(unix)]

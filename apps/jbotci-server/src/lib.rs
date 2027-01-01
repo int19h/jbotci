@@ -4333,6 +4333,122 @@ mod tests {
         }
     }
 
+    /// Set JBOTCI_TEST_MCP_CLI to a binary built from this revision to compare
+    /// the two transports, including each tool, without relying on a live host.
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_stdio_matches_http_when_cli_is_supplied() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        let Some(binary) = std::env::var_os("JBOTCI_TEST_MCP_CLI") else {
+            return;
+        };
+        let mut child = Command::new(binary)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let mut child = xtask_common::stub_io::StopOnceChild::new(child);
+        let (tx, rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let error_reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut BufReader::new(stderr), &mut text).unwrap();
+            text
+        });
+        let send = |stdin: &mut std::process::ChildStdin, request: &serde_json::Value| {
+            writeln!(stdin, "{request}").unwrap();
+            stdin.flush().unwrap();
+        };
+        let receive = || -> serde_json::Value {
+            serde_json::from_str(
+                &rx.recv_timeout(Duration::from_secs(60))
+                    .expect("stdio reply"),
+            )
+            .unwrap()
+        };
+        let app = router(test_config(test_static_dir()));
+        let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
+        send(&mut stdin, &init);
+        assert_eq!(
+            receive(),
+            response_json(post_json(app.clone(), "/mcp", init).await).await
+        );
+        send(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        );
+        let mut requests = vec![
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}),
+        ];
+        let list = response_json(post_json(app.clone(), "/mcp", requests[1].clone()).await).await;
+        for (i, resource) in list["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            requests.push(serde_json::json!({"jsonrpc":"2.0","id":10+i,"method":"resources/read","params":{"uri":resource["uri"]}}));
+        }
+        let examples = [
+            ("cukta", serde_json::json!({"mode":"section","query":"7.8"})),
+            ("vlacku", serde_json::json!({"query":"klama"})),
+            (
+                "jvozba",
+                serde_json::json!({"mode":"lujvo","parts":[{"kind":"word","value":"jbobau"},{"kind":"word","value":"klama"}]}),
+            ),
+            ("vlasei", serde_json::json!({"text":"coi"})),
+            (
+                "gentufa",
+                serde_json::json!({"text":"mi klama","show-defs":false}),
+            ),
+            (
+                "gimfihi",
+                serde_json::json!({"preset":"1995","sources":[{"language":"cmn","word":"uan"},{"language":"hin","word":"rakan"},{"language":"eng","word":"ekspekt"},{"language":"spa","word":"esper"},{"language":"rus","word":"predpologa"},{"language":"ara","word":"mulud"}],"check-collisions":"none","count":1}),
+            ),
+        ];
+        for (i, (name, arguments)) in examples.into_iter().enumerate() {
+            requests.push(serde_json::json!({"jsonrpc":"2.0","id":30+i,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
+        }
+        for request in requests {
+            send(&mut stdin, &request);
+            let local = receive();
+            let http = response_json(post_json(app.clone(), "/mcp", request.clone()).await).await;
+            assert_eq!(local, http, "{request}");
+        }
+        drop(stdin);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "MCP process did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        reader.join().unwrap();
+        assert!(error_reader.join().unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]

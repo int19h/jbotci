@@ -41,6 +41,13 @@ The executable is written to `target/release/jbotci` (or
 The CLI 0.4.0 release workflow uses Rust 1.100.0 for all five targets.
 The minimum supported Rust version is 1.96, as required by math-core 0.9.0.
 
+## Local MCP server
+
+Run `jbotci mcp` to serve the tools and resources to an MCP client over
+standard input and output. The command runs offline. Meaning search needs a
+compatible local model and index; install these separately with
+`jbotci setup --embedding`.
+
 ## Screenshots
 
 <img width="2834" height="1966" alt="image" src="https://github.com/user-attachments/assets/e2ed8b5e-a0e9-47f3-92c4-31753572f651" />
