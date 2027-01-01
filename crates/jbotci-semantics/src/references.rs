@@ -1934,11 +1934,17 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             branches.push(match continuation.as_ref() {
                 generated::ConnectedSelbriContinuationSyntax::SimpleConnectedSelbriContinuation(
                     continuation,
-                ) => {logical &= matches!(continuation.connective.as_ref(),generated::SelbriAfterthoughtConnectiveSyntax::JekConnective(_));self.analyze_bound_selbri(&continuation.trailing_selbri)},
+                ) => {
+                    logical &= matches!(
+                        continuation.connective.as_ref(),
+                        generated::SelbriAfterthoughtConnectiveSyntax::JekConnective(_)
+                    );
+                    self.analyze_bound_selbri(&continuation.trailing_selbri)
+                }
                 generated::ConnectedSelbriContinuationSyntax::GroupedConnectedSelbriContinuation(
                     continuation,
                 ) => {
-                    logical=false;
+                    logical = false;
                     if let Some(tense_modal) = continuation.tense_modal.as_deref() {
                         self.walk_node(tense_modal);
                     }
@@ -2884,6 +2890,9 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                             rank,
                             shared_only: Some(branch) != last
                         }))
+                    }
+                    (Some(group), _) if logical && Some(branch) != last => {
+                        Some(group.with_data(data! { shared_only: true }))
                     }
                     _ => reading,
                 };
@@ -9395,6 +9404,68 @@ mod tests {
             (
                 "mi klama be ta gi'e cadzu ti",
                 "mi:klama1 mi:cadzu1 ta:klama2 ti:cadzu2",
+            ),
+        ] {
+            assert_joined(input, expected);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn joined_places_apply_outer_conversions_and_local_links_in_order() {
+        for (input, expected) in [
+            (
+                "mi do cu klama be fi ta be'o je bo cadzu ti",
+                "mi:klama1 mi:cadzu1 do:klama2? do:cadzu2 ta:klama3 ti:klama4? ti:cadzu3",
+            ),
+            (
+                "mi do cu gu'e klama be ta be'o gi cadzu ti",
+                "mi:klama1 mi:cadzu1 do:klama3? do:cadzu2 ta:klama2 ti:klama4? ti:cadzu3",
+            ),
+            (
+                "mi cu ke klama be ta be'o je tavla ke'e be ko'a be'o ko'e",
+                "mi:klama1 mi:tavla1 ta:klama2 ko'a:klama3? ko'a:tavla2 ko'e:klama4? ko'e:tavla3",
+            ),
+            (
+                "mi broda co klama be ta be'o je tavla ti",
+                "mi:broda1 ta:klama2 ti:klama3? ti:tavla2",
+            ),
+            (
+                "mi do cu klama be ta be'o je tavla ti",
+                "mi:klama1 mi:tavla1 do:klama3? do:tavla2 ta:klama2 ti:klama4? ti:tavla3",
+            ),
+            (
+                "mi cu klama be fi ta be'o je tavla be tu be'o ko'a",
+                "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 ko'a:klama2? ko'a:tavla3",
+            ),
+            (
+                "mi cu ke klama be fi ta be'o je tavla be tu be'o ke'e be ko'a be'o ko'e",
+                "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 ko'a:klama2? ko'a:tavla3 ko'e:klama4? ko'e:tavla4",
+            ),
+            (
+                "mi broda co klama be fi ta be'o je tavla be tu be'o ko'a",
+                "mi:broda1 ta:klama3 tu:tavla2 ko'a:klama2? ko'a:tavla3",
+            ),
+            (
+                "mi do cu klama be ta be'o je bo cadzu ti",
+                "mi:klama1 mi:cadzu1 do:klama3? do:cadzu2 ta:klama2 ti:klama4? ti:cadzu3",
+            ),
+            (
+                "mi klama be ta be'o je bo cadzu do",
+                "mi:klama1 mi:cadzu1 ta:klama2 do:klama3? do:cadzu2",
+            ),
+            (
+                "mi gu'e klama be ta be'o gi cadzu do",
+                "mi:klama1 mi:cadzu1 ta:klama2 do:klama3? do:cadzu2",
+            ),
+            (
+                "mi se ke klama je tavla ke'e ta",
+                "mi:klama2? mi:tavla2 ta:klama1 ta:tavla1",
+            ),
+            (
+                "mi klama je tavla je bo cadzu do",
+                "mi:klama1 mi:tavla1 mi:cadzu1 do:klama2? do:tavla2? do:cadzu2",
             ),
         ] {
             assert_joined(input, expected);
