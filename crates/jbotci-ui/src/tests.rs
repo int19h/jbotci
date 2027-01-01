@@ -1744,6 +1744,11 @@ fn cukta_tables_render_in_scroll_wrappers_with_table_ids_and_find_order() {
         "",
         GentufaOrthography::Latin,
     );
+    assert!(!html_3_12.contains("id=\"\""), "{html_3_12}");
+    assert!(
+        !html_3_12.contains("data-cll-parse-group=\"\""),
+        "{html_3_12}"
+    );
     assert!(
         html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"cll-table-"),
         "outer chart table in 3.12 must sit inside .cll-table-scroll with its anchor ID on table: {html_3_12}"
@@ -1753,9 +1758,24 @@ fn cukta_tables_render_in_scroll_wrappers_with_table_ids_and_find_order() {
         "{html_3_12}"
     );
     assert!(
-        html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"\" class=\"cll-simplelist cll-simplelist-vertical\""),
+        html_3_12.contains("<div class=\"cll-table-scroll\"><table class=\"cll-simplelist cll-simplelist-vertical\""),
         "nested simplelist table in 3.12 must sit inside .cll-table-scroll: {html_3_12}"
     );
+
+    let soft_rains = crate::page_find_view_tests::cukta_test_page_html(
+        &section_page("section-soft-rains"),
+        "",
+        GentufaOrthography::Latin,
+    );
+    assert!(
+        soft_rains.contains("data-cll-parse-group=\"section-soft-rains-body-7-8-9\""),
+        "{soft_rains}"
+    );
+    assert!(
+        !soft_rains.contains("data-cll-parse-group=\"\""),
+        "{soft_rains}"
+    );
+    assert!(!soft_rains.contains("id=\"\""), "{soft_rains}");
 
     let page = crate::page_find_fixtures::cukta_test_section(vec![
         CllBlock::Table {
