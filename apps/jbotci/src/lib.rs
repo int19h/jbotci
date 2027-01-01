@@ -4,6 +4,7 @@
 #![recursion_limit = "2048"]
 
 use jbotci_output::Indentation;
+use jbotci_output::PlaceNotation;
 use jbotci_output::budget::{ByteLimit, OutputBudget, RenderLimits, bounded_format};
 use jbotci_output::{
     TextLayout, compact_generated_model_json_string_with_limits,

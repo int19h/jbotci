@@ -1301,6 +1301,7 @@ fn gentufa_blocks_reference_options(options: &GentufaBlockOptions) -> TreeRender
         glyphs: GlyphStyle::Unicode,
         show_spans: false,
         show_refs: true,
+        place_notation: jbotci_output::PlaceNotation::Display,
         decompose_lujvo: false,
         show_elided: options.show_elided,
         // The reference model keeps Latin word texts in every orthography.
@@ -1909,6 +1910,7 @@ fn tree_render_options(phonemes: PhonemeRenderOptions, show_elided: bool) -> Tre
         glyphs: GlyphStyle::Unicode,
         show_spans: false,
         show_refs: true,
+        place_notation: jbotci_output::PlaceNotation::Display,
         decompose_lujvo: false,
         show_elided,
         orthography: GentufaOrthography::Latin,
