@@ -496,7 +496,7 @@ impl<'tree> GeneratedReferenceAnalysis<'tree> {
         let PlaceSlot::Numbered(rank) = place.slot else {
             return Ok(None);
         };
-        Ok(dictionary_place_available(&self.syntax_index, base, rank).then_some(rank))
+        Ok(base_place_available(&self.syntax_index, base, rank).then_some(rank))
     }
 
     #[requires(true)]
@@ -568,11 +568,32 @@ fn inner_place(
 // assignments even when the dictionary lists fewer places.
 #[requires(true)]
 #[ensures(true)]
-fn dictionary_place_available(
+fn base_place_available(
     index: &GeneratedSyntaxIndex<'_>,
     base: &SelbriPlaceFrame,
     rank: NonZeroU8,
 ) -> bool {
+    // CLL §§11.2–11.13. The full definitions in §11.3 give pu'u
+    // and zu'o a second place that the summary table omits.
+    if let Some(GeneratedSyntaxNodeRef::AbstractionTanruUnitSyntax(unit)) = index.node(base.node) {
+        if !unit.abstractor_connections.is_empty() {
+            return true;
+        }
+        return match unit.nu.value.cmavo() {
+            Some(Cmavo::Nu | Cmavo::Ka | Cmavo::Muhe | Cmavo::Zahi) => rank.get() == 1,
+            Some(
+                Cmavo::Ni
+                | Cmavo::Jei
+                | Cmavo::Lihi
+                | Cmavo::Siho
+                | Cmavo::Duhu
+                | Cmavo::Suhu
+                | Cmavo::Puhu
+                | Cmavo::Zuho,
+            ) => rank.get() <= 2,
+            _ => true,
+        };
+    }
     let Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(
         generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit),
     )) = index.node(base.node)
@@ -8963,6 +8984,30 @@ mod tests {
             expected.map(|n| NonZeroU8::new(n).unwrap()),
             "{input}"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn abstraction_heads_respect_the_abstractor() {
+        for input in [
+            "lo nu mi klama kei be fa do",
+            "lo ka ce'u klama kei be fa ti",
+            "lo ke ka ce'u klama kei ke'e be fa ti",
+            "lo se nu mi klama",
+            "lo du'u mi klama kei be fa ti bei do",
+        ] {
+            assert_implicit_head(input, "klama", None);
+        }
+        assert_implicit_head("lo ni mi clani kei be fa ti", "clani", Some(2));
+        for nu in ["nu", "ka", "mu'e", "za'i"] {
+            assert_implicit_head(&format!("lo se {nu} mi klama"), "klama", None);
+        }
+        for nu in ["ni", "jei", "li'i", "si'o", "du'u", "su'u", "pu'u", "zu'o"] {
+            assert_implicit_head(&format!("lo se {nu} mi klama"), "klama", Some(2));
+            assert_implicit_head(&format!("lo te {nu} mi klama"), "klama", None);
+        }
+        assert_implicit_head("lo te nu je ka mi klama", "klama", Some(3));
     }
 
     #[test]
