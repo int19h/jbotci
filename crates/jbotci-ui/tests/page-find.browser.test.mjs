@@ -1716,6 +1716,62 @@ test(`${engine}: page find on injected page states`, { skip: !hostUrl }, async (
   }
 });
 
+test(`${engine}: report a failure with edited text`, { skip: !hostUrl }, async () => {
+  const browser = await launch();
+  try {
+    for (const width of WIDTHS) {
+      for (const theme of ["day", "night"]) {
+        await withPage(browser, width, async (page) => {
+          await mountHost(page, "gentufa-report-failure");
+          await page.locator(".spa-shell").evaluate((shell, theme) => {
+            shell.classList.remove("theme-day", "theme-night"); shell.classList.add(`theme-${theme}`);
+          }, theme);
+          const button = page.getByRole("button", { name: "Report this problem" });
+          await button.focus(); await page.keyboard.press("Enter");
+          await page.evaluate(() => window.__host.pump());
+          const dialog = page.getByRole("dialog", { name: "Report this problem" });
+          await dialog.waitFor();
+          const field = dialog.locator("textarea");
+          const report = await field.inputValue();
+          assert.match(report, /^What I did:/);
+          assert.match(report, /What happened:\nThe worker failed\./);
+          assert.match(report, /Text:\nmi klama le zarci/);
+          assert.match(report, /Page: https?:\/\//);
+          assert.ok(!report.includes("GentufaWebState"));
+          if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
+            await page.screenshot({ path: `${process.env.JBOTCI_REPORT_SCREENSHOT_DIR}/gentufa-${theme}-${width}.png` });
+          }
+          await field.fill("Edited report: mi klama & more");
+          await page.evaluate(() => window.__host.pump());
+          for (const label of ["Open a GitHub issue", "Send an email"]) {
+            const href = await dialog.getByRole("link", { name: label }).getAttribute("href");
+            assert.equal(new URL(href).searchParams.get("body"), "Edited report: mi klama & more");
+          }
+          await page.keyboard.press("Escape"); await page.evaluate(() => window.__host.pump());
+        });
+      }
+    }
+    if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
+      await withPage(browser, 390, async (page) => {
+        await mountHost(page, "settings-remove");
+        await page.locator(".settings-confirmation-card").waitFor();
+        await page.screenshot({ path: `${process.env.JBOTCI_REPORT_SCREENSHOT_DIR}/existing-dialog-390.png` });
+      });
+    }
+    await withPage(browser, 390, async (page) => {
+      await mountHost(page, "settings-stale");
+      await page.getByRole("button", { name: "Report this problem" }).click();
+      await page.evaluate(() => window.__host.pump());
+      const dialog = page.getByRole("dialog", { name: "Report this problem" });
+      await dialog.waitFor();
+      assert.match(await dialog.locator("textarea").inputValue(), /^What I did or saw:/);
+      if (process.env.JBOTCI_REPORT_SCREENSHOT_DIR) {
+        await page.screenshot({ path: `${process.env.JBOTCI_REPORT_SCREENSHOT_DIR}/settings-390.png` });
+      }
+    });
+  } finally { await browser.close(); }
+});
+
 // A tap on a formula opens its popup, a tap on Copy copies the original
 // words while the popup stays open, and a tap outside closes it.
 test(`${engine}: a tap opens the popup of a formula`, { skip: !hostUrl }, async () => {

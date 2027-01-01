@@ -2186,7 +2186,34 @@ pub(super) fn vlacku_page_view(
                     |children| rsx! { p { class: "dictionary-empty", {children} } },
                 ));
             } else if let Some(message) = &result.message {
-                children.push(semantic_search_message_view("dictionary-empty", message));
+                let notice = semantic_search_message_view("dictionary-empty", message);
+                if result_state.error.is_some() || result_state.semantic_reportable {
+                    let report = new!(struct super::problem_report::ProblemReport {
+                        version: super::problem_report::version(),
+                        browser: super::problem_report::browser_name(),
+                        page: Some(super::problem_report::page_address(base_path, &WebRoute::Vlacku(result.state.clone()))),
+                        error: Some(
+                            result_state
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| message.clone()),
+                        ),
+                        text: Some(result.state.query.clone()),
+                    });
+                    children.push(page_find_wrap(notice, move |children| {
+                        let report = report.clone();
+                        rsx! {
+                            div {
+                                {children}
+                                if cfg!(target_arch = "wasm32") {
+                                    super::problem_report::ProblemReportButton { report }
+                                }
+                            }
+                        }
+                    }));
+                } else {
+                    children.push(notice);
+                }
             }
             children.extend(result.errors.iter().map(|error| {
                 page_find_wrap(page_find_text(error.as_str()), |children| {

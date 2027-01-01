@@ -1122,7 +1122,35 @@ pub(super) fn gimfihi_results_view(
         ));
     }
     if let Some(error) = &result_state.error {
-        children.push(gimfihi_error_view(error));
+        let failed_state = result_state.state.as_ref().unwrap_or(committed_state);
+        let report = new!(struct super::problem_report::ProblemReport {
+            version: super::problem_report::version(),
+            browser: super::problem_report::browser_name(),
+            page: Some(super::problem_report::page_address(base_path, &WebRoute::Gimfihi(failed_state.clone()))),
+            error: Some(error.clone()),
+            text: Some(
+                failed_state
+                    .sources
+                    .iter()
+                    .map(|source| source.word.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        });
+        children.push(page_find_wrap(
+            page_find_text(error.as_str()),
+            move |children| {
+                let report = report.clone();
+                rsx! {
+                    div { class: "spa-error dictionary-error",
+                        {children}
+                        if cfg!(target_arch = "wasm32") {
+                            super::problem_report::ProblemReportButton { report }
+                        }
+                    }
+                }
+            },
+        ));
     }
     if gimfihi_state_has_any_source_word(committed_state) {
         children.extend(result.errors.iter().map(|error| gimfihi_error_view(error)));

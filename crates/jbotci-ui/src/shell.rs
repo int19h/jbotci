@@ -1091,6 +1091,7 @@ pub(super) fn AppShell() -> Element {
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
                     { render_route_page(route_value, route_pages, &base_path, route_find.into_presentation()) }
+
                 }
             }
             ReferenceTooltipLayer { state: reference_hover, route: route_value, orthography: settings_value.orthography }
@@ -2058,17 +2059,58 @@ pub(super) fn route_find_view(
                     result_serial: page.result_serial,
                 },
                 base_path,
+                page.error.as_ref().map(|error| {
+                    new!(struct super::problem_report::ProblemReport {
+                        version: super::problem_report::version(),
+                        browser: super::problem_report::browser_name(),
+                        page: page.state.as_ref().map(|state| super::problem_report::page_address(base_path, &WebRoute::Gentufa(state.clone()))),
+                        error: Some(error.clone()),
+                        text: Some(page.state.as_ref().map(|state| state.text.clone()).unwrap_or_else(|| pages.parsed_text.read().clone())),
+                    })
+                }),
+                page.state.as_ref().map(|state| WebRoute::Gentufa(state.clone())),
             )
         }
-        AppRoute::Cukta => cukta_main_view(
-            &pages.cukta_page.read().page,
-            pages.cukta_draft_state,
-            pages.cukta_committed_state,
-            pages.pending_cukta_scroll,
-            base_path,
-            orthography,
-            pages.load_more.call(()),
-        ),
+        AppRoute::Cukta => {
+            let page = pages.cukta_page.read();
+            let state = page
+                .state
+                .clone()
+                .unwrap_or_else(|| pages.cukta_committed_state.read().clone());
+            let error = page.error.clone().or_else(|| {
+                page.semantic_reportable
+                    .then(|| match &page.page.page_kind {
+                        CuktaPageKind::Search {
+                            message: Some(message),
+                            ..
+                        } => message.clone(),
+                        _ => "Semantic search failed".to_owned(),
+                    })
+            });
+            let report = error.map(|error| {
+                new!(struct super::problem_report::ProblemReport {
+                    version: super::problem_report::version(),
+                    browser: super::problem_report::browser_name(),
+                    page: Some(super::problem_report::page_address(base_path, &WebRoute::Cukta(state.clone()))),
+                    error: Some(error),
+                    text: Some(match &state.view {
+                        CuktaWebView::Search(search) => search.query.clone(),
+                        CuktaWebView::Section { reference } => reference.clone(),
+                        CuktaWebView::Index => String::new(),
+                    }),
+                })
+            });
+            cukta_main_view(
+                &page.page,
+                pages.cukta_draft_state,
+                pages.cukta_committed_state,
+                pages.pending_cukta_scroll,
+                base_path,
+                orthography,
+                pages.load_more.call(()),
+                report,
+            )
+        }
     }
 }
 
@@ -2109,9 +2151,7 @@ pub(super) fn render_route_page(
                 }
             }
         }
-        AppRoute::Settings => rsx! {
-            SettingsPage { find }
-        },
+        AppRoute::Settings => rsx! { SettingsPage { find } },
         AppRoute::Cukta => rsx! {
             CuktaPage {
                 cukta_page: pages.cukta_page,

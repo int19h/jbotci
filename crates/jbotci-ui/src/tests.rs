@@ -5464,6 +5464,7 @@ fn cukta_scroll_waits_for_matching_rendered_page() {
         loading: false,
         semantic_loading: false,
         semantic_failed: false,
+        semantic_reportable: false,
         error: None,
     };
     assert!(cukta_page_ready_for_scroll(&ready_page, &state));
@@ -5752,6 +5753,7 @@ fn vlacku_semantic_result_is_pending_for_stale_or_loading_results() {
         hits: Vec::new(),
         message: Some("Loading semantic search model.".to_owned()),
         failed: false,
+        reportable: false,
         loading: true,
     };
     assert!(vlacku_semantic_result_is_pending(&state, &loading));
@@ -5780,6 +5782,7 @@ fn vlacku_semantic_pending_page_clears_previous_notice() {
         result: vlacku_loading_result(&previous_state, SEMANTIC_SEARCH_SETUP_MESSAGE),
         meta: None,
         semantic_failed: false,
+        semantic_reportable: false,
         loading: false,
         error: None,
     };
@@ -5813,6 +5816,7 @@ fn vlacku_semantic_result_ready_uses_compute_worker_path() {
         hits: Vec::new(),
         message: None,
         failed: false,
+        reportable: false,
         loading: false,
     };
 

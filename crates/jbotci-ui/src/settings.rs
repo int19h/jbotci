@@ -170,6 +170,20 @@ pub(super) fn settings_page_view(
                 selected_dialect,
                 removed_notice,
             ),
+            page_find_excluded(PageFindExclusion::Control, || {
+                rsx! {
+                    if cfg!(target_arch = "wasm32") {
+                        div { class: "settings-report-action",
+                            super::problem_report::ProblemReportButton {
+                                report: new!(struct super::problem_report::ProblemReport {
+                                    version: super::problem_report::version(),
+                                    browser: super::problem_report::browser_name(), page: None, error: None, text: None,
+                                })
+                            }
+                        }
+                    }
+                }
+            }),
         ]),
         |children| {
             rsx! {

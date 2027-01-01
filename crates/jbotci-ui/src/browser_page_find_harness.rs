@@ -696,6 +696,24 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             inject_gentufa(pages, "", GentufaWebResult::Blank);
             AppRoute::Gentufa
         }
+        "gentufa-report-failure" => {
+            let text = "mi klama le zarci";
+            inject_gentufa(
+                pages,
+                text,
+                GentufaWebResult::Error(GentufaError {
+                    phase: None,
+                    message: "The worker failed.".to_owned(),
+                    diagnostics: Vec::new(),
+                }),
+            );
+            pages.gentufa_page.write().error = Some("The worker failed.".to_owned());
+            pages.gentufa_page.write().state = Some(GentufaWebState {
+                text: text.to_owned(),
+                ..GentufaWebState::default()
+            });
+            AppRoute::Gentufa
+        }
         "gentufa-error-fallback" => {
             inject_gentufa(
                 pages,
@@ -736,6 +754,7 @@ fn inject_cukta(mut pages: RoutePageSignals, page: CuktaPageData) {
         loading: false,
         semantic_loading: false,
         semantic_failed: false,
+        semantic_reportable: false,
         error: None,
     });
 }
@@ -791,6 +810,10 @@ fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebRes
 fn Host() -> Element {
     let slot = use_context::<Rc<HostSlot>>();
     let keyed_rows = slot.case == "keyed-rows";
+    let report_case = matches!(
+        slot.case.as_str(),
+        "gimfihi-error" | "gentufa-report-failure" | "settings-stale" | "settings-remove"
+    );
     let (route, pages) = use_host_route_page_signals(&slot.case);
     let page_find_state = use_signal(PageFindState::default);
 
@@ -850,7 +873,7 @@ fn Host() -> Element {
     });
     let route_value = *route.read();
     rsx! {
-        div { class: "spa-shell",
+        div { class: if report_case { "spa-shell app-page theme-day orthography-latin" } else { "spa-shell" },
             div { class: "app-topbar page-find-host-topbar",
                 { render_page_find_control(route_value, page_find_state, &find) }
             }
@@ -860,6 +883,7 @@ fn Host() -> Element {
                         { render_page_find_presentation(find.presentation()) }
                     } else {
                         { render_route_page(route_value, pages, "", find.into_presentation()) }
+
                     }
                 }
             }
