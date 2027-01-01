@@ -3132,6 +3132,10 @@ impl TreeRenderer<'_> {
             .map(|references| references.annotations_for_syntax_ids(syntax_ids));
         if let Some(annotations) = annotations.as_ref() {
             for name in &annotations.incoming {
+                if let Some(a) = &name.alternative {
+                    self.output
+                        .write_all(if a.rank == a.first { b"{" } else { b"/ " })?;
+                }
                 if name.join.as_ref().is_some_and(|j| j.open) {
                     self.output.write_all(b"[")?;
                 }
@@ -3143,6 +3147,9 @@ impl TreeRenderer<'_> {
                     .write_all(self.punctuation_token(self.glyphs.arrow()).as_bytes())?;
                 if name.join.as_ref().is_some_and(|j| j.close) {
                     self.output.write_all(b"]")?;
+                }
+                if name.alternative.as_ref().is_some_and(|a| a.rank == a.last) {
+                    self.output.write_all(b"}")?;
                 }
                 self.output.write_all(b" ")?;
             }
@@ -5129,6 +5136,14 @@ mod tests {
             assert!(text.contains("k⟨2⟩→ Cmavo \"ta\""), "{text}");
             assert!(!text.contains("⟨3⟩"), "{text}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn termset_slots_are_mutually_exclusive() {
+        let output = render_refs("mi pe'e ja do ce'e lo zarci cu klama lo briju", false);
+        assert_eq!(output.matches("{k⟨2⟩→ / k⟨3⟩→}").count(), 1, "{output}");
     }
 
     #[test]

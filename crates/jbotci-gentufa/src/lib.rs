@@ -104,6 +104,8 @@ pub struct ReferenceLabel {
     pub choice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<jbotci_output::JoinLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<jbotci_output::SlotAlternative>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
@@ -122,6 +124,7 @@ impl ReferenceLabel {
         new!(ReferenceLabel {
             choice: None,
             join: None,
+            alternative: None,
             stem: stem.to_owned(),
             stem_kind,
             occurrence,
@@ -4048,6 +4051,7 @@ pub fn reference_label_from_output(label: &OutputReferenceName) -> ReferenceLabe
     new!(ReferenceLabel {
         choice: label.choice.clone(),
         join: label.join.clone(),
+        alternative: label.alternative.clone(),
         stem: label.stem.clone(),
         stem_kind: label.stem_kind,
         occurrence: label.occurrence,

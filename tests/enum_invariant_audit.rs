@@ -3335,7 +3335,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlacementOp::Branches",
-        "The array holds exactly two paths. Either can contain no arguments.",
+        "The union of any number of paths is defined. An empty union leaves no exits.",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlacementOp::Destination",

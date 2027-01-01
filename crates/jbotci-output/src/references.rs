@@ -117,6 +117,62 @@ fn join_label(
     }))
 }
 
+/// Mutually exclusive dictionary places for one argument of one predicate.
+#[invariant(!hint.is_empty() && first < last && first <= rank && rank <= last)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SlotAlternative {
+    pub rank: u8,
+    pub first: u8,
+    pub last: u8,
+    pub hint: String,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn slot_alternative(
+    places: &PlaceAnalysis,
+    discourse: &DiscourseReferences,
+    a: &SumtiPlaceAssignment,
+    route: Option<jbotci_semantics::references::UseProjection>,
+    word: &str,
+) -> Option<SlotAlternative> {
+    let rank = route.map_or(a.slot.numbered_index()?, |p| p.place.get());
+    if places.assignments_for_sumti(a.sumti).len() == 1 && discourse.routes(a.id).is_none() {
+        return None;
+    }
+    let mut ranks = BTreeSet::new();
+    for id in places.assignments_for_sumti(a.sumti) {
+        let other = places.assignment(*id)?;
+        if a.frame != other.frame {
+            continue;
+        }
+        if let Some(path) = route {
+            for p in discourse.routes(*id)? {
+                if p.origin == path.origin {
+                    ranks.insert(p.place.get());
+                }
+            }
+        } else if let Some(n) = other.slot.numbered_index() {
+            ranks.insert(n);
+        }
+    }
+    if ranks.len() < 2 {
+        return None;
+    }
+    let first = *ranks.first()?;
+    let last = *ranks.last()?;
+    Some(new!(SlotAlternative {
+        rank,
+        first,
+        last,
+        hint: ranks
+            .iter()
+            .map(|n| format!("{word} x{n}"))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }))
+}
+
 /// A reference name. `stem` is the start of the word that the name stands
 /// for, and `stem_kind` is the kind of that word. A view that writes the
 /// stem in another orthography needs the kind, because Zbalermorna writes
@@ -126,6 +182,7 @@ fn join_label(
 pub struct ReferenceName {
     pub choice: Option<String>,
     pub join: Option<JoinLabel>,
+    pub alternative: Option<SlotAlternative>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
@@ -451,6 +508,13 @@ impl ReferenceDisplayModel {
                     }
                     .clone();
                     let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
+                    place_name.alternative = slot_alternative(
+                        analysis.place_analysis(),
+                        discourse,
+                        assignment,
+                        path,
+                        lookup_word,
+                    );
                     place_name.join = join_label(
                         tree,
                         discourse,
@@ -1033,6 +1097,7 @@ fn number_sources(
                     name: ReferenceName {
                         choice: None,
                         join: None,
+                        alternative: None,
                         stem: prefix.to_owned(),
                         stem_kind: source.word.kind,
                         occurrence: numbered

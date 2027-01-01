@@ -1719,7 +1719,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     self.plan_subbridi(&connection.first, &mut first),
                     self.plan_subbridi(&connection.first_branch.branch, &mut second),
                 ];
-                let mut steps = vec![PlacementOp::Branches([first, second])];
+                let mut steps = vec![PlacementOp::Branches(vec![first, second])];
                 self.assign_terms(
                     &mut steps,
                     &connection.tail_terms,
@@ -1763,7 +1763,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 GeneratedBridiTailAnalysis {
                     shared: false,
                     frames,
-                    steps: vec![PlacementOp::Branches([first, second])],
+                    steps: vec![PlacementOp::Branches(vec![first, second])],
                     terms: Vec::new(),
                 }
             }
@@ -2285,10 +2285,16 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         }
         match term {
             generated::TermSyntax::PeheTermsetConnection(connection) => {
-                self.assign_cehe_term(steps, term, &connection.leading_term);
-                for continuation in &connection.continuations {
-                    self.assign_cehe_term(steps, term, &continuation.trailing_term);
-                }
+                // PEhE starts each CEhE sequence at the same position (CLL 14.74).
+                let arms = std::iter::once(&connection.leading_term)
+                    .chain(connection.continuations.iter().map(|c| &c.trailing_term))
+                    .map(|operand| {
+                        let mut arm = Vec::new();
+                        self.assign_cehe_term(&mut arm, term, operand);
+                        arm
+                    })
+                    .collect();
+                steps.push(PlacementOp::Branches(arms));
             }
             generated::TermSyntax::TermsetGroup(group) => {
                 self.assign_termset_group(steps, term, group);
@@ -2963,7 +2969,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         self.start_tail(&mut right);
         left.shared = true;
         left.frames.extend(right.frames);
-        left.steps = vec![PlacementOp::Branches([
+        left.steps = vec![PlacementOp::Branches(vec![
             std::mem::take(&mut left.steps),
             right.steps,
         ])];
@@ -3037,6 +3043,9 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         }
                     }
                 }
+            }
+            if cursors.len() > 1 {
+                merge_positions(cursors);
             }
         }
     }
@@ -4089,7 +4098,7 @@ enum PlacementOp {
     Destination(SelbriPlaceFrameId),
     Modifier(SelbriPlaceFrameId),
     Tail,
-    Branches([Vec<PlacementOp>; 2]),
+    Branches(Vec<Vec<PlacementOp>>),
     Argument {
         sumti: SumtiNodeId,
         term: TermNodeId,
@@ -4250,11 +4259,26 @@ fn advance_place(position: PlacePosition, explicit: Option<PlaceSlot>) -> Option
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PlaceCursor {
     wrappers: Vec<SelbriPlaceFrameId>,
     frame: SelbriPlaceFrameId,
     position: PlacePosition,
+}
+
+// The next operation is common to these paths. Preserve source order.
+#[requires(true)]
+#[expensive_ensures(cursors.iter().enumerate().all(|(i,c)| !cursors[..i].contains(c)))]
+#[expensive_ensures({let before=old(cursors.clone()); before.iter().all(|c|cursors.contains(c)) && cursors.iter().all(|c|before.contains(c))})]
+fn merge_positions(cursors: &mut Vec<PlaceCursor>) {
+    let mut kept = 0;
+    for i in 0..cursors.len() {
+        if !cursors[..kept].contains(&cursors[i]) {
+            cursors.swap(kept, i);
+            kept += 1;
+        }
+    }
+    cursors.truncate(kept);
 }
 
 impl PlaceCursor {
@@ -9514,6 +9538,73 @@ mod tests {
                     assert_eq!(a.slot, FixturePlaceSlot::Numbered { place: 2 });
                 }
             }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn pehe_keeps_each_exit_until_positions_agree() {
+        for (input, word, expected) in [
+            (
+                "mi klama lo zarci ce'e lo briju pe'e je lo zdani ce'e lo ckule",
+                "klama",
+                &[
+                    ("mi", 1),
+                    ("lo zarci", 2),
+                    ("lo briju", 3),
+                    ("lo zdani", 2),
+                    ("lo ckule", 3),
+                ][..],
+            ),
+            (
+                "mi pe'e ja do ce'e lo zarci cu klama lo briju",
+                "klama",
+                &[
+                    ("mi", 1),
+                    ("do", 1),
+                    ("lo zarci", 2),
+                    ("lo briju", 2),
+                    ("lo briju", 3),
+                ],
+            ),
+            (
+                "mi klama fi ti ce'e fe ta pe'e je fo do ce'e fe tu ko'a ko'e",
+                "klama",
+                &[
+                    ("mi", 1),
+                    ("ti", 3),
+                    ("ta", 2),
+                    ("do", 4),
+                    ("tu", 2),
+                    ("ko'a", 3),
+                    ("ko'a", 4),
+                    ("ko'e", 5),
+                ],
+            ),
+            (
+                "mi pe'e ja do cu tavla ti vo'a",
+                "tavla",
+                &[("mi", 1), ("do", 1), ("ti", 2), ("vo'a", 3)],
+            ),
+            (
+                "mi pe'e ja do cu tavla ti vo'e",
+                "tavla",
+                &[("mi", 1), ("do", 1), ("ti", 2), ("vo'e", 3)],
+            ),
+            (
+                "mi pe'e ja ti pe'e ja do cu tavla ta",
+                "tavla",
+                &[("mi", 1), ("ti", 1), ("do", 1), ("ta", 2)],
+            ),
+        ] {
+            assert_places(
+                input,
+                &places_for(input),
+                PlaceFrameKind::TanruUnit,
+                word,
+                expected,
+            );
         }
     }
 

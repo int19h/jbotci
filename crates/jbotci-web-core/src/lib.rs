@@ -11940,6 +11940,33 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn termset_slots_have_distinct_markers_and_one_hint() {
+        let success = parse_success("mi pe'e ja do ce'e lo zarci cu klama lo briju");
+        let mut ids = Vec::new();
+        for (label, rank) in [("k<2>", 2), ("k<3>", 3)] {
+            let marker = block_marker(&success, "lo briju", ReferenceMarkerRole::Referent, label);
+            let data!(ReferenceMarkerSource::PlaceAssignment {
+                assignment,
+                lookup_word,
+                ..
+            }) = marker.sources[0].as_data()
+            else {
+                panic!()
+            };
+            assert_eq!(lookup_word, "klama");
+            assert_eq!(
+                marker.label.alternative.as_ref().unwrap().hint,
+                "klama x2 / klama x3"
+            );
+            assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [rank]);
+            ids.push(*assignment);
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reused_join_keeps_one_assignment_and_both_lookups() {
         let success = parse_success("mi klama be ta be'o je tavla ti .i do go'i tu");
         let mut ids = Vec::new();

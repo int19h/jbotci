@@ -1045,7 +1045,7 @@ pub(super) fn render_ref_marker(
                 button {
                     r#type: "button",
                     class: "reference-tooltip-trigger",
-                    "data-reading": marker.label.choice.clone().or_else(||marker.label.join.as_ref().map(|j|j.hint.clone())),
+                    "data-reading": marker.label.choice.clone().or_else(||marker.label.alternative.as_ref().map(|a|a.hint.clone())).or_else(||marker.label.join.as_ref().map(|j|j.hint.clone())),
                     aria_expanded: reference_tooltip_matches_marker(marker, &hover_state.cards_open),
                     aria_controls: "reference-tooltip-overlay",
                     aria_haspopup: "dialog",
@@ -1409,6 +1409,7 @@ pub(super) fn render_reference_label(
         span { class: "spa-cll-math",
             math { class: "math-var", display: "inline",
                 mrow {
+                    if let Some(a)=&label.alternative {if a.rank==a.first {mtext { "{{" }} else {mtext { "/ " }} }
                     if label.join.as_ref().is_some_and(|j|j.open) {mtext { "[" }}
                     if let Some(occurrence) = label.occurrence {
                         msub {
@@ -1423,6 +1424,7 @@ pub(super) fn render_reference_label(
                     }
                     if label.choice.is_some() {mtext { "?" }}
                     if label.join.as_ref().is_some_and(|j|j.close) {mtext { "]" }}
+                    if label.alternative.as_ref().is_some_and(|a|a.rank==a.last) {mtext { "}}" }}
                 }
             }
         }
