@@ -20,7 +20,11 @@ function initCompute(mainModuleUrl) {
 
 async function loadComputeModule(moduleUrl) {
   const ready = await appModuleReadyModule();
-  const appModule = await ready.importAppModule(moduleUrl);
+  const appModule = await ready.importAppModule(moduleUrl).catch((error) => {
+    const failure = new Error(errorText(error), { cause: error });
+    failure.startupFailed = true;
+    throw failure;
+  });
   if (typeof appModule.jbotciComputeHandle !== "function") {
     throw new Error("Dioxus app module does not export jbotciComputeHandle");
   }
@@ -32,7 +36,10 @@ function appModuleReadyModule() {
     appModuleReadyModulePromise = import(versionedSiblingModuleUrl(
       "app-module-ready.js",
       initModuleUrl,
-    ));
+    )).catch((error) => {
+      error.startupFailed = true;
+      throw error;
+    });
   }
   return appModuleReadyModulePromise;
 }
@@ -54,7 +61,7 @@ self.onmessage = async (event) => {
       await initCompute(mainModuleUrl);
       self.postMessage({ kind: "ready", ok: true });
     } catch (error) {
-      self.postMessage({ kind: "ready", ok: false, error: errorText(error) });
+      self.postMessage({ kind: "ready", ok: false, error: errorText(error), startupFailed: error?.startupFailed === true });
     }
     return;
   }
@@ -63,7 +70,7 @@ self.onmessage = async (event) => {
     await initCompute(mainModuleUrl);
     handle = computeHandle;
   } catch (error) {
-    self.postMessage({ id, ok: false, error: errorText(error) });
+    self.postMessage({ id, ok: false, error: errorText(error), startupFailed: error?.startupFailed === true });
     return;
   }
   let value;

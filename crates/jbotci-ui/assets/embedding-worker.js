@@ -122,6 +122,7 @@ self.onmessage = async (event) => {
       self.postMessage({
         kind: "ready",
         ok: false,
+        startupFailed: error?.startupFailed === true,
         error: error instanceof Error ? error.message : String(error),
       });
       return;
@@ -130,6 +131,7 @@ self.onmessage = async (event) => {
       id,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
+      startupFailed: error?.startupFailed === true,
       retryWithWasm: false,
       ...(error?.modelFiles ? { modelFiles: error.modelFiles } : {}),
       ...(error?.fatal === true ? { fatal: true } : {}),
@@ -276,7 +278,7 @@ function appModuleReadyModule() {
   if (appModuleReadyModulePromise === null) {
     appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"))
       .catch((error) => {
-        throw fatalRuntimeError(error);
+        throw startupFailure(error);
       });
   }
   return appModuleReadyModulePromise;
@@ -286,7 +288,7 @@ function modelCatalogModule() {
   if (modelCatalogModulePromise === null) {
     modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"))
       .catch((error) => {
-        throw fatalRuntimeError(error);
+        throw startupFailure(error);
       });
   }
   return modelCatalogModulePromise;
@@ -778,7 +780,7 @@ async function loadOnnxWasmRuntime(spec, plan, read) {
       graphOptimizationLevel: "all",
     });
   } catch (error) {
-    throw fatalRuntimeError(error);
+    throw startupFailure(error);
   }
   return new F2LlmOnnxWasmRuntime({
     ort,
@@ -795,7 +797,7 @@ async function f2llmRuntimeModule() {
   }
   if (mainModulePromise === null) {
     mainModulePromise = loadEmbeddingAppModule(mainModuleUrl).catch((error) => {
-      throw fatalRuntimeError(error);
+      throw error?.startupFailed === true ? startupFailure(error) : fatalRuntimeError(error);
     });
   }
   return mainModulePromise;
@@ -803,7 +805,9 @@ async function f2llmRuntimeModule() {
 
 async function loadEmbeddingAppModule(moduleUrl) {
   const ready = await appModuleReadyModule();
-  const appModule = await ready.importAppModule(moduleUrl);
+  const appModule = await ready.importAppModule(moduleUrl).catch((error) => {
+    throw startupFailure(error);
+  });
   if (typeof appModule.jbotciF2LlmWebGpuRuntimeLoad !== "function") {
     throw new Error("Dioxus app module does not export jbotciF2LlmWebGpuRuntimeLoad");
   }
@@ -829,10 +833,15 @@ async function ortModule() {
         return ort;
       })
       .catch((error) => {
-        throw fatalRuntimeError(error);
+        throw startupFailure(error);
       });
   }
   return ortModulePromise;
+}
+
+// A startup failure can mean that a newer release replaced a file.
+function startupFailure(error) {
+  return Object.assign(fatalRuntimeError(error), { startupFailed: true });
 }
 
 function fatalRuntimeError(error) {
