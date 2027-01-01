@@ -4175,15 +4175,38 @@ impl PlacePosition {
         n < self.next || n >= ret || self.contains(p)
     }))]
     fn first_free(self) -> NextPlace {
-        let mut next = self.next;
-        while let NextPlace::Numbered(place) = next {
-            if !self.contains(place) {
-                break;
-            }
-            next = NextPlace::after(place);
+        match self.next {
+            NextPlace::Numbered(start) => clear_place(&self.filled, start, NonZeroU8::MIN)
+                .map_or(NextPlace::Exhausted, NextPlace::Numbered),
+            NextPlace::Exhausted => NextPlace::Exhausted,
         }
-        next
     }
+}
+
+// CLL §5.7, example 5.69 and https://github.com/int19h/cll/issues/658.
+// A closed list exposes the clear places in order, starting at x1.
+// Within a list the cursor asks for the first clear place from its current position.
+#[requires(filled[0] & 1 == 0)]
+#[ensures(ret.is_none_or(|p| p >= start && p >= rank &&
+    filled[usize::from(p.get()/64)] & (1u64 << (p.get()%64)) == 0))]
+#[ensures(*filled == [0;4] -> ret == start.checked_add(rank.get()-1))]
+#[expensive_ensures({
+    let end = ret.unwrap_or(NonZeroU8::MAX);
+    let clear = (start.get()..=end.get()).filter(|n|
+        filled[usize::from(*n/64)] & (1u64 << (*n%64)) == 0).count();
+    if ret.is_some() { clear == usize::from(rank.get()) } else { clear < usize::from(rank.get()) }
+})]
+fn clear_place(filled: &[u64; 4], start: NonZeroU8, rank: NonZeroU8) -> Option<NonZeroU8> {
+    let mut left = rank.get();
+    for n in start.get()..=u8::MAX {
+        if filled[usize::from(n / 64)] & (1u64 << (n % 64)) == 0 {
+            left -= 1;
+            if left == 0 {
+                return NonZeroU8::new(n);
+            }
+        }
+    }
+    None
 }
 
 #[invariant(match slot {
@@ -8435,6 +8458,61 @@ mod tests {
     use bityzba::{ensures, invariant, requires};
     use jbotci_morphology::segment_words_with_modifiers;
     use jbotci_syntax::{ParseOptions, parse_syntax_tree_generated_model_with_source_and_options};
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn closed_list_ranks_follow_cll_658() {
+        let n = |i| NonZeroU8::new(i).unwrap();
+        let row = |linked| {
+            advance_place(
+                PlacePosition::empty(NextPlace::SECOND),
+                PlaceSlot::numbered(linked),
+            )
+            .unwrap()
+            .position
+            .filled
+        };
+        let map = |mask: &[u64; 4], rank| clear_place(mask, n(1), n(rank)).unwrap().get();
+        let be_ta = row(2);
+        // Outer fe, fi, ordinary terms, vo'e and fi in a second list
+        // all count on this row. The head of zdani be mi still takes x1.
+        assert_eq!([1, 2, 3, 4].map(|r| map(&be_ta, r)), [1, 3, 4, 5]);
+        let se = |i| {
+            convert_slot(numbered_slot(n(i)), n(2))
+                .numbered_index()
+                .unwrap()
+        };
+        // se ke klama be ta ke'e swaps the exposed places.
+        assert_eq!([1, 2].map(|r| map(&be_ta, se(r))), [3, 1]);
+        // lo se citka be mi links the converted x2. lo citka be fa mi
+        // selects the same food. A modifier's links leave the head alone.
+        assert_eq!(se(2), 1);
+        assert_eq!(se(map(&be_ta, 1)), 2);
+        assert_eq!(map(&row(1), 1), 2);
+        assert_eq!(map(&[0; 4], 1), 1);
+        assert_eq!(map(&be_ta, map(&row(3), 3)), 5);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ranks_are_strictly_increasing_across_mask_words() {
+        let mut position = PlacePosition::empty(NextPlace::FIRST);
+        for p in [1, 63, 64, 65, 127, 128, 191, 192, 254, 255] {
+            position = advance_place(position, PlaceSlot::numbered(p))
+                .unwrap()
+                .position;
+        }
+        let places = (1..=u8::MAX).filter_map(NonZeroU8::new);
+        let mut expected = places.clone().filter(|p| !position.contains(*p));
+        for rank in places {
+            assert_eq!(
+                clear_place(&position.filled, NonZeroU8::MIN, rank),
+                expected.next()
+            );
+        }
+    }
 
     #[test]
     #[requires(true)]
