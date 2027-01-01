@@ -3534,6 +3534,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the spatial-prefix flag is intentionally unconstrained; both Boolean states identify valid ZAhO atoms",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointStorage::None",
+        "This variant has no payload; ParserState constrains the choice of storage.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointStorage::Strict",
+        "The index manages its own checkpoint data; ParserState constrains when strict storage is used.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointStorage::Full",
+        "The collection manages its own checkpoint data; ParserState constrains when full storage is used.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryParseOutcome::Interrupted",
         "an interrupted recovery holds only the optional trace; the trace report has no further constraint on this arm",
     ),

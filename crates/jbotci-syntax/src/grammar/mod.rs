@@ -1467,27 +1467,23 @@ pub(super) struct ParserStateFinish {
     pub recovery_directives: Vec<RecoveryDirective>,
     pub effective_fail_token_indices: Vec<TokenLocation>,
     pub completed_recovery_boundary_location: Option<TokenLocation>,
-    /// `Some` exactly when the finished state tracked recovery branches.
-    /// Recovery reads the checkpoints of a `GeneratedParseFailure`, so the
-    /// tracked case must stay distinguishable from an untracked parse all
-    /// the way here (#1089).
-    pub recovery_checkpoints: Option<RecoveryCheckpointCollection>,
+    pub recovery_checkpoints: RecoveryCheckpointStorage,
 }
 
 impl ParserStateFinish {
     /// Take the checkpoints of a tracked state for a failure that recovery
     /// will read. Untracked states finish without checkpoints and must
     /// never reach a `GeneratedParseFailure` construction.
-    #[requires(self.recovery_checkpoints.is_some())]
+    #[requires(matches!(self.recovery_checkpoints, RecoveryCheckpointStorage::Strict(_)))]
     #[ensures(self.recovery_checkpoints.is_none())]
-    fn tracked_recovery_checkpoints(&mut self) -> Vec<RecoveryCheckpoint> {
-        self.recovery_checkpoints
-            .take()
-            .expect("a failure that recovery reads comes from a tracked state")
-            .into_checkpoints()
+    fn tracked_recovery_checkpoints(&mut self) -> RecoveryCheckpointIndex {
+        match std::mem::take(&mut self.recovery_checkpoints) {
+            RecoveryCheckpointStorage::Strict(index) => index,
+            _ => panic!("a strict failure must carry its own checkpoint index"),
+        }
     }
 
-    #[requires(self.recovery_checkpoints.is_some())]
+    #[requires(matches!(self.recovery_checkpoints, RecoveryCheckpointStorage::Full(_)))]
     #[ensures(self.recovery_checkpoints.is_some())]
     fn recovery_checkpoints_for_positions(
         &self,
@@ -1495,9 +1491,55 @@ impl ParserStateFinish {
         reported_location: TokenLocation,
     ) -> Vec<RecoveryCheckpoint> {
         self.recovery_checkpoints
-            .as_ref()
+            .full()
             .expect("a failure that recovery reads comes from a tracked state")
             .checkpoints_for_positions(recovery_location, reported_location)
+    }
+}
+
+/// Strict retries never receive memo entries from a repair trial. Full trials
+/// need the observation graph because their memo entries can come from an
+/// earlier trial.
+#[invariant(::None => true)]
+#[invariant(::Strict(_) => true)]
+#[invariant(::Full(_) => true)]
+#[derive(Debug, Clone, Default)]
+pub(super) enum RecoveryCheckpointStorage {
+    #[default]
+    None,
+    Strict(RecoveryCheckpointIndex),
+    Full(RecoveryCheckpointCollection),
+}
+
+impl RecoveryCheckpointStorage {
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::None))]
+    fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    #[requires(true)]
+    #[ensures(ret == !self.is_none())]
+    fn is_some(&self) -> bool {
+        !self.is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self, Self::Full(_)))]
+    fn full(&self) -> Option<&RecoveryCheckpointCollection> {
+        match self {
+            Self::Full(collection) => Some(collection),
+            _ => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() == old(matches!(self, Self::Full(_))))]
+    fn full_mut(&mut self) -> Option<&mut RecoveryCheckpointCollection> {
+        match self {
+            Self::Full(collection) => Some(collection),
+            _ => None,
+        }
     }
 }
 
@@ -1680,14 +1722,29 @@ struct RecoveryCheckpointSite {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct RecoveryCheckpointIndex {
     minimum_field_indices: FxHashMap<RecoveryCheckpointSite, usize>,
-    #[cfg(feature = "expensive_contracts")]
+    #[cfg(any(test, feature = "expensive_contracts"))]
     checkpoints: Vec<RecoveryCheckpoint>,
+    #[cfg(any(test, feature = "expensive_contracts"))]
+    checkpoint_set: FxHashSet<RecoveryCheckpoint>,
 }
 
 impl RecoveryCheckpointIndex {
+    #[requires(true)]
+    #[ensures(self.minimum_field_indices.get(&old(checkpoint.site())).is_some_and(|minimum| *minimum <= old(checkpoint.field_index)))]
+    fn record(&mut self, checkpoint: RecoveryCheckpoint) {
+        self.minimum_field_indices
+            .entry(checkpoint.site())
+            .and_modify(|minimum| *minimum = (*minimum).min(checkpoint.field_index))
+            .or_insert(checkpoint.field_index);
+        #[cfg(any(test, feature = "expensive_contracts"))]
+        if self.checkpoint_set.insert(checkpoint.clone()) {
+            self.checkpoints.push(checkpoint);
+        }
+    }
+
     #[requires(true)]
     #[ensures(true)]
     #[cfg_attr(feature = "expensive_contracts", expensive_ensures(
@@ -1698,24 +1755,18 @@ impl RecoveryCheckpointIndex {
         })
     ))]
     pub(super) fn from_checkpoints(checkpoints: Vec<RecoveryCheckpoint>) -> Self {
-        let mut minimum_field_indices = FxHashMap::default();
-        for checkpoint in &checkpoints {
-            minimum_field_indices
-                .entry(checkpoint.site())
-                .and_modify(|minimum: &mut usize| {
-                    *minimum = (*minimum).min(checkpoint.field_index);
-                })
-                .or_insert(checkpoint.field_index);
+        let mut index = Self::default();
+        for checkpoint in checkpoints {
+            index.record(checkpoint);
         }
-        Self {
-            minimum_field_indices,
-            #[cfg(feature = "expensive_contracts")]
-            checkpoints,
-        }
+        index
     }
 
     #[requires(true)]
     #[ensures(true)]
+    #[cfg_attr(feature = "expensive_contracts", expensive_ensures(
+        ret == self.contains_witness(instance, token_index, resume_field)
+    ))]
     fn contains_local_exact_site(
         &self,
         instance: RuleInstance,
@@ -1726,9 +1777,32 @@ impl RecoveryCheckpointIndex {
             instance,
             token_index,
         });
-        self.minimum_field_indices
+        let found = self
+            .minimum_field_indices
             .get(&site)
-            .is_some_and(|minimum| *minimum <= resume_field)
+            .is_some_and(|minimum| *minimum <= resume_field);
+        #[cfg(all(test, not(feature = "expensive_contracts")))]
+        assert_eq!(
+            found,
+            self.contains_witness(instance, token_index, resume_field)
+        );
+        found
+    }
+
+    #[cfg(any(test, feature = "expensive_contracts"))]
+    #[requires(true)]
+    #[ensures(true)]
+    fn contains_witness(
+        &self,
+        instance: RuleInstance,
+        token_index: TokenLocation,
+        resume_field: usize,
+    ) -> bool {
+        self.checkpoints.iter().any(|checkpoint| {
+            checkpoint.instance == instance
+                && checkpoint.token_index == token_index
+                && checkpoint.field_index <= resume_field
+        })
     }
 
     #[cfg(feature = "expensive_contracts")]
@@ -2802,14 +2876,20 @@ struct SyntaxMemoRuleFrame<'tokens> {
     observed_failure_upper_bound: TokenLocation,
     child_rule_observation_nodes: Vec<Rc<SyntaxRuleObservationNode>>,
     finalized_rule_observation_node: Option<Rc<SyntaxRuleObservationNode>>,
-    recovery_checkpoint_observation_range: RecoveryCheckpointObservationRange,
-    child_recovery_checkpoint_observations: Vec<ChildRecoveryCheckpointObservations>,
-    finalized_recovery_checkpoint_observations: Option<Rc<SyntaxRecoveryCheckpointObservations>>,
+    recovery_checkpoint: Option<RecoveryCheckpointFrame>,
     diagnostic_observation_id: SyntaxDiagnosticObservationId,
     /// The rule stack of the caller at the start of this rule.
     caller_rules: SharedStack<SyntaxRuleFrame>,
     diagnostic_observations: Vec<SyntaxDiagnosticObservation<'tokens>>,
     finalized_diagnostic_observations: Option<SyntaxDiagnosticReplay<'tokens>>,
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone)]
+struct RecoveryCheckpointFrame {
+    recovery_checkpoint_observation_range: RecoveryCheckpointObservationRange,
+    child_recovery_checkpoint_observations: Vec<ChildRecoveryCheckpointObservations>,
+    finalized_recovery_checkpoint_observations: Option<Rc<SyntaxRecoveryCheckpointObservations>>,
 }
 
 #[invariant(start <= end)]
@@ -3061,6 +3141,7 @@ impl RecoveryCheckpointCollection {
         selected
     }
 
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     fn into_checkpoints(mut self) -> Vec<RecoveryCheckpoint> {
@@ -3528,10 +3609,9 @@ pub(super) struct ParserState<'tokens> {
     active_syntax_rules: Vec<SyntaxRuleFrame>,
     active_syntax_context_stack: SharedStack<SyntaxContextFrame>,
     active_syntax_rule_stack: SharedStack<SyntaxRuleFrame>,
-    // Recovery checkpoints are optional report data. Active rule stacks are
-    // tracked independently because error selection needs them even when a
-    // recognition-only attempt does not collect checkpoints.
-    recovery_checkpoint_collection: Option<RecoveryCheckpointCollection>,
+    // Active rule stacks are tracked independently because error selection
+    // needs them even when a recognition-only attempt collects no checkpoints.
+    recovery_checkpoint_collection: RecoveryCheckpointStorage,
     syntax_grammar_env: generated_runtime::SyntaxGrammarEnv,
     continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
@@ -3546,7 +3626,8 @@ pub(super) struct ParserState<'tokens> {
 )]
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.effective_fail_token_indices.len() == trial.consumed_directives))]
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.consumed_directives <= trial.directives.len()))]
-#[invariant(self.recovery_trial.is_none() || self.failure_reporting != FailureReporting::Full || self.recovery_checkpoint_collection.is_some())]
+#[invariant(!matches!(self.recovery_checkpoint_collection, RecoveryCheckpointStorage::Strict(_)) || self.recovery_trial.is_none())]
+#[invariant(matches!(self.recovery_checkpoint_collection, RecoveryCheckpointStorage::Full(_)) == (self.recovery_trial.is_some() && self.failure_reporting == FailureReporting::Full))]
 #[invariant(!matches!(self.syntax_failure_memo, StrictFailureMemo::Sites(_)) || (
     self.failure_reporting == FailureReporting::Recognition
         && self.recovery_trial.is_none()
@@ -3676,7 +3757,7 @@ impl<'tokens> ParserState<'tokens> {
             active_syntax_rules: Vec::new(),
             active_syntax_context_stack: SharedStack::empty(),
             active_syntax_rule_stack: SharedStack::empty(),
-            recovery_checkpoint_collection: None,
+            recovery_checkpoint_collection: RecoveryCheckpointStorage::None,
             syntax_grammar_env,
             continuation_cut: None,
             continuation_time_limit: None,
@@ -3688,7 +3769,7 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(cut.eof() == TokenLocation::eof(words.len()))]
     #[ensures(ret.continuation_cut == Some(cut))]
     #[ensures(ret.continuation_time_limit == continuation_time_limit)]
-    #[ensures(ret.recovery_checkpoint_collection.is_some())]
+    #[ensures(matches!(ret.recovery_checkpoint_collection, RecoveryCheckpointStorage::Strict(_)))]
     pub(in crate::grammar) fn new_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
@@ -3710,10 +3791,11 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(true)]
     #[ensures(ret.anchor_token_identities.len() == words.len())]
     #[ensures(ret.syntax_location_byte_offsets.len() == words.len() + 1)]
-    #[ensures(ret.recovery_checkpoint_collection.is_some())]
+    #[ensures(matches!(ret.recovery_checkpoint_collection, RecoveryCheckpointStorage::Strict(_)))]
     pub(super) fn new_with_recovery_branches(words: &[Token], options: &ParseOptions) -> Self {
         let mut state = Self::new(words, options);
-        state.recovery_checkpoint_collection = Some(RecoveryCheckpointCollection::new());
+        state.recovery_checkpoint_collection =
+            RecoveryCheckpointStorage::Strict(RecoveryCheckpointIndex::default());
         state
     }
 
@@ -3757,14 +3839,18 @@ impl<'tokens> ParserState<'tokens> {
         continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> Self {
-        let mut state = Self::new_with_recovery_branches(&words, options);
+        // A trial owns its collection independently of the tracked strict
+        // pass. Full trials can replay observations from earlier trials;
+        // recognition-only trials do not collect them.
+        let mut state = Self::new(&words, options);
         let mut rule_target_last_indices = FxHashMap::default();
         for (index, directive) in directives.iter().enumerate() {
             rule_target_last_indices.insert(directive.instance, index);
         }
         state.failure_reporting = memo_trial.reporting();
-        if state.failure_reporting != FailureReporting::Full {
-            state.recovery_checkpoint_collection = None;
+        if state.failure_reporting == FailureReporting::Full {
+            state.recovery_checkpoint_collection =
+                RecoveryCheckpointStorage::Full(RecoveryCheckpointCollection::new());
         }
         let mut directive_suffix_bounds = Vec::with_capacity(directives.len() + 1);
         directive_suffix_bounds.push(None);
@@ -3919,8 +4005,8 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn begin_syntax_memo_rule_frame(&mut self) {
         let recovery_checkpoint_observation_start = self
             .recovery_checkpoint_collection
-            .as_ref()
-            .map_or(0, RecoveryCheckpointCollection::observation_count);
+            .full()
+            .map(RecoveryCheckpointCollection::observation_count);
         let frame_id = self.next_syntax_diagnostic_observation_frame_id;
         self.next_syntax_diagnostic_observation_frame_id = NonZeroUsize::new(
             frame_id
@@ -3942,12 +4028,15 @@ impl<'tokens> ParserState<'tokens> {
             observed_failure_upper_bound: TokenLocation::eof(0),
             child_rule_observation_nodes: Vec::new(),
             finalized_rule_observation_node: None,
-            recovery_checkpoint_observation_range: new!(RecoveryCheckpointObservationRange {
-                start: recovery_checkpoint_observation_start,
-                end: recovery_checkpoint_observation_start,
+            recovery_checkpoint: recovery_checkpoint_observation_start.map(|start| {
+                RecoveryCheckpointFrame {
+                    recovery_checkpoint_observation_range: new!(
+                        RecoveryCheckpointObservationRange { start, end: start }
+                    ),
+                    child_recovery_checkpoint_observations: Vec::new(),
+                    finalized_recovery_checkpoint_observations: None,
+                }
             }),
-            child_recovery_checkpoint_observations: Vec::new(),
-            finalized_recovery_checkpoint_observations: None,
             diagnostic_observation_id,
             caller_rules: self.active_syntax_rule_stack.clone(),
             diagnostic_observations: Vec::new(),
@@ -4033,35 +4122,40 @@ impl<'tokens> ParserState<'tokens> {
             .expect("syntax memo rule frame is active");
         let recovery_checkpoint_observation_end = self
             .recovery_checkpoint_collection
-            .as_ref()
+            .full()
             .map_or(0, RecoveryCheckpointCollection::observation_count);
-        debug_assert!(
-            frame.recovery_checkpoint_observation_range.start
-                <= recovery_checkpoint_observation_end,
-            "a rule's checkpoint observations form a forward range",
-        );
-        debug_assert!(
-            frame
-                .finalized_recovery_checkpoint_observations
-                .as_ref()
-                .is_none_or(|_| {
-                    frame.recovery_checkpoint_observation_range.end
-                        == recovery_checkpoint_observation_end
-                }),
-            "memo checkpoint observations do not change after finalization",
-        );
-        frame.recovery_checkpoint_observation_range = new!(RecoveryCheckpointObservationRange {
-            start: frame.recovery_checkpoint_observation_range.start,
-            end: recovery_checkpoint_observation_end,
-        });
-        debug_assert!(
-            self.recovery_trial.is_none()
-                || frame.finalized_recovery_checkpoint_observations.is_some()
-                || (frame.recovery_checkpoint_observation_range.start
-                    == frame.recovery_checkpoint_observation_range.end
-                    && frame.child_recovery_checkpoint_observations.is_empty()),
-            "a recovered memo frame finalizes every checkpoint observation",
-        );
+        if let Some(checkpoint) = &mut frame.recovery_checkpoint {
+            debug_assert!(
+                checkpoint.recovery_checkpoint_observation_range.start
+                    <= recovery_checkpoint_observation_end,
+                "a rule's checkpoint observations form a forward range",
+            );
+            debug_assert!(
+                checkpoint
+                    .finalized_recovery_checkpoint_observations
+                    .as_ref()
+                    .is_none_or(|_| {
+                        checkpoint.recovery_checkpoint_observation_range.end
+                            == recovery_checkpoint_observation_end
+                    }),
+                "memo checkpoint observations do not change after finalization",
+            );
+            checkpoint.recovery_checkpoint_observation_range =
+                new!(RecoveryCheckpointObservationRange {
+                    start: checkpoint.recovery_checkpoint_observation_range.start,
+                    end: recovery_checkpoint_observation_end,
+                });
+            debug_assert!(
+                self.recovery_trial.is_none()
+                    || checkpoint
+                        .finalized_recovery_checkpoint_observations
+                        .is_some()
+                    || (checkpoint.recovery_checkpoint_observation_range.start
+                        == checkpoint.recovery_checkpoint_observation_range.end
+                        && checkpoint.child_recovery_checkpoint_observations.is_empty()),
+                "a recovered memo frame finalizes every checkpoint observation",
+            );
+        }
         let rule_observation_node = if frame.sensitivity != SyntaxMemoSensitivity::Insensitive {
             None
         } else {
@@ -4083,13 +4177,18 @@ impl<'tokens> ParserState<'tokens> {
             if let Some(node) = rule_observation_node {
                 parent.child_rule_observation_nodes.push(node);
             }
-            if let Some(observations) = frame.finalized_recovery_checkpoint_observations {
-                parent.child_recovery_checkpoint_observations.push(
-                    ChildRecoveryCheckpointObservations {
-                        range: frame.recovery_checkpoint_observation_range,
-                        observations,
-                    },
-                );
+            if let Some(checkpoint) = frame.recovery_checkpoint {
+                if let Some(observations) = checkpoint.finalized_recovery_checkpoint_observations {
+                    parent
+                        .recovery_checkpoint
+                        .as_mut()
+                        .expect("Full child has a Full parent")
+                        .child_recovery_checkpoint_observations
+                        .push(ChildRecoveryCheckpointObservations {
+                            range: checkpoint.recovery_checkpoint_observation_range,
+                            observations,
+                        });
+                }
             }
             if let Some(replay) = diagnostic_observations {
                 parent
@@ -4520,12 +4619,16 @@ impl<'tokens> ParserState<'tokens> {
     fn current_syntax_memo_recovery_checkpoint_observations(
         &mut self,
     ) -> Option<Rc<SyntaxRecoveryCheckpointObservations>> {
-        let collection = self.recovery_checkpoint_collection.as_mut()?;
+        let collection = self.recovery_checkpoint_collection.full_mut()?;
         let observation_end = collection.observation_count();
         let frame = self
             .syntax_memo_rule_frames
             .last_mut()
             .expect("syntax memo rule frame is active");
+        let frame = frame
+            .recovery_checkpoint
+            .as_mut()
+            .expect("Full collection has a Full frame");
         if let Some(observations) = &frame.finalized_recovery_checkpoint_observations {
             return Some(Rc::clone(observations));
         }
@@ -5222,7 +5325,14 @@ impl<'tokens> ParserState<'tokens> {
         &mut self,
         observations: &Rc<SyntaxRecoveryCheckpointObservations>,
     ) {
-        let Some(collection) = self.recovery_checkpoint_collection.as_mut() else {
+        assert!(
+            !matches!(
+                self.recovery_checkpoint_collection,
+                RecoveryCheckpointStorage::Strict(_)
+            ),
+            "a strict state must not receive foreign checkpoint observations"
+        );
+        let Some(collection) = self.recovery_checkpoint_collection.full_mut() else {
             return;
         };
         collection.record_observation_root(observations);
@@ -5231,6 +5341,10 @@ impl<'tokens> ParserState<'tokens> {
             .syntax_memo_rule_frames
             .last_mut()
             .expect("syntax memo rule frame is active");
+        let frame = frame
+            .recovery_checkpoint
+            .as_mut()
+            .expect("Full collection has a Full frame");
         debug_assert_eq!(
             frame.recovery_checkpoint_observation_range.start, observation_end,
             "memo replay precedes fresh checkpoint observations",
@@ -6049,7 +6163,7 @@ impl<'tokens> ParserState<'tokens> {
                 deduped.push(warning);
             }
         }
-        let recovery_checkpoints = self.recovery_checkpoint_collection.take();
+        let recovery_checkpoints = std::mem::take(&mut self.recovery_checkpoint_collection);
         ParserStateFinish {
             warnings: deduped,
             accepted_construction_trace: self.construction_trace.into_accepted_trace(),
@@ -6214,21 +6328,37 @@ impl<'tokens> ParserState<'tokens> {
         field_index: usize,
         kind: RecoveryCheckpointKind,
     ) {
-        let active_frame_start = self
-            .syntax_memo_rule_frames
-            .last()
-            .map(|frame| frame.recovery_checkpoint_observation_range.start);
-        if let Some(collection) = &mut self.recovery_checkpoint_collection {
-            // Interning keeps the flat observation log compact while still
-            // retaining an observation in every dynamic subtree that needs
-            // one. A memo entry must replay a checkpoint even when an
-            // ancestor or an earlier trial already observed the same site.
-            // Rule frames capture ranges of typed IDs, so recording never
-            // propagates checkpoint data through ancestors.
-            collection.record(
-                RecoveryCheckpoint::new(instance, token_index, field_index, kind),
-                active_frame_start,
-            );
+        match &mut self.recovery_checkpoint_collection {
+            RecoveryCheckpointStorage::None => {}
+            RecoveryCheckpointStorage::Strict(index) => {
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                let previous_site_count = index.minimum_field_indices.len();
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                update_recovery_work(|work| work.strict_checkpoint_records += 1);
+                index.record(RecoveryCheckpoint::new(
+                    instance,
+                    token_index,
+                    field_index,
+                    kind,
+                ));
+                #[cfg(any(test, feature = "parser_work_counters"))]
+                if index.minimum_field_indices.len() > previous_site_count {
+                    update_recovery_work(|work| work.strict_checkpoint_sites += 1);
+                }
+            }
+            RecoveryCheckpointStorage::Full(collection) => {
+                // Each memoized subtree must retain its own observation even
+                // when an ancestor or an earlier trial recorded the same site.
+                let active_frame_start = self
+                    .syntax_memo_rule_frames
+                    .last()
+                    .and_then(|frame| frame.recovery_checkpoint.as_ref())
+                    .map(|frame| frame.recovery_checkpoint_observation_range.start);
+                collection.record(
+                    RecoveryCheckpoint::new(instance, token_index, field_index, kind),
+                    active_frame_start,
+                );
+            }
         }
     }
 
@@ -12680,14 +12810,11 @@ mod tests {
                     .syntax_failure_memo
                     .contains_key(&RuleInstance::new("existing", TokenLocation::eof(0)))
             );
-            assert_eq!(
-                state
-                    .recovery_checkpoint_collection
-                    .as_ref()
-                    .unwrap()
-                    .observation_count(),
-                1
-            );
+            let RecoveryCheckpointStorage::Strict(index) = &state.recovery_checkpoint_collection
+            else {
+                panic!("the tracked state has a strict checkpoint index");
+            };
+            assert_eq!(index.checkpoints.len(), 1);
         }
     }
 
@@ -13245,6 +13372,88 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn incremental_checkpoint_index_keeps_minimum_and_ordered_unique_witness() {
+        let instance = RuleInstance::new("observed", synthetic_location(7));
+        let token = synthetic_location(11);
+        let mut index = RecoveryCheckpointIndex::default();
+        for (field, kind) in [
+            (5, RecoveryCheckpointKind::FieldStart),
+            (2, RecoveryCheckpointKind::Trailing),
+            (5, RecoveryCheckpointKind::FieldStart),
+        ] {
+            index.record(RecoveryCheckpoint::new(instance, token, field, kind));
+        }
+        assert_eq!(index.checkpoints.len(), 2);
+        assert_eq!(index.checkpoints[0].field_index, 5);
+        assert_eq!(index.checkpoints[1].field_index, 2);
+        assert!(!index.contains_local_exact_site(instance, token, 1));
+        assert!(index.contains_local_exact_site(instance, token, 2));
+        assert!(!index.contains_local_exact_site(
+            RuleInstance::new("observed", synthetic_location(8)),
+            token,
+            5
+        ));
+        assert!(!index.contains_local_exact_site(instance, synthetic_location(12), 5));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn strict_checkpoint_index_retains_records_from_rewound_alternatives() {
+        use super::parser_core::{Input, Parser, custom};
+        use super::tokens::spanned_tokens;
+        let words: Vec<Token> = Vec::new();
+        let tokens = spanned_tokens(&words);
+        let mut state = ParserState::new_with_recovery_branches(&words, &ParseOptions::default());
+        let location = TokenLocation::eof(0);
+        let instance = RuleInstance::new("observed", location);
+        let parser = custom(move |input| {
+            let first = input.save();
+            input.state().record_recovery_checkpoint(
+                instance,
+                location,
+                5,
+                RecoveryCheckpointKind::FieldStart,
+            );
+            input.rewind(first);
+            let second = input.save();
+            input.state().record_recovery_checkpoint(
+                instance,
+                location,
+                2,
+                RecoveryCheckpointKind::Trailing,
+            );
+            input.rewind(second);
+            input.state().record_recovery_checkpoint(
+                instance,
+                location,
+                5,
+                RecoveryCheckpointKind::FieldStart,
+            );
+            Ok::<(), Failure<'_>>(())
+        });
+        parser
+            .parse_with_state(
+                tokens.as_slice().split_spanned(SimpleSpan::from(0..0)),
+                &mut state,
+            )
+            .into_result()
+            .expect("the synthetic alternatives complete");
+        let mut finish = state.finish();
+        let index = finish.tracked_recovery_checkpoints();
+        assert!(!index.contains_local_exact_site(instance, location, 1));
+        assert!(index.contains_local_exact_site(instance, location, 2));
+        assert!(!index.contains_local_exact_site(
+            RuleInstance::new("other", location),
+            location,
+            5
+        ));
+        assert!(!index.contains_local_exact_site(instance, synthetic_location(1), 5));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovery_checkpoint_index_preserves_exact_site_semantics() {
         let checkpoints = vec![
             RecoveryCheckpoint::new(
@@ -13422,7 +13631,7 @@ mod tests {
 
         state
             .recovery_checkpoint_collection
-            .as_mut()
+            .full_mut()
             .expect("the recovery state tracks checkpoints")
             .clear();
         state.begin_syntax_memo_rule_frame();
@@ -13434,10 +13643,10 @@ mod tests {
         state.replay_syntax_memo_side_effects(&replay.side_effects);
         state.finish_syntax_memo_rule_frame();
         assert_eq!(
-            state
-                .recovery_checkpoint_collection
-                .expect("the recovery state tracks checkpoint observations")
-                .into_checkpoints(),
+            match state.recovery_checkpoint_collection {
+                RecoveryCheckpointStorage::Full(collection) => collection.into_checkpoints(),
+                _ => panic!("the recovery state tracks checkpoint observations"),
+            },
             [parent_checkpoint, child_checkpoint],
         );
     }
@@ -13506,7 +13715,7 @@ mod tests {
 
         state
             .recovery_checkpoint_collection
-            .as_mut()
+            .full_mut()
             .expect("the recovery state tracks checkpoints")
             .clear();
         state.begin_syntax_memo_rule_frame();
@@ -13518,10 +13727,10 @@ mod tests {
         state.replay_syntax_memo_side_effects(&replay.side_effects);
         state.finish_syntax_memo_rule_frame();
         assert_eq!(
-            state
-                .recovery_checkpoint_collection
-                .expect("the recovery state tracks checkpoint observations")
-                .into_checkpoints(),
+            match state.recovery_checkpoint_collection {
+                RecoveryCheckpointStorage::Full(collection) => collection.into_checkpoints(),
+                _ => panic!("the recovery state tracks checkpoint observations"),
+            },
             [checkpoint],
             "a fresh trial receives the checkpoint from the memo replay",
         );
@@ -16897,6 +17106,22 @@ mod raw_order_tests;
 mod recovery_lifetime_tests {
     use super::*;
 
+    #[invariant(true)]
+    #[derive(Default)]
+    struct SkippedTokens {
+        tokens: Vec<Token>,
+    }
+
+    impl<'tree> generated::generated_model::recovered::TreeWalker<'tree> for SkippedTokens {
+        #[requires(true)]
+        #[ensures(true)]
+        fn walk_recovered_error(&mut self, item: &'tree SyntaxRecoveryItem) {
+            if let Some(tokens) = item.skipped_tokens() {
+                self.tokens.extend_from_slice(tokens);
+            }
+        }
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn memo_grade_state<'tokens>(
@@ -16943,6 +17168,47 @@ mod recovery_lifetime_tests {
             Vec::new(),
         ));
         state.finish_syntax_memo_rule_frame();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fresh_full_trial_replays_earlier_checkpoint_without_local_record() {
+        let mut session = SyntaxRecoveryMemoSession::new();
+        let location = TokenLocation::eof(0);
+        let instance = RuleInstance::new("observed", location);
+        let mut first = memo_grade_state(&mut session, SyntaxMemoGrade::Full);
+        first.begin_syntax_memo_rule_frame();
+        first.observe_syntax_rule(RuleInstance::new("shared", location));
+        let context = first.syntax_memo_context();
+        first.record_recovery_checkpoint(instance, location, 2, RecoveryCheckpointKind::FieldStart);
+        assert!(first.store_syntax_memo_success(
+            "shared",
+            location,
+            context,
+            location,
+            SyntaxMemoValue::from_shared(Rc::new(())),
+            Vec::new(),
+        ));
+        first.finish_syntax_memo_rule_frame();
+        drop(first);
+        session.finish_trial(1);
+
+        let mut second = memo_grade_state(&mut session, SyntaxMemoGrade::Full);
+        second.begin_syntax_memo_rule_frame();
+        let context = second.syntax_memo_context();
+        let hit = second
+            .syntax_memo_success("shared", location, context)
+            .expect("the fresh trial can hit the earlier Full memo");
+        let replay = second.apply_syntax_memo_success(hit);
+        second.replay_syntax_memo_side_effects(&replay.side_effects);
+        second.finish_syntax_memo_rule_frame();
+        let finish = second.finish();
+        let index = RecoveryCheckpointIndex::from_checkpoints(
+            finish.recovery_checkpoints_for_positions(location, location),
+        );
+        assert!(index.contains_local_exact_site(instance, location, 2));
+        assert!(!index.contains_local_exact_site(instance, location, 1));
     }
 
     #[test]
@@ -17114,6 +17380,97 @@ mod recovery_lifetime_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn strict_retry_does_not_copy_checkpoint_snapshots_for_l() {
+        for size in [48usize, 96] {
+            let source = "lo ".repeat(size);
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(&source).expect("valid morphology");
+            let tokens = syntax_tokens(&words);
+            let measured = with_recovery_work(|| {
+                crate::parse_syntax_tokens_with_recovery_indexed(
+                    &tokens,
+                    &jbotci_source::IndexedSource::borrowed(&source),
+                    &ParseOptions::default(),
+                )
+            });
+            let data!(SyntaxRecoveryParse::Recovered { parse }) =
+                measured.result.result.into_data()
+            else {
+                panic!("L({size}) should return a recovered parse");
+            };
+            assert_eq!(parse.errors.len(), 1, "L({size})");
+            assert!(matches!(
+                &parse.errors[0],
+                SyntaxError::Parse {
+                    kind: crate::SyntaxErrorKind::IncompleteSumti,
+                    byte_start,
+                    byte_end,
+                    ..
+                } if *byte_start == size * 3 - 1 && *byte_end == size * 3 - 1
+            ));
+            let mut skipped = SkippedTokens::default();
+            generated::generated_model::recovered::TreeWalkable::walk_with(
+                parse.parse_tree.as_ref(),
+                &mut skipped,
+            );
+            assert_eq!(skipped.tokens, tokens, "L({size}) skipped token order");
+            assert_eq!(measured.work.detail_passes, 0, "L({size})");
+            assert!(measured.work.strict_checkpoint_records > 0, "L({size})");
+            assert!(measured.work.strict_checkpoint_sites > 0, "L({size})");
+            assert!(
+                measured.work.strict_checkpoint_sites <= measured.work.strict_checkpoint_records
+            );
+            assert_eq!(measured.work.checkpoint_elements_copied, 0, "L({size})");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn strict_retry_does_not_copy_checkpoint_snapshots_for_w71_late_error() {
+        // The complete w71 narrative from jbocirvei, with " .i mi ku"
+        // appended as in the real-input recovery comparison.
+        let source = include_str!("testdata/w71-late.txt");
+        let words =
+            jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let measured = with_recovery_work(|| {
+            crate::parse_syntax_tokens_with_recovery_indexed(
+                &tokens,
+                &jbotci_source::IndexedSource::borrowed(source),
+                &ParseOptions::default(),
+            )
+        });
+        let data!(SyntaxRecoveryParse::Recovered { parse }) = measured.result.result.into_data()
+        else {
+            panic!("the late error should produce a recovered parse");
+        };
+        assert_eq!(parse.errors.len(), 1);
+        assert!(matches!(
+            &parse.errors[0],
+            SyntaxError::Parse {
+                kind: crate::SyntaxErrorKind::UnexpectedCmavo,
+                ..
+            }
+        ));
+        let mut skipped = SkippedTokens::default();
+        generated::generated_model::recovered::TreeWalkable::walk_with(
+            parse.parse_tree.as_ref(),
+            &mut skipped,
+        );
+        assert_eq!(skipped.tokens.len(), 1);
+        assert_eq!(skipped.tokens[0].cmavo(), Some(Cmavo::Ku));
+        assert_eq!(measured.work.trials, 1);
+        assert_eq!(measured.work.detail_passes, 0);
+        assert!(measured.work.strict_checkpoint_records > 0);
+        assert!(measured.work.strict_checkpoint_sites > 0);
+        assert!(measured.work.strict_checkpoint_sites <= measured.work.strict_checkpoint_records);
+        assert_eq!(measured.work.checkpoint_elements_copied, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn trial_measurement_counters_do_not_leak_into_strict_parse() {
         let source = "lo broda ".repeat(64);
         let words =
@@ -17221,7 +17578,7 @@ mod recovery_lifetime_tests {
                     work.trial_payload_group_elements_cloned > 0,
                     "{family}({size})"
                 );
-                assert!(work.checkpoint_elements_copied > 0, "{family}({size})");
+                assert_eq!(work.checkpoint_elements_copied, 0, "{family}({size})");
                 assert_eq!(work.rank_short_labels, 0, "{family}({size})");
                 if let Some((_, previous_work)) =
                     previous.as_ref().filter(|(name, _)| *name == family)
