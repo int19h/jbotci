@@ -73,7 +73,8 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             })?,
             Slot::SumVariable => output.write_all(b"\\sum_{")?,
             Slot::SumRange => output.write_all(b"\\in ")?,
-            Slot::Denominator(_) => output.write_all(b"}{")?,
+            Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
+            Slot::Denominator(FractionKind::Division) => output.write_all(b"}{")?,
             Slot::Exponent => output.write_all(b"^{")?,
             Slot::Index(_) => output.write_all(b"_{")?,
             Slot::ScriptBase if !bare_script_base(node) => output.write_all(b"{")?,
@@ -141,7 +142,14 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 }
                 .as_bytes(),
             ),
-            data!(MeksoExpr::Fraction { .. }) => output.write_all(b"\\frac{"),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => output.write_all(b"\\frac{"),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            }) => Ok(()),
             data!(MeksoExpr::Root { index, .. }) => output.write_all(if index.is_some() {
                 b"\\sqrt[".as_slice()
             } else {
@@ -187,7 +195,10 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
                 let (_, close) = self.fences.pop().expect("the node opened its fence");
                 output.write_all(close.as_bytes())?
             }
-            data!(MeksoExpr::Fraction { .. }) => output.write_all(b"}")?,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => output.write_all(b"}")?,
             data!(MeksoExpr::Repeat { period, .. }) => {
                 output.write_all(b"\\overline{")?;
                 write_tex_numeral(period, output)?;
@@ -244,7 +255,21 @@ fn structural_height(root: &MeksoExpr) -> u8 {
             | data!(MeksoExpr::Literal { .. })
             | data!(MeksoExpr::Operator { .. })
             | data!(MeksoExpr::Space) => scripts,
-            data!(MeksoExpr::Fraction { .. }) | data!(MeksoExpr::Root { .. }) => 2,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                numerator,
+                denominator,
+                ..
+            }) => {
+                pending.push((numerator, scripts));
+                pending.push((denominator, scripts));
+                scripts
+            }
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            })
+            | data!(MeksoExpr::Root { .. }) => 2,
             data!(MeksoExpr::Row { items, .. }) => {
                 pending.extend(items.iter().map(|item| (item, scripts)));
                 scripts
@@ -1085,6 +1110,9 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.start(MathmlTag::Mrow)?;
             }
             Slot::SumRange => self.sink.token(MathmlTag::Mo, MathmlText::Plain("∈"))?,
+            Slot::Denominator(FractionKind::Literal) => {
+                self.sink.token(MathmlTag::Mo, MathmlText::Plain("/"))?
+            }
             Slot::Operand(operator) => self.sink.token(
                 MathmlTag::Mo,
                 MathmlText::Plain(match operator {
@@ -1139,7 +1167,14 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 MeksoPrefix::GreaterThan => ">",
             }),
             data!(MeksoExpr::Vector { .. }) => self.open_fence("["),
-            data!(MeksoExpr::Fraction { .. }) => self.sink.start(MathmlTag::Mfrac),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => self.sink.start(MathmlTag::Mfrac),
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            }) => self.sink.start(MathmlTag::Mrow),
             data!(MeksoExpr::Power { .. }) => self.sink.start(MathmlTag::Msup),
             data!(MeksoExpr::Root { index, .. }) => self.sink.start(if index.is_some() {
                 MathmlTag::Mroot
@@ -1176,7 +1211,14 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.close_fence(")")?;
                 self.sink.end(MathmlTag::Mrow)?
             }
-            data!(MeksoExpr::Fraction { .. }) => self.sink.end(MathmlTag::Mfrac)?,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Division,
+                ..
+            }) => self.sink.end(MathmlTag::Mfrac)?,
+            data!(MeksoExpr::Fraction {
+                kind: FractionKind::Literal,
+                ..
+            }) => self.sink.end(MathmlTag::Mrow)?,
             data!(MeksoExpr::Power { .. }) => self.sink.end(MathmlTag::Msup)?,
             data!(MeksoExpr::Root { index, .. }) => self.sink.end(if index.is_some() {
                 MathmlTag::Mroot
@@ -1410,33 +1452,73 @@ fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
     matches!(slot, Slot::Exponent | Slot::Index(_)) && is_unsigned_decimal(node)
 }
 
+/// Whether an infix word operand needs a boundary of its own.
+#[requires(true)]
+#[ensures(true)]
+fn linear_word_operand_fence(node: &MeksoExpr) -> bool {
+    match node.as_data() {
+        data!(MeksoExpr::Numeral { .. })
+        | data!(MeksoExpr::Identifier { .. })
+        | data!(MeksoExpr::Operator { .. })
+        | data!(MeksoExpr::Group { .. })
+        | data!(MeksoExpr::Call { .. })
+        | data!(MeksoExpr::Vector { .. }) => false,
+        data!(MeksoExpr::Literal { parts, .. }) => parts.len() > 1,
+        data!(MeksoExpr::Root { index, .. }) => index.is_some(),
+        data!(MeksoExpr::Power { base, .. }) | data!(MeksoExpr::Index { base, .. }) => {
+            !matches!(
+                base.as_data(),
+                data!(MeksoExpr::Numeral { .. })
+                    | data!(MeksoExpr::Identifier { .. })
+                    | data!(MeksoExpr::Operator { .. })
+            ) && !matches!(base.as_data(), data!(MeksoExpr::Literal { parts, .. }) if parts.len() == 1)
+        }
+        data!(MeksoExpr::Space)
+        | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::Signed { .. })
+        | data!(MeksoExpr::Prefix { .. })
+        | data!(MeksoExpr::Chain { .. })
+        | data!(MeksoExpr::Fraction { .. })
+        | data!(MeksoExpr::Repeat { .. })
+        | data!(MeksoExpr::Interval { .. })
+        | data!(MeksoExpr::Sum { .. })
+        | data!(MeksoExpr::Postfix { .. })
+        | data!(MeksoExpr::NamedGroup { .. })
+        | data!(MeksoExpr::NamedInfix { .. }) => true,
+    }
+}
+
 /// Whether a node needs parentheses in its linear slot. Linear text reads
 /// left to right: `2 × 3 ÷ 4` means (2 × 3) ÷ 4. So a fraction after `×`, a
 /// script that is not a digit string, a sum on either side of a fraction, a
 /// chain after its operator, and any chain around a literal `/` keep their
-/// grouping with parentheses (§3). A division and a named infix operation
-/// fence each other, and a division on either side of a ratio keeps its
-/// pair, because none of them has a precedence over the other (#1515). A
-/// group already separates its contents, so it never takes another pair.
+/// grouping with parentheses (§3). Root, named-infix and ratio operands
+/// fence any expression without its own clear boundary. A group already
+/// separates its contents, so it never takes another pair.
 #[requires(true)]
-#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::Numerator(_) | Slot::Denominator(_) | Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst))]
+#[ensures(ret -> matches!(slot, Slot::Operand(_) | Slot::Exponent | Slot::Index(_) | Slot::Numerator(_) | Slot::Denominator(_) | Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst | Slot::First | Slot::Radicand { .. } | Slot::RootIndex))]
 fn linear_fence(node: &MeksoExpr, slot: Slot) -> bool {
     match (slot, node.as_data()) {
+        (
+            Slot::First
+            | Slot::Operand(_)
+            | Slot::NamedLeft
+            | Slot::NamedRight
+            | Slot::RatioFirst
+            | Slot::Numerator(_)
+            | Slot::Denominator(_),
+            data!(MeksoExpr::Root { index: Some(_), .. }),
+        ) => true,
+        (
+            Slot::Radicand { indexed: true }
+            | Slot::RootIndex
+            | Slot::NamedLeft
+            | Slot::NamedRight
+            | Slot::RatioFirst
+            | Slot::Operand(HorizontalOperator::Ratio),
+            _,
+        ) => linear_word_operand_fence(node),
         (Slot::Operand(HorizontalOperator::Multiply), data!(MeksoExpr::Fraction { .. })) => true,
-        (
-            Slot::NamedLeft | Slot::NamedRight | Slot::RatioFirst,
-            data!(MeksoExpr::Fraction {
-                kind: FractionKind::Division,
-                ..
-            }),
-        ) => true,
-        (
-            Slot::Operand(HorizontalOperator::Ratio),
-            data!(MeksoExpr::Fraction {
-                kind: FractionKind::Division,
-                ..
-            }),
-        ) => true,
         (
             Slot::Numerator(FractionKind::Division) | Slot::Denominator(FractionKind::Division),
             data!(MeksoExpr::Interval { .. }) | data!(MeksoExpr::NamedInfix { .. }),
@@ -1484,7 +1566,8 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             Slot::Denominator(FractionKind::Division) => output.write_all(" ÷ ".as_bytes())?,
             Slot::Exponent if !linear_script_digits(node, slot) => output.write_all(b"^")?,
             Slot::Index(_) if !linear_script_digits(node, slot) => output.write_all(b"_")?,
-            Slot::RootIndex | Slot::Argument { first: false } | Slot::Element { first: false } => {
+            Slot::RootIndex => output.write_all(b" fe'a ")?,
+            Slot::Argument { first: false } | Slot::Element { first: false } => {
                 output.write_all(b", ")?
             }
             Slot::Argument { first: true } | Slot::NamedBody => output.write_all(b"(")?,
@@ -1550,7 +1633,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
                 .as_bytes(),
             ),
             data!(MeksoExpr::Root { index, .. }) => output.write_all(if index.is_some() {
-                "root(".as_bytes()
+                "".as_bytes()
             } else {
                 "√(".as_bytes()
             }),
@@ -1577,14 +1660,14 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
                 kind: GroupKind::Parentheses,
                 ..
             })
-            | data!(MeksoExpr::Root { .. })
+            | data!(MeksoExpr::Root { index: None, .. })
             | data!(MeksoExpr::Call { .. }) => output.write_all(b")")?,
             data!(MeksoExpr::Group {
                 kind: GroupKind::Brackets,
                 ..
             })
             | data!(MeksoExpr::Vector { .. }) => output.write_all(b"]")?,
-            data!(MeksoExpr::Repeat { period, .. }) => write!(output, "repeat({period})")?,
+            data!(MeksoExpr::Repeat { period, .. }) => write!(output, "({period})")?,
             _ => {}
         }
         if linear_fence(node, slot) {
@@ -1750,6 +1833,18 @@ pub(super) mod tests {
 
     #[requires(true)]
     #[ensures(true)]
+    fn division(numerator: MeksoExpr, denominator: MeksoExpr) -> MeksoExpr {
+        let words = between(&numerator, &denominator);
+        new!(MeksoExpr::Fraction {
+            kind: FractionKind::Division,
+            numerator: Box::new(numerator),
+            denominator: Box::new(denominator),
+            words
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn chain(first: MeksoExpr, operator: HorizontalOperator, operand: MeksoExpr) -> MeksoExpr {
         let words = between(&first, &operand);
         new!(MeksoExpr::Chain {
@@ -1822,7 +1917,7 @@ pub(super) mod tests {
         let expression = fraction(numeral("2", 0), numeral("7", 2));
         let mut output = Vec::new();
         write_markdown_math(&expression, MathPlacement::Display, &mut output).expect("display");
-        assert_eq!(output, b"$$\n\\frac{2}{7}\n$$\n\n");
+        assert_eq!(output, b"$$\n2/7\n$$\n\n");
     }
 
     /// Markdown prose goes through the shared GitHub escaper. A terminal
@@ -1850,7 +1945,7 @@ pub(super) mod tests {
         let expression = fraction(numeral("2", 0), numeral("7", 2));
         let mut output = Vec::new();
         write_markdown_math(&expression, MathPlacement::Inline, &mut output).expect("inline");
-        assert_eq!(output, b"$`\\frac{2}{7}`$");
+        assert_eq!(output, b"$`2/7`$");
         for placement in [MathPlacement::Inline, MathPlacement::Display] {
             let mut output = Vec::new();
             let error = write_markdown_math(&literal(&["a`b"], 0), placement, &mut output)
@@ -1916,6 +2011,138 @@ pub(super) mod tests {
         assert_eq!(decoded, expression);
         let invalid = r#"[{"kind":"literal","parts":[""],"words":[0,1]}]"#;
         assert!(serde_json::from_str::<MeksoExpr>(invalid).is_err());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn infix_word_operands_have_boundaries_on_both_sides() {
+        for (make, shown) in [
+            (0, "1"),
+            (1, "(−1)"),
+            (2, "(<1)"),
+            (3, "(1/2)"),
+            (4, "(1 + 2)"),
+            (5, "(re ka'o ci)"),
+            (6, "(1)"),
+            (7, "1²"),
+            (8, "1₂"),
+            (9, "√(1)"),
+            (10, "(1 fe'a 2)"),
+            (11, "𝑓(1)"),
+            (12, "[1]"),
+            (13, "𝑥"),
+            (14, "tu'o"),
+            (15, "(1 bi'i 2)"),
+            (16, "(1 2)"),
+            (17, "(1 ju'u 2)"),
+            (18, "(.(3))"),
+            (19, "(na'u(1))"),
+            (20, "(1 2 su'i)"),
+            (21, "(∑_(𝑥 ∈ 𝑦)(1))"),
+            (22, "∞"),
+        ] {
+            let value = |at| match make {
+                0 => numeral("1", at),
+                1 => new!(MeksoExpr::Signed {
+                    sign: MeksoNumberSign::Negative,
+                    body: Box::new(numeral("1", at + 1)),
+                    words: words(at, at + 2)
+                }),
+                2 => new!(MeksoExpr::Prefix {
+                    operator: MeksoPrefix::LessThan,
+                    body: Box::new(numeral("1", at + 1)),
+                    words: words(at, at + 2)
+                }),
+                3 => fraction(numeral("1", at), numeral("2", at + 2)),
+                4 => chain(
+                    numeral("1", at),
+                    HorizontalOperator::Add,
+                    numeral("2", at + 2),
+                ),
+                5 => literal(&["re", "ka'o", "ci"], at),
+                6 => group(numeral("1", at)),
+                7 => power(numeral("1", at), numeral("2", at + 2)),
+                8 => index(numeral("1", at), numeral("2", at + 2)),
+                9 => root(numeral("1", at), None),
+                10 => root(numeral("1", at), Some(numeral("2", at + 2))),
+                11 => call(identifier("f", at), vec![numeral("1", at + 1)]),
+                12 => vector(vec![numeral("1", at)]),
+                13 => identifier("x", at),
+                14 => literal(&["tu'o"], at),
+                15 => new!(MeksoExpr::Interval {
+                    left: Box::new(numeral("1", at)),
+                    operator: Box::new(literal(&["bi'i"], at + 1)),
+                    right: Box::new(numeral("2", at + 2)),
+                    words: words(at, at + 3)
+                }),
+                16 => new!(MeksoExpr::Row {
+                    items: vec![
+                        numeral("1", at),
+                        new!(MeksoExpr::Space),
+                        numeral("2", at + 1)
+                    ],
+                    words: words(at, at + 2)
+                }),
+                17 => new!(MeksoExpr::NamedInfix {
+                    left: Box::new(numeral("1", at)),
+                    operator: Box::new(literal(&["ju'u"], at + 1)),
+                    right: Box::new(numeral("2", at + 2)),
+                    words: words(at, at + 3)
+                }),
+                18 => repeat("3", at),
+                19 => new!(MeksoExpr::NamedGroup {
+                    introducer: Box::new(literal(&["na'u"], at)),
+                    body: Box::new(numeral("1", at + 1)),
+                    words: words(at, at + 2)
+                }),
+                20 => new!(MeksoExpr::Postfix {
+                    left: Box::new(numeral("1", at)),
+                    right: Box::new(numeral("2", at + 1)),
+                    operator: Box::new(literal(&["su'i"], at + 2)),
+                    words: words(at, at + 3)
+                }),
+                21 => new!(MeksoExpr::Sum {
+                    body: Box::new(group(numeral("1", at + 1))),
+                    variable: Box::new(identifier("x", at + 2)),
+                    range: Box::new(identifier("y", at + 3)),
+                    words: words(at, at + 4)
+                }),
+                22 => new!(MeksoExpr::Operator {
+                    text: "∞".to_owned(),
+                    words: words(at, at + 1)
+                }),
+                _ => unreachable!(),
+            };
+            for slot in [
+                Slot::Radicand { indexed: true },
+                Slot::RootIndex,
+                Slot::NamedLeft,
+                Slot::NamedRight,
+                Slot::RatioFirst,
+                Slot::Operand(HorizontalOperator::Ratio),
+            ] {
+                assert_eq!(
+                    linear_fence(&value(0), slot),
+                    shown.starts_with('(') && make != 6,
+                    "case {make}, {slot:?}"
+                );
+            }
+            for (expr, expected) in [
+                (
+                    root(value(0), Some(numeral("3", 10))),
+                    format!("{shown} fe'a 3"),
+                ),
+                (
+                    root(numeral("3", 0), Some(value(10))),
+                    format!("3 fe'a {shown}"),
+                ),
+            ] {
+                let mut output = Vec::new();
+                write_mekso_linear(&expr, &mut output).unwrap();
+                assert_eq!(String::from_utf8(output).unwrap(), expected, "case {make}");
+            }
+        }
     }
 
     #[test]
@@ -2052,7 +2279,7 @@ pub(super) mod tests {
             ))),
             "(x^{2}+y_{3})"
         );
-        assert_eq!(tex(&group(half(0))), "\\left(\\frac{1}{2}\\right)");
+        assert_eq!(tex(&group(half(0))), "(1/2)");
         assert_eq!(tex(&group(repeat("123", 0))), "(.\\overline{123})");
         assert_eq!(
             tex(&group(root(identifier("x", 0), None))),
@@ -2062,10 +2289,7 @@ pub(super) mod tests {
             tex(&group(root(identifier("x", 0), Some(numeral("3", 2))))),
             "\\left(\\sqrt[3]{x}\\right)"
         );
-        assert_eq!(
-            tex(&group(group(half(0)))),
-            "\\left(\\left(\\frac{1}{2}\\right)\\right)"
-        );
+        assert_eq!(tex(&group(group(half(0)))), "((1/2))");
         assert_eq!(
             tex(&group(power(
                 identifier("x", 0),
@@ -2089,7 +2313,7 @@ pub(super) mod tests {
                 identifier("f", 0),
                 vec![group(identifier("x", 1)), half(2)]
             )),
-            "f\\left((x),\\frac{1}{2}\\right)"
+            "f((x),1/2)"
         );
         let vector = vector(vec![root(identifier("x", 1), None), identifier("y", 2)]);
         assert_eq!(tex(&vector), "\\left[\\sqrt{x},y\\right]");
@@ -2248,7 +2472,7 @@ pub(super) mod tests {
         let expression = chain(
             power(identifier("x", 0), numeral("2", 1)),
             HorizontalOperator::Add,
-            fraction(product, numeral("1234567890", 6)),
+            division(product, numeral("1234567890", 6)),
         );
         assert_eq!(
             indented_mathml(&expression),
@@ -2289,7 +2513,7 @@ pub(super) mod tests {
         let expression = chain(
             power(identifier("x", 0), numeral("2", 1)),
             HorizontalOperator::Add,
-            fraction(product, numeral("1234567890", 6)),
+            division(product, numeral("1234567890", 6)),
         );
         assert_eq!(
             mathml_with(&expression, Indentation::compact()),
@@ -2327,7 +2551,7 @@ pub(super) mod tests {
     #[ensures(true)]
     fn indents_mathml_at_exactly_the_width_limit() {
         let over = |second: &str| {
-            fraction(
+            division(
                 chain(
                     numeral("1234567", 0),
                     HorizontalOperator::Add,
@@ -2365,7 +2589,7 @@ pub(super) mod tests {
         // `&lt;` takes four characters of markup, so the 22-digit row is 57
         // characters wide, where its text alone would make 54.
         let less = |digits: &str| {
-            fraction(
+            division(
                 new!(MeksoExpr::Prefix {
                     operator: MeksoPrefix::LessThan,
                     body: Box::new(numeral(digits, 1)),
