@@ -389,8 +389,12 @@ async fn limit_api_response(
         Ok(Err(error)) if error.is::<LengthLimitError>() => {
             crate::execution::work_error_response(WorkError::OutputLimit)
         }
-        Ok(Err(error)) => {
-            eprintln!("API response body failed: {error}");
+        Ok(Err(_error)) => {
+            crate::failure::log(
+                crate::failure::current(),
+                crate::failure::Cause::DeliveryFailed,
+                None,
+            );
             crate::execution::work_error_response(WorkError::Panicked {
                 lane: WorkLane::Compute,
             })

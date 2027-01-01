@@ -18,11 +18,15 @@ use jbotci_server::memory::CountingAllocator;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-#[tokio::main]
 #[requires(true)]
 #[ensures(true)]
-async fn main() -> ExitCode {
-    match run_args(std::env::args_os().skip(1).collect()).await {
+fn main() -> ExitCode {
+    jbotci_server::install_panic_hook();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start server runtime");
+    match runtime.block_on(run_args(std::env::args_os().skip(1).collect())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("jbotci-server: {error}");

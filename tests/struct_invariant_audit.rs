@@ -10,6 +10,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "apps/jbotci-server/src/lib.rs:CachedEmbeddingError",
+        "The wrapper stores any shared search load failure unchanged.",
+    ),
+    (
+        "apps/jbotci/src/tool.rs:ToolEmbeddingLoadError",
+        "The shared pointer can hold any error from the search loader.",
+    ),
+    (
         "crates/jbotci-cll/src/reading_tests.rs:Copies",
         "The test visitor can check any chunk against any source and accumulates independent observations during traversal.",
     ),
@@ -216,6 +224,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/execution.rs:TokioClock",
         "Any captured Tokio handle identifies a source of time.",
+    ),
+    (
+        "apps/jbotci-server/src/failure.rs:Detail",
+        "The formatter accepts either panic information or no panic information.",
     ),
     (
         "apps/jbotci-server/src/discord/transport.rs:DiscordSender",

@@ -251,14 +251,31 @@ pub(crate) async fn mcp_post(
                             crate::work::WorkError::OutputLimit,
                         );
                     }
-                    let result =
-                        call_tool_with_deadline(params, state.tool_services(), Some(deadline.0))
-                            .await;
-                    return admitted_tool_json_response(
-                        id,
-                        result,
-                        &state.tool_services().execution.policy,
-                    )
+                    use crate::failure::Operation;
+                    let operation = match params.name.as_str() {
+                        "cukta" => Operation::McpCukta,
+                        "vlacku" => Operation::McpVlacku,
+                        "gentufa" => Operation::McpGentufa,
+                        "vlasei" => Operation::McpVlasei,
+                        "jvozba" => Operation::McpJvozba,
+                        "gimfihi" => Operation::McpGimfihi,
+                        _ => Operation::Mcp,
+                    };
+                    let context = crate::failure::current().with_operation(operation);
+                    return crate::failure::scope(context, async move {
+                        let result = call_tool_with_deadline(
+                            params,
+                            state.tool_services(),
+                            Some(deadline.0),
+                        )
+                        .await;
+                        admitted_tool_json_response(
+                            id,
+                            result,
+                            &state.tool_services().execution.policy,
+                        )
+                        .await
+                    })
                     .await;
                 }
                 Err(error) => {
@@ -487,9 +504,16 @@ impl ToolResult {
     #[requires(true)]
     #[ensures(true)]
     fn work_error(error: crate::work::WorkError) -> Self {
+        if crate::execution::work_error_code(&error) == ServerErrorCode::Failed {
+            crate::failure::log(
+                crate::failure::current(),
+                crate::failure::Cause::WorkerLost,
+                None,
+            );
+        }
         Self {
             payload: ToolPayload::Error {
-                message: error.to_string(),
+                message: crate::failure::message(crate::execution::work_error_code(&error)),
                 code: Some(crate::execution::work_error_code(&error)),
             },
             context: None,
@@ -499,18 +523,92 @@ impl ToolResult {
     #[requires(true)]
     #[ensures(true)]
     fn failed(error: anyhow::Error, policy: &crate::ServerPolicy) -> Self {
+        if let Some(error) = error.downcast_ref::<jbotci_cli::ToolEmbeddingLoadError>() {
+            let cause = error
+                .0
+                .downcast_ref::<jbotci_embeddings::EmbeddingError>()
+                .map(crate::failure::embedding_cause)
+                .unwrap_or(crate::failure::Cause::ModelUnavailable);
+            crate::failure::log(crate::failure::current(), cause, None);
+            return Self {
+                payload: ToolPayload::Error {
+                    message: crate::failure::search_advice(),
+                    code: Some(ServerErrorCode::Failed),
+                },
+                context: None,
+            };
+        }
+        if let Some(error) = error.downcast_ref::<jbotci_embeddings::EmbeddingError>() {
+            crate::failure::log(
+                crate::failure::current(),
+                crate::failure::embedding_cause(error),
+                None,
+            );
+            return Self {
+                payload: ToolPayload::Error {
+                    message: crate::failure::search_advice(),
+                    code: Some(ServerErrorCode::Failed),
+                },
+                context: None,
+            };
+        }
         if let Some(error) = error.downcast_ref::<crate::work::WorkError>() {
             return Self::work_error(error.clone());
         }
-        if let Some(error) = error.downcast_ref::<crate::SemanticSearchError>()
-            && let bityzba::data!(crate::SemanticSearchError::Lane(error)) = error.as_data()
-        {
-            return Self::work_error(error.clone());
+        if let Some(error) = error.downcast_ref::<crate::SemanticSearchError>() {
+            match error.as_data() {
+                bityzba::data!(crate::SemanticSearchError::Lane(error)) => {
+                    return Self::work_error(error.clone());
+                }
+                bityzba::data!(crate::SemanticSearchError::Embedding { error }) => {
+                    crate::failure::log(
+                        crate::failure::current(),
+                        crate::failure::embedding_load_cause(error),
+                        None,
+                    );
+                    return Self {
+                        payload: ToolPayload::Error {
+                            message: crate::failure::search_advice(),
+                            code: Some(ServerErrorCode::Failed),
+                        },
+                        context: None,
+                    };
+                }
+                bityzba::data!(crate::SemanticSearchError::Failed { cause, .. }) => {
+                    crate::failure::log(crate::failure::current(), *cause, None);
+                    return Self {
+                        payload: ToolPayload::Error {
+                            message: if cause.is_search_unavailable() {
+                                crate::failure::search_advice()
+                            } else {
+                                crate::failure::message(ServerErrorCode::Failed)
+                            },
+                            code: Some(ServerErrorCode::Failed),
+                        },
+                        context: None,
+                    };
+                }
+                bityzba::data!(crate::SemanticSearchError::Unavailable { reason }) => {
+                    crate::failure::log(
+                        crate::failure::current(),
+                        crate::failure::embedding_load_cause(reason),
+                        None,
+                    );
+                    return Self {
+                        payload: ToolPayload::Error {
+                            message: crate::failure::search_advice(),
+                            code: Some(ServerErrorCode::Failed),
+                        },
+                        context: None,
+                    };
+                }
+            }
         }
         if let Some(code) = crate::execution::operation_error_code(&error) {
+            crate::failure::record(code);
             return Self {
                 payload: ToolPayload::Error {
-                    message: crate::execution::operation_error_message(code).to_owned(),
+                    message: crate::failure::message(code),
                     code: Some(code),
                 },
                 context: None,
@@ -751,12 +849,16 @@ fn tool_json_response(
             let code = if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
                 ServerErrorCode::OutputLimit
             } else {
-                eprintln!("MCP response encoding failed: {error}");
+                crate::failure::log(
+                    crate::failure::current(),
+                    crate::failure::Cause::EncodingFailed,
+                    None,
+                );
                 ServerErrorCode::Failed
             };
             error_code = Some(code);
             let payload = ToolPayload::Error {
-                message: canonical_tool_error(code).to_owned(),
+                message: crate::failure::message(code),
                 code: Some(code),
             };
             match jbotci_output::budget::bounded_json(
@@ -789,8 +891,12 @@ fn tool_json_response(
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
-fn canonical_tool_error(code: ServerErrorCode) -> &'static str {
-    code.message()
+fn canonical_tool_error(code: ServerErrorCode) -> String {
+    if code == ServerErrorCode::Failed {
+        crate::failure::failure_text("34679ACD")
+    } else {
+        code.message().to_owned()
+    }
 }
 
 /// Reject an identifier that leaves no room for a canonical error envelope.

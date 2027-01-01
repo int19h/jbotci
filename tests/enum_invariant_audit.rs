@@ -1130,6 +1130,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "error carries only a message",
     ),
     (
+        "apps/jbotci-server/src/discord/operations.rs:OperationError::Search",
+        "The closed cause identifies the search failure.",
+    ),
+    (
         "apps/jbotci-server/src/discord/operations.rs:OperationError::Invalid",
         "error wraps the typed validation error unchanged",
     ),
@@ -1348,6 +1352,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/lib.rs:SemanticSearchError::Lane",
         "wraps a WorkError; nothing further to constrain",
+    ),
+    (
+        "apps/jbotci-server/src/lib.rs:SemanticSearchError::Embedding",
+        "The shared error retains the typed embedding failure.",
+    ),
+    (
+        "apps/jbotci-server/src/lib.rs:SemanticSearchError::Unavailable",
+        "The shared error retains the typed load failure.",
     ),
     (
         "apps/jbotci/src/commands/gentufa.rs:GentufaSyntaxStage::MorphologyFailed",
@@ -2162,8 +2174,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding error variant carries only an already formatted diagnostic message",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::MissingIndexFile",
+        "The path and description identify an absent index file.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::InvalidIndex",
         "embedding error variant carries only an already formatted diagnostic message",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SearchIndex",
+        "The closed kind and source describe a search-index failure.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::InvalidModel",
