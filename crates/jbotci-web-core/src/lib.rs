@@ -607,6 +607,13 @@ pub struct GentufaMorphologyAnalysis {
 }
 
 impl GentufaMorphologyAnalysis {
+    /// Morphology errors suppress all syntax diagnostics, including warnings.
+    #[requires(true)]
+    #[ensures(ret == !self.morphology.errors.is_empty())]
+    pub fn diagnostics_are_final(&self) -> bool {
+        !self.morphology.errors.is_empty()
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub fn morphology(&self) -> &RecoveredMorphologySegmentation {
@@ -676,6 +683,7 @@ pub fn complete_gentufa_indexed_analysis(
     morphology: GentufaMorphologyAnalysis,
     cancellation: &CancellationToken,
 ) -> GentufaSourceAnalysis {
+    let final_diagnostics = morphology.diagnostics_are_final();
     let data!(GentufaMorphologyAnalysis {
         dialect,
         morphology_options,
@@ -696,7 +704,7 @@ pub fn complete_gentufa_indexed_analysis(
     )
     .result;
 
-    if morphology.errors.is_empty() {
+    if !final_diagnostics {
         diagnostics =
             assemble_gentufa_diagnostics_for_parse(&parse, source_id, source, diagnostics);
     }
