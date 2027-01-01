@@ -8,6 +8,7 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
     stderr: &mut WErr,
     color: bool,
     glyphs: GlyphStyle,
+    place_notation: PlaceNotation,
     output_terminal_width: Option<usize>,
     tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
@@ -45,6 +46,7 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
                 output_terminal_width,
                 places: input.places,
                 show_etymology: input.show_etymology,
+                place_notation,
             }),
             tool_render_limits(limits).text,
         )?;
@@ -286,6 +288,7 @@ pub struct VlackuRenderOptions {
     pub output_terminal_width: Option<usize>,
     pub places: CliPlaces,
     pub show_etymology: bool,
+    pub place_notation: PlaceNotation,
 }
 
 #[requires(true)]
@@ -303,6 +306,7 @@ pub(crate) fn render_vlacku_output(
             output_terminal_width: None,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: PlaceNotation::Display,
         }),
     )
 }
@@ -323,6 +327,7 @@ pub(crate) fn render_vlacku_output_with_width(
             output_terminal_width,
             places: CliPlaces::Index,
             show_etymology: false,
+            place_notation: PlaceNotation::Display,
         }),
     )
 }
@@ -354,6 +359,7 @@ pub(crate) fn render_dictionary_definitions_with_limits(
     words: &[WordLike],
     color: bool,
     glyphs: GlyphStyle,
+    place_notation: PlaceNotation,
     limits: Option<&ToolExecutionLimits>,
 ) -> Result<String> {
     let count = limits.map_or(std::num::NonZeroUsize::MAX, |limits| limits.entries);
@@ -377,7 +383,8 @@ pub(crate) fn render_dictionary_definitions_with_limits(
             glyphs,
             output_terminal_width: None,
             places: CliPlaces::Index,
-            show_etymology: false
+            show_etymology: false,
+            place_notation
         }),
         tool_render_limits(limits).text,
     )
@@ -589,10 +596,11 @@ fn vlacku_definition_text_for_places(
 ) -> String {
     match options.places {
         CliPlaces::Raw => scope.copy(text),
-        CliPlaces::Index => jbotci_output::format_definition_line_with_indexed_places_in_scope(
+        CliPlaces::Index => jbotci_output::format_definition_line_with_place_notation_in_scope(
             text,
             place_map,
             options.glyphs,
+            options.place_notation,
             scope,
         ),
     }
@@ -608,10 +616,11 @@ fn vlacku_reference_text_for_places(
 ) -> String {
     match options.places {
         CliPlaces::Raw => scope.copy(text),
-        CliPlaces::Index => jbotci_output::format_notes_line_with_indexed_places_in_scope(
+        CliPlaces::Index => jbotci_output::format_notes_line_with_place_notation_in_scope(
             text,
             place_map,
             options.glyphs,
+            options.place_notation,
             scope,
         ),
     }
@@ -892,7 +901,7 @@ fn render_vlacku_plain_or_indexed_places(
     options: &VlackuRenderOptions,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
-    if options.places == CliPlaces::Raw {
+    if options.places == CliPlaces::Raw || options.place_notation == PlaceNotation::Model {
         return light_in_scope(input, options.color, &scope);
     }
 

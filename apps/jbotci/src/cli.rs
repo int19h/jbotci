@@ -273,6 +273,7 @@ fn run_cli_command<WOut: Write, WErr: Write>(
         None,
         None,
         true,
+        PlaceNotation::Display,
         &jbotci_interrupt::CancellationToken::never(),
     )
 }
@@ -293,6 +294,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
     mut tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
     show_embedding_setup_hint: bool,
+    place_notation: PlaceNotation,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
     // Commands whose own loops are bounded by a result cap still refuse to
@@ -334,6 +336,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
                 color_policy,
                 diagnostic_detail,
                 glyphs,
+                place_notation,
                 diagnostic_terminal_width,
                 trace,
                 stdin_text,
@@ -349,6 +352,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
                 stderr,
                 color_policy.stdout,
                 glyphs,
+                place_notation,
                 output_terminal_width,
                 tool_context.as_deref_mut(),
                 limits,
@@ -462,6 +466,7 @@ mod tests {
             None,
             None,
             true,
+            PlaceNotation::Display,
             &cancellation,
         )
         .expect("strict gentufa output");
@@ -563,6 +568,7 @@ mod tests {
             None,
             Some(&limits),
             false,
+            PlaceNotation::Display,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("vlasei raw compact output must fit a limit between printed size and old charge");
@@ -588,6 +594,7 @@ mod tests {
             None,
             Some(&tight_limits),
             false,
+            PlaceNotation::Display,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect_err("a limit below the printed raw output must fail");

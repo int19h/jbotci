@@ -16,6 +16,15 @@ pub use jbotci_dictionary::places::DefinitionPlaceMap;
 
 use crate::GlyphStyle;
 
+/// Presentation of numbered places in dictionary cards and reference trees.
+#[invariant(true)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceNotation {
+    #[default]
+    Display,
+    Model,
+}
+
 #[invariant(!text.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedPlaceSpan {
@@ -37,6 +46,25 @@ pub fn format_definition_line_with_indexed_places(
         .collect()
 }
 
+/// Render a definition using an explicit place notation.
+#[requires(true)]
+#[ensures(input.is_empty() -> ret.is_empty())]
+pub fn format_definition_line_with_place_notation(
+    input: &str,
+    place_map: &DefinitionPlaceMap,
+    glyphs: GlyphStyle,
+    notation: PlaceNotation,
+) -> String {
+    indexed_place_spans_for_segments(
+        &definition_place_segments_for_definition_line(input, place_map),
+        glyphs,
+        notation,
+    )
+    .into_iter()
+    .map(|span| span.into_data().text)
+    .collect()
+}
+
 /// Render one notes line without deriving any new place assignments from it.
 #[requires(true)]
 #[ensures(input.is_empty() -> ret.is_empty())]
@@ -51,6 +79,25 @@ pub fn format_notes_line_with_indexed_places(
         .collect()
 }
 
+/// Render notes using an explicit place notation and the definition's map.
+#[requires(true)]
+#[ensures(input.is_empty() -> ret.is_empty())]
+pub fn format_notes_line_with_place_notation(
+    input: &str,
+    place_map: &DefinitionPlaceMap,
+    glyphs: GlyphStyle,
+    notation: PlaceNotation,
+) -> String {
+    indexed_place_spans_for_segments(
+        &definition_place_segments_for_notes_line(input, place_map),
+        glyphs,
+        notation,
+    )
+    .into_iter()
+    .map(|span| span.into_data().text)
+    .collect()
+}
+
 /// Split a definition line into plain and indexed-place spans.
 #[requires(true)]
 #[ensures(input.is_empty() -> ret.is_empty())]
@@ -62,6 +109,7 @@ pub fn indexed_place_spans_for_definition_line(
     indexed_place_spans_for_segments(
         &definition_place_segments_for_definition_line(input, place_map),
         glyphs,
+        PlaceNotation::Display,
     )
 }
 
@@ -76,6 +124,7 @@ pub fn indexed_place_spans_for_notes_line(
     indexed_place_spans_for_segments(
         &definition_place_segments_for_notes_line(input, place_map),
         glyphs,
+        PlaceNotation::Display,
     )
 }
 
@@ -84,6 +133,7 @@ pub fn indexed_place_spans_for_notes_line(
 fn indexed_place_spans_for_segments(
     segments: &[DefinitionPlaceSegment],
     glyphs: GlyphStyle,
+    notation: PlaceNotation,
 ) -> Vec<IndexedPlaceSpan> {
     let mut output = Vec::new();
     for segment in segments {
@@ -94,7 +144,12 @@ fn indexed_place_spans_for_segments(
             data!(DefinitionPlaceSegment::Place(place)) => {
                 push_indexed_place_span(
                     &mut output,
-                    format!("{}{place}{}", glyphs.slot_open(), glyphs.slot_close()),
+                    match notation {
+                        PlaceNotation::Display => {
+                            format!("{}{place}{}", glyphs.slot_open(), glyphs.slot_close())
+                        }
+                        PlaceNotation::Model => format!("x{place}"),
+                    },
                     Some(*place),
                 );
             }
@@ -168,6 +223,58 @@ fn subscript_digit(character: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn model_places_preserve_literals_and_mapped_order() {
+        let definition = "$x_{12}$ sees ⟨2⟩ and $x_1 + x_2$";
+        let map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            format_definition_line_with_place_notation(
+                definition,
+                &map,
+                GlyphStyle::Unicode,
+                PlaceNotation::Model
+            ),
+            "x12 sees ⟨2⟩ and $x_1 + x_2$"
+        );
+        let definition = "$p_3$ makes an image of $p_2$ (object/concept) with result $p_1$ (picture) in medium $p_4$.";
+        let map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            format_definition_line_with_place_notation(
+                definition,
+                &map,
+                GlyphStyle::Unicode,
+                PlaceNotation::Model
+            ),
+            "x1 makes an image of x2 (object/concept) with result x3 (picture) in medium x4."
+        );
+        let scope = crate::budget::TextScope::new(
+            crate::budget::ByteLimit::new(4096).expect("positive limit"),
+        );
+        assert_eq!(
+            format_definition_line_with_place_notation_in_scope(
+                definition,
+                &map,
+                GlyphStyle::Unicode,
+                PlaceNotation::Model,
+                &scope,
+            ),
+            "x1 makes an image of x2 (object/concept) with result x3 (picture) in medium x4."
+        );
+        assert_eq!(
+            format_notes_line_with_place_notation_in_scope(
+                "$p_3$ and $p_4$; $z_8$",
+                &map,
+                GlyphStyle::Unicode,
+                PlaceNotation::Model,
+                &scope,
+            ),
+            "x1 and x4; z₈"
+        );
+        scope.finish(String::new()).expect("within limit");
+    }
 
     #[test]
     #[requires(true)]
@@ -559,9 +666,28 @@ pub fn format_definition_line_with_indexed_places_in_scope(
     glyphs: GlyphStyle,
     scope: &crate::budget::TextScope,
 ) -> String {
+    format_definition_line_with_place_notation_in_scope(
+        input,
+        place_map,
+        glyphs,
+        PlaceNotation::Display,
+        scope,
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.len() <= scope.limit().get())]
+pub fn format_definition_line_with_place_notation_in_scope(
+    input: &str,
+    place_map: &DefinitionPlaceMap,
+    glyphs: GlyphStyle,
+    notation: PlaceNotation,
+    scope: &crate::budget::TextScope,
+) -> String {
     render_segments_in_scope(
         &definition_place_segments_for_definition_line(input, place_map),
         glyphs,
+        notation,
         scope,
     )
 }
@@ -574,9 +700,28 @@ pub fn format_notes_line_with_indexed_places_in_scope(
     glyphs: GlyphStyle,
     scope: &crate::budget::TextScope,
 ) -> String {
+    format_notes_line_with_place_notation_in_scope(
+        input,
+        place_map,
+        glyphs,
+        PlaceNotation::Display,
+        scope,
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.len() <= scope.limit().get())]
+pub fn format_notes_line_with_place_notation_in_scope(
+    input: &str,
+    place_map: &DefinitionPlaceMap,
+    glyphs: GlyphStyle,
+    notation: PlaceNotation,
+    scope: &crate::budget::TextScope,
+) -> String {
     render_segments_in_scope(
         &definition_place_segments_for_notes_line(input, place_map),
         glyphs,
+        notation,
         scope,
     )
 }
@@ -585,6 +730,7 @@ pub fn format_notes_line_with_indexed_places_in_scope(
 fn render_segments_in_scope(
     segments: &[DefinitionPlaceSegment],
     glyphs: GlyphStyle,
+    notation: PlaceNotation,
     scope: &crate::budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
@@ -594,9 +740,14 @@ fn render_segments_in_scope(
         }
         match segment.as_data() {
             data!(DefinitionPlaceSegment::Text(text)) => output.push_str(text),
-            data!(DefinitionPlaceSegment::Place(place)) => output.push_str(&scope.format(
-                format_args!("{}{place}{}", glyphs.slot_open(), glyphs.slot_close()),
-            )),
+            data!(DefinitionPlaceSegment::Place(place)) => match notation {
+                PlaceNotation::Display => output.push_str(&scope.format(format_args!(
+                    "{}{place}{}",
+                    glyphs.slot_open(),
+                    glyphs.slot_close()
+                ))),
+                PlaceNotation::Model => output.push_str(&scope.format(format_args!("x{place}"))),
+            },
             data!(DefinitionPlaceSegment::UnmappedVariable { letter, index }) => match glyphs {
                 GlyphStyle::Unicode => output
                     .push_str(&scope.format(format_args!("{letter}{}", subscript_number(*index)))),
