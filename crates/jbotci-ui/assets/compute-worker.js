@@ -32,7 +32,10 @@ function appModuleReadyModule() {
     appModuleReadyModulePromise = import(versionedSiblingModuleUrl(
       "app-module-ready.js",
       initModuleUrl,
-    ));
+    )).catch((error) => {
+      error.moduleImportFailed = true;
+      throw error;
+    });
   }
   return appModuleReadyModulePromise;
 }
@@ -54,7 +57,7 @@ self.onmessage = async (event) => {
       await initCompute(mainModuleUrl);
       self.postMessage({ kind: "ready", ok: true });
     } catch (error) {
-      self.postMessage({ kind: "ready", ok: false, error: errorText(error) });
+      self.postMessage({ kind: "ready", ok: false, error: errorText(error), moduleImportFailed: error?.moduleImportFailed === true });
     }
     return;
   }
@@ -63,7 +66,7 @@ self.onmessage = async (event) => {
     await initCompute(mainModuleUrl);
     handle = computeHandle;
   } catch (error) {
-    self.postMessage({ id, ok: false, error: errorText(error) });
+    self.postMessage({ id, ok: false, error: errorText(error), moduleImportFailed: error?.moduleImportFailed === true });
     return;
   }
   let value;

@@ -1,3 +1,38 @@
+let versionCheck = null;
+
+function checkForNewVersion() {
+  if (versionCheck !== null) return versionCheck;
+  versionCheck = (async () => {
+    try {
+      const bootstrap = globalThis.JBOTCI_WEB_BOOTSTRAP;
+      const root = new URL(bootstrap.appRootUrl);
+      // This route is served as the app shell but is not cached by the service worker.
+      const response = await fetch(new URL("gentufa", root), { cache: "no-store" });
+      if (!response.ok) return;
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      const path = doc.querySelector('meta[name="jbotci-main-module"]')?.getAttribute("content");
+      if (!path || new URL(path, root).href === new URL(bootstrap.mainModuleUrl, root).href) return;
+      showNewVersionNotice();
+    } catch (_) {
+      // A failed or unreadable check leaves the worker error in place.
+    }
+  })();
+  return versionCheck;
+}
+
+function showNewVersionNotice() {
+  const notice = document.createElement("div");
+  notice.setAttribute("role", "alert");
+  notice.style.cssText = "background:#fff4cf;color:#241c00;padding:1rem;display:flex;align-items:center;gap:1rem;flex-wrap:wrap;border-bottom:1px solid #806a20";
+  const text = document.createElement("span");
+  text.textContent = "jbotci has a new version. Copy any text that you want to keep, then reload the page.";
+  const button = document.createElement("button");
+  button.textContent = "Reload";
+  button.onclick = () => globalThis.location.reload();
+  notice.append(text, button);
+  document.body.prepend(notice);
+}
+
 export function createWorkerClient(options) {
   const label = options.label;
   const defaultWorkerUrl = options.defaultWorkerUrl;
@@ -184,7 +219,9 @@ export function createWorkerClient(options) {
   }
 
   function handleWorkerMessage(entry, event) {
+    entry.receivedMessage = true;
     const message = event.data || {};
+    if (message.moduleImportFailed === true) void checkForNewVersion();
     if (message.kind === "ready") {
       if (message.ok === false) {
         const error = message.error || `${label} worker initialization failed`;
@@ -232,6 +269,7 @@ export function createWorkerClient(options) {
       state: "warming",
       activeRequestId: null,
       readySettled: false,
+      receivedMessage: false,
       readyPromise: new Promise((resolve, reject) => {
         readyResolve = resolve;
         readyReject = reject;
@@ -242,7 +280,10 @@ export function createWorkerClient(options) {
     workers.add(entry);
     entry.readyPromise.catch(() => {});
     worker.onmessage = (event) => handleWorkerMessage(entry, event);
-    worker.onerror = (event) => failActiveWorker(entry, workerErrorMessage(event));
+    worker.onerror = (event) => {
+      if (!entry.receivedMessage) void checkForNewVersion();
+      failActiveWorker(entry, workerErrorMessage(event));
+    };
     worker.onmessageerror = () => {
       failActiveWorker(entry, `${label} worker returned an unreadable message`);
     };

@@ -121,6 +121,7 @@ self.onmessage = async (event) => {
       self.postMessage({
         kind: "ready",
         ok: false,
+        moduleImportFailed: error?.moduleImportFailed === true,
         error: error instanceof Error ? error.message : String(error),
       });
       return;
@@ -129,6 +130,7 @@ self.onmessage = async (event) => {
       id,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
+      moduleImportFailed: error?.moduleImportFailed === true,
       retryWithWasm: false,
       ...(error?.modelFiles ? { modelFiles: error.modelFiles } : {}),
       ...(error?.fatal === true ? { fatal: true } : {}),
@@ -275,7 +277,7 @@ function appModuleReadyModule() {
   if (appModuleReadyModulePromise === null) {
     appModuleReadyModulePromise = import(versionedSiblingModuleUrl("app-module-ready.js"))
       .catch((error) => {
-        throw fatalModuleStartup(error);
+        throw moduleImportFailure(error);
       });
   }
   return appModuleReadyModulePromise;
@@ -285,7 +287,7 @@ function modelCatalogModule() {
   if (modelCatalogModulePromise === null) {
     modelCatalogModulePromise = import(versionedSiblingModuleUrl("model-catalog.js"))
       .catch((error) => {
-        throw fatalModuleStartup(error);
+        throw moduleImportFailure(error);
       });
   }
   return modelCatalogModulePromise;
@@ -827,10 +829,17 @@ async function ortModule() {
         return ort;
       })
       .catch((error) => {
-        throw fatalModuleStartup(error);
+        throw moduleImportFailure(error);
       });
   }
   return ortModulePromise;
+}
+
+// A failed script import can mean that a newer release replaced the file.
+function moduleImportFailure(error) {
+  const failure = fatalModuleStartup(error);
+  failure.moduleImportFailed = true;
+  return failure;
 }
 
 // The client retires the worker when the message says fatal.
