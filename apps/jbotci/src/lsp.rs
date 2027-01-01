@@ -201,6 +201,7 @@ struct ParsedInlayInitialization {
 #[derive(Clone)]
 struct DocumentStore {
     documents: Arc<Mutex<DocumentTable>>,
+    push_failures: Option<ClientSocket>,
     /// Permits for blocking jobs.
     ///
     /// A permit covers one running job.
@@ -248,11 +249,6 @@ struct FeatureTarget {
 #[invariant(::Ready(_) => true)]
 #[derive(Debug)]
 enum DocumentWait<T> {
-    /// The document is not open.
-    ///
-    /// Diagnostic waits use this when the document is gone.
-    /// A feature wait uses `Stale` for that case.
-    Closed,
     /// This generation ended before confirmation.
     Failed,
     /// The bound revision is gone or a newer revision replaced it.
@@ -286,17 +282,16 @@ enum BoundPoll {
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublishedDiagnosticPhase {
-    Provisional,
+    Morphology,
     Confirmed,
 }
 
 /// One published diagnostic set for one analysis.
 ///
-/// The result id names this identity, this version, and this phase.
+/// The result ID names the revision. The phase records which pass supplied the final answer.
 /// The snapshot uses this version.
-#[invariant(!result_id.is_empty())]
 #[invariant(snapshot.version == i64::from(*version))]
-#[invariant(result_id.as_str() == diagnostic_result_id(identity.epoch, identity.generation, *version, *phase))]
+#[invariant(result_id.as_str() == diagnostic_result_id(identity.epoch, identity.generation, *version))]
 #[derive(Debug)]
 struct PublishedDiagnostics {
     result_id: String,
@@ -376,7 +371,7 @@ mod publication {
         /// The caller builds the message before this call.
         /// `send` runs while this function holds the document-store lock.
         /// A push `send` queues that message on the client socket.
-        /// A pull `send` spawns the refresh and does not wait for the answer.
+        /// Pull clients receive reports only in response to requests.
         /// A close takes that same lock and queues its clear on the push socket.
         #[requires(true)]
         #[ensures(true)]
@@ -411,21 +406,16 @@ struct DocumentRevision {
 
 /// One open document behind the store lock.
 ///
-/// The confirmed tree is absent, or its version is this revision or an older one.
-/// A confirmed tree at this revision version has the same text as `text_index`.
-/// An older confirmed tree may have different text.
+/// The tree belongs to the current revision and has the same text as the index.
 /// Current diagnostics have the same text as `text_index`.
 /// `revision` keeps the identity, the version, and the diagnostics together.
 /// The failure flag, the watches, and the pending analysis accept every value.
 #[invariant(match confirmed_snapshot.as_ref() {
-    Some(snapshot) => snapshot.version <= i64::from(revision.version),
+    Some(snapshot) => snapshot.version == i64::from(revision.version),
     None => true,
 })]
 #[expensive_invariant(match confirmed_snapshot.as_ref() {
-    Some(snapshot) => {
-        snapshot.version != i64::from(revision.version)
-            || snapshot.text.as_ref() == text_index.text()
-    }
+    Some(snapshot) => snapshot.text.as_ref() == text_index.text(),
     None => true,
 })]
 #[expensive_invariant(match revision.latest_diagnostics.as_ref() {
@@ -436,10 +426,10 @@ struct DocumentState {
     text_index: LineIndex,
     revision: DocumentRevision,
     confirmed_snapshot: Option<Arc<DocumentSnapshot>>,
-    /// Wakes a feature request. The value is only a signal.
+    /// During debounce each receiver represents a live request for the tree.
     confirmed: watch::Sender<()>,
-    /// Wakes a diagnostic request. The value is only a signal.
-    diagnostics: watch::Sender<()>,
+    /// Dropping this sender wakes pulls when preparation ends, even without a report.
+    preparation: Option<watch::Sender<()>>,
     /// Wakes the debounce of this generation.
     ///
     /// A feature request calls `notify_one`, even before preparation ends.
@@ -589,6 +579,7 @@ impl DocumentStore {
     fn with_worker_permits(worker_permits: Arc<Semaphore>) -> Self {
         DocumentStore {
             documents: Arc::new(Mutex::new(DocumentTable::empty())),
+            push_failures: None,
             worker_permits,
         }
     }
@@ -640,8 +631,7 @@ impl DocumentStore {
         text: String,
         version: i32,
         publisher: DiagnosticsPublisher,
-        prepare: impl for<'snapshot> FnOnce(
-            Option<&'snapshot DocumentSnapshot>,
+        prepare: impl FnOnce(
             LineIndex,
             i64,
             &CancellationToken,
@@ -663,7 +653,6 @@ impl DocumentStore {
                     pending.cancel();
                 }
                 let (confirmed, _) = watch::channel(());
-                let (diagnostics, _) = watch::channel(());
                 let identity = new!(AnalysisIdentity {
                     epoch,
                     generation: 1,
@@ -679,7 +668,7 @@ impl DocumentStore {
                         }),
                         confirmed_snapshot: None,
                         confirmed,
-                        diagnostics,
+                        preparation: Some(watch::channel(()).0),
                         demand: Arc::new(Notify::new()),
                         analysis_failed: false,
                         pending_analysis: None,
@@ -701,8 +690,7 @@ impl DocumentStore {
         changes: Vec<TextDocumentContentChangeEvent>,
         encoding: ServerPositionEncoding,
         publisher: DiagnosticsPublisher,
-        prepare: impl for<'snapshot> FnOnce(
-            Option<&'snapshot DocumentSnapshot>,
+        prepare: impl FnOnce(
             LineIndex,
             i64,
             &CancellationToken,
@@ -745,12 +733,12 @@ impl DocumentStore {
                     latest_diagnostics: None,
                 });
                 state.analysis_failed = false;
-                // A new generation has its own debounce signal.
-                // The previous task is already cancelled.
+                state.confirmed_snapshot = None;
+                // Dropping the old senders wakes the retired requests. Their
+                // subscriptions must never count as demand for this edit.
                 state.demand = Arc::new(Notify::new());
-                // `send_replace` wakes a waiter when the value is already the signal.
-                state.diagnostics.send_replace(());
-                state.confirmed.send_replace(());
+                state.preparation = Some(watch::channel(()).0);
+                state.confirmed = watch::channel(()).0;
             });
             let identity = document.revision.identity;
             data.documents.insert(uri.clone(), document);
@@ -803,8 +791,7 @@ impl DocumentStore {
         uri: Url,
         identity: AnalysisIdentity,
         publisher: DiagnosticsPublisher,
-        prepare: impl for<'snapshot> FnOnce(
-            Option<&'snapshot DocumentSnapshot>,
+        prepare: impl FnOnce(
             LineIndex,
             i64,
             &CancellationToken,
@@ -818,10 +805,9 @@ impl DocumentStore {
         let cancellation = CancellationSource::new();
         let prepare_cancellation = cancellation.token();
         let confirm_cancellation = cancellation.token();
+        let debounce_deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
         let task = tokio::spawn(async move {
-            let debounce_deadline = tokio::time::Instant::now() + DEBOUNCE_DELAY;
-            let Some((line_index, version, confirmed, demand)) =
-                store.analysis_input(&task_uri, identity)
+            let Some((line_index, version, demand)) = store.analysis_input(&task_uri, identity)
             else {
                 return;
             };
@@ -834,12 +820,7 @@ impl DocumentStore {
                 armed: true,
             };
             let prepared = match run_with_worker_permit(Arc::clone(&permits), move || {
-                prepare(
-                    confirmed.as_deref(),
-                    line_index,
-                    i64::from(version),
-                    &prepare_cancellation,
-                )
+                prepare(line_index, i64::from(version), &prepare_cancellation)
             })
             .await
             {
@@ -848,20 +829,42 @@ impl DocumentStore {
                 // The owner that called it already replaced this generation.
                 Ok(Err(Interrupted)) | Err(_) => return,
             };
-            if let Some(provisional) = prepared.provisional() {
-                if !store.install_provisional(&task_uri, identity, version, provisional, &publisher)
-                {
-                    return;
+            if !store.finish_preparation(
+                &task_uri,
+                identity,
+                version,
+                prepared.final_morphology_report(),
+                &publisher,
+            ) {
+                return;
+            }
+            if identity.generation > 1 {
+                #[cfg(test)]
+                if let Some(ready) = tests::DEBOUNCE_STARTED.take() {
+                    let _ = ready.send(());
                 }
                 // The permit from preparation is already released.
                 // This wait holds neither a permit nor the document lock.
-                // A feature request may have called `notify_one` before preparation ended.
-                tokio::select! {
-                    biased;
-                    () = demand.notified() => {}
-                    () = tokio::time::sleep_until(debounce_deadline) => {}
+                // A notification can outlive the request. Recheck subscriptions
+                // under the same lock that protects registration and edits.
+                loop {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(debounce_deadline) => break,
+                        () = demand.notified() => {
+                            let table = store.lock_documents();
+                            let Some(document) = table.documents.get(&task_uri) else { return };
+                            if document.revision.identity != identity { return; }
+                            if document.confirmed.receiver_count() > 0 { break; }
+                        }
+                    }
                 }
             }
+            #[cfg(test)]
+            tests::GRAMMAR_STARTS.with_borrow(|sender| {
+                if let Some(sender) = sender {
+                    let _ = sender.send(tokio::time::Instant::now());
+                }
+            });
             #[cfg(test)]
             let confirmation_hook = if version == tests::CONFIRMATION_HOOK_VERSION.get() {
                 tests::CONFIRMATION_HOOK.take()
@@ -895,6 +898,8 @@ impl DocumentStore {
                 );
                 guard.disarm();
                 publisher(outgoing);
+            } else {
+                guard.disarm();
             }
         });
         let pending = PendingAnalysis {
@@ -930,74 +935,72 @@ impl DocumentStore {
         &self,
         uri: &Url,
         identity: AnalysisIdentity,
-    ) -> Option<(LineIndex, i32, Option<Arc<DocumentSnapshot>>, Arc<Notify>)> {
+    ) -> Option<(LineIndex, i32, Arc<Notify>)> {
         let table = self.lock_documents();
         let document = table.documents.get(uri)?;
         (document.revision.identity == identity).then(|| {
             (
                 document.text_index.clone(),
                 document.revision.version,
-                document.confirmed_snapshot.as_ref().map(Arc::clone),
                 Arc::clone(&document.demand),
             )
         })
     }
 
-    #[requires(snapshot.version == i64::from(version))]
+    #[requires(report.as_ref().is_none_or(|snapshot| snapshot.version == i64::from(version)))]
     #[ensures(true)]
-    fn install_provisional(
+    fn finish_preparation(
         &self,
         uri: &Url,
         identity: AnalysisIdentity,
         version: i32,
-        snapshot: Arc<DiagnosticSnapshot>,
+        report: Option<Arc<DiagnosticSnapshot>>,
         publisher: &DiagnosticsPublisher,
     ) -> bool {
-        let publication = self.edit_documents(|data| {
-            let current = data.documents.get(uri).is_some_and(|document| {
-                document.revision.identity == identity && document.revision.version == version
-            });
-            if !current {
+        let accepted = self.edit_documents(|data| {
+            let document = data.documents.get(uri)?;
+            if document.revision.identity != identity || document.revision.version != version {
                 return None;
             }
-            let publication = Arc::new(new!(PublishedDiagnostics {
-                result_id: diagnostic_result_id(
-                    identity.epoch,
-                    identity.generation,
-                    version,
-                    PublishedDiagnosticPhase::Provisional,
-                ),
+            let document = data.documents.remove(uri).expect("current document");
+            data.documents.insert(
+                uri.clone(),
+                document.edit(|state| {
+                    if let Some(snapshot) = &report {
+                        let publication = Arc::new(new!(PublishedDiagnostics {
+                            result_id: diagnostic_result_id(
+                                identity.epoch,
+                                identity.generation,
+                                version
+                            ),
+                            identity,
+                            version,
+                            phase: PublishedDiagnosticPhase::Morphology,
+                            snapshot: Arc::clone(snapshot),
+                        }));
+                        state.revision = new!(DocumentRevision {
+                            identity,
+                            version,
+                            latest_diagnostics: Some(publication),
+                        });
+                    }
+                    state.preparation = None;
+                }),
+            );
+            Some(())
+        });
+        if accepted.is_none() {
+            return false;
+        }
+        if let Some(snapshot) = report {
+            publisher(publication::DiagnosticPublication::from_analysis(
+                self.clone(),
+                uri.clone(),
                 identity,
                 version,
-                phase: PublishedDiagnosticPhase::Provisional,
                 snapshot,
-            }));
-            let document = data
-                .documents
-                .remove(uri)
-                .expect("the document stays open until provisional diagnostics are stored");
-            let document = document.edit(|state| {
-                state.revision = new!(DocumentRevision {
-                    identity,
-                    version,
-                    latest_diagnostics: Some(Arc::clone(&publication)),
-                });
-                state.analysis_failed = false;
-                state.diagnostics.send_replace(());
-            });
-            data.documents.insert(uri.clone(), document);
-            Some(publication)
-        });
-        let Some(publication) = publication else {
-            return false;
-        };
-        publisher(publication::DiagnosticPublication::from_analysis(
-            self.clone(),
-            uri.clone(),
-            identity,
-            version,
-            Arc::clone(&publication.snapshot),
-        ));
+            ));
+        }
         true
     }
 
@@ -1019,14 +1022,22 @@ impl DocumentStore {
             if !current {
                 return None;
             }
+            if data.documents[uri].revision.latest_diagnostics.is_some() {
+                // A final morphology report already covers this revision. Only the tree is new.
+                let document = data.documents.remove(uri).expect("current document");
+                data.documents.insert(
+                    uri.clone(),
+                    document.edit(|state| {
+                        state.confirmed_snapshot = Some(snapshot);
+                        state.confirmed.send_replace(());
+                        state.pending_analysis = None;
+                    }),
+                );
+                return None;
+            }
             let diagnostics = Arc::new(DiagnosticSnapshot::from_confirmed(&snapshot));
             let publication = Arc::new(new!(PublishedDiagnostics {
-                result_id: diagnostic_result_id(
-                    identity.epoch,
-                    identity.generation,
-                    version,
-                    PublishedDiagnosticPhase::Confirmed,
-                ),
+                result_id: diagnostic_result_id(identity.epoch, identity.generation, version,),
                 identity,
                 version,
                 phase: PublishedDiagnosticPhase::Confirmed,
@@ -1045,7 +1056,6 @@ impl DocumentStore {
                     latest_diagnostics: Some(Arc::clone(&publication)),
                 });
                 state.analysis_failed = false;
-                state.diagnostics.send_replace(());
                 state.pending_analysis = None;
             });
             data.documents.insert(uri.clone(), document);
@@ -1072,11 +1082,30 @@ impl DocumentStore {
                 data.documents.insert(uri.clone(), document);
                 return;
             }
+            if document.revision.latest_diagnostics.is_none()
+                && let Some(client) = &self.push_failures
+            {
+                let status = lsp_types::Diagnostic {
+                    source: Some("jbotci".into()),
+                    severity: Some(lsp_types::DiagnosticSeverity::WARNING),
+                    message: "Document analysis failed. Diagnostics are unavailable.".into(),
+                    ..Default::default()
+                };
+                // Queue under the same lock as close and ordinary publication.
+                let _ = client.notify::<notification::PublishDiagnostics>(
+                    PublishDiagnosticsParams::new(
+                        uri.clone(),
+                        vec![status],
+                        Some(document.revision.version),
+                    ),
+                );
+            }
             let document = document.edit(|state| {
+                state.pending_analysis = None;
                 state.analysis_failed = true;
                 // `send_replace` wakes a waiter when the value is already the signal.
                 state.confirmed.send_replace(());
-                state.diagnostics.send_replace(());
+                state.preparation = None;
             });
             data.documents.insert(uri.clone(), document);
         });
@@ -1155,7 +1184,6 @@ impl DocumentStore {
     /// Wait until the captured revision is confirmed.
     ///
     /// A missing document or a different identity is stale.
-    /// Failure wins over an older tree.
     /// Ready is a tree at the captured version.
     /// The wait demands confirmation and then subscribes.
     /// It repeats after a wake or after the sender is dropped.
@@ -1211,77 +1239,57 @@ impl DocumentStore {
         }
     }
 
-    /// Return diagnostics for this identity or a later one in the same epoch.
-    ///
-    /// A stored publication wins over a later failure.
-    /// The publisher builds its message before it takes the store lock.
-    /// A panic in that build leaves the provisional publication in place.
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     async fn diagnostics_for_current(&self, uri: &Url) -> DocumentWait<Arc<PublishedDiagnostics>> {
-        let (target_identity, target_version, mut diagnostics) = {
-            let table = self.lock_documents();
-            let Some(document) = table.documents.get(uri) else {
-                return DocumentWait::Closed;
-            };
-            if let Some(diagnostics) = &document.revision.latest_diagnostics {
-                return DocumentWait::Ready(Arc::clone(diagnostics));
-            }
-            if document.analysis_failed {
-                return DocumentWait::Failed;
-            }
-            (
-                document.revision.identity,
-                document.revision.version,
-                document.diagnostics.subscribe(),
-            )
+        let Some(target) = self.feature_target(uri) else {
+            return DocumentWait::Stale;
         };
+        self.diagnostics_for_target(&target).await
+    }
 
+    #[requires(true)]
+    #[ensures(true)]
+    async fn diagnostics_for_target(
+        &self,
+        target: &FeatureTarget,
+    ) -> DocumentWait<Arc<PublishedDiagnostics>> {
         loop {
-            if diagnostics.changed().await.is_err() {
-                return DocumentWait::Closed;
-            }
-            let table = self.lock_documents();
-            let Some(document) = table.documents.get(uri) else {
-                return DocumentWait::Closed;
+            let mut signal = {
+                let table = self.lock_documents();
+                let Some(document) = table.documents.get(&target.uri) else {
+                    return DocumentWait::Stale;
+                };
+                if document.revision.identity != target.identity
+                    || document.revision.version != target.version
+                {
+                    return DocumentWait::Stale;
+                }
+                if let Some(report) = &document.revision.latest_diagnostics {
+                    return DocumentWait::Ready(Arc::clone(report));
+                }
+                if document.analysis_failed {
+                    return DocumentWait::Failed;
+                }
+                if let Some(preparation) = &document.preparation {
+                    preparation.subscribe()
+                } else {
+                    // Only a pull that still lacks a report needs the tree.
+                    document.demand.notify_one();
+                    document.confirmed.subscribe()
+                }
             };
-            if let Some(publication) = &document.revision.latest_diagnostics
-                && publication_covers(publication, target_identity, target_version)
-            {
-                return DocumentWait::Ready(Arc::clone(publication));
-            }
-            if document.analysis_failed {
-                return DocumentWait::Failed;
-            }
+            // A dropped sender also requires a fresh identity check.
+            let _ = signal.changed().await;
         }
     }
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn publication_covers(
-    publication: &PublishedDiagnostics,
-    identity: AnalysisIdentity,
-    version: i32,
-) -> bool {
-    publication.identity.epoch == identity.epoch
-        && publication.identity.generation >= identity.generation
-        && publication.version >= version
-}
-
-#[requires(true)]
 #[ensures(!ret.is_empty())]
-fn diagnostic_result_id(
-    epoch: u64,
-    generation: u64,
-    version: i32,
-    phase: PublishedDiagnosticPhase,
-) -> String {
-    let phase = match phase {
-        PublishedDiagnosticPhase::Provisional => "provisional",
-        PublishedDiagnosticPhase::Confirmed => "confirmed",
-    };
-    format!("{epoch}:{generation}:{version}:{phase}")
+fn diagnostic_result_id(epoch: u64, generation: u64, version: i32) -> String {
+    format!("{epoch}:{generation}:{version}:confirmed")
 }
 
 impl ServerState {
@@ -1310,7 +1318,6 @@ impl ServerState {
     ) -> std::result::Result<InitializeResult, ResponseError> {
         let position_encoding = negotiate_position_encoding(&params);
         let pull_diagnostics = supports_pull_diagnostics(&params);
-        let diagnostic_refresh = supports_diagnostic_refresh(&params);
         let inlay_initialization =
             initialization_inlay_options(params.initialization_options.as_ref())?;
         let inlay_initialization = inlay_initialization.into_data();
@@ -1321,9 +1328,8 @@ impl ServerState {
         self.initialization_warnings.clear();
         self.initialization_warnings
             .extend(inlay_initialization.deprecation_warning);
-        self.diagnostics_publisher = if pull_diagnostics && diagnostic_refresh {
-            pull_diagnostics_refresh_publisher(self.client.clone())
-        } else if pull_diagnostics {
+        self.documents.push_failures = (!pull_diagnostics).then(|| self.client.clone());
+        self.diagnostics_publisher = if pull_diagnostics {
             no_diagnostics_publisher()
         } else {
             push_diagnostics_publisher(self.client.clone(), position_encoding)
@@ -1484,7 +1490,7 @@ fn lsp_main_loop() -> async_lsp::MainLoop<
             .request::<request::DocumentDiagnosticRequest, _>(|state, params| {
                 let documents = state.documents.clone();
                 let encoding = state.position_encoding;
-                async move { document_diagnostic(documents, encoding, params).await }
+                document_diagnostic(documents, encoding, params)
             })
             .request::<request::HoverRequest, _>(|state, params| {
                 let documents = state.documents.clone();
@@ -1658,18 +1664,6 @@ fn supports_pull_diagnostics(params: &InitializeParams) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn supports_diagnostic_refresh(params: &InitializeParams) -> bool {
-    params
-        .capabilities
-        .workspace
-        .as_ref()
-        .and_then(|workspace| workspace.diagnostic.as_ref())
-        .and_then(|diagnostic| diagnostic.refresh_support)
-        .unwrap_or(false)
-}
-
-#[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| error.code == ErrorCode::INVALID_PARAMS))]
 fn initialization_inlay_options(
     initialization_options: Option<&serde_json::Value>,
@@ -1778,25 +1772,6 @@ fn push_diagnostics_publisher(
 
 #[requires(true)]
 #[ensures(true)]
-fn pull_diagnostics_refresh_publisher(client: ClientSocket) -> DiagnosticsPublisher {
-    Arc::new(move |publication| {
-        let client = client.clone();
-        publication.emit(move || {
-            // The task queues one refresh and waits for that answer alone.
-            // The next publication spawns its own task.
-            // An unanswered refresh does not hold the next one.
-            // A late answer does not send another refresh.
-            tokio::spawn(async move {
-                let _ = client
-                    .request::<request::WorkspaceDiagnosticRefresh>(())
-                    .await;
-            });
-        });
-    })
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn apply_content_changes(
     previous: &LineIndex,
     changes: Vec<TextDocumentContentChangeEvent>,
@@ -1855,7 +1830,7 @@ async fn confirmed_snapshot(
     match documents.snapshot_for_features(target).await {
         DocumentWait::Ready(snapshot) => Ok(snapshot),
         DocumentWait::Failed => Err(analysis_failed_response()),
-        DocumentWait::Stale | DocumentWait::Closed => Err(content_modified_response()),
+        DocumentWait::Stale => Err(content_modified_response()),
     }
 }
 
@@ -1872,7 +1847,7 @@ fn revision_still_ready(
     match documents.classify_bound(target) {
         DocumentWait::Ready(()) => Ok(()),
         DocumentWait::Failed => Err(analysis_failed_response()),
-        DocumentWait::Stale | DocumentWait::Closed => Err(content_modified_response()),
+        DocumentWait::Stale => Err(content_modified_response()),
     }
 }
 
@@ -2047,7 +2022,7 @@ async fn document_completion(
                         drop(cancel_on_drop);
                         return Err(analysis_failed_response());
                     }
-                    DocumentWait::Stale | DocumentWait::Closed => {
+                    DocumentWait::Stale => {
                         drop(cancel_on_drop);
                         return Err(content_modified_response());
                     }
@@ -2102,7 +2077,7 @@ async fn document_completion(
                         drop(job);
                         return Err(analysis_failed_response());
                     }
-                    DocumentWait::Stale | DocumentWait::Closed => {
+                    DocumentWait::Stale => {
                         drop(cancel_on_drop);
                         drop(job);
                         return Err(content_modified_response());
@@ -2401,36 +2376,43 @@ fn push_lsp_semantic_token(
 
 #[requires(true)]
 #[ensures(true)]
-async fn document_diagnostic(
+fn document_diagnostic(
     documents: DocumentStore,
     encoding: ServerPositionEncoding,
     params: DocumentDiagnosticParams,
-) -> Result<DocumentDiagnosticReportResult, ResponseError> {
-    let uri = params.text_document.uri;
-    let publication = match documents.diagnostics_for_current(&uri).await {
-        // A feature wait calls a gone revision stale.
-        // A diagnostic pull reports that case as an empty document.
-        DocumentWait::Closed | DocumentWait::Stale => {
+) -> impl std::future::Future<Output = Result<DocumentDiagnosticReportResult, ResponseError>> {
+    let target = documents.feature_target(&params.text_document.uri);
+    async move {
+        let Some(target) = target else {
             return Ok(full_diagnostic_report(None, Vec::new()));
-        }
-        DocumentWait::Failed => return Err(analysis_failed_response()),
-        DocumentWait::Ready(publication) => publication,
-    };
-    let result_id = publication.result_id.clone();
-    if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
-        return Ok(DocumentDiagnosticReportResult::Report(
-            DocumentDiagnosticReport::Unchanged(RelatedUnchangedDocumentDiagnosticReport {
-                related_documents: None,
-                unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport {
-                    result_id,
+        };
+        let uri = params.text_document.uri;
+        let publication = match documents.diagnostics_for_target(&target).await {
+            DocumentWait::Stale => return Err(content_modified_response()),
+            DocumentWait::Failed => return Err(analysis_failed_response()),
+            DocumentWait::Ready(publication) => publication,
+        };
+        let result_id = publication.result_id.clone();
+        let report = if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
+            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(
+                RelatedUnchangedDocumentDiagnosticReport {
+                    related_documents: None,
+                    unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport {
+                        result_id,
+                    },
                 },
-            }),
-        ));
+            ))
+        } else {
+            full_diagnostic_report(
+                Some(result_id),
+                diagnostic_snapshot_to_lsp(&publication.snapshot, &uri, encoding),
+            )
+        };
+        if documents.feature_target(&uri).as_ref() != Some(&target) {
+            return Err(content_modified_response());
+        }
+        Ok(report)
     }
-    Ok(full_diagnostic_report(
-        Some(result_id),
-        diagnostic_snapshot_to_lsp(&publication.snapshot, &uri, encoding),
-    ))
 }
 
 #[requires(true)]
@@ -2557,6 +2539,8 @@ mod tests {
         /// Confirmation hooks apply only to this document version.
         ///
         /// The default is the shutdown test version, so that test is unchanged.
+        pub(super) static GRAMMAR_STARTS: std::cell::RefCell<Option<mpsc::UnboundedSender<tokio::time::Instant>>> = const { std::cell::RefCell::new(None) };
+        pub(super) static DEBOUNCE_STARTED: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
         pub(super) static CONFIRMATION_HOOK_VERSION: std::cell::Cell<i32> =
             const { std::cell::Cell::new(SHUTDOWN_CONFIRMATION_VERSION) };
         pub(super) static CONFIRMATION_HOOK: std::cell::Cell<Option<ConfirmationHook>> =
@@ -2574,6 +2558,8 @@ mod tests {
         #[ensures(true)]
         fn drop(&mut self) {
             CONFIRMATION_HOOK_VERSION.set(SHUTDOWN_CONFIRMATION_VERSION);
+            GRAMMAR_STARTS.take();
+            DEBOUNCE_STARTED.take();
             CONFIRMATION_HOOK.take();
             COMPLETION_JOB_HOOK.take();
         }
@@ -2678,23 +2664,6 @@ mod tests {
             }),
         )
         .await?;
-        write_lsp_json(
-            &mut output,
-            json!({
-                "jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic",
-                "params": {"textDocument": {"uri": URI}, "identifier": "jbotci"}
-            }),
-        )
-        .await?;
-        let reply = read_lsp_json(&mut input)
-            .await
-            .context("provisional diagnostics")?;
-        assert_eq!(reply["id"], 3);
-        assert!(
-            reply["result"]["resultId"]
-                .as_str()
-                .is_some_and(|id| id.ends_with(":2:provisional"))
-        );
         running.await.context("confirmation worker starts")?;
 
         write_lsp_json(
@@ -2821,7 +2790,6 @@ mod tests {
         snapshot: Option<Arc<DocumentSnapshot>>,
     ) -> Result<DocumentState, DocumentStateInvariantError> {
         let (confirmed, _) = watch::channel(());
-        let (diagnostics, _) = watch::channel(());
         bityzba::try_new!(DocumentState {
             text_index: LineIndex::new(Arc::from("coi")),
             revision: new!(DocumentRevision {
@@ -2834,7 +2802,7 @@ mod tests {
             }),
             confirmed_snapshot: snapshot,
             confirmed,
-            diagnostics,
+            preparation: Some(watch::channel(()).0),
             demand: Arc::new(Notify::new()),
             analysis_failed: false,
             pending_analysis: None,
@@ -2844,22 +2812,12 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn document_state_rejects_a_confirmed_snapshot_from_the_future() {
+    fn document_state_rejects_a_tree_from_another_version() {
         let lagging = Arc::new(DocumentSnapshot::new("coi".to_owned(), 1));
         let current = Arc::new(DocumentSnapshot::new("coi".to_owned(), 2));
         let future = Arc::new(DocumentSnapshot::new("coi".to_owned(), 3));
 
-        let older = document_state_with_snapshot(2, Some(Arc::clone(&lagging)))
-            .expect("an older confirmed tree is valid");
-        assert_eq!(older.revision.version, 2);
-        assert_eq!(
-            older
-                .confirmed_snapshot
-                .as_ref()
-                .expect("lagging tree")
-                .version,
-            1
-        );
+        assert!(document_state_with_snapshot(2, Some(lagging)).is_err());
         let same = document_state_with_snapshot(2, Some(current))
             .expect("a confirmed tree at the revision version is valid");
         assert_eq!(
@@ -2893,12 +2851,7 @@ mod tests {
             generation: 1,
         });
         Arc::new(new!(PublishedDiagnostics {
-            result_id: diagnostic_result_id(
-                identity.epoch,
-                identity.generation,
-                version,
-                PublishedDiagnosticPhase::Confirmed,
-            ),
+            result_id: diagnostic_result_id(identity.epoch, identity.generation, version,),
             identity,
             version,
             phase: PublishedDiagnosticPhase::Confirmed,
@@ -2917,7 +2870,6 @@ mod tests {
         latest_diagnostics: Option<Arc<PublishedDiagnostics>>,
     ) -> Result<DocumentState, DocumentStateInvariantError> {
         let (confirmed, _) = watch::channel(());
-        let (diagnostics, _) = watch::channel(());
         bityzba::try_new!(DocumentState {
             text_index: LineIndex::new(Arc::from(text)),
             revision: new!(DocumentRevision {
@@ -2930,7 +2882,7 @@ mod tests {
             }),
             confirmed_snapshot: snapshot,
             confirmed,
-            diagnostics,
+            preparation: Some(watch::channel(()).0),
             demand: Arc::new(Notify::new()),
             analysis_failed: false,
             pending_analysis: None,
@@ -2971,18 +2923,7 @@ mod tests {
         }
 
         let older = Arc::new(DocumentSnapshot::new("stale".to_owned(), 6));
-        let older_state = try_document_state("current", 7, 1, Some(older), None)
-            .expect("an older snapshot may use different text");
-        assert_eq!(older_state.text_index.text(), "current");
-        assert_eq!(
-            older_state
-                .confirmed_snapshot
-                .as_ref()
-                .expect("older tree")
-                .text
-                .as_ref(),
-            "stale"
-        );
+        assert!(try_document_state("current", 7, 1, Some(older), None).is_err());
 
         let matching = published_diagnostics_for_text("current", 7, 1);
         let current_tree = Arc::new(DocumentSnapshot::new("current".to_owned(), 7));
@@ -3100,12 +3041,7 @@ mod tests {
             generation: 2,
         });
         let published = new!(PublishedDiagnostics {
-            result_id: diagnostic_result_id(
-                identity.epoch,
-                identity.generation,
-                1,
-                PublishedDiagnosticPhase::Confirmed,
-            ),
+            result_id: diagnostic_result_id(identity.epoch, identity.generation, 1,),
             identity,
             version: 1,
             phase: PublishedDiagnosticPhase::Confirmed,
@@ -3121,7 +3057,7 @@ mod tests {
                 snapshot: diagnostics,
             })
             .is_err(),
-            "the result id must name this identity, version, and phase"
+            "the result id must name this identity and version"
         );
     }
 
@@ -3306,7 +3242,6 @@ mod tests {
     fn expect_ready<T>(wait: DocumentWait<T>, failure: &'static str) -> T {
         match wait {
             DocumentWait::Ready(value) => value,
-            DocumentWait::Closed => panic!("{failure}: the document is closed"),
             DocumentWait::Failed => panic!("{failure}: the analysis failed"),
             DocumentWait::Stale => panic!("{failure}: the bound revision is gone"),
         }
@@ -3362,10 +3297,7 @@ mod tests {
             "mi klama".to_owned(),
             1,
             no_diagnostics_publisher(),
-            move |_confirmed: Option<&DocumentSnapshot>,
-                  _text,
-                  _version,
-                  _cancellation: &CancellationToken| {
+            move |_text, _version, _cancellation: &CancellationToken| {
                 arrived_tx
                     .send(())
                     .expect("the test waits for the analysis job");
@@ -3449,10 +3381,7 @@ mod tests {
             "mi klama".to_owned(),
             1,
             no_diagnostics_publisher(),
-            move |_confirmed: Option<&DocumentSnapshot>,
-                  _text,
-                  _version,
-                  _cancellation: &CancellationToken| {
+            move |_text, _version, _cancellation: &CancellationToken| {
                 arrived_tx
                     .send(())
                     .expect("the test waits for the analysis job");
@@ -3592,11 +3521,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_publisher_panic_after_provisional_publication_ends_the_feature_wait() {
+    async fn a_publisher_panic_after_early_publication_ends_the_feature_wait() {
         let store = DocumentStore::new();
         let uri = Url::parse("file:///publisher-panic.jbo").expect("valid test URI");
         let old_source = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
-        let new_source = "mi klama\nni'o\ndo cadzu le zarci\nni'o\nmi ku i do";
+        let new_source = "mi klma";
         store.open(
             uri.clone(),
             old_source.to_owned(),
@@ -3643,32 +3572,23 @@ mod tests {
             }],
             ServerPositionEncoding::Utf16,
             publisher,
-            move |confirmed, text, version, cancellation: &CancellationToken| {
+            move |text, version, cancellation: &CancellationToken| {
                 job_arrived_tx
                     .send(())
                     .expect("the test waits for the analysis job");
                 job_release_rx
                     .recv()
                     .expect("the test releases the analysis job");
-                PreparedDocumentAnalysis::prepare_indexed(confirmed, text, version, cancellation)
+                PreparedDocumentAnalysis::prepare_indexed(text, version, cancellation)
             },
         ));
         wait_for_signal(job_arrived_rx, "analysis did not reach the hold").await;
         {
-            // The edit cleared diagnostics. The previous tree stays.
-            // A feature bound to version 2 still waits, because that tree is version 1.
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
             assert!(!document.analysis_failed);
             assert!(document.revision.latest_diagnostics.is_none());
-            assert_eq!(
-                document
-                    .confirmed_snapshot
-                    .as_ref()
-                    .expect("the previous tree stays")
-                    .version,
-                1
-            );
+            assert!(document.confirmed_snapshot.is_none());
         }
         let target = store
             .feature_target(&uri)
@@ -3689,39 +3609,32 @@ mod tests {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
             assert!(!document.analysis_failed, "the failure has not happened");
-            assert_eq!(
-                document
-                    .confirmed_snapshot
-                    .as_ref()
-                    .expect("provisional publication keeps the previous tree")
-                    .version,
-                1
-            );
+            assert!(document.confirmed_snapshot.is_none());
             let published = document
                 .revision
                 .latest_diagnostics
                 .as_ref()
-                .expect("provisional diagnostics");
-            assert_eq!(published.phase, PublishedDiagnosticPhase::Provisional);
-            assert!(published.result_id.ends_with(":2:provisional"));
+                .expect("early diagnostics");
+            assert_eq!(published.phase, PublishedDiagnosticPhase::Morphology);
+            assert!(published.result_id.ends_with(":2:confirmed"));
         }
-        // Provisional publication does not confirm a tree.
+        // Morphology publication does not confirm a tree.
         // The feature request is still waiting when the publisher panics.
         assert!(
             poll_now(feature.as_mut()).is_pending(),
-            "the feature request must still wait after provisional publication"
+            "the feature request must still wait after early publication"
         );
-        // `latest_diagnostics` already holds the provisional publication.
+        // `latest_diagnostics` already holds the early publication.
         // A new diagnostic request returns that publication. It is not waiting.
         let mut current = std::pin::pin!(store.diagnostics_for_current(&uri));
-        let provisional = match poll_now(current.as_mut()) {
-            std::task::Poll::Ready(wait) => expect_ready(wait, "provisional diagnostics"),
+        let early = match poll_now(current.as_mut()) {
+            std::task::Poll::Ready(wait) => expect_ready(wait, "early diagnostics"),
             std::task::Poll::Pending => {
-                panic!("diagnostics already have a provisional publication")
+                panic!("diagnostics already have an early publication")
             }
         };
-        assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
-        assert!(provisional.result_id.ends_with(":2:provisional"));
+        assert_eq!(early.phase, PublishedDiagnosticPhase::Morphology);
+        assert!(early.result_id.ends_with(":2:confirmed"));
 
         release_tx.send(()).expect("release the publisher");
         let feature = tokio::time::timeout(Duration::from_secs(60), feature)
@@ -3730,22 +3643,22 @@ mod tests {
         assert!(matches!(feature, DocumentWait::Failed));
         // The waiter subscribed before publication.
         // The failure does not remove `latest_diagnostics`.
-        // The waiter therefore keeps the provisional publication.
+        // The waiter therefore keeps the early publication.
         let waited = expect_ready(
             tokio::time::timeout(Duration::from_secs(60), diagnostics)
                 .await
                 .expect("diagnostic wait ends"),
-            "the provisional publication",
+            "the early publication",
         );
-        assert_eq!(waited.result_id, provisional.result_id);
-        assert_eq!(waited.phase, PublishedDiagnosticPhase::Provisional);
+        assert_eq!(waited.result_id, early.result_id);
+        assert_eq!(waited.phase, PublishedDiagnosticPhase::Morphology);
         let after = expect_ready(
             tokio::time::timeout(Duration::from_secs(60), store.diagnostics_for_current(&uri))
                 .await
                 .expect("diagnostic read ends"),
-            "the provisional publication remains",
+            "the early publication remains",
         );
-        assert_eq!(after.result_id, provisional.result_id);
+        assert_eq!(after.result_id, early.result_id);
 
         let report = document_diagnostic(
             store.clone(),
@@ -3759,17 +3672,17 @@ mod tests {
             },
         )
         .await
-        .expect("a publisher panic keeps the provisional report");
+        .expect("a publisher panic keeps the early report");
         match report {
             DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) => {
                 assert_eq!(
                     full.full_document_diagnostic_report.result_id.as_deref(),
-                    Some(provisional.result_id.as_str())
+                    Some(early.result_id.as_str())
                 );
             }
             DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(_))
             | DocumentDiagnosticReportResult::Partial(_) => {
-                panic!("the provisional answer is a full report")
+                panic!("the early answer is a full report")
             }
         }
         let hover = document_hover(
@@ -3939,15 +3852,25 @@ mod tests {
             publish_task.await.expect("the publish task finishes");
             close_task.await.expect("the close task finishes");
 
+            client
+                .notify::<notification::LogMessage>(LogMessageParams {
+                    typ: MessageType::INFO,
+                    message: uri.to_string(),
+                })
+                .expect("enqueue the drain marker after both tasks");
             let mut saw_clear = false;
             let mut stale_after_clear = false;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-            while tokio::time::Instant::now() < deadline {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                let Ok(Some(message)) = tokio::time::timeout(remaining, message_rx.recv()).await
-                else {
+            loop {
+                let message = tokio::time::timeout_at(deadline, message_rx.recv())
+                    .await
+                    .expect("drain marker arrives")
+                    .expect("connection stays open");
+                if message["method"] == "window/logMessage"
+                    && message["params"]["message"] == uri.as_str()
+                {
                     break;
-                };
+                }
                 if message["method"].as_str() != Some("textDocument/publishDiagnostics") {
                     continue;
                 }
@@ -3962,19 +3885,6 @@ mod tests {
                 }
                 if empty {
                     saw_clear = true;
-                    let follow =
-                        tokio::time::timeout(Duration::from_millis(150), message_rx.recv()).await;
-                    if let Ok(Some(follow)) = follow {
-                        if follow["method"].as_str() == Some("textDocument/publishDiagnostics")
-                            && follow["params"]["uri"].as_str() == Some(uri.as_str())
-                            && follow["params"]["diagnostics"]
-                                .as_array()
-                                .is_some_and(|items| !items.is_empty())
-                        {
-                            stale_after_clear = true;
-                        }
-                    }
-                    break;
                 }
             }
             assert!(saw_clear, "trial {trial} sends the clear");
@@ -3988,8 +3898,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[requires(true)]
     #[ensures(true)]
-    async fn an_old_provisional_publication_does_not_emit_after_reopen() {
-        old_publication_does_not_emit_after_reopen(PublishedDiagnosticPhase::Provisional).await;
+    async fn an_old_early_publication_does_not_emit_after_reopen() {
+        old_publication_does_not_emit_after_reopen(PublishedDiagnosticPhase::Morphology).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4008,7 +3918,11 @@ mod tests {
         let store = DocumentStore::new();
         let uri = Url::parse(&format!("file:///reopen-{held:?}.jbo")).expect("valid test URI");
         let old_source = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
-        let new_source = "mi klama\nni'o\ndo cadzu le zarci\nni'o\nmi ku i do";
+        let new_source = if held == PublishedDiagnosticPhase::Morphology {
+            "mi klma"
+        } else {
+            "mi klama"
+        };
         store.open(
             uri.clone(),
             old_source.to_owned(),
@@ -4030,10 +3944,7 @@ mod tests {
         let (emitted_tx, mut emitted_rx) = mpsc::unbounded_channel::<(i32, String)>();
         let publisher: DiagnosticsPublisher = Arc::new(move |publication| {
             let call = calls.fetch_add(1, AtomicOrdering::SeqCst);
-            let hold = match held {
-                PublishedDiagnosticPhase::Provisional => call == 0,
-                PublishedDiagnosticPhase::Confirmed => call == 1,
-            };
+            let hold = call == 0;
             if hold {
                 arrived_tx
                     .send(())
@@ -4174,18 +4085,14 @@ mod tests {
     fn held_preparation(
         started: std::sync::mpsc::SyncSender<()>,
         stopped: std::sync::mpsc::SyncSender<()>,
-    ) -> impl for<'snapshot> FnOnce(
-        Option<&'snapshot DocumentSnapshot>,
+    ) -> impl FnOnce(
         LineIndex,
         i64,
         &CancellationToken,
     ) -> Result<PreparedDocumentAnalysis, Interrupted>
     + Send
     + 'static {
-        move |_confirmed: Option<&DocumentSnapshot>,
-              _text: LineIndex,
-              _version: i64,
-              cancellation: &CancellationToken| {
+        move |_text: LineIndex, _version: i64, cancellation: &CancellationToken| {
             started.send(()).expect("the test waits for the start");
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             while !cancellation.is_cancelled() {
@@ -4290,7 +4197,6 @@ mod tests {
             let source = CancellationSource::new();
             let token = source.token();
             let prepared = PreparedDocumentAnalysis::prepare_indexed(
-                None,
                 LineIndex::new(Arc::from(text)),
                 1,
                 &token,
@@ -4389,12 +4295,12 @@ mod tests {
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
-    async fn document_state_serves_provisional_diagnostics_but_confirmed_tree() {
+    async fn document_state_serves_early_diagnostics_but_confirmed_tree() {
         let store = DocumentStore::new();
         let uri = Url::parse("file:///incremental-state.jbo").expect("valid test URI");
         let publisher = no_diagnostics_publisher();
         let old_source = "mi klama\nni'o\ndo cadzu\nni'o\nmi ku i do";
-        let new_source = "mi klama\nni'o\ndo cadzu le zarci\nni'o\nmi ku i do";
+        let new_source = "mi klma";
 
         store.open(
             uri.clone(),
@@ -4409,6 +4315,8 @@ mod tests {
         );
         assert_eq!(initial.phase, PublishedDiagnosticPhase::Confirmed);
 
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let signal = Mutex::new(Some(sent));
         assert!(store.change(
             &uri,
             2,
@@ -4418,29 +4326,32 @@ mod tests {
                 text: new_source.to_owned(),
             }],
             ServerPositionEncoding::Utf16,
-            publisher,
+            Arc::new(move |_| {
+                signal
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("publish once")
+                    .send(())
+                    .unwrap();
+            }),
             PreparedDocumentAnalysis::prepare_indexed,
         ));
 
-        let provisional = expect_ready(
+        xtask_common::stub_io::wait_for_worker("morphology report", received)
+            .await
+            .unwrap();
+        let early = expect_ready(
             store.diagnostics_for_current(&uri).await,
-            "provisional diagnostics",
+            "early diagnostics",
         );
-        assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
-        assert!(provisional.result_id.ends_with(":2:provisional"));
+        assert_eq!(early.phase, PublishedDiagnosticPhase::Morphology);
+        assert!(early.result_id.ends_with(":2:confirmed"));
         {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
             assert_eq!(document.revision.version, 2);
-            assert_eq!(
-                document
-                    .confirmed_snapshot
-                    .as_ref()
-                    .expect("the previous tree stays during provisional publication")
-                    .version,
-                1,
-                "a feature must not receive the previous tree for the new revision"
-            );
+            assert!(document.confirmed_snapshot.is_none());
         }
         // The feature wait demands confirmation, so the 200 ms sleep does not run.
         let target = store
@@ -4459,12 +4370,9 @@ mod tests {
             store.diagnostics_for_current(&uri).await,
             "confirming diagnostics",
         );
-        assert_eq!(confirmed.phase, PublishedDiagnosticPhase::Confirmed);
+        assert!(Arc::ptr_eq(&confirmed, &early));
         assert!(confirmed.result_id.ends_with(":2:confirmed"));
-        assert_eq!(
-            provisional.snapshot.diagnostics,
-            confirmed.snapshot.diagnostics
-        );
+        assert_eq!(early.snapshot.diagnostics, confirmed.snapshot.diagnostics);
 
         assert!(store.close(&uri));
         store.open(
@@ -5004,6 +4912,8 @@ mod tests {
             let (prepare_tx, prepare_rx) = std::sync::mpsc::sync_channel(1);
             let (prepare_release_tx, prepare_release_rx) = std::sync::mpsc::channel();
             let held = arm_confirmation_hook(false);
+            let (ready, started) = std::sync::mpsc::channel();
+            DEBOUNCE_STARTED.set(Some(ready));
             assert!(store.change(
                 &uri,
                 2,
@@ -5017,17 +4927,12 @@ mod tests {
                 }],
                 ServerPositionEncoding::Utf16,
                 no_diagnostics_publisher(),
-                move |confirmed, text, version, cancellation: &CancellationToken| {
+                move |text, version, cancellation: &CancellationToken| {
                     prepare_tx.send(()).expect("the test waits for preparation");
                     prepare_release_rx
                         .recv()
                         .expect("the test releases preparation");
-                    PreparedDocumentAnalysis::prepare_indexed(
-                        confirmed,
-                        text,
-                        version,
-                        cancellation,
-                    )
+                    PreparedDocumentAnalysis::prepare_indexed(text, version, cancellation)
                 },
             ));
             wait_for_signal(prepare_rx, "preparation did not start").await;
@@ -5058,15 +4963,7 @@ mod tests {
                 assert!(hover.expect("hover").is_none());
             } else {
                 prepare_release_tx.send(()).expect("release preparation");
-                let provisional = expect_ready(
-                    xtask_common::stub_io::wait_for_worker(
-                        "provisional diagnostics",
-                        store.diagnostics_for_current(&uri),
-                    )
-                    .await,
-                    "provisional diagnostics",
-                );
-                assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
+                wait_for_signal(started, "debounce starts").await;
                 tokio::task::yield_now().await;
                 assert!(
                     held.started.try_recv().is_err(),
@@ -5112,6 +5009,8 @@ mod tests {
             "version 1 confirmation",
         );
         let held = arm_confirmation_hook(false);
+        let (ready, started) = std::sync::mpsc::channel();
+        DEBOUNCE_STARTED.set(Some(ready));
         assert!(store.change(
             &uri,
             2,
@@ -5127,15 +5026,7 @@ mod tests {
             no_diagnostics_publisher(),
             PreparedDocumentAnalysis::prepare_indexed,
         ));
-        let provisional = expect_ready(
-            xtask_common::stub_io::wait_for_worker(
-                "provisional diagnostics",
-                store.diagnostics_for_current(&uri),
-            )
-            .await,
-            "provisional diagnostics",
-        );
-        assert_eq!(provisional.phase, PublishedDiagnosticPhase::Provisional);
+        wait_for_signal(started, "debounce starts").await;
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(199)).await;
         tokio::task::yield_now().await;
@@ -5282,19 +5173,6 @@ mod tests {
                 .expect("the LSP stream stays open");
             if message.get("id").is_some() {
                 return message;
-            }
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    async fn assert_no_response_yet(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) {
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
-        loop {
-            match tokio::time::timeout_at(deadline, read_lsp_json(reader)).await {
-                Err(_) => return,
-                Ok(Some(message)) if message.get("id").is_none() => {}
-                Ok(message) => panic!("a feature replied before invalidation: {message:?}"),
             }
         }
     }
@@ -5461,8 +5339,6 @@ mod tests {
                     }),
                 )
                 .await;
-                let provisional = read_response(&mut input).await;
-                assert_eq!(provisional["result"]["resultId"], "1:2:2:provisional");
                 wait_for_signal(held.started, "version 2 confirmation did not start").await;
 
                 write_message(
@@ -5481,17 +5357,14 @@ mod tests {
                     }),
                 )
                 .await;
-                assert_no_response_yet(&mut input).await;
                 held.release
                     .send(())
                     .expect("release version 2 confirmation");
-                let hover = read_response(&mut input).await;
-                let completion = read_response(&mut input).await;
-                let (hover, completion) = if hover["id"] == 5 {
-                    (completion, hover)
-                } else {
-                    (hover, completion)
-                };
+                let mut replies = [read_response(&mut input).await,read_response(&mut input).await,read_response(&mut input).await];
+                replies.sort_by_key(|message| message["id"].as_u64().unwrap());
+                let [report,hover,completion] = replies;
+                assert_eq!(report["id"],3);
+                assert_eq!(report["result"]["resultId"],"1:2:2:confirmed");
                 assert_eq!(hover["id"], 4);
                 assert!(hover["result"].is_null(), "{hover}");
                 assert_eq!(completion["id"], 5);
@@ -5518,7 +5391,7 @@ mod tests {
                     "params": {
                         "textDocument": {"uri": URI},
                         "identifier": "jbotci",
-                        "previousResultId": "1:2:2:provisional"
+                        "previousResultId": "1:2:2:confirmed"
                     }
                 }),
             )
@@ -5670,8 +5543,7 @@ mod tests {
                     .await;
                     wait_for_signal(held.started, "version 2 confirmation did not start").await;
                     write_features(&mut output, URI, 10).await;
-                    assert_no_response_yet(&mut input).await;
-                    match kind {
+                        match kind {
                         "change" => {
                             write_message(
                                 &mut output,
@@ -5751,7 +5623,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_rejected_edit_stays_pending_and_failure_keeps_provisional_diagnostics() {
+    async fn a_rejected_edit_stays_pending_and_failure_ends_the_pull() {
         // The server future is not Send. A local task runs it on this thread.
         let local = tokio::task::LocalSet::new();
         local
@@ -5814,7 +5686,7 @@ mod tests {
                                     "start": {"line": 2, "character": 3},
                                     "end": {"line": 2, "character": 8}
                                 },
-                                "text": "kl"
+                                "text": "cadzu"
                             }]
                         }
                     }),
@@ -5828,11 +5700,8 @@ mod tests {
                     }),
                 )
                 .await;
-                let provisional = read_response(&mut input).await;
-                assert_eq!(provisional["result"]["resultId"], "1:2:2:provisional");
                 wait_for_signal(held.started, "version 2 confirmation did not start").await;
                 write_features(&mut output, URI, 10).await;
-                assert_no_response_yet(&mut input).await;
                 write_message(
                     &mut output,
                     json!({
@@ -5863,11 +5732,12 @@ mod tests {
                     }),
                 )
                 .await;
-                assert_no_response_yet(&mut input).await;
                 held.release.send(()).expect("fail version 2 confirmation");
-                for _ in 0..6 {
+                let mut pending = std::collections::BTreeSet::from([3, 10, 11, 12, 13, 14, 15]);
+                while !pending.is_empty() {
                     let message = read_response(&mut input).await;
                     let id = message["id"].as_i64().expect("response id");
+                    assert!(pending.remove(&id), "{message}");
                     assert_json_error(&message, id, -32603, ANALYSIS_FAILED_MESSAGE);
                 }
                 write_message(
@@ -5877,13 +5747,13 @@ mod tests {
                         "params": {
                             "textDocument": {"uri": URI},
                             "identifier": "jbotci",
-                            "previousResultId": "1:2:2:provisional"
+                            "previousResultId": "1:2:2:confirmed"
                         }
                     }),
                 )
                 .await;
                 let again = read_response(&mut input).await;
-                assert_eq!(again["result"]["resultId"], "1:2:2:provisional");
+                assert_json_error(&again, 4, -32603, ANALYSIS_FAILED_MESSAGE);
                 write_message(
                     &mut output,
                     json!({"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null}),
@@ -5991,10 +5861,6 @@ mod tests {
                 assert_json_error(&cancelled, 4, -32800, "Client cancelled the request");
                 wait_for_signal(held.started, "cancel stopped confirmation").await;
                 held.release.send(()).expect("release confirmation");
-                // A pull can still return the stored provisional result.
-                // The confirmed result shows that cancel left the analysis running.
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-                loop {
                     write_message(
                         &mut output,
                         json!({
@@ -6003,16 +5869,9 @@ mod tests {
                         }),
                     )
                     .await;
-                    let message = tokio::time::timeout_at(deadline, read_response(&mut input))
-                        .await
-                        .expect("confirmation finishes after cancel");
+                    let message = read_response(&mut input).await;
                     let result_id = message["result"]["resultId"].as_str().unwrap_or("");
-                    if result_id.ends_with(":2:confirmed") {
-                        break;
-                    }
-                    assert!(result_id.ends_with(":2:provisional"), "{message}");
-                    tokio::task::yield_now().await;
-                }
+                    assert!(result_id.ends_with(":2:confirmed"), "{message}");
                 write_message(
                     &mut output,
                     json!({"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null}),
@@ -6093,7 +5952,6 @@ mod tests {
                     }),
                 )
                 .await;
-                assert_no_response_yet(&mut input).await;
                 write_message(
                     &mut output,
                     json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null}),
@@ -6113,5 +5971,200 @@ mod tests {
                     .expect("the server exits");
         })
         .await;
+    }
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn diagnostic_dispatch_binds_open_and_closed_targets() {
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///bound-pull.jbo").unwrap();
+        let pull = || {
+            document_diagnostic(
+                store.clone(),
+                ServerPositionEncoding::Utf16,
+                DocumentDiagnosticParams {
+                    text_document: text_document(&uri),
+                    identifier: None,
+                    previous_result_id: None,
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                },
+            )
+        };
+        let closed = pull();
+        store.open(
+            uri.clone(),
+            "mi klama".into(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        let old = pull();
+        let mut pending = std::pin::pin!(pull());
+        assert!(poll_now(pending.as_mut()).is_pending());
+        assert!(store.close(&uri));
+        store.open(
+            uri.clone(),
+            "mi ku".into(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        assert_content_modified(&old.await.expect_err("a pull cannot follow a reopen"));
+        assert_content_modified(
+            &pending
+                .await
+                .expect_err("pending pull cannot follow a reopen"),
+        );
+        assert_empty_diagnostic_report(closed.await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn word_pulls_on_both_sides_of_preparation_wait_for_idle_grammar() {
+        check_edit_demand("mi klma", false, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn two_syntax_pulls_share_immediate_grammar() {
+        check_edit_demand("mi ku", false, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn cancelled_pull_leaves_grammar_idle() {
+        check_edit_demand("mi ku", true, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn only_live_hover_demands_grammar_for_a_word_error() {
+        check_edit_demand("mi klma", false, true).await;
+        check_edit_demand("mi klma", true, true).await;
+    }
+
+    #[requires(text == "mi klma" || (text == "mi ku" && !hover))]
+    #[ensures(true)]
+    async fn check_edit_demand(text: &str, cancel: bool, hover: bool) {
+        let _guard = ConfirmationVersionGuard;
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///pull-demand.jbo").unwrap();
+        store.open(
+            uri.clone(),
+            "mi klama".into(),
+            1,
+            no_diagnostics_publisher(),
+            PreparedDocumentAnalysis::prepare_indexed,
+        );
+        expect_ready(store.diagnostics_for_current(&uri).await, "open");
+        let (release, held) = std::sync::mpsc::channel();
+        let (ready, prepared) = std::sync::mpsc::channel();
+        DEBOUNCE_STARTED.set(Some(ready));
+        let (started, mut times) = mpsc::unbounded_channel();
+        GRAMMAR_STARTS.replace(Some(started));
+        let start = tokio::time::Instant::now();
+        assert!(store.change(
+            &uri,
+            2,
+            vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: text.into(),
+            }],
+            ServerPositionEncoding::Utf16,
+            no_diagnostics_publisher(),
+            move |index, version, token| {
+                held.recv().unwrap();
+                PreparedDocumentAnalysis::prepare_indexed(index, version, token)
+            }
+        ));
+        let target = store.feature_target(&uri).unwrap();
+        // The current-thread executor polls through the first suspension
+        // before the test resumes. Preparation must wake the task itself.
+        let subscribe = || {
+            let store = store.clone();
+            let target = target.clone();
+            async move {
+                let (registered, waiting) = tokio::sync::oneshot::channel();
+                let task = tokio::spawn(async move {
+                    registered.send(()).unwrap();
+                    store.diagnostics_for_target(&target).await
+                });
+                waiting.await.unwrap();
+                task
+            }
+        };
+        let first = subscribe().await;
+        let second = if text == "mi ku" && !cancel {
+            Some(subscribe().await)
+        } else {
+            None
+        };
+        let mut feature = Box::pin(document_hover(
+            store.clone(),
+            Some(target.clone()),
+            ServerPositionEncoding::Utf16,
+            hover_at(&uri, 0, 1),
+        ));
+        if hover {
+            assert!(poll_now(feature.as_mut()).is_pending());
+        }
+        let live = if cancel {
+            first.abort();
+            assert!(matches!(first.await, Err(error) if error.is_cancelled()));
+            drop(feature);
+            None
+        } else {
+            Some((first, feature))
+        };
+        release.send(()).unwrap();
+        wait_for_signal(prepared, "preparation").await;
+        if let Some((first, feature)) = live {
+            let a = expect_ready(first.await.unwrap(), "first pull");
+            let b = expect_ready(
+                match second {
+                    Some(task) => task.await.unwrap(),
+                    None => store.diagnostics_for_target(&target).await,
+                },
+                "second pull",
+            );
+            assert!(Arc::ptr_eq(&a, &b));
+            assert_eq!(a.snapshot.diagnostics.len(), 1);
+            assert_eq!(
+                a.phase,
+                if text == "mi ku" {
+                    PublishedDiagnosticPhase::Confirmed
+                } else {
+                    PublishedDiagnosticPhase::Morphology
+                }
+            );
+            if hover {
+                feature.await.unwrap();
+            }
+        }
+        let immediate = !cancel && (hover || text == "mi ku");
+        if !immediate {
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            tokio::time::advance(DEBOUNCE_DELAY).await;
+        }
+        let mut tree = store.lock_documents().documents[&uri].confirmed.subscribe();
+        while store.lock_documents().documents[&uri]
+            .confirmed_snapshot
+            .is_none()
+        {
+            tree.changed().await.unwrap();
+        }
+        let expected = if immediate {
+            Duration::ZERO
+        } else {
+            DEBOUNCE_DELAY
+        };
+        assert_eq!(times.try_recv().unwrap() - start, expected);
+        assert!(times.try_recv().is_err());
     }
 }

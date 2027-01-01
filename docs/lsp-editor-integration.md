@@ -25,12 +25,12 @@ A snapshot is an immutable analysis of one document version.
 It also stores data for highlighting, inlays, selection ranges, and folding ranges.
 
 The server accepts incremental text changes and applies them as source edits.
-The server first prepares morphology and attempts an incremental diagnostic update.
-If that update produces a provisional result, the server publishes it.
-A provisional result supplies diagnostics before full syntax analysis completes.
-A feature request asks that open revision to confirm as soon as preparation and a worker permit allow.
-The request stays pending until that revision is confirmed.
-The server does not return a feature result from a provisional analysis.
+If morphology errors exclude syntax diagnostics, the server reports those morphology results immediately.
+Otherwise it waits for the full syntax analysis. It never publishes a guess that an edit cleared every error.
+A pull requests the final report for the revision open at dispatch.
+A pull on a closed document returns an empty report without a result ID.
+An edit, close or reopen invalidates a pending pull with error -32801.
+Ordinary edits do not trigger a workspace refresh.
 When the server reads a feature request, it stores the open revision.
 If no document is open, the result is null.
 A later open does not change that result.
@@ -42,15 +42,12 @@ The error message is "document analysis failed".
 If the client cancels the request, the server returns error -32800.
 The error message is "Client cancelled the request".
 A later edit cannot change a reply that the server already sent.
-Pull diagnostics still return a provisional result and then a confirmed result.
-A stored provisional result remains after a failed confirmation.
+If analysis fails before a report is ready, a push client receives an analysis warning at the start of the document.
+A final morphology report remains valid if a later feature fails.
 
-When the server schedules the analysis, the deadline starts.
-An initial document or a failed incremental gate proceeds directly to full syntax analysis.
-After a provisional result, the server waits until the 200 ms deadline.
-A feature request for that revision ends the wait early.
-A debounce interval delays repeated work while edits arrive.
-The server discards analysis results whose document version or generation no longer matches.
+The server starts analysis immediately on open.
+After an edit it waits up to 200 ms from scheduling before starting syntax work.
+A pull or feature request that needs syntax ends the wait early.
 
 A source span is a range in the original text.
 The shared analysis preserves source spans through morphology and syntax recovery.
