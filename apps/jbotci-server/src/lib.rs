@@ -5219,7 +5219,7 @@ Report unresolved links and distinguish a likely reading from a required one.
     async fn mcp_gismu_skill_resources_and_examples() {
         let app = router(test_config(test_static_dir()));
         let skill = include_str!("../resources/skills/gismu-making/SKILL.md");
-        let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Write sounds as spoken, with vowel reduction and final devoicing. Replace ə with the nearest full vowel. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
+        let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use the ordinary native word of each language. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Write sounds as spoken, with vowel reduction and final devoicing. Replace ə with the nearest full vowel. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots. Read the weights from format json. Report only rows that you saw.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
         assert!(skill.starts_with(prefix));
         let listing = response_json(
             post_json(
@@ -5266,6 +5266,22 @@ Report unresolved links and distinguish a likely reading from a required one.
                 serde_json::from_value(value.clone()).expect("gimfihi request");
             let output = jbotci_cli::run_tool_gimfihi(request, GimfihiSourceWordKind::Ipa).unwrap();
             assert!(output.stdout_text().unwrap().contains("winner: katli"));
+            assert!(skill.contains("each language has weight 1"));
+            value["format"] = serde_json::json!("json");
+            let request: ToolGimfihiRequest = serde_json::from_value(value.clone()).unwrap();
+            let output = jbotci_cli::run_tool_gimfihi(request, GimfihiSourceWordKind::Ipa).unwrap();
+            let result: serde_json::Value =
+                serde_json::from_str(output.stdout_text().unwrap()).unwrap();
+            let sources = result["resolved-sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 6);
+            for language in ["cmn", "hin", "eng", "spa", "rus", "ara"] {
+                let source = sources
+                    .iter()
+                    .find(|source| source["language"] == language)
+                    .unwrap();
+                assert_eq!(source["weight"], 1, "{language}");
+            }
+            value["format"] = serde_json::json!("table");
             value["show-collisions"] = serde_json::json!(true);
             value["count"] = serde_json::json!(512);
             let request: ToolGimfihiRequest = serde_json::from_value(value).unwrap();

@@ -979,7 +979,7 @@ mod tests {
         let (prefix, body) = reference.split_once("## The rules").unwrap();
         assert_eq!(
             code_spans(prefix).len(),
-            3,
+            2,
             "unrecognized reference introduction"
         );
         assert!(
