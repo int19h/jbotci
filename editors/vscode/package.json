@@ -10,7 +10,7 @@
     "url": "https://github.com/int19h/jbotci.git"
   },
   "engines": {
-    "vscode": "^1.82.0"
+    "vscode": "^1.91.0"
   },
   "categories": [
     "Programming Languages"
@@ -26,15 +26,16 @@
     "compile": "tsc --project tsconfig.json && npm run bundle",
     "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --sourcemap",
     "lint": "eslint src --max-warnings 0",
+    "test": "npm run compile && node --test tests/*.test.cjs",
     "smoke": "node ./scripts/smoke-server.mjs"
   },
   "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "12.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.1.1",
-    "@types/vscode": "1.82.0",
+    "@types/vscode": "1.91.0",
     "@vscode/vsce": "^3.9.2",
     "esbuild": "^0.28.1",
     "eslint": "^10.0.0",
