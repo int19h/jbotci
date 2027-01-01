@@ -11858,6 +11858,66 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn linked_blocks_and_tooltips_use_dictionary_assignments() {
+        let input = "mi klama be ta be'o fe ti";
+        let success = parse_success(input);
+        let words = jbotci_morphology::segment_words_with_modifiers(input).unwrap();
+        let syntax = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            input,
+            &ParseOptions::default(),
+        )
+        .unwrap();
+        let analysis = GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap();
+        let outgoing = outgoing_tooltip_for_block(&success, "klama");
+        assert_eq!(outgoing.highlighted_places, [1, 2, 3]);
+        assert_eq!(outgoing.rows.len(), 3);
+        let base = analysis
+            .place_analysis
+            .frames()
+            .iter()
+            .find(|frame| frame.kind == jbotci_semantics::references::PlaceFrameKind::TanruUnit)
+            .unwrap();
+        for (word, place) in [("mi", 1), ("ta", 2), ("ti", 3)] {
+            let label = format!("k<{place}>");
+            let marker = block_marker(&success, word, ReferenceMarkerRole::Referent, &label);
+            assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [place]);
+            assert!(
+                outgoing
+                    .rows
+                    .iter()
+                    .any(|row| row.label.latin_text() == label && row.target_text == word)
+            );
+            assert_eq!(marker.sources.len(), 1);
+            let data!(ReferenceMarkerSource::PlaceAssignment {
+                frame,
+                assignment,
+                target_node,
+                lookup_word,
+                ..
+            }) = marker.sources[0].as_data()
+            else {
+                panic!("missing assignment for {word}")
+            };
+            assert_eq!(lookup_word, "klama");
+            assert_eq!(*frame, base.id.0);
+            let a = analysis
+                .place_analysis
+                .assignment(SumtiPlaceAssignmentId(*assignment))
+                .unwrap();
+            assert_eq!(a.frame, base.id);
+            assert_eq!(a.sumti.0, RawSyntaxNodeId(*target_node));
+            assert_eq!(a.slot.numbered_index().map(usize::from), Some(place));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reference_tooltips_render_modal_rows_without_numbered_highlight() {
         let success = parse_success("mi ta'i do klama");
 

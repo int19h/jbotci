@@ -5100,6 +5100,20 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn linked_terms_render_dictionary_places() {
+        let output = render_refs("mi klama be ta be'o fe ti", false);
+        for (word, place) in [("mi", 1), ("ta", 2), ("ti", 3)] {
+            assert!(
+                output.contains(&format!("k⟨{place}⟩→ Cmavo {word:?}")),
+                "{output}"
+            );
+        }
+        assert_eq!(output.matches("⟨").count(), 3);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn ka_renders_only_the_places_of_its_body() {
         for (input, places) in [
             ("ko'a ka mi djica ti", 2),

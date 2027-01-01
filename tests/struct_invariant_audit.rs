@@ -2391,7 +2391,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-semantics/src/references.rs:LinkedNormalTermAssigner",
-        "temporary pass borrows an independently valid builder and place cursor; either assigned flag is valid at any cursor state, and source order and monotonic assignment are enforced by walker method contracts and Full-link cursor tests",
+        "the walker borrows the builder and the cursor for one list at any position",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:NodeMention",
