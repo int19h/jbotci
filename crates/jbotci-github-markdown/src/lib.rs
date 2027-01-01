@@ -533,66 +533,63 @@ fn write_github_inline_plain(output: &mut impl fmt::Write, text: &str) -> fmt::R
 #[requires(true)]
 #[ensures(ret.is_none_or(|(start, end)| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)))]
 fn next_http_address(text: &str) -> Option<(usize, usize)> {
-    for (start, _) in text.match_indices("http") {
-        if start > 0
-            && !text[..start]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_whitespace() || c.is_ascii_punctuation())
+    let bytes = text.as_bytes();
+    for start in 0..bytes.len() {
+        if !matches!(bytes[start], b'h' | b'H')
+            || (start > 0 && bytes[start - 1].is_ascii_alphabetic())
         {
             continue;
         }
         let url = &text[start..];
-        let prefix = if url.starts_with("https://") {
-            8
-        } else if url.starts_with("http://") {
-            7
-        } else {
+        let prefix = [b"http://".as_slice(), b"https://".as_slice()]
+            .iter()
+            .find(|scheme| {
+                bytes[start..]
+                    .get(..scheme.len())
+                    .is_some_and(|v| v.eq_ignore_ascii_case(scheme))
+            })
+            .map(|scheme| scheme.len());
+        let Some(prefix) =
+            prefix.filter(|n| url[*n..].chars().next().is_some_and(char::is_alphanumeric))
+        else {
             continue;
         };
-        let mut end = url
-            .find(|c: char| c.is_whitespace() || c == '<')
-            .unwrap_or(url.len());
-        let host_end = url[prefix..end]
-            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')))
-            .map_or(end, |i| prefix + i);
-        if host_end == prefix {
+        let host = url[prefix..]
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')))
+            .next()
+            .unwrap_or_default();
+        if host.rsplit('.').take(2).any(|part| part.contains('_'))
+            && host.bytes().filter(|b| *b == b'.').count() <= 10
+        {
             continue;
         }
-        loop {
-            let before = end;
-            while end > prefix
-                && url[..end].ends_with(['?', '!', '.', ',', ':', '*', '_', '~', '\''])
-            {
-                end -= 1;
-            }
-            if url[..end].ends_with(')')
-                && url[..end].bytes().filter(|b| *b == b')').count()
-                    > url[..end].bytes().filter(|b| *b == b'(').count()
-            {
-                end -= 1;
-            }
-            if url[..end].ends_with(';') {
-                if let Some(amp) = url[..end].rfind('&') {
-                    if !url[amp + 1..end - 1].is_empty()
-                        && url[amp + 1..end - 1]
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric())
-                    {
-                        end = amp;
-                    }
+        let paired = start > 0 && bytes[start - 1] == b'<';
+        let mut end = url
+            .find(|c: char| c.is_whitespace() || c == '<' || (paired && c == '>'))
+            .unwrap_or(url.len());
+        let (opening, mut closing) = url[..end].bytes().fold((0, 0), |(a, b), c| {
+            (a + usize::from(c == b'('), b + usize::from(c == b')'))
+        });
+        while end > prefix {
+            match url.as_bytes()[end - 1] {
+                b')' if closing > opening => {
+                    end -= 1;
+                    closing -= 1;
                 }
-            }
-            if url[..end].ends_with(';') {
-                end -= 1;
-            }
-            if before == end {
-                break;
+                b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' | b'\'' | b'"' => end -= 1,
+                b';' => {
+                    let base = &url[..end - 1];
+                    let head = base.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                    end = if head.len() < base.len() && head.ends_with('&') {
+                        head.len() - 1
+                    } else {
+                        end - 1
+                    };
+                }
+                _ => break,
             }
         }
-        if end > prefix {
-            return Some((start, start + end));
-        }
+        return (end > prefix).then_some((start, start + end));
     }
     None
 }
@@ -816,6 +813,51 @@ mod tests {
         }
     }
 
+    /// HTML was captured once with `gh api markdown` on each expected Markdown.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_address_boundaries_across_splits() {
+        const CASES: &[(&str, &str, &str)] = &[
+            (
+                "see \"https://example.org/a_b\"",
+                "see \"<https://example.org/a_b>\"",
+                "<p>see \"<a href=\"https://example.org/a_b\" rel=\"nofollow\">https://example.org/a_b</a>\"</p>",
+            ),
+            (
+                "see <https://example.org/a_b>",
+                "see \\<<https://example.org/a_b>\\>",
+                "<p>see &lt;<a href=\"https://example.org/a_b\" rel=\"nofollow\">https://example.org/a_b</a>&gt;</p>",
+            ),
+            (
+                "HTTPS://example.org/a_(b).",
+                "<HTTPS://example.org/a_(b)>.",
+                "<p><a href=\"HTTPS://example.org/a_(b)\" rel=\"nofollow\">HTTPS://example.org/a_(b)</a>.</p>",
+            ),
+            (
+                "https://example.org/a&amp;&quot;",
+                "<https://example.org/a>\\&amp;\\&quot;",
+                "<p><a href=\"https://example.org/a\" rel=\"nofollow\">https://example.org/a</a>&amp;amp;&amp;quot;</p>",
+            ),
+            (
+                "https://a_b.com/test",
+                "https://a\\_b.com/test",
+                "<p>https://a_b.com/test</p>",
+            ),
+        ];
+        for (input, expected, _github_html) in CASES {
+            for split in 0..=input.len() {
+                let mut pending = GithubTextBuffer::default();
+                pending.push(&input[..split]);
+                pending.push(&input[split..]);
+                let mut output = String::new();
+                let mut position = GithubLinePosition::DOCUMENT_START;
+                pending.flush(&mut output, &mut position).unwrap();
+                assert_eq!(output, *expected, "{input}, split {split}");
+            }
+        }
+    }
+
     // GitHub renders the URL without the trailing unmatched parenthesis or dot.
     #[test]
     #[requires(true)]
@@ -827,9 +869,8 @@ mod tests {
             pending.push(&text[..split]);
             pending.push(&text[split..]);
             let mut result = String::new();
-            pending
-                .flush(&mut result, &mut GithubLinePosition::DOCUMENT_START)
-                .unwrap();
+            let mut position = GithubLinePosition::DOCUMENT_START;
+            pending.flush(&mut result, &mut position).unwrap();
             assert_eq!(
                 result, "see <https://x.org/a_(b)?a=1&amp;b=2>\\).",
                 "split {split}"
