@@ -1,10 +1,11 @@
 # Transcribing source words as IPA for `gimfihi`
 
-Each source word you pass to `gimfihi` is a **broad phonetic IPA transcription**
+Each source word you pass to `gimfihi` is a **phonetic IPA transcription using the supported inventory**
 of how the word is actually pronounced in its language — its *sounds*, not its
-phonemes, and definitely not its spelling. `gimfihi` scores candidate gismu by
-the letters they share with these transcriptions, so an inaccurate transcription
-quietly corrupts every score. Treat this step as the real work.
+phonemes, and definitely not its spelling. The classic scorer matches letters
+in order in the Lojban spelling of the transcription. The phonetic scorer
+compares pronunciations. Both multiply by the source weight. An inaccurate
+transcription can change the result.
 
 ## The rules
 
