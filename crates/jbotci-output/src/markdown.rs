@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
-use jbotci_github_markdown::{GithubLinePosition, write_github_text};
+use jbotci_github_markdown::{GithubLinePosition, GithubTextBuffer, write_github_text};
 use jbotci_search::vlacku::{
     INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard, VlackuCompositionKind, VlackuCompositionPiece,
 };
@@ -152,16 +152,29 @@ fn render_vlacku_detail_markdown(
         }
         // Each definition line is its own paragraph, after a blank line.
         let mut position = GithubLinePosition::DOCUMENT_START;
+        let mut pending = GithubTextBuffer::default();
         let spans = indexed_place_spans_for_definition_line(line, place_map, GlyphStyle::Unicode);
         for span in spans {
             let span = span.into_data();
             if let Some(place) = span.place {
+                pending
+                    .flush(&mut output, &mut position)
+                    .expect("writing to a String cannot fail");
                 output.push_str(&mathematical_place_variable(place));
                 position = GithubLinePosition::AFTER_TEXT;
             } else {
-                push_vlacku_text_with_links(&mut output, &span.text, link_base, &mut position);
+                push_vlacku_text_with_links(
+                    &mut output,
+                    &span.text,
+                    link_base,
+                    &mut position,
+                    &mut pending,
+                );
             }
         }
+        pending
+            .flush(&mut output, &mut position)
+            .expect("writing to a String cannot fail");
     }
     output
 }
@@ -179,19 +192,29 @@ fn push_vlacku_text_with_links(
     input: &str,
     link_base: &str,
     position: &mut GithubLinePosition,
+    pending: &mut GithubTextBuffer,
 ) {
     let mut remaining = input;
     while !remaining.is_empty() {
         let Some(open_index) = remaining.find('$') else {
-            push_vlacku_text_links_only(output, remaining, link_base, position);
+            push_vlacku_text_links_only(output, remaining, link_base, position, pending);
             break;
         };
         let after_open = &remaining[open_index + 1..];
         let Some(close_index) = after_open.find('$') else {
-            push_vlacku_text_links_only(output, remaining, link_base, position);
+            push_vlacku_text_links_only(output, remaining, link_base, position, pending);
             break;
         };
-        push_vlacku_text_links_only(output, &remaining[..open_index], link_base, position);
+        push_vlacku_text_links_only(
+            output,
+            &remaining[..open_index],
+            link_base,
+            position,
+            pending,
+        );
+        pending
+            .flush(output, position)
+            .expect("writing to a String cannot fail");
         let source = &after_open[..close_index];
         if let Some(rendered) = unicode_math::render(source) {
             output.push_str(&rendered);
@@ -212,19 +235,20 @@ fn push_vlacku_text_links_only(
     input: &str,
     link_base: &str,
     position: &mut GithubLinePosition,
+    pending: &mut GithubTextBuffer,
 ) {
     let mut remaining = input;
     while !remaining.is_empty() {
         let Some(open_index) = remaining.find('{') else {
-            push_markdown_text(output, remaining, position);
+            pending.push(remaining);
             break;
         };
         let after_open = &remaining[open_index + 1..];
         let Some(close_index) = after_open.find('}') else {
-            push_markdown_text(output, remaining, position);
+            pending.push(remaining);
             break;
         };
-        push_markdown_text(output, &remaining[..open_index], position);
+        pending.push(&remaining[..open_index]);
         let inside = &after_open[..close_index];
         let word = inside.trim();
         if !word.is_empty() && !word.chars().any(char::is_whitespace) {
@@ -233,14 +257,13 @@ fn push_vlacku_text_links_only(
                 link_base.trim_end_matches('/'),
                 percent_encode_path_component(word),
             );
+            pending
+                .flush(output, position)
+                .expect("writing to a String cannot fail");
             push_markdown_link(output, &inline_code(word), &href);
             *position = GithubLinePosition::AFTER_TEXT;
         } else {
-            push_markdown_text(
-                output,
-                &remaining[open_index..open_index + close_index + 2],
-                position,
-            );
+            pending.push(&remaining[open_index..open_index + close_index + 2]);
         }
         remaining = &after_open[close_index + 1..];
     }
@@ -347,6 +370,18 @@ mod tests {
     use jbotci_search::vlacku::{VlackuRequest, VlackuSearchOptions, run_vlacku_requests};
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dictionary_url_keeps_the_address_inside_quotes() {
+        let definition = "window.location.replace('https://mw.lojban.org');";
+        let map = DefinitionPlaceMap::from_definition(definition);
+        assert_eq!(
+            render_vlacku_detail_markdown(definition, &map, DEFAULT_MARKDOWN_LINK_BASE),
+            "window.location.replace\\('<https://mw.lojban.org>'\\);"
+        );
+    }
 
     /// Each definition line starts a paragraph, so a line marker at its start
     /// is literal. Dictionary text and the headword fields go through the

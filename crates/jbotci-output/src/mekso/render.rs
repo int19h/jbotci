@@ -2,7 +2,8 @@ use std::fmt;
 use std::io::{self, Write};
 
 use jbotci_github_markdown::{
-    GithubLinePosition, write_github_display_math, write_github_inline_math, write_github_text,
+    GithubLinePosition, GithubTextBuffer, write_github_display_math, write_github_inline_math,
+    write_github_text,
 };
 
 #[allow(unused_imports)]
@@ -1297,20 +1298,26 @@ pub fn append_mekso_markdown_with_ascii(
 ) -> io::Result<()> {
     let mut spacing = PlainSpacing::default();
     let mut position = GithubLinePosition::DOCUMENT_START;
+    let mut pending = GithubTextBuffer::default();
     for run in &document.runs {
         match run.as_data() {
             data!(MeksoRun::Plain { occurrences }) => {
                 for leaf in occurrences.iter().flat_map(|occurrence| &occurrence.leaves) {
                     if spacing.before_leaf(&leaf.text) {
-                        output.write_all(b" ")?;
+                        pending.push(" ");
                     }
-                    write_markdown_prose(&leaf.text, output, &mut position)?;
+                    pending.push(&crate::styled::escape_terminal_controls(&leaf.text));
                 }
             }
             data!(MeksoRun::Formula {
                 original,
                 expression
             }) => {
+                let mut text = String::new();
+                pending
+                    .flush(&mut text, &mut position)
+                    .map_err(io::Error::other)?;
+                output.write_all(text.as_bytes())?;
                 if spacing.before_formula(original) {
                     output.write_all(b" ")?;
                 }
@@ -1319,6 +1326,11 @@ pub fn append_mekso_markdown_with_ascii(
             }
         }
     }
+    let mut text = String::new();
+    pending
+        .flush(&mut text, &mut position)
+        .map_err(io::Error::other)?;
+    output.write_all(text.as_bytes())?;
     Ok(())
 }
 
