@@ -15081,27 +15081,30 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
     let words = match attempt.result {
         Ok(words) => words,
         Err(error) => {
+            if expectation.status == ExpectationStatus::Failure
+                || expectation
+                    .xfail
+                    .as_ref()
+                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Failure)
+            {
+                if let Some(expected_diagnostics) = &expectation.diagnostics {
+                    let mut actual = morphology_warning_diagnostics.clone();
+                    actual.extend(morphology_error_diagnostic_expectation_items(
+                        &fixture.test_case.lojban,
+                        &error,
+                    ));
+                    if *expected_diagnostics != actual {
+                        return FacetResult::failed(format!(
+                            "syntax-blocking morphology diagnostics mismatch: expected {:?}, got {actual:?}",
+                            expected_diagnostics
+                        ));
+                    }
+                }
+            }
             return match expectation.status {
                 ExpectationStatus::Failure => {
-                    if let Some(expected_diagnostics) = &expectation.diagnostics {
-                        let mut actual = morphology_warning_diagnostics.clone();
-                        actual.extend(morphology_error_diagnostic_expectation_items(
-                            &fixture.test_case.lojban,
-                            &error,
-                        ));
-                        if *expected_diagnostics == actual {
-                            syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
-                                .unwrap_or_else(FacetResult::passed)
-                        } else {
-                            FacetResult::failed(format!(
-                                "syntax-blocking morphology diagnostics mismatch: expected {:?}, got {actual:?}",
-                                expected_diagnostics
-                            ))
-                        }
-                    } else {
-                        syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
-                            .unwrap_or_else(FacetResult::passed)
-                    }
+                    syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
+                        .unwrap_or_else(FacetResult::passed)
                 }
                 ExpectationStatus::Success => {
                     syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
@@ -15123,8 +15126,13 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
         &fixture.test_case.lojban,
         &syntax_options,
     ) {
-        Ok(parsed) => match expectation.status {
-            ExpectationStatus::Success => {
+        Ok(parsed) => {
+            if expectation.status == ExpectationStatus::Success
+                || expectation
+                    .xfail
+                    .as_ref()
+                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Success)
+            {
                 if let Some(expected_diagnostics) = &expectation.diagnostics {
                     let mut actual = morphology_warning_diagnostics.clone();
                     actual.extend(syntax_warning_diagnostic_expectation_items(
@@ -15138,67 +15146,73 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
                         ));
                     }
                 }
-                if expectation.raw.is_none() && expectation.diagnostics.is_some() {
-                    syntax_xfail_result(expectation, ExpectationStatus::Success, true)
-                        .unwrap_or_else(FacetResult::passed)
-                } else {
-                    let Some(expected_raw) = &expectation.raw else {
-                        return FacetResult::failed("syntax success expectation has no raw tree");
-                    };
-                    if debug_value_matches_expectation(&parsed.parse_tree, expected_raw) {
+            }
+            match expectation.status {
+                ExpectationStatus::Success => {
+                    if expectation.raw.is_none() && expectation.diagnostics.is_some() {
                         syntax_xfail_result(expectation, ExpectationStatus::Success, true)
                             .unwrap_or_else(FacetResult::passed)
-                    } else if expectation.xfail.is_some()
-                        && expectation.xfail.as_ref().is_some_and(|xfail| {
-                            xfail.accepted_status == ExpectationStatus::Success
-                        })
-                    {
-                        FacetResult::failed(
-                            "syntax xfail accepted success, but raw tree did not match",
-                        )
                     } else {
-                        FacetResult::failed(format_text_expectation_mismatch(
-                            "syntax raw",
-                            expected_raw,
-                            &format_debug_prefix(&parsed.parse_tree),
-                        ))
+                        let Some(expected_raw) = &expectation.raw else {
+                            return FacetResult::failed(
+                                "syntax success expectation has no raw tree",
+                            );
+                        };
+                        if debug_value_matches_expectation(&parsed.parse_tree, expected_raw) {
+                            syntax_xfail_result(expectation, ExpectationStatus::Success, true)
+                                .unwrap_or_else(FacetResult::passed)
+                        } else if expectation.xfail.is_some()
+                            && expectation.xfail.as_ref().is_some_and(|xfail| {
+                                xfail.accepted_status == ExpectationStatus::Success
+                            })
+                        {
+                            FacetResult::failed(
+                                "syntax xfail accepted success, but raw tree did not match",
+                            )
+                        } else {
+                            FacetResult::failed(format_text_expectation_mismatch(
+                                "syntax raw",
+                                expected_raw,
+                                &format_debug_prefix(&parsed.parse_tree),
+                            ))
+                        }
                     }
                 }
-            }
-            ExpectationStatus::Failure => {
-                if expectation
-                    .xfail
-                    .as_ref()
-                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Success)
-                {
-                    let Some(expected_raw) = &expectation.raw else {
-                        return FacetResult::failed("syntax success xfail has no raw tree");
-                    };
-                    if debug_value_matches_expectation(&parsed.parse_tree, expected_raw) {
-                        syntax_xfail_result(expectation, ExpectationStatus::Success, true)
+                ExpectationStatus::Failure => {
+                    if expectation
+                        .xfail
+                        .as_ref()
+                        .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Success)
+                    {
+                        let Some(expected_raw) = &expectation.raw else {
+                            return FacetResult::failed("syntax success xfail has no raw tree");
+                        };
+                        if debug_value_matches_expectation(&parsed.parse_tree, expected_raw) {
+                            syntax_xfail_result(expectation, ExpectationStatus::Success, true)
                             .unwrap_or_else(|| {
                                 FacetResult::failed(
                                     "syntax xfail unexpectedly missing accepted success metadata",
                                 )
                             })
+                        } else {
+                            FacetResult::failed(format!(
+                                "syntax xfail accepted success, but {}",
+                                format_text_expectation_mismatch(
+                                    "syntax raw",
+                                    expected_raw,
+                                    &format_debug_prefix(&parsed.parse_tree),
+                                )
+                            ))
+                        }
                     } else {
-                        FacetResult::failed(format!(
-                            "syntax xfail accepted success, but {}",
-                            format_text_expectation_mismatch(
-                                "syntax raw",
-                                expected_raw,
-                                &format_debug_prefix(&parsed.parse_tree),
-                            )
-                        ))
+                        FacetResult::failed("expected syntax failure, got success")
                     }
-                } else {
-                    FacetResult::failed("expected syntax failure, got success")
+                }
+                ExpectationStatus::Pending | ExpectationStatus::NotApplicable => {
+                    FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
                 }
             }
-            ExpectationStatus::Pending | ExpectationStatus::NotApplicable => {
-                FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
-            }
-        },
+        }
         Err(SyntaxError::InvalidPreparedTokenOrder(error)) => {
             FacetResult::failed(error.to_string())
         }
@@ -15206,36 +15220,43 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
             FacetResult::failed("syntax parser returned NotImplemented")
         }
         Err(SyntaxError::Interrupted) => FacetResult::failed("syntax parser was interrupted"),
-        Err(error @ SyntaxError::Parse { .. }) => match expectation.status {
-            ExpectationStatus::Success => {
-                syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
-                    .unwrap_or_else(|| FacetResult::failed(format!("syntax parse error: {error}")))
-            }
-            ExpectationStatus::Failure => {
+        Err(error @ SyntaxError::Parse { .. }) => {
+            if expectation.status == ExpectationStatus::Failure
+                || expectation
+                    .xfail
+                    .as_ref()
+                    .is_some_and(|xfail| xfail.accepted_status == ExpectationStatus::Failure)
+            {
                 if let Some(expected_diagnostics) = &expectation.diagnostics {
                     let mut actual = morphology_warning_diagnostics.clone();
                     actual.extend(syntax_error_diagnostic_expectation_items(
                         &fixture.test_case.lojban,
                         &error,
                     ));
-                    if *expected_diagnostics == actual {
-                        syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
-                            .unwrap_or_else(FacetResult::passed)
-                    } else {
-                        FacetResult::failed(format!(
+                    if *expected_diagnostics != actual {
+                        return FacetResult::failed(format!(
                             "syntax diagnostics mismatch: expected {:?}, got {actual:?}",
                             expected_diagnostics
-                        ))
+                        ));
                     }
-                } else {
+                }
+            }
+            match expectation.status {
+                ExpectationStatus::Success => {
+                    syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
+                        .unwrap_or_else(|| {
+                            FacetResult::failed(format!("syntax parse error: {error}"))
+                        })
+                }
+                ExpectationStatus::Failure => {
                     syntax_xfail_result(expectation, ExpectationStatus::Failure, true)
                         .unwrap_or_else(FacetResult::passed)
                 }
+                ExpectationStatus::Pending | ExpectationStatus::NotApplicable => {
+                    FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
+                }
             }
-            ExpectationStatus::Pending | ExpectationStatus::NotApplicable => {
-                FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
-            }
-        },
+        }
     };
     if strict_result.status != fixtures::FacetStatus::Passed {
         return strict_result;
@@ -15767,6 +15788,42 @@ mod tests {
     use std::num::NonZeroU16;
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn syntax_xfail_compares_diagnostics_for_success_and_morphology_failure() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        for relative in [
+            "corpus/camxes/5921.toml",
+            "cll/chapter-03/section-3.8/c3e8d7.toml",
+        ] {
+            let mut fixture = load_fixture_path(root.join(relative)).expect("load fixture");
+            assert_eq!(
+                run_syntax_fixture(&fixture).status,
+                fixtures::FacetStatus::Xfailed
+            );
+            let diagnostics = fixture
+                .test_case
+                .expectations
+                .syntax
+                .as_mut()
+                .unwrap()
+                .diagnostics
+                .as_mut()
+                .unwrap();
+            diagnostics[0].message = Some("deliberately incorrect diagnostic".to_owned());
+            let result = run_syntax_fixture(&fixture);
+            assert_eq!(result.status, fixtures::FacetStatus::Failed, "{relative}");
+            assert!(
+                result
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("diagnostics mismatch")),
+                "{relative}: {result:?}"
+            );
+        }
+    }
 
     #[test]
     #[requires(true)]
