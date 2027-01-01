@@ -32,7 +32,7 @@ use jbotci_syntax::{Token, WithIndicatorsData};
 
 use super::letters::*;
 use crate::budget::{ByteLimit, RequestOutput};
-use crate::mekso::model::{MeksoExprData, MeksoRunData};
+use crate::mekso::model::{MeksoExprData, MeksoRunData, StandardFunction};
 use crate::mekso::{
     ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign,
     MeksoPrefix, NotationOrigin, WordSpan,
@@ -243,6 +243,9 @@ enum OperatorKind {
     RadixBase,
     /// `va'a`: a negation when it has one operand.
     Negate,
+    Logarithm,
+    Factorial,
+    AbsoluteValue,
     Sum,
     /// `ma'o` with a simple letter name, such as `ma'o fy`. It shows as a
     /// named group, except as the head of a bare call, where the letter names
@@ -267,6 +270,9 @@ impl OperatorKind {
             Some(Cmavo::Juhu) => Self::RadixBase,
             Some(Cmavo::Sihi) => Self::Sum,
             Some(Cmavo::Vaha) => Self::Negate,
+            Some(Cmavo::Deho) => Self::Logarithm,
+            Some(Cmavo::Neho) => Self::Factorial,
+            Some(Cmavo::Cuha) => Self::AbsoluteValue,
             _ => Self::Named,
         }
     }
@@ -287,6 +293,9 @@ impl OperatorKind {
             | Self::RadixBase
             | Self::Sum
             | Self::Negate
+            | Self::Logarithm
+            | Self::Factorial
+            | Self::AbsoluteValue
             | Self::LetterFunction
             | Self::Named => None,
         }
@@ -1448,8 +1457,8 @@ fn letter_base_modifiers(
 /// The free modifiers that the grammar attaches to each base that a walk is
 /// inside, by node identity (§2.1). Only the innermost base owns a modifier:
 /// an XI inside an index belongs to the base of that index. A modifier of
-/// any other token, such as an operator, a marker or an XI itself, is owned
-/// by no base. The keys are compared and never dereferenced. Their frames
+/// any other token, such as an operator or an XI itself, is owned by no base.
+/// The keys are compared and never dereferenced. Their frames
 /// change on every base, so the bounds are stated on the methods.
 #[invariant(true)]
 #[derive(Default)]
@@ -1733,11 +1742,10 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         if self.abandoned() {
             return;
         }
-        // Only an XI that the grammar attaches to a number or letter base
-        // belongs to notation, as one index of that base. Any other free
-        // modifier, or an XI on an operator, a connective, a marker or an XI
-        // itself, keeps the source order before its values can reach a
-        // reduction (§2.1, §4). In plain mode an XI keeps the math context,
+        // A number or letter base, or a written group around a conventional
+        // function, can own an XI. Other free modifiers and an XI on an
+        // operator, connective or XI itself keep the source order (§2.1, §4).
+        // In plain mode an XI keeps the math context,
         // and an expression inside any other modifier is independent math
         // with decisions of its own.
         match self.mode {
@@ -2070,8 +2078,21 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         }
         self.in_role(EntryRole::ParenthesizedMeksoOperand, |this| {
             let frame = this.frame();
-            model::walk::parenthesized_mekso_operand(this, node);
-            this.reduce_written_group(frame);
+            let modifiers = || {
+                node.veho
+                    .iter()
+                    .flat_map(|veho| veho.free_modifiers.iter())
+                    .map(|modifier| modifier.as_ref())
+            };
+            let indexed = modifiers().any(is_xi);
+            this.within_base(modifiers(), |this| {
+                model::walk::parenthesized_mekso_operand(this, node)
+            });
+            if indexed {
+                this.reduce_indexed_function_group(frame);
+            } else {
+                this.reduce_written_group(frame);
+            }
         });
     }
 
@@ -2957,6 +2978,46 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
 }
 
 impl Projection<'_> {
+    /// An XI on a written group may index a conventional function result.
+    #[requires(frame.base <= self.values.len() && frame.start <= self.cursor)]
+    #[ensures(true)]
+    fn reduce_indexed_function_group(&mut self, frame: Frame) {
+        if !self.building() {
+            return;
+        }
+        let Some(words) = self.frame_words(frame) else {
+            return;
+        };
+        let mut children = self.all_children(frame.base);
+        let Some(body) = children.expr() else {
+            return self.fail();
+        };
+        let mut inner = &body;
+        while let data!(MeksoExpr::Group { body, .. }) = inner.as_data() {
+            inner = body;
+        }
+        if !matches!(inner.as_data(), data!(MeksoExpr::StandardFunction { .. })) {
+            return self.fail_interleaved(None);
+        }
+        let Some(Value::Index(first)) = children.values.as_slice().first() else {
+            return self.fail();
+        };
+        let Some(end) = first.words().and_then(|span| span.start.checked_sub(1)) else {
+            return self.fail();
+        };
+        let Ok(group_words) = try_new!(WordSpan {
+            start: words.start,
+            end
+        }) else {
+            return self.fail();
+        };
+        self.push_operand(written_parentheses(group_words, body), false);
+        for value in children.values {
+            self.push(value);
+        }
+        self.reduce_subscripted(frame);
+    }
+
     #[requires(self.building())]
     #[ensures(self.failed || self.values.len() == old(self.values.len()) + 1)]
     fn reduce_infix(&mut self, words: WordSpan, children: Children) {
@@ -3009,7 +3070,7 @@ impl Projection<'_> {
         self.push(Value::Index(index));
     }
 
-    /// Build-mode walk of a number or letter base: the modifiers that its own
+    /// Build-mode walk of a base: the modifiers that its own
     /// fields attach are the only ones that `walk` may read as indices.
     #[requires(self.mode == Mode::Build)]
     #[ensures(self.attachments.frames.len() == old(self.attachments.frames.len()))]
@@ -3695,7 +3756,11 @@ fn fold_infix(mut children: Children) -> Option<MeksoExpr> {
         let operator = children.operator()?;
         let right_is_null = children.starts_with_null();
         let right = children.expr()?;
-        expression = if (left_is_null || right_is_null) && operator.kind == OperatorKind::Divide {
+        expression = if (left_is_null || right_is_null)
+            && matches!(
+                operator.kind,
+                OperatorKind::Divide | OperatorKind::Logarithm
+            ) {
             named_infix(expression, operator.into_data().word, right)
         } else {
             make_infix(expression, operator, right)
@@ -3801,7 +3866,15 @@ fn reduce_call(mut children: Children) -> Option<MeksoExpr> {
         };
         arguments.push(argument);
     }
-    if has_null && function.kind == OperatorKind::Divide {
+    if has_null
+        && matches!(
+            function.kind,
+            OperatorKind::Divide
+                | OperatorKind::Logarithm
+                | OperatorKind::Factorial
+                | OperatorKind::AbsoluteValue
+        )
+    {
         function = function.with_data(data! { kind: OperatorKind::Named });
     }
     if !empty_body
@@ -4051,6 +4124,9 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
             index: Some(Box::new(right)),
             words,
         }),
+        OperatorKind::Logarithm => {
+            standard_function(StandardFunction::Logarithm, vec![left, right], words)
+        }
         OperatorKind::RadixBase => {
             if is_digit_numeral(&left) && is_unsigned_decimal(&right) {
                 new!(MeksoExpr::Index {
@@ -4065,6 +4141,8 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
         }
         OperatorKind::Sum
         | OperatorKind::Negate
+        | OperatorKind::Factorial
+        | OperatorKind::AbsoluteValue
         | OperatorKind::LetterFunction
         | OperatorKind::Named => named_infix(left, word, right),
     }
@@ -4160,6 +4238,17 @@ fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr 
         .words()
         .expect("the precondition gives words");
     let words = WordSpan::through(function.words, last);
+    let standard = match function.kind {
+        OperatorKind::Logarithm => Some(StandardFunction::Logarithm),
+        OperatorKind::Factorial => Some(StandardFunction::Factorial),
+        OperatorKind::AbsoluteValue => Some(StandardFunction::AbsoluteValue),
+        _ => None,
+    };
+    if let Some(kind) = standard
+        && (arguments.len() == 1 || (kind == StandardFunction::Logarithm && arguments.len() == 2))
+    {
+        return standard_function(kind, arguments, words);
+    }
     if arguments.len() == 1 {
         let argument = arguments.into_iter().next().expect("one argument");
         return if function.kind == OperatorKind::Root {
@@ -4187,6 +4276,51 @@ fn make_call(function: SpannedOperator, arguments: Vec<MeksoExpr>) -> MeksoExpr 
         function: Box::new(function.into_call_head(arity)),
         arguments,
         words,
+    })
+}
+
+/// Build conventional notation without losing the source spans of its operands.
+#[requires(match kind {
+    StandardFunction::Logarithm => (1..=2).contains(&arguments.len()),
+    StandardFunction::Factorial | StandardFunction::AbsoluteValue => arguments.len() == 1,
+})]
+#[requires(arguments.iter().all(|argument| argument.words().is_some_and(|inner| words.contains(inner))))]
+#[ensures(ret.words() == Some(words))]
+fn standard_function(
+    kind: StandardFunction,
+    mut arguments: Vec<MeksoExpr>,
+    words: WordSpan,
+) -> MeksoExpr {
+    if kind == StandardFunction::Factorial {
+        let argument = arguments.remove(0);
+        let argument = if matches!(
+            argument.as_data(),
+            data!(MeksoExpr::StandardFunction {
+                kind: StandardFunction::Factorial,
+                ..
+            })
+        ) {
+            parenthesized(argument)
+        } else {
+            fence_compound(argument)
+        };
+        arguments.insert(0, argument);
+    } else if kind == StandardFunction::AbsoluteValue
+        && matches!(
+            arguments[0].as_data(),
+            data!(MeksoExpr::StandardFunction {
+                kind: StandardFunction::AbsoluteValue,
+                ..
+            })
+        )
+    {
+        let argument = arguments.remove(0);
+        arguments.insert(0, parenthesized(argument));
+    }
+    new!(MeksoExpr::StandardFunction {
+        kind,
+        arguments,
+        words
     })
 }
 
@@ -4256,6 +4390,10 @@ fn fence_compound(expression: MeksoExpr) -> MeksoExpr {
 #[ensures(true)]
 fn script_base(expression: MeksoExpr) -> MeksoExpr {
     match expression.as_data() {
+        data!(MeksoExpr::StandardFunction {
+            kind: StandardFunction::Factorial,
+            ..
+        }) => parenthesized(expression),
         data!(MeksoExpr::Root { index: Some(_), .. }) => parenthesized(expression),
         data!(MeksoExpr::Chain { .. })
         | data!(MeksoExpr::Signed { .. })
@@ -5147,6 +5285,36 @@ mod tests {
                 expected_mathml_list("(", ")", arguments, output);
                 output.push_str("</mrow>");
             }
+            data!(MeksoExpr::StandardFunction {
+                kind,
+                arguments,
+                ..
+            }) => {
+                output.push_str("<mrow>");
+                match kind {
+                    StandardFunction::Logarithm => {
+                        if arguments.len() == 2 {
+                            output.push_str("<msub>");
+                        }
+                        expected_text_element("mi", " mathvariant=\"normal\"", "log", output);
+                        if arguments.len() == 2 {
+                            expected_mathml_body(&arguments[1], output);
+                            output.push_str("</msub>");
+                        }
+                        expected_mathml_list("(", ")", &arguments[..1], output);
+                    }
+                    StandardFunction::Factorial => {
+                        expected_mathml_body(&arguments[0], output);
+                        expected_text_element("mo", "", "!", output);
+                    }
+                    StandardFunction::AbsoluteValue => {
+                        expected_text_element("mo", "", "|", output);
+                        expected_mathml_body(&arguments[0], output);
+                        expected_text_element("mo", "", "|", output);
+                    }
+                }
+                output.push_str("</mrow>");
+            }
             data!(MeksoExpr::Vector { elements, .. }) => {
                 expected_mathml_list("[", "]", elements, output);
             }
@@ -5707,6 +5875,229 @@ mod tests {
         crate::mekso::append_mekso_linear(&project(source, acceptance_options()), &mut output)
             .expect("linear");
         String::from_utf8(output).expect("UTF-8")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn standard_functions_keep_source_and_worker_roundtrip() {
+        for source in ["li bi de'o re", "li ne'o re", "li cu'a ni'u re"] {
+            let document = project(source, acceptance_options());
+            let encoded = serde_json::to_string(&document).unwrap();
+            let restored: MeksoDocument = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(document, restored, "{source}");
+            assert_eq!(render(source), render_recovered(source, false), "{source}");
+            let word = if source.contains("de'o") {
+                "de'o"
+            } else if source.contains("ne'o") {
+                "ne'o"
+            } else {
+                "cu'a"
+            };
+            assert!(encoded.contains(word), "{source}: {encoded}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn standard_functions_show_their_notation() {
+        for (source, linear, tex, mathml) in [
+            ("li bi de'o re", "li log₂(8)", "log", "<msub>"),
+            (
+                "li ne'o vei pa su'i re ve'o",
+                "li (1 + 2)!",
+                "!",
+                "<mo>!</mo>",
+            ),
+            ("li cu'a ni'u re", "li |−2|", "|", "<mo>|</mo>"),
+        ] {
+            assert_eq!(render_linear(source), linear, "{source}");
+            assert!(render(source).contains(tex), "{source}");
+            assert!(formula_mathml(source).join("").contains(mathml), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indexed_standard_functions_keep_their_notation() {
+        for (word, sign) in [("de'o", "log"), ("ne'o", "!"), ("cu'a", "|")] {
+            for source in [
+                format!("li vei pe'o {word} vei re ve'o ku'e ve'o xi ci"),
+                format!("li vei vei pe'o {word} vei re ve'o ku'e ve'o ve'o xi ci"),
+            ] {
+                assert!(render_linear(&source).contains(sign), "{source}");
+                assert!(render(&source).contains(sign), "{source}");
+                assert!(formula_mathml(&source).join("").contains(sign), "{source}");
+            }
+        }
+    }
+
+    /// Exercise the same operand family both inside and around each function.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn standard_function_operand_matrix() {
+        let operands = [
+            "me'i re",
+            "ni'u re",
+            "ji'i re",
+            "re fi'u ci",
+            "re ce'i",
+            "xy. boi xi re",
+            "vei re te'a ci ve'o",
+            "ma'o fy. te'u re",
+            "jo'i re boi ci",
+            "tu'o",
+            "xo",
+            "vei pa su'i re ve'o",
+            "vei pa pi'i re ve'o",
+            "xy. jo'e zy.",
+            "ne'o re",
+            "cu'a re",
+        ];
+        for operator in ["de'o", "ne'o", "cu'a"] {
+            for operand in operands {
+                let call = format!("pe'o {operator} {operand} ku'e");
+                let bounded_call = format!("pe'o {operator} vei {operand} ve'o ku'e");
+                for source in [
+                    format!("li {call}"),
+                    format!("li {bounded_call} te'a re"),
+                    format!("li {bounded_call} pi'i ci"),
+                    format!("li {bounded_call} fe'i ci"),
+                    format!("li vei {bounded_call} ve'o xi ci"),
+                    format!("li si'i vei {bounded_call} ve'o ky. boi ry."),
+                ] {
+                    let linear = render_linear(&source);
+                    let tex = render(&source);
+                    let mathml = formula_mathml(&source).join("");
+                    if source == format!("li {call}") {
+                        let expected = if operand == "tu'o" {
+                            operator
+                        } else {
+                            match operator {
+                                "de'o" => "log",
+                                "ne'o" => "!",
+                                "cu'a" => "|",
+                                _ => unreachable!(),
+                            }
+                        };
+                        assert!(linear.contains(expected), "{source}: {linear}");
+                    }
+                    assert_eq!(tex, render_recovered(&source, false), "{source}");
+                    assert!(!linear.is_empty() && !mathml.is_empty(), "{source}");
+                    println!("{source}\t{linear}\t{tex}\t{mathml}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn standard_functions_keep_words_with_elisions() {
+        for (source, parts) in [
+            ("li bi de'o re", &["8", "boi", "de'o", "2", "boi"][..]),
+            ("li ne'o re", &["ne'o", "2", "boi"][..]),
+            ("li cu'a re", &["cu'a", "2", "boi"][..]),
+        ] {
+            let rendered = render_with_elision(source);
+            let mut rest = rendered.as_str();
+            for part in parts {
+                let Some((_, after)) = rest.split_once(*part) else {
+                    panic!("{source}: {rendered}");
+                };
+                rest = after;
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn logarithm_keeps_one_written_base_group() {
+        let source = "li re de'o vei ci su'i vo ve'o";
+        assert_eq!(render_linear(source), "li log_(3 + 4)(2)");
+        let math = formula_mathml(source).join("");
+        assert_eq!(math.matches("<mo>(</mo>").count(), 2, "{math}");
+        assert_eq!(math.matches("<mo>)</mo>").count(), 2, "{math}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_unary_functions_keep_their_boundaries() {
+        for (source, expected) in [
+            ("li ne'o ne'o re", "li (2!)!"),
+            ("li cu'a cu'a re", "li |(|2|)|"),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+            assert_eq!(render(source), render_recovered(source, false), "{source}");
+            let math = formula_mathml(source).join("");
+            assert!(!math.is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn factorial_is_bare_in_infix_slots_but_grouped_as_a_power_base() {
+        let fact = standard_function(
+            StandardFunction::Factorial,
+            vec![numeral("2".to_owned(), new!(WordSpan { start: 1, end: 2 }))],
+            new!(WordSpan { start: 0, end: 2 }),
+        );
+        assert!(matches!(
+            fence_compound(fact.clone()).as_data(),
+            data!(MeksoExpr::StandardFunction { .. })
+        ));
+        assert!(matches!(
+            script_base(fact).as_data(),
+            data!(MeksoExpr::Group { .. })
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn modified_standard_functions_keep_words() {
+        for (source, word) in [
+            ("li ne'o .ui re", "ne'o"),
+            ("li cu'a .ui re", "cu'a"),
+            ("li re de'o .ui ci", "de'o"),
+        ] {
+            assert!(render(source).contains(word), "{source}");
+            assert!(render_linear(source).contains(word), "{source}");
+            let mut html = Vec::new();
+            crate::mekso::append_mekso_mathml(
+                &project(source, acceptance_options()),
+                crate::Indentation::compact(),
+                &mut html,
+            )
+            .unwrap();
+            assert!(String::from_utf8(html).unwrap().contains(word), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn incomplete_standard_functions_keep_their_words() {
+        for (source, word) in [
+            ("li ne'o tu'o", "ne'o"),
+            ("li cu'a tu'o", "cu'a"),
+            ("li tu'o de'o re", "de'o"),
+            ("li re de'o tu'o", "de'o"),
+            ("li ne'o re boi ci", "ne'o"),
+            ("li cu'a re boi ci", "cu'a"),
+            ("li se ne'o re", "se"),
+            ("li na'e cu'a re", "na'e"),
+        ] {
+            assert!(render_linear(source).contains(word), "{source}");
+            assert!(render(source).contains(word), "{source}");
+            assert!(formula_mathml(source).join("").contains(word), "{source}");
+        }
     }
 
     #[test]
@@ -6404,6 +6795,27 @@ mod tests {
                 "{left} / {right}"
             );
         }
+        let mut seen = [
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        ];
+        for word in ["de'o", "ne'o", "cu'a"] {
+            for operand in ["re", "ci", "me'i re", "ni'u re", "re fi'u ci", "xo", "xy."] {
+                let source = format!("li pe'o {word} {operand} ku'e");
+                let outputs = [
+                    render(&source),
+                    formula_mathml(&source).join(""),
+                    render_linear(&source),
+                ];
+                for (seen, output) in seen.iter_mut().zip(outputs) {
+                    assert!(
+                        seen.insert(output.clone(), source.clone()).is_none(),
+                        "{source}: {output}"
+                    );
+                }
+            }
+        }
     }
 
     /// Seed the generated comparisons with written digits and constants.
@@ -6759,6 +7171,31 @@ mod tests {
             ("li xo", "li xy. .obu"),
             ("li xy. boi xi xo", "li xy. boi xi xy. .obu"),
             ("li de'o re", "li ma'o ly. .obu gy. te'u re"),
+        ] {
+            assert_ne!(
+                render_linear(left),
+                render_linear(right),
+                "{left} / {right}"
+            );
+            assert_ne!(render(left), render(right), "{left} / {right}");
+            assert_ne!(
+                formula_mathml(left),
+                formula_mathml(right),
+                "{left} / {right}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn standard_functions_keep_distinct_readings() {
+        for (left, right) in [
+            ("li de'o re", "li ma'o ly. .obu gy. te'u re"),
+            ("li bi de'o re", "li re de'o bi"),
+            ("li ne'o ne'o re", "li ne'o re"),
+            ("li cu'a cu'a re", "li cu'a re"),
+            ("li ne'o vei re su'i ci ve'o", "li ne'o re su'i ci"),
         ] {
             assert_ne!(
                 render_linear(left),
@@ -7388,6 +7825,11 @@ mod tests {
                 "call".to_owned(),
                 std::iter::once(&**function).chain(arguments).collect(),
             ),
+            data!(MeksoExpr::StandardFunction {
+                kind,
+                arguments,
+                ..
+            }) => (format!("function {kind:?}"), arguments.iter().collect()),
             data!(MeksoExpr::Vector { elements, .. }) => {
                 ("vector".to_owned(), elements.iter().collect())
             }
@@ -7635,7 +8077,7 @@ mod tests {
             ("li pa su'i re bi'i ci", "1 + (2 bi'i 3)"),
             ("li pa bi'i ci su'i vo", "(1 bi'i 3) + 4"),
             ("li pa bi'i ci fe'i vo", "(1 bi'i 3) ÷ 4"),
-            ("li pa de'o re bi'i ci", "1 de'o (2 bi'i 3)"),
+            ("li pa de'o re bi'i ci", "log_(2 bi'i 3)(1)"),
             ("li vei pa bi'i ci ve'o", "(1 bi'i 3)"),
         ] {
             assert_eq!(linear_formula(source), expected, "{source}");
@@ -8642,7 +9084,7 @@ mod tests {
             ("li pe'o fe'i re boi ci", "li $`\\div(2,3)`$"),
             // §2.2 One-argument forethought.
             ("li va'a ny", "li $`-n`$"),
-            ("li cu'a ny", "li $`\\text{cu'a}(n)`$"),
+            ("li cu'a ny", "li $`|n|`$"),
             // §2.2 Standalone symbols.
             ("mi nu'a vu'u do", "mi nu'a $`-`$ do"),
             ("mi nu'a pi'i do", "mi nu'a $`\\times`$ do"),
