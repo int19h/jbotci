@@ -126,6 +126,7 @@ test("a failed fetch or compile rejects with the cause", { concurrency: false },
     (error) => {
       assert.match(error.message, /Dioxus app module wasm initialization failed/);
       assert.match(error.message, /wasm compile failed/);
+      assert.equal(error.startupFailed, true);
       return true;
     },
   );
@@ -142,6 +143,7 @@ test("a panic in main rejects with the cause", { concurrency: false }, async () 
     (error) => {
       assert.match(error.message, /wasm initialization failed/);
       assert.match(error.message, /wasm main failed/);
+      assert.equal(error.startupFailed, true);
       return true;
     },
   );
@@ -157,6 +159,7 @@ test("a bad module URL reports that the import did not load", { concurrency: fal
     () => importAppModule("data:text/javascript,%%%"),
     (error) => {
       assert.match(error.message, /Dioxus app module did not load:/);
+      assert.equal(error.startupFailed, true);
       assert.doesNotMatch(error.message, /wasm initialization failed/);
       return true;
     },
