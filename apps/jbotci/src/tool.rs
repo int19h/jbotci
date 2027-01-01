@@ -1856,6 +1856,7 @@ fn run_tool_command_with_context(
         tool_context,
         None,
         false,
+        PlaceNotation::Display,
         &jbotci_interrupt::CancellationToken::never(),
     )?;
     let stderr =
@@ -3034,10 +3035,11 @@ fn check_tool_count(count: usize, maximum: std::num::NonZeroUsize) -> Result<()>
 
 #[requires(true)]
 #[ensures(true)]
-pub fn run_tool_gentufa_with_limits(
+pub fn run_tool_gentufa_with_notation_and_limits(
     request: ToolGentufaRequest,
     limits: &ToolExecutionLimits,
     cancellation: &jbotci_interrupt::CancellationToken,
+    place_notation: PlaceNotation,
 ) -> Result<ToolRenderedOutput> {
     let content_type = request.format.content_type();
     run_tool_command_with_limits(
@@ -3046,7 +3048,18 @@ pub fn run_tool_gentufa_with_limits(
         None,
         limits,
         cancellation,
+        place_notation,
     )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn run_tool_gentufa_with_limits(
+    request: ToolGentufaRequest,
+    limits: &ToolExecutionLimits,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<ToolRenderedOutput> {
+    run_tool_gentufa_with_notation_and_limits(request, limits, cancellation, PlaceNotation::Display)
 }
 
 #[requires(true)]
@@ -3063,6 +3076,7 @@ pub fn run_tool_vlasei_with_limits(
         None,
         limits,
         cancellation,
+        PlaceNotation::Display,
     )
 }
 
@@ -3089,16 +3103,18 @@ pub fn run_tool_cukta_with_limits(
         context,
         limits,
         cancellation,
+        PlaceNotation::Display,
     )
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub fn run_tool_vlacku_with_limits(
+pub fn run_tool_vlacku_with_notation_and_limits(
     request: ToolVlackuRequest,
     context: Option<&mut ToolExecutionContext<'_>>,
     limits: &ToolExecutionLimits,
     cancellation: &jbotci_interrupt::CancellationToken,
+    place_notation: PlaceNotation,
 ) -> Result<ToolRenderedOutput> {
     check_tool_count(
         request
@@ -3112,6 +3128,24 @@ pub fn run_tool_vlacku_with_limits(
         context,
         limits,
         cancellation,
+        place_notation,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn run_tool_vlacku_with_limits(
+    request: ToolVlackuRequest,
+    context: Option<&mut ToolExecutionContext<'_>>,
+    limits: &ToolExecutionLimits,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<ToolRenderedOutput> {
+    run_tool_vlacku_with_notation_and_limits(
+        request,
+        context,
+        limits,
+        cancellation,
+        PlaceNotation::Display,
     )
 }
 
@@ -3131,7 +3165,14 @@ pub fn run_tool_gimfihi_with_limits(
     )?;
     let content_type = request.format.content_type();
     let command = Command::try_from(ToolGimfihiCommandInput { request, word_kind })?;
-    run_tool_command_with_limits(command, Some(content_type), None, limits, cancellation)
+    run_tool_command_with_limits(
+        command,
+        Some(content_type),
+        None,
+        limits,
+        cancellation,
+        PlaceNotation::Display,
+    )
 }
 
 #[requires(true)]
@@ -3142,6 +3183,7 @@ fn run_tool_command_with_limits(
     context: Option<&mut ToolExecutionContext<'_>>,
     limits: &ToolExecutionLimits,
     cancellation: &jbotci_interrupt::CancellationToken,
+    place_notation: PlaceNotation,
 ) -> Result<ToolRenderedOutput> {
     use jbotci_output::budget::{ByteLimit, OutputBudget};
     let text = OutputBudget::new(limits.render.text);
@@ -3168,6 +3210,7 @@ fn run_tool_command_with_limits(
         context,
         Some(limits),
         false,
+        place_notation,
         cancellation,
     )?;
     let stderr = stderr
@@ -3197,6 +3240,7 @@ pub fn run_tool_jvozba_with_limits(
         None,
         limits,
         cancellation,
+        PlaceNotation::Display,
     )
 }
 
