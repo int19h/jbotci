@@ -7081,9 +7081,7 @@ pub mod generated_model {
                     reported_location,
                     recovery_location,
                     frame_ranks,
-                    checkpoints: RecoveryCheckpointIndex::from_checkpoints(
-                        finish.tracked_recovery_checkpoints(),
-                    ),
+                    checkpoints: finish.tracked_recovery_checkpoints(),
                 }))
             }
         };

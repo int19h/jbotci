@@ -2786,6 +2786,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "mutable checkpoint arena state uses impl invariants for arena, identity, observation, replay-node, and deferred-root relationships",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointFrame",
+        "the active frame's range and child observations refer to the separate checkpoint collection; snapshot construction checks their order against that collection",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointId",
         "checkpoint identities are private arena indices whose bounds are enforced by collection methods",
     ),
@@ -2816,6 +2820,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:ReplayPendingMeta",
         "test-only replay provenance: any source identity with any index is a valid record",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SkippedTokens",
+        "the test visitor collects any sequence of skipped tokens, including an empty sequence",
     ),
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticCheckpoint",
