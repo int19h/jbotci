@@ -9,7 +9,7 @@ use jbotci_source::SourceSpan;
 use jbotci_tree::TreeVisitor;
 
 use super::{
-    DocumentSnapshot, StructureInlayKind,
+    DocumentSnapshot, StructureInlayKind, WordSnapshot,
     structure_inlays::{DecorationProfile, anchor_is_in_range},
 };
 use crate::LineIndex;
@@ -110,12 +110,7 @@ impl DocumentSnapshot {
                     }),
             );
         }
-        if options.word_boundaries {
-            append_word_boundary_inlays(self, range, &mut inlays);
-        }
-        if options.rafsi_boundaries {
-            append_rafsi_boundary_inlays(self, range, &mut inlays);
-        }
+        self.append_word_inlays(options, range, &mut inlays);
         // Stable source ordering preserves the structure engine's deliberate
         // outer/inner ordering when multiple brackets share one anchor.
         inlays.sort_by_key(|inlay| inlay.anchor.byte_start);
@@ -123,10 +118,38 @@ impl DocumentSnapshot {
     }
 }
 
+impl WordSnapshot {
+    #[requires(!options.structure_brackets.enabled)]
+    #[requires(range.byte_end <= self.text.len() && range.char_end <= self.line_index.char_len())]
+    #[ensures(ret.windows(2).all(|pair| pair[0].anchor.byte_start <= pair[1].anchor.byte_start))]
+    pub fn word_inlays(&self, options: &InlayOptions, range: &SourceSpan) -> Vec<Inlay> {
+        let mut inlays = Vec::new();
+        self.append_word_inlays(options, range, &mut inlays);
+        inlays.sort_by_key(|inlay| inlay.anchor.byte_start);
+        inlays
+    }
+
+    #[requires(range.byte_end <= self.text.len())]
+    #[ensures(inlays.len() >= old(inlays.len()))]
+    fn append_word_inlays(
+        &self,
+        options: &InlayOptions,
+        range: &SourceSpan,
+        inlays: &mut Vec<Inlay>,
+    ) {
+        if options.word_boundaries {
+            append_word_boundary_inlays(self, range, inlays);
+        }
+        if options.rafsi_boundaries {
+            append_rafsi_boundary_inlays(self, range, inlays);
+        }
+    }
+}
+
 #[requires(query_range.byte_end <= snapshot.text.len())]
 #[ensures(inlays.len() >= old(inlays.len()))]
 fn append_word_boundary_inlays(
-    snapshot: &DocumentSnapshot,
+    snapshot: &WordSnapshot,
     query_range: &SourceSpan,
     inlays: &mut Vec<Inlay>,
 ) {
@@ -151,7 +174,7 @@ fn append_word_boundary_inlays(
 #[requires(query_range.byte_end <= snapshot.text.len())]
 #[ensures(inlays.len() >= old(inlays.len()))]
 fn append_rafsi_boundary_inlays(
-    snapshot: &DocumentSnapshot,
+    snapshot: &WordSnapshot,
     query_range: &SourceSpan,
     inlays: &mut Vec<Inlay>,
 ) {
@@ -383,6 +406,12 @@ mod tests {
         let word_only = snapshot.inlays(&word_stream_options(true, false), &whole);
         let rafsi_only = snapshot.inlays(&word_stream_options(false, true), &whole);
         let both = snapshot.inlays(&word_stream_options(true, true), &whole);
+        assert_eq!(
+            snapshot.word_inlays(&word_stream_options(true, true), &whole),
+            both
+        );
+        assert!(snapshot.structure_fragments.get().is_none());
+        assert!(snapshot.tree_regions.get().is_none());
         assert_eq!(word_only.len(), 3);
         assert!(
             word_only

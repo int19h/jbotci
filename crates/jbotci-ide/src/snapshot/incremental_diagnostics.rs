@@ -1,4 +1,4 @@
-use super::{DocumentSnapshot, ResolvedDiagnostic};
+use super::{DocumentSnapshot, ResolvedDiagnostic, WordSnapshot};
 use crate::{LineIndex, PositionEncoding};
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
@@ -102,10 +102,28 @@ impl PreparedDocumentAnalysis {
         })
     }
 
-    /// Complete the authoritative full syntax parse, consuming the morphology result.
-    ///
-    /// The full parse and the snapshot projections use `cancellation`.
-    /// The result is `Interrupted` only when that flag is set.
+    /// Index the words after the caller has had a chance to publish spelling errors.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|indexed| indexed.words.version == old(self.version)))]
+    pub fn index_words(
+        self,
+        cancellation: &CancellationToken,
+    ) -> Result<IndexedDocumentAnalysis, Interrupted> {
+        let data!(PreparedDocumentAnalysis {
+            line_index,
+            version,
+            morphology
+        }) = self.into_data();
+        let words = Arc::new(WordSnapshot::build(
+            line_index,
+            version,
+            morphology.shared_morphology(),
+            cancellation,
+        )?);
+        Ok(new!(IndexedDocumentAnalysis { words, morphology }))
+    }
+
     #[requires(true)]
     #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
     #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.version == old(self.version)))]
@@ -113,20 +131,43 @@ impl PreparedDocumentAnalysis {
         self,
         cancellation: &CancellationToken,
     ) -> Result<DocumentSnapshot, Interrupted> {
-        let data!(PreparedDocumentAnalysis {
-            line_index,
-            version,
+        self.index_words(cancellation)?.confirm(cancellation)
+    }
+}
+
+/// Syntax consumes the same segmentation that word queries read.
+#[invariant(std::ptr::eq(words.words.as_ref(), morphology.morphology()))]
+#[derive(Debug)]
+pub struct IndexedDocumentAnalysis {
+    pub words: Arc<WordSnapshot>,
+    morphology: GentufaMorphologyAnalysis,
+}
+
+impl IndexedDocumentAnalysis {
+    /// Complete the authoritative full syntax parse, consuming the morphology result.
+    ///
+    /// Display requests build their own projections after this parse.
+    /// The result is `Interrupted` only when the cancellation flag is set.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|snapshot| snapshot.version == old(self.words.version)))]
+    pub fn confirm(
+        self,
+        cancellation: &CancellationToken,
+    ) -> Result<DocumentSnapshot, Interrupted> {
+        let data!(IndexedDocumentAnalysis {
+            words,
             morphology,
             ..
         }) = self.into_data();
         let options = GentufaWebOptions::default();
         let analysis = complete_gentufa_indexed_analysis(
-            line_index.indexed_source(),
+            words.line_index.indexed_source(),
             &options,
             morphology,
             cancellation,
         );
-        DocumentSnapshot::from_analysis(line_index, version, analysis, cancellation)
+        DocumentSnapshot::from_analysis(words, analysis, cancellation)
     }
 }
 

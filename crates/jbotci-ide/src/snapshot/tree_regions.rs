@@ -174,7 +174,7 @@ impl DocumentSnapshot {
     #[expensive_ensures(ret.iter().all(|range| range.start_line < range.end_line))]
     pub fn folding_ranges(&self) -> Vec<FoldingRange> {
         let mut lines = BTreeSet::new();
-        for region in &self.tree_regions.regions {
+        for region in &self.regions().regions {
             if !region.foldable {
                 continue;
             }
@@ -215,7 +215,7 @@ impl DocumentSnapshot {
         }
 
         let mut covering = self
-            .tree_regions
+            .regions()
             .regions
             .iter()
             .filter(|region| {

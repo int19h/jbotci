@@ -21,12 +21,25 @@ The server does not require `jbotci-server`.
 ## Document analysis
 
 A snapshot is an immutable analysis of one document version.
-`DocumentSnapshot` holds the source, version, line index, recovered morphology, recovered syntax, and diagnostics.
-It also stores data for highlighting, inlays, selection ranges, and folding ranges.
+`WordSnapshot` holds the source, version, line index, recovered words and semantic tokens.
+Hover, highlighting and word or rafsi boundary hints can use it as soon as the word index is ready.
+These requests neither start syntax analysis nor wait for it.
+`DocumentSnapshot` shares those words and adds syntax and diagnostics.
+Completion needs this snapshot.
+The first request for structure brackets starts a bracket walk.
+The first selection or folding request starts a separate region walk.
+Requests for the same revision share each walk and its result.
+Cancelling one request leaves shared work available for other readers.
+An edit or close stops work on the old revision.
 
 The server accepts incremental text changes and applies them as source edits.
-If morphology errors exclude syntax diagnostics, the server reports those morphology results immediately.
-Otherwise it waits for the full syntax analysis. It never publishes a guess that an edit cleared every error.
+If morphology errors exclude syntax diagnostics, the server reports those errors before it builds the word index.
+In that case, syntax runs only when a feature needs it.
+Otherwise the server waits for the full syntax analysis.
+The server starts analysis immediately on open.
+After an edit it waits up to 200 ms from scheduling before starting syntax work.
+A pull or feature request that needs syntax ends the wait early.
+The server never guesses that an edit cleared every error.
 A pull requests the final report for the revision open at dispatch.
 A pull on a closed document returns an empty report without a result ID.
 An edit, close or reopen invalidates a pending pull with error -32801.
@@ -37,17 +50,14 @@ A later open does not change that result.
 If the document changes or closes before the reply, the server returns error -32801.
 The error message is "document changed or closed".
 The server does not compute that reply again.
-If analysis fails, the server returns error -32603.
+If a required stage fails, the server returns error -32603.
 The error message is "document analysis failed".
+Results from earlier stages remain available.
 If the client cancels the request, the server returns error -32800.
 The error message is "Client cancelled the request".
 A later edit cannot change a reply that the server already sent.
 If analysis fails before a report is ready, a push client receives an analysis warning at the start of the document.
 A final morphology report remains valid if a later feature fails.
-
-The server starts analysis immediately on open.
-After an edit it waits up to 200 ms from scheduling before starting syntax work.
-A pull or feature request that needs syntax ends the wait early.
 
 A source span is a range in the original text.
 The shared analysis preserves source spans through morphology and syntax recovery.
