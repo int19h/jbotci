@@ -40,6 +40,23 @@ use support::fixtures::{
     RecoveredTreeRecoveryItemKindExpectation,
 };
 
+// CI runs the all profile over the whole fixture tree. Keep every facet in
+// Facet::all() in that profile so it is checked by the fixture jobs.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn all_profile_covers_every_facet() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let profile = support::fixtures::load_profile(&root, "all").expect("load all profile");
+    assert_eq!(profile.selector, FixtureSelector::default());
+    for facet in Facet::all() {
+        assert!(
+            profile.facets.contains(facet),
+            "all profile is missing {facet}"
+        );
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
