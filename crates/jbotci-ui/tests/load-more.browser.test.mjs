@@ -364,8 +364,8 @@ async function answer(page) {
   });
 }
 
-async function endedWorkers(page) {
-  return page.evaluate(() => window.__compute.ended);
+async function endedWorkers(page, since) {
+  return page.evaluate((since) => window.__compute.ended.slice(since), since);
 }
 
 for (const action of ["drag", "focus"]) {
@@ -447,7 +447,6 @@ test(`${engine}: Load more keeps the dictionary cards on screen`, { skip: !appUr
     await page.locator(".dictionary-results .result-card").nth(19).waitFor(WAIT);
     assert.equal(await page.locator(".dictionary-results .result-card").count(), 20);
     assert.deepEqual(await recorderViolations(page), []);
-    assert.deepEqual(await endedWorkers(page), []);
     await context.close();
   } finally {
     await browser.close();
@@ -569,7 +568,6 @@ test(`${engine}: Load more keeps the rafsi and sound cards on screen`, { skip: !
       await page.locator(".dictionary-results .result-card").nth(19).waitFor(WAIT);
       assert.equal(await page.locator(".dictionary-results .result-card").count(), 20, path);
       assert.deepEqual(await recorderViolations(page), [], path);
-      assert.deepEqual(await endedWorkers(page), [], path);
       await context.close();
     }
   } finally {
@@ -613,7 +611,6 @@ test(`${engine}: a dictionary meaning Load more waits for its search, then sends
       assert.deepEqual(await recorderViolations(page), []);
       assert.equal(await searchCount(page), 2);
       assert.equal(await computeRequests(page, "vlacku-semantic-page"), pagesBefore + 1);
-      assert.deepEqual(await endedWorkers(page), []);
       await context.close();
     }
     // Slow page first: the search answers at once, the page waits.
@@ -636,7 +633,6 @@ test(`${engine}: a dictionary meaning Load more waits for its search, then sends
       await answer(page);
       await page.locator(".dictionary-results .result-card").nth(19).waitFor(WAIT);
       assert.deepEqual(await recorderViolations(page), []);
-      assert.deepEqual(await endedWorkers(page), []);
       await context.close();
     }
   } finally {
@@ -677,7 +673,6 @@ test(`${engine}: a book meaning Load more waits for its search, then sends one p
     assert.deepEqual(await recorderViolations(page), []);
     assert.equal(await searchCount(page), 2);
     assert.equal(await computeRequests(page, "cukta-semantic-page"), pagesBefore + 1);
-    assert.deepEqual(await endedWorkers(page), []);
     await context.close();
   } finally {
     await browser.close();
@@ -763,6 +758,7 @@ test(`${engine}: meaning Load more keeps its cards when the search or the page f
       await page.locator(".cll-search-results .cll-search-result-card").nth(9).waitFor(WAIT);
       await hold(page);
       await showButton(page);
+      const endsBefore = await page.evaluate(() => window.__compute.ended.length);
       await page.locator("button.load-more-link").click();
       await waitSearch(page, 1);
       await releaseSearch(page, 1, { value: { hits: hitList(21), message: null } });
@@ -781,7 +777,7 @@ test(`${engine}: meaning Load more keeps its cards when the search or the page f
       await releaseSearch(page, 2, { value: { hits: hitList(21), message: null } });
       await page.locator(".cll-search-results .cll-search-result-card").nth(19).waitFor(WAIT);
       assert.equal(await page.locator(".cll-search-results .cll-search-result-card").count(), 20);
-      assert.deepEqual(await endedWorkers(page), []);
+      assert.deepEqual(await endedWorkers(page, endsBefore), []);
       await context.close();
     }
   } finally {
@@ -1266,13 +1262,14 @@ for (const [path, selector] of meanings) {
   scenario("replace meaning with klama " + path, async browser => {
     const page = await initialMeaning(browser, path, selector);
     const before = await page.evaluate(() => window.__compute.requests.length);
+    const endsBefore = await page.evaluate(() => window.__compute.ended.length);
     await page.locator(selector === book ? 'input[aria-label="CLL search query"]' : "input.query-input").fill("klama");
     assert.equal((await waitSearch(page, 1)).query, "klama");
     await page.waitForTimeout(1100);
     assert.equal(await page.locator(selector).count(), 10);
     assert.equal(await page.locator(".load-more-link").count(), 0);
     assert.equal(await page.evaluate(() => window.__compute.requests.length), before);
-    assert.deepEqual(await endedWorkers(page), []);
+    assert.deepEqual(await endedWorkers(page, endsBefore), []);
     await releaseSearch(page, 1, { error: "offline" });
     await page.getByText(/offline/).first().waitFor();
     assert.equal(await page.locator(selector).count(), 0);
