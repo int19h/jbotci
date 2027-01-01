@@ -591,21 +591,39 @@ impl Name {
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn needs_words(&self) -> bool {
-        if matches!(ReservedNotation::for_text(&self.text()), Some(notation) if notation != ReservedNotation::Logarithm)
+        // A single Latin letter is italic; numeral digits and constants e,
+        // i and D are upright. Multi-letter names are upright in the writers.
+        let italic_latin = self.rest.is_empty()
+            && matches!(
+                self.first.as_data(),
+                LetterData::Single(base) if matches!(base.stem, Stem::Simple(Base::Latin(_)))
+            );
+        if matches!(
+            ReservedNotation::for_text(&self.text()),
+            Some(
+                ReservedNotation::Pi
+                    | ReservedNotation::Phi
+                    | ReservedNotation::Aleph
+                    | ReservedNotation::Infinity
+            )
+        ) || (!italic_latin
+            && matches!(
+                ReservedNotation::for_text(&self.text()),
+                Some(
+                    ReservedNotation::Hexadecimal
+                        | ReservedNotation::Logarithm
+                        | ReservedNotation::Exponential
+                        | ReservedNotation::Imaginary
+                        | ReservedNotation::Derivative
+                )
+            ))
         {
             return true;
         }
         let collides = |letter: &Letter| match letter.as_data() {
             LetterData::Group(_) => true,
-            LetterData::Single(base) => ambiguous_greek_capital(*base),
-            LetterData::Marked { base, marks } => {
+            LetterData::Single(base) | LetterData::Marked { base, .. } => {
                 ambiguous_greek_capital(*base)
-                    || marks.iter().any(|mark| {
-                        Mark::ALL
-                            .iter()
-                            .take_while(|other| *other != mark)
-                            .any(|other| other.glyph() == mark.glyph())
-                    })
             }
         };
         collides(&self.first)
