@@ -6842,3 +6842,5 @@ mod tests {
                 .any(|expectation| expectation.reason.construct() == construct)
     }
 }
+
+// CI timing trial for issue 1592.
