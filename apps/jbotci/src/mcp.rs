@@ -472,4 +472,4 @@ pub fn run_gimfihi(
     )
 }
 
-mod stdio;
+pub(super) mod stdio;

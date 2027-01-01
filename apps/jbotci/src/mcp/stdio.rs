@@ -1,7 +1,7 @@
 //! Framing and session dispatch for the local MCP transport.
-#![allow(dead_code)]
 use super::{Dispatch, JsonRpcMessage, dispatch, json_rpc_error, json_rpc_success, read_resource};
-use bityzba::{invariant, requires};
+use bityzba::{invariant, new, requires};
+use jbotci_gentufa::GentufaRenderLimits;
 use serde_json::Value;
 use std::io::{self, BufRead, Write};
 
@@ -226,8 +226,10 @@ fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<usiz
 #[requires(true)]
 #[ensures(true)]
 fn write_reply(writer: &mut impl Write, value: &Value) -> io::Result<()> {
-    serde_json::to_writer(&mut *writer, value)?;
-    writer.write_all(b"\n")?;
+    writer.write_all(&encode_reply(
+        value.get("id").unwrap_or(&Value::Null),
+        value,
+    )?)?;
     writer.flush()
 }
 
@@ -352,9 +354,193 @@ where
     result
 }
 
+const MAX_REPLY: usize = 16 * 1024 * 1024;
+const TOO_LARGE: &str = "Result too large. Request less text, fewer results or a smaller diagram.";
+const MISSING_DATA: &str = "Local meaning search needs a compatible embedding model and index. To install them, run `jbotci setup --embedding` separately. Setup may download data. For a literal lookup use mode \"word\".";
+
+#[invariant(true)]
+#[derive(serde::Serialize)]
+struct ToolReply<'a> {
+    jsonrpc: &'static str,
+    id: &'a Value,
+    result: super::content::ToolPayloadView<'a>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn encode_reply<T: serde::Serialize>(id: &Value, value: &T) -> io::Result<Vec<u8>> {
+    encode_reply_with_limit(id, value, MAX_REPLY)
+}
+
+#[requires(max_bytes > 1)]
+#[ensures(true)]
+fn encode_reply_with_limit<T: serde::Serialize>(
+    id: &Value,
+    value: &T,
+    max_bytes: usize,
+) -> io::Result<Vec<u8>> {
+    use jbotci_output::budget::{ByteLimit, bounded_json};
+    let limit = ByteLimit::new(max_bytes - 1).unwrap();
+    let mut bytes = bounded_json(value, limit)
+        .or_else(|_| bounded_json(&json_rpc_error(id.clone(), -32603, TOO_LARGE), limit))
+        .map_err(|_| io::Error::other("MCP reply too large"))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn execute_tool(
+    job: Job,
+    token: jbotci_interrupt::CancellationToken,
+    service: &mut Option<crate::ToolEmbeddingSearchService>,
+) -> io::Result<Vec<u8>> {
+    use super::{ToolCall, ToolCallParams, content::ToolPayloadView, decode_tool};
+    use crate::ToolExecutionContext;
+    use jbotci_output::budget::{ByteLimit, RenderLimits};
+    let invalid = || json_rpc_error(job.id.clone(), -32602, "Invalid tool parameters");
+    let Some(params) = job.params else {
+        return encode_reply(&job.id, &invalid());
+    };
+    if params
+        .get("name")
+        .and_then(Value::as_str)
+        .is_none_or(|name| name.trim().is_empty())
+        || params
+            .get("arguments")
+            .is_some_and(|args| !args.is_object())
+    {
+        return encode_reply(&job.id, &invalid());
+    }
+    let Ok(params) = serde_json::from_value::<ToolCallParams>(params) else {
+        return encode_reply(&job.id, &invalid());
+    };
+    let params = params.into_data();
+    let Some(Ok(call)) = decode_tool(&params.name, params.arguments) else {
+        return encode_reply(&job.id, &invalid());
+    };
+    let semantic = match &call {
+        ToolCall::Cukta(request) => request.uses_semantic_search(),
+        ToolCall::Vlacku(request) => request.uses_semantic_search(),
+        _ => false,
+    };
+    if semantic && service.is_none() && !token.is_cancelled() {
+        *service =
+            crate::ToolEmbeddingSearchService::load(crate::DEFAULT_MODEL_KEY, None, None).ok();
+    }
+    let mut context = match (semantic, service.as_mut()) {
+        (true, Some(service)) => ToolExecutionContext::with_embedding_search(service),
+        (true, None) => ToolExecutionContext::embedding_search_unavailable(MISSING_DATA.to_owned()),
+        _ => ToolExecutionContext::stateless(),
+    };
+    let bytes = ByteLimit::new(MAX_REPLY - 1).unwrap();
+    let limits = crate::ToolExecutionLimits {
+        render: RenderLimits::new(bytes, bytes),
+        entries: std::num::NonZeroUsize::MAX,
+        jvozba: jbotci_jvozba::JvozbaBuildLimits::unlimited(),
+        diagram: new!(GentufaRenderLimits {
+            max_blocks: usize::MAX,
+            max_columns: usize::MAX,
+            max_pixels: 8_000_000,
+            max_bytes: MAX_REPLY - 1,
+        }),
+    };
+    let result = match call {
+        ToolCall::Cukta(request) => {
+            crate::run_tool_cukta_with_limits(request, Some(&mut context), &limits, &token)
+        }
+        ToolCall::Vlacku(request) => crate::run_tool_vlacku_with_notation_and_limits(
+            request,
+            Some(&mut context),
+            &limits,
+            &token,
+            jbotci_output::PlaceNotation::Model,
+        ),
+        ToolCall::Jvozba(request) => crate::run_tool_jvozba_with_limits(request, &limits, &token),
+        ToolCall::Vlasei(request) => crate::run_tool_vlasei_with_limits(request, &limits, &token),
+        ToolCall::Gentufa(request) => super::run_gentufa(request, &limits, &token),
+        ToolCall::Gimfihi(request) => super::run_gimfihi(request, &limits, &token),
+    };
+    let message;
+    let payload = match &result {
+        Ok(output) => ToolPayloadView::Output(output),
+        Err(error) => {
+            message = error.to_string();
+            ToolPayloadView::Error {
+                message: &message,
+                code: None,
+            }
+        }
+    };
+    encode_reply(
+        &job.id,
+        &ToolReply {
+            jsonrpc: "2.0",
+            id: &job.id,
+            result: payload,
+        },
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn run() -> anyhow::Result<()> {
+    std::panic::set_hook(Box::new(|_| {}));
+    thread_local! {
+        static SERVICE: std::cell::RefCell<Option<crate::ToolEmbeddingSearchService>> = const { std::cell::RefCell::new(None) };
+    }
+    drive(
+        io::BufReader::new(io::stdin()),
+        io::stdout(),
+        |job, token| SERVICE.with(|service| execute_tool(job, token, &mut service.borrow_mut())),
+    )
+    .map_err(|_| anyhow::anyhow!("MCP transport failed"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tool_runner_and_response_budget() {
+        let source = jbotci_interrupt::CancellationSource::new();
+        let mut service = None;
+        let job = Job {
+            id: serde_json::json!(5),
+            params: Some(serde_json::json!({"name":"vlacku","arguments":{"query":"klama"}})),
+        };
+        let bytes = execute_tool(job, source.token(), &mut service).unwrap();
+        let result: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["id"], 5);
+        assert!(
+            result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("x2")
+        );
+        assert!(service.is_none());
+        let job = Job {
+            id: serde_json::json!(6),
+            params: Some(serde_json::json!({"name":"vlacku","arguments":[]})),
+        };
+        let bytes = execute_tool(job, source.token(), &mut service).unwrap();
+        let result: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["error"]["code"], -32602);
+        let id = serde_json::json!(7);
+        let result = json_rpc_success(id.clone(), serde_json::json!({"text":"a".repeat(300)}));
+        let exact = serde_json::to_vec(&result).unwrap().len() + 1;
+        assert_eq!(
+            encode_reply_with_limit(&id, &result, exact).unwrap().len(),
+            exact
+        );
+        let overflow: Value =
+            serde_json::from_slice(&encode_reply_with_limit(&id, &result, exact - 1).unwrap())
+                .unwrap();
+        assert_eq!(overflow["id"], id);
+        assert_eq!(overflow["error"]["message"], TOO_LARGE);
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
