@@ -24,6 +24,12 @@ use bityzba::{ensures, expensive_invariant, invariant, new, requires};
 use tokio::sync::oneshot;
 use tower::Service;
 
+// The typed router removes the request ID before it calls the handler.
+// Scope the ID to the request future so concurrent traces stay separate.
+tokio::task_local! {
+    pub(super) static COMPLETION_TRACE_ID: NumberOrString;
+}
+
 /// One cancel slot for one request id.
 ///
 /// The token identifies that request.
@@ -208,6 +214,9 @@ where
         let Some((cancel, guard)) = self.register_cancel(req.id.clone()) else {
             return Box::pin(async { Err(cancel_tokens_exhausted_response()) });
         };
+        let trace_id = (req.method == "textDocument/completion"
+            && std::env::var_os("JBOTCI_TRACE_COMPLETION").is_some())
+        .then(|| req.id.clone());
         let inner = self.service.call(req);
         Box::pin(async move {
             // The guard stays in this future.
@@ -220,10 +229,16 @@ where
                     Err(_) => std::future::pending::<()>().await,
                 }
             };
+            let response = async move {
+                match trace_id {
+                    Some(id) => COMPLETION_TRACE_ID.scope(id, inner).await,
+                    None => inner.await,
+                }
+            };
             tokio::select! {
                 biased;
                 () = cancel_requested => Err(cancelled_response()),
-                result = inner => result,
+                result = response => result,
             }
         })
     }
