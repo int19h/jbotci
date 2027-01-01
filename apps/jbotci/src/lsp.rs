@@ -30,6 +30,7 @@ use jbotci_diagnostics::{
     Diagnostic as JbotciDiagnostic, DiagnosticPhase, DiagnosticSeverity as JbotciSeverity,
     diagnostic_text_segments_text,
 };
+use jbotci_ide::session::{AnalysisIdentity, AnalysisPhase, JobResult};
 use jbotci_ide::{
     COMPLETION_GRAMMAR_TIME_LIMIT, CompletionCancellationToken, CompletionDocumentationHandle,
     CompletionItem as JbotciCompletion, CompletionKind, CompletionResult, CompletionResultData,
@@ -222,17 +223,6 @@ struct DocumentTable {
     next_epoch: u64,
 }
 
-/// The epoch and the generation of one analysis.
-///
-/// A second open uses a new epoch.
-/// An edit uses the next generation in the same epoch.
-#[invariant(*epoch > 0 && *generation > 0)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AnalysisIdentity {
-    epoch: u64,
-    generation: u64,
-}
-
 /// The open revision a feature request captured at dispatch.
 ///
 /// The capture stores the address, the analysis identity, and the version.
@@ -409,7 +399,9 @@ struct DocumentRevision {
 /// The tree belongs to the current revision and has the same text as the index.
 /// Current diagnostics have the same text as `text_index`.
 /// `revision` keeps the identity, the version, and the diagnostics together.
-/// The failure flag, the watches, and the pending analysis accept every value.
+/// A terminal job owns no task. A ready job has both a tree and a report.
+#[invariant(phase.running() || pending_analysis.is_none())]
+#[invariant(*phase != AnalysisPhase::Ready || (revision.latest_diagnostics.is_some() && confirmed_snapshot.is_some()))]
 #[invariant(match confirmed_snapshot.as_ref() {
     Some(snapshot) => snapshot.version == i64::from(revision.version),
     None => true,
@@ -428,18 +420,15 @@ struct DocumentState {
     confirmed_snapshot: Option<Arc<DocumentSnapshot>>,
     /// During debounce each receiver represents a live request for the tree.
     confirmed: watch::Sender<()>,
-    /// Dropping this sender wakes pulls when preparation ends, even without a report.
-    preparation: Option<watch::Sender<()>>,
+    /// Wakes pulls when preparation finishes, even without a report.
+    preparation: watch::Sender<()>,
     /// Wakes the debounce of this generation.
     ///
     /// A feature request calls `notify_one`, even before preparation ends.
     /// The analysis task races that signal against the 200 ms deadline.
     /// The next edit, reopen, or close installs a new signal.
     demand: Arc<Notify>,
-    /// This generation ended before confirmation.
-    ///
-    /// A newer edit clears this flag.
-    analysis_failed: bool,
+    phase: AnalysisPhase,
     pending_analysis: Option<PendingAnalysis>,
 }
 
@@ -465,6 +454,33 @@ impl PendingAnalysis {
     fn cancel(self) {
         self.task.abort();
         self.cancellation.cancel();
+    }
+}
+
+impl DocumentStateData {
+    #[requires(self.revision.latest_diagnostics.is_none())]
+    #[requires(snapshot.version == i64::from(self.revision.version))]
+    #[ensures(ret.identity == self.revision.identity && ret.version == self.revision.version)]
+    fn install_report(
+        &mut self,
+        snapshot: Arc<DiagnosticSnapshot>,
+        phase: PublishedDiagnosticPhase,
+    ) -> Arc<PublishedDiagnostics> {
+        let identity = self.revision.identity;
+        let version = self.revision.version;
+        let report = Arc::new(new!(PublishedDiagnostics {
+            result_id: diagnostic_result_id(identity.epoch, identity.generation, version),
+            identity,
+            version,
+            phase,
+            snapshot,
+        }));
+        self.revision = new!(DocumentRevision {
+            identity,
+            version,
+            latest_diagnostics: Some(Arc::clone(&report)),
+        });
+        report
     }
 }
 
@@ -653,10 +669,8 @@ impl DocumentStore {
                     pending.cancel();
                 }
                 let (confirmed, _) = watch::channel(());
-                let identity = new!(AnalysisIdentity {
-                    epoch,
-                    generation: 1,
-                });
+                let (preparation, _) = watch::channel(());
+                let identity = AnalysisIdentity::open(epoch);
                 data.documents.insert(
                     uri.clone(),
                     new!(DocumentState {
@@ -668,9 +682,9 @@ impl DocumentStore {
                         }),
                         confirmed_snapshot: None,
                         confirmed,
-                        preparation: Some(watch::channel(()).0),
+                        preparation,
                         demand: Arc::new(Notify::new()),
-                        analysis_failed: false,
+                        phase: AnalysisPhase::Preparing,
                         pending_analysis: None,
                     }),
                 );
@@ -699,25 +713,20 @@ impl DocumentStore {
         + 'static,
     ) -> bool {
         let identity = self.edit_documents(|data| {
-            let (epoch, generation, next_index) =
-                {
-                    let Some(document) = data.documents.get(uri) else {
-                        return None;
-                    };
-                    if version <= document.revision.version {
-                        return None;
-                    }
-                    let Some(next_index) =
-                        apply_content_changes(&document.text_index, changes, encoding)
-                    else {
-                        return None;
-                    };
-                    let generation =
-                        document.revision.identity.generation.checked_add(1).expect(
-                            "strictly increasing i32 versions cannot exhaust a u64 generation",
-                        );
-                    (document.revision.identity.epoch, generation, next_index)
+            let (identity, next_index) = {
+                let Some(document) = data.documents.get(uri) else {
+                    return None;
                 };
+                if version <= document.revision.version {
+                    return None;
+                }
+                let Some(next_index) =
+                    apply_content_changes(&document.text_index, changes, encoding)
+                else {
+                    return None;
+                };
+                (document.revision.identity.edited(), next_index)
+            };
             let document = data
                 .documents
                 .remove(uri)
@@ -728,16 +737,16 @@ impl DocumentStore {
                 }
                 state.text_index = next_index;
                 state.revision = new!(DocumentRevision {
-                    identity: new!(AnalysisIdentity { epoch, generation }),
+                    identity,
                     version,
                     latest_diagnostics: None,
                 });
-                state.analysis_failed = false;
+                state.phase = AnalysisPhase::Preparing;
                 state.confirmed_snapshot = None;
                 // Dropping the old senders wakes the retired requests. Their
                 // subscriptions must never count as demand for this edit.
                 state.demand = Arc::new(Notify::new());
-                state.preparation = Some(watch::channel(()).0);
+                state.preparation = watch::channel(()).0;
                 state.confirmed = watch::channel(()).0;
             });
             let identity = document.revision.identity;
@@ -907,10 +916,9 @@ impl DocumentStore {
             cancellation,
         };
         let rejected = self.edit_documents(|data| {
-            let current = data
-                .documents
-                .get(&uri)
-                .is_some_and(|document| document.revision.identity == identity);
+            let current = data.documents.get(&uri).is_some_and(|document| {
+                document.revision.identity == identity && document.phase.running()
+            });
             if !current {
                 return Some(pending);
             }
@@ -938,13 +946,15 @@ impl DocumentStore {
     ) -> Option<(LineIndex, i32, Arc<Notify>)> {
         let table = self.lock_documents();
         let document = table.documents.get(uri)?;
-        (document.revision.identity == identity).then(|| {
-            (
-                document.text_index.clone(),
-                document.revision.version,
-                Arc::clone(&document.demand),
-            )
-        })
+        (document.revision.identity == identity && document.phase == AnalysisPhase::Preparing).then(
+            || {
+                (
+                    document.text_index.clone(),
+                    document.revision.version,
+                    Arc::clone(&document.demand),
+                )
+            },
+        )
     }
 
     #[requires(report.as_ref().is_none_or(|snapshot| snapshot.version == i64::from(version)))]
@@ -959,32 +969,26 @@ impl DocumentStore {
     ) -> bool {
         let accepted = self.edit_documents(|data| {
             let document = data.documents.get(uri)?;
-            if document.revision.identity != identity || document.revision.version != version {
+            if document.revision.version != version {
                 return None;
             }
+            let phase = document.phase.advance(
+                document.revision.identity,
+                identity,
+                JobResult::Prepared,
+            )?;
             let document = data.documents.remove(uri).expect("current document");
             data.documents.insert(
                 uri.clone(),
                 document.edit(|state| {
+                    state.phase = phase;
                     if let Some(snapshot) = &report {
-                        let publication = Arc::new(new!(PublishedDiagnostics {
-                            result_id: diagnostic_result_id(
-                                identity.epoch,
-                                identity.generation,
-                                version
-                            ),
-                            identity,
-                            version,
-                            phase: PublishedDiagnosticPhase::Morphology,
-                            snapshot: Arc::clone(snapshot),
-                        }));
-                        state.revision = new!(DocumentRevision {
-                            identity,
-                            version,
-                            latest_diagnostics: Some(publication),
-                        });
+                        state.install_report(
+                            Arc::clone(snapshot),
+                            PublishedDiagnosticPhase::Morphology,
+                        );
                     }
-                    state.preparation = None;
+                    state.preparation.send_replace(());
                 }),
             );
             Some(())
@@ -1016,50 +1020,34 @@ impl DocumentStore {
         snapshot: Arc<DocumentSnapshot>,
     ) -> Option<Arc<PublishedDiagnostics>> {
         self.edit_documents(|data| {
-            let current = data.documents.get(uri).is_some_and(|document| {
-                document.revision.identity == identity && document.revision.version == version
-            });
-            if !current {
+            let document = data.documents.get(uri)?;
+            if document.revision.version != version {
                 return None;
             }
-            if data.documents[uri].revision.latest_diagnostics.is_some() {
-                // A final morphology report already covers this revision. Only the tree is new.
-                let document = data.documents.remove(uri).expect("current document");
-                data.documents.insert(
-                    uri.clone(),
-                    document.edit(|state| {
-                        state.confirmed_snapshot = Some(snapshot);
-                        state.confirmed.send_replace(());
-                        state.pending_analysis = None;
-                    }),
-                );
-                return None;
-            }
-            let diagnostics = Arc::new(DiagnosticSnapshot::from_confirmed(&snapshot));
-            let publication = Arc::new(new!(PublishedDiagnostics {
-                result_id: diagnostic_result_id(identity.epoch, identity.generation, version,),
+            let phase = document.phase.advance(
+                document.revision.identity,
                 identity,
-                version,
-                phase: PublishedDiagnosticPhase::Confirmed,
-                snapshot: diagnostics,
-            }));
-            let document = data
-                .documents
-                .remove(uri)
-                .expect("the document stays open until confirmation is stored");
-            let document = document.edit(|state| {
-                state.confirmed_snapshot = Some(snapshot);
-                state.confirmed.send_replace(());
-                state.revision = new!(DocumentRevision {
-                    identity,
-                    version,
-                    latest_diagnostics: Some(Arc::clone(&publication)),
-                });
-                state.analysis_failed = false;
-                state.pending_analysis = None;
-            });
-            data.documents.insert(uri.clone(), document);
-            Some(publication)
+                JobResult::Confirmed,
+            )?;
+            let document = data.documents.remove(uri).expect("current document");
+            let mut publication = None;
+            data.documents.insert(
+                uri.clone(),
+                document.edit(|state| {
+                    state.phase = phase;
+                    state.pending_analysis = None;
+                    // A final morphology report already covers this revision.
+                    if state.revision.latest_diagnostics.is_none() {
+                        publication = Some(state.install_report(
+                            Arc::new(DiagnosticSnapshot::from_confirmed(&snapshot)),
+                            PublishedDiagnosticPhase::Confirmed,
+                        ));
+                    }
+                    state.confirmed_snapshot = Some(snapshot);
+                    state.confirmed.send_replace(());
+                }),
+            );
+            publication
         })
     }
 
@@ -1078,10 +1066,14 @@ impl DocumentStore {
             let Some(document) = data.documents.remove(uri) else {
                 return;
             };
-            if document.revision.identity != identity {
+            let Some(phase) =
+                document
+                    .phase
+                    .advance(document.revision.identity, identity, JobResult::Failed)
+            else {
                 data.documents.insert(uri.clone(), document);
                 return;
-            }
+            };
             if document.revision.latest_diagnostics.is_none()
                 && let Some(client) = &self.push_failures
             {
@@ -1102,10 +1094,10 @@ impl DocumentStore {
             }
             let document = document.edit(|state| {
                 state.pending_analysis = None;
-                state.analysis_failed = true;
+                state.phase = phase;
                 // `send_replace` wakes a waiter when the value is already the signal.
                 state.confirmed.send_replace(());
-                state.preparation = None;
+                state.preparation.send_replace(());
             });
             data.documents.insert(uri.clone(), document);
         });
@@ -1160,15 +1152,19 @@ impl DocumentStore {
         let Some(document) = table.documents.get(&target.uri) else {
             return BoundPoll::Stale;
         };
-        if document.revision.identity != target.identity {
+        if document.revision.identity != target.identity
+            || document.revision.version != target.version
+        {
             return BoundPoll::Stale;
         }
-        if document.analysis_failed {
+        if document.phase == AnalysisPhase::Failed {
             return BoundPoll::Failed;
         }
-        if let Some(snapshot) = document.confirmed_snapshot.as_ref()
-            && snapshot.version == i64::from(target.version)
-        {
+        if document.phase == AnalysisPhase::Ready {
+            let snapshot = document
+                .confirmed_snapshot
+                .as_ref()
+                .expect("ready job owns a tree");
             let invalidation = subscribe_when_ready.then(|| document.confirmed.subscribe());
             return BoundPoll::Ready {
                 snapshot: Arc::clone(snapshot),
@@ -1269,11 +1265,11 @@ impl DocumentStore {
                 if let Some(report) = &document.revision.latest_diagnostics {
                     return DocumentWait::Ready(Arc::clone(report));
                 }
-                if document.analysis_failed {
+                if document.phase == AnalysisPhase::Failed {
                     return DocumentWait::Failed;
                 }
-                if let Some(preparation) = &document.preparation {
-                    preparation.subscribe()
+                if document.phase == AnalysisPhase::Preparing {
+                    document.preparation.subscribe()
                 } else {
                     // Only a pull that still lacks a report needs the tree.
                     document.demand.notify_one();
@@ -2790,6 +2786,7 @@ mod tests {
         snapshot: Option<Arc<DocumentSnapshot>>,
     ) -> Result<DocumentState, DocumentStateInvariantError> {
         let (confirmed, _) = watch::channel(());
+        let (preparation, _) = watch::channel(());
         bityzba::try_new!(DocumentState {
             text_index: LineIndex::new(Arc::from("coi")),
             revision: new!(DocumentRevision {
@@ -2802,9 +2799,9 @@ mod tests {
             }),
             confirmed_snapshot: snapshot,
             confirmed,
-            preparation: Some(watch::channel(()).0),
+            preparation,
             demand: Arc::new(Notify::new()),
-            analysis_failed: false,
+            phase: AnalysisPhase::Preparing,
             pending_analysis: None,
         })
     }
@@ -2870,6 +2867,7 @@ mod tests {
         latest_diagnostics: Option<Arc<PublishedDiagnostics>>,
     ) -> Result<DocumentState, DocumentStateInvariantError> {
         let (confirmed, _) = watch::channel(());
+        let (preparation, _) = watch::channel(());
         bityzba::try_new!(DocumentState {
             text_index: LineIndex::new(Arc::from(text)),
             revision: new!(DocumentRevision {
@@ -2882,9 +2880,9 @@ mod tests {
             }),
             confirmed_snapshot: snapshot,
             confirmed,
-            preparation: Some(watch::channel(()).0),
+            preparation,
             demand: Arc::new(Notify::new()),
-            analysis_failed: false,
+            phase: AnalysisPhase::Preparing,
             pending_analysis: None,
         })
     }
@@ -3311,7 +3309,7 @@ mod tests {
         {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
-            assert!(!document.analysis_failed);
+            assert!(document.phase != AnalysisPhase::Failed);
             assert!(document.confirmed_snapshot.is_none());
             assert!(document.revision.latest_diagnostics.is_none());
         }
@@ -3398,7 +3396,7 @@ mod tests {
             let failed = {
                 let table = store.documents.lock().expect("document store poisoned");
                 let document = table.documents.get(&uri).expect("the document stays open");
-                document.analysis_failed
+                document.phase == AnalysisPhase::Failed
             };
             if failed {
                 break;
@@ -3586,7 +3584,7 @@ mod tests {
         {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
-            assert!(!document.analysis_failed);
+            assert!(document.phase != AnalysisPhase::Failed);
             assert!(document.revision.latest_diagnostics.is_none());
             assert!(document.confirmed_snapshot.is_none());
         }
@@ -3608,7 +3606,10 @@ mod tests {
         {
             let table = store.documents.lock().expect("document store poisoned");
             let document = table.documents.get(&uri).expect("open document");
-            assert!(!document.analysis_failed, "the failure has not happened");
+            assert!(
+                document.phase != AnalysisPhase::Failed,
+                "the failure has not happened"
+            );
             assert!(document.confirmed_snapshot.is_none());
             let published = document
                 .revision
@@ -6017,6 +6018,54 @@ mod tests {
                 .expect_err("pending pull cannot follow a reopen"),
         );
         assert_empty_diagnostic_report(closed.await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_terminal_job_rejects_late_results() {
+        let store = DocumentStore::new();
+        let uri = Url::parse("file:///late.jbo").unwrap();
+        let open = |text: &str| {
+            store.open(
+                uri.clone(),
+                text.into(),
+                1,
+                no_diagnostics_publisher(),
+                PreparedDocumentAnalysis::prepare_indexed,
+            );
+            store.feature_target(&uri).unwrap()
+        };
+        let old = open("mi klama");
+        let DocumentWait::Ready(first) = store.snapshot_for_features(&old).await else {
+            panic!()
+        };
+        assert!(store.close(&uri));
+        let current = open("do klama");
+        let DocumentWait::Ready(second) = store.snapshot_for_features(&current).await else {
+            panic!()
+        };
+        store.note_analysis_failure(&uri, old.identity);
+        assert!(
+            store
+                .store_confirmation(&uri, old.identity, 1, first)
+                .is_none()
+        );
+        assert!(matches!(store.classify_bound(&old), DocumentWait::Stale));
+        assert!(matches!(
+            store.classify_bound(&current),
+            DocumentWait::Ready(())
+        ));
+        store.note_analysis_failure(&uri, current.identity);
+        assert!(matches!(
+            store.classify_bound(&current),
+            DocumentWait::Ready(())
+        ));
+        assert!(
+            store
+                .store_confirmation(&uri, current.identity, 1, second)
+                .is_none()
+        );
     }
 
     #[tokio::test(start_paused = true)]

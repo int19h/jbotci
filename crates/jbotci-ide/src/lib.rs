@@ -3,6 +3,7 @@
 //! Transport-agnostic analysis snapshots for editor and indexing integrations.
 
 mod line_index;
+pub mod session;
 mod snapshot;
 
 pub use line_index::{
