@@ -2086,22 +2086,15 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 )
             }
             generated::TanruUnitAtomBaseSyntax::AbstractionTanruUnit(unit) => {
-                let propagation = if generated_abstraction_is_property(unit) {
-                    let inner = self.analyze_subbridi_frame_with_initial_place(
-                        &unit.subbridi,
-                        NextPlace::FIRST,
-                    );
-                    propagation_forward(inner)
-                } else {
-                    self.walk_node(&unit.subbridi);
-                    propagation_none()
-                };
+                // CLL §§11.4 and 11.13 give ka one place for the property.
+                // Its parameters belong to the body, which has its own places.
+                self.walk_node(&unit.subbridi);
                 self.add_frame(
                     self.raw_for_node(unit),
                     PlaceFrameKind::Abstraction,
                     None,
                     Some(TanruUnitNodeId(self.raw_for_node(unit))),
-                    propagation,
+                    propagation_none(),
                 )
             }
         }
@@ -7381,12 +7374,6 @@ fn generated_fa_place_slot<F>(fa: &WithFreeModifiers<Token, F>) -> Option<PlaceS
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_abstraction_is_property(abstraction: &generated::AbstractionTanruUnitSyntax) -> bool {
-    abstraction.nu.value.cmavo() == Some(Cmavo::Ka)
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn next_generated_place_after_common_terms(
     start: NextPlace,
     terms: &[Arc<generated::TermSyntax>],
@@ -8683,6 +8670,117 @@ mod tests {
                     && matches!(assignment.slot, FixturePlaceSlot::Numbered { place: 2 })
             }));
         });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn places_for(input: &str) -> ReferenceFixtureProjection {
+        let syntax = parse_generated_syntax(input);
+        analyze_generated_references(&syntax, &jbotci_interrupt::CancellationToken::never())
+            .unwrap()
+            .fixture_projection()
+    }
+
+    #[requires(!node.is_empty())]
+    #[ensures(true)]
+    fn assert_places(
+        input: &str,
+        projection: &ReferenceFixtureProjection,
+        kind: PlaceFrameKind,
+        node: &str,
+        expected: &[(&str, u8)],
+    ) {
+        let span = nth_span_key(input, node, 0);
+        let frame = projection
+            .frames
+            .iter()
+            .find(|f| f.kind == kind && f.node == span)
+            .unwrap_or_else(|| panic!("missing {kind:?} {node} in {input}"));
+        let mut actual: Vec<_> = projection
+            .assignments
+            .iter()
+            .filter(|a| a.frame == frame.index)
+            .map(|a| {
+                (
+                    a.sumti.offset,
+                    &input[a.sumti.offset..a.sumti.offset + a.sumti.length],
+                    &a.slot,
+                )
+            })
+            .collect();
+        actual.sort_by_key(|entry| entry.0);
+        assert_eq!(actual.len(), expected.len(), "{input} {node} {actual:?}");
+        for ((_, text, slot), (word, place)) in actual.into_iter().zip(expected) {
+            assert_eq!(text, *word, "{input} {node}");
+            assert_eq!(
+                *slot,
+                FixturePlaceSlot::Numbered { place: *place },
+                "{input} {node}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ka_keeps_outer_arguments_out_of_its_body() {
+        use PlaceFrameKind::{Abstraction, TanruUnit};
+        for (input, ka, outer, inner) in [
+            (
+                "ko'a ka mi djica ti",
+                "ka mi djica ti",
+                &[("ko'a", 1)][..],
+                "ti",
+            ),
+            (
+                "ti ka mi djica ce'u kei tu",
+                "ka mi djica ce'u kei",
+                &[("ti", 1), ("tu", 2)][..],
+                "ce'u",
+            ),
+        ] {
+            let p = places_for(input);
+            assert_places(input, &p, Abstraction, ka, outer);
+            assert_places(input, &p, TanruUnit, "djica", &[("mi", 1), (inner, 2)]);
+        }
+        for (description, ka, outer, inner) in [
+            (
+                "lo ka ce'u klama kei be do",
+                "ka ce'u klama kei",
+                &[("do", 2)][..],
+                &[("ce'u", 1)][..],
+            ),
+            (
+                "lo ka ce'u klama kei be fa do",
+                "ka ce'u klama kei",
+                &[("do", 1)][..],
+                &[("ce'u", 1)][..],
+            ),
+            (
+                "lo ka ce'u klama be do be'o kei",
+                "ka ce'u klama be do be'o kei",
+                &[][..],
+                &[("ce'u", 1), ("do", 2)][..],
+            ),
+        ] {
+            let input = &format!("mi djica {description}");
+            let p = places_for(input);
+            assert_places(
+                input,
+                &p,
+                TanruUnit,
+                "djica",
+                &[("mi", 1), (description, 2)],
+            );
+            assert_places(input, &p, Abstraction, ka, outer);
+            assert_places(input, &p, TanruUnit, "klama", inner);
+            let edge = p
+                .references
+                .iter()
+                .find(|e| e.kind == ReferenceKind::Cehu)
+                .unwrap();
+            assert_resolved_node(&edge.target, nth_span_key(input, ka, 0));
+        }
     }
 
     /// NUhI children and following BEI links share the existing linked-argument cursor.

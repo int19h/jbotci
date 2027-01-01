@@ -5100,6 +5100,32 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn ka_renders_only_the_places_of_its_body() {
+        for (input, places) in [
+            ("ko'a ka mi djica ti", 2),
+            ("ti ka mi djica ce'u kei tu", 2),
+            ("mi djica lo ka ce'u klama kei be do", 3),
+            ("mi djica lo ka ce'u klama kei be fa do", 3),
+            ("mi djica lo ka ce'u klama be do be'o kei", 4),
+        ] {
+            let output = render_refs(input, false);
+            assert_eq!(output.matches("⟨").count(), places, "{output}");
+            assert!(output.contains("d⟨1⟩→ Cmavo \"mi\""), "{output}");
+            assert!(output.contains("d⟨2⟩→"), "{output}");
+            if input.contains("ce'u") {
+                assert!(output.contains("ce'u₁→ AbstractionTanruUnit"), "{output}");
+                assert!(output.contains("Cmavo \"ce'u\" →ce'u₁"), "{output}");
+            }
+            if input.contains("klama") {
+                assert!(output.contains("k⟨1⟩→ Cmavo \"ce'u\""), "{output}");
+                assert_eq!(output.contains("k⟨2⟩→ Cmavo \"do\""), places == 4);
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn renders_governed_termset_anchor_as_modal_reference() {
         let output = render_refs(
             "la .frank. sanli zu'a nu'i la .djordj. la'u lo mitre be li mu",
