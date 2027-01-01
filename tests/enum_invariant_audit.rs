@@ -3958,6 +3958,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Every view mode, output and gloss choice is a valid request.",
     ),
     (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::ReplaceGentufa",
+        "The test command replaces the fixture result and carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRoute::Host",
         "The test route carries no data.",
     ),
@@ -4240,6 +4244,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::Index",
         "web Cukta page variants are presentation states produced by build_cukta_web_page",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::Loading",
+        "The loading presentation carries display text with no restriction on its contents.",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::MissingSection",

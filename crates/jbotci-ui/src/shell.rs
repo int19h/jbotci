@@ -304,6 +304,7 @@ pub(super) fn AppShell() -> Element {
     #[cfg(target_arch = "wasm32")]
     use_route_timers();
     use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
+    let mut report_dialog = use_context_provider(|| Signal::new(None::<String>));
     let current_route_location = use_route::<JbotciRoute>();
     #[cfg(test)]
     if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<Option<Navigator>>>>() {
@@ -468,6 +469,7 @@ pub(super) fn AppShell() -> Element {
     let gentufa_active_diagnostic = use_signal(|| None::<ActiveDiagnosticTarget>);
     let gentufa_input_diagnostic_tooltip = use_signal(|| None::<DiagnosticInputTooltip>);
     let export_task = use_signal(|| None::<LatestAsyncTask>);
+    let export_failure = use_signal(|| None);
     let mut pending_local_route_writes = use_signal(PendingLocalRouteWrites::default);
 
     let settings_value = *settings.read();
@@ -532,6 +534,7 @@ pub(super) fn AppShell() -> Element {
         gentufa_display,
         reference_hover,
         export_task,
+        export_failure,
         cukta_page,
         cukta_draft_state,
         cukta_committed_state,
@@ -879,7 +882,6 @@ pub(super) fn AppShell() -> Element {
         let mut page_signal = gentufa_page;
         page_signal.with_mut(|page| {
             // Keep the shown result and its source together until the reply arrives.
-            page.state = Some(state.clone());
             page.loading = true;
             page.error = None;
         });
@@ -903,6 +905,8 @@ pub(super) fn AppShell() -> Element {
                 .await;
                 match response {
                     Ok(WebComputeResponse::GentufaPage { result, meta }) => {
+                        cancel_compute_channel(COMPUTE_CHANNEL_EXPORT);
+                        cancel_latest_task(export_task);
                         result_signal.set(GentufaAsyncPageState {
                             state: Some(state),
                             source: Some(IndexedSource::owned(request.text.into())),
@@ -1091,7 +1095,11 @@ pub(super) fn AppShell() -> Element {
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
                     { render_route_page(route_value, route_pages, &base_path, route_find.into_presentation()) }
+
                 }
+            }
+            if let Some(initial) = report_dialog.read().clone() {
+                super::problem_report::ProblemReportDialog { initial, on_dismiss: move |_| { report_dialog.set(None); #[cfg(target_arch = "wasm32")] super::problem_report::restore_report_focus(); } }
             }
             ReferenceTooltipLayer { state: reference_hover, route: route_value, orthography: settings_value.orthography }
         }
@@ -1965,6 +1973,7 @@ pub(super) struct RoutePageSignals {
     pub(super) gentufa_display: Signal<GentufaDisplayState>,
     pub(super) reference_hover: Signal<ReferenceInteractionState>,
     pub(super) export_task: Signal<Option<LatestAsyncTask>>,
+    pub(super) export_failure: Signal<super::gentufa::ExportFailure>,
     pub(super) cukta_page: Signal<CuktaAsyncPageState>,
     pub(super) cukta_draft_state: Signal<CuktaWebState>,
     pub(super) cukta_committed_state: Signal<CuktaWebState>,
@@ -2048,6 +2057,7 @@ pub(super) fn route_find_view(
                     reference_hover: pages.reference_hover,
                     activity: pages.activity,
                     export_task: pages.export_task,
+                    export_failure: pages.export_failure,
                 },
                 GentufaResultValues {
                     diagnostics_open: *pages.gentufa_diagnostics_open.read(),
@@ -2058,17 +2068,54 @@ pub(super) fn route_find_view(
                     result_serial: page.result_serial,
                 },
                 base_path,
+                page.error.as_ref().and_then(|error| {
+                    page.state.as_ref().map(|state| {
+                        super::problem_report::ProblemReport::failure(
+                            base_path,
+                            &WebRoute::Gentufa(state.clone()),
+                            error.clone(),
+                        )
+                    })
+                }),
+                page.state
+                    .as_ref()
+                    .map(|state| WebRoute::Gentufa(state.clone())),
             )
         }
-        AppRoute::Cukta => cukta_main_view(
-            &pages.cukta_page.read().page,
-            pages.cukta_draft_state,
-            pages.cukta_committed_state,
-            pages.pending_cukta_scroll,
-            base_path,
-            orthography,
-            pages.load_more.call(()),
-        ),
+        AppRoute::Cukta => {
+            let page = pages.cukta_page.read();
+            let state = page
+                .state
+                .clone()
+                .unwrap_or_else(|| pages.cukta_committed_state.read().clone());
+            let error = page.error.clone().or_else(|| {
+                page.semantic_reportable
+                    .then(|| match &page.page.page_kind {
+                        CuktaPageKind::Search {
+                            message: Some(message),
+                            ..
+                        } => message.clone(),
+                        _ => "Semantic search failed".to_owned(),
+                    })
+            });
+            let report = error.map(|error| {
+                super::problem_report::ProblemReport::failure(
+                    base_path,
+                    &WebRoute::Cukta(state.clone()),
+                    error,
+                )
+            });
+            cukta_main_view(
+                &page.page,
+                pages.cukta_draft_state,
+                pages.cukta_committed_state,
+                pages.pending_cukta_scroll,
+                base_path,
+                orthography,
+                pages.load_more.call(()),
+                report,
+            )
+        }
     }
 }
 
@@ -2109,9 +2156,7 @@ pub(super) fn render_route_page(
                 }
             }
         }
-        AppRoute::Settings => rsx! {
-            SettingsPage { find }
-        },
+        AppRoute::Settings => rsx! { SettingsPage { find } },
         AppRoute::Cukta => rsx! {
             CuktaPage {
                 cukta_page: pages.cukta_page,
