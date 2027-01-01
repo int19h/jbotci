@@ -6,8 +6,8 @@ use std::sync::Arc;
 use crate::error::ServerErrorCode;
 use axum::body::{Body, Bytes};
 use axum::extract::Extension;
-use axum::http::header::CONTENT_TYPE;
-use axum::http::{Response, StatusCode};
+use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, VARY};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 use base64::display::Base64Display;
 use bityzba::{data, invariant, new, requires};
 use jbotci_cli::{
@@ -119,11 +119,46 @@ struct ToolCallParams {
 
 #[requires(true)]
 #[ensures(true)]
-pub(crate) async fn mcp_get() -> Response<Body> {
-    plain_response(
-        StatusCode::METHOD_NOT_ALLOWED,
-        "MCP Streamable HTTP SSE is not supported by this stateless endpoint.",
-    )
+pub(crate) async fn mcp_get(headers: HeaderMap) -> Response<Body> {
+    let html = headers
+        .get_all(ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| {
+            item.split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+        });
+    let mut response = if html {
+        let page = include_str!("../resources/mcp.html")
+            .replace(
+                "{{LIGHT_LOGO}}",
+                include_str!("../../../crates/jbotci-ui/assets/icons/jbotci.svg"),
+            )
+            .replace(
+                "{{DARK_LOGO}}",
+                include_str!("../../../crates/jbotci-ui/assets/icons/jbotci-dark.svg"),
+            );
+        let mut response = Response::new(Body::from(page));
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    } else {
+        plain_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "MCP Streamable HTTP SSE is not supported by this stateless endpoint.",
+        )
+    };
+    response
+        .headers_mut()
+        .insert(VARY, HeaderValue::from_static("Accept"));
+    response
 }
 
 #[requires(true)]
