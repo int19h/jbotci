@@ -14,10 +14,12 @@ enum State {
 
 #[invariant(::Reply(_) => true)]
 #[invariant(::Tool { .. } => true)]
+#[invariant(::Cancel(_) => true)]
 #[derive(Debug)]
 enum Action {
     Reply(Value),
     Tool { id: Value, params: Option<Value> },
+    Cancel(Value),
     None,
 }
 
@@ -74,6 +76,17 @@ impl Session {
             ));
         }
         if id.is_none() {
+            if method == "notifications/cancelled" {
+                if let Some(request_id) = object.get("params").and_then(|p| p.get("requestId")) {
+                    if request_id.is_string()
+                        || request_id.as_i64().is_some()
+                        || request_id.as_u64().is_some()
+                    {
+                        return Action::Cancel(request_id.clone());
+                    }
+                }
+                return Action::None;
+            }
             if method == "notifications/initialized" && self.state == State::Initializing {
                 self.state = State::Ready;
             }
@@ -123,6 +136,80 @@ impl Session {
     }
 }
 
+#[invariant(true)]
+struct Job {
+    id: Value,
+    params: Option<Value>,
+}
+
+#[invariant(true)]
+struct Active {
+    id: Value,
+    cancellation: jbotci_interrupt::CancellationSource,
+}
+
+#[invariant(true)]
+#[derive(Default)]
+struct WorkQueue {
+    pending: std::collections::VecDeque<Job>,
+    active: Option<Active>,
+}
+
+impl WorkQueue {
+    #[requires(true)]
+    #[ensures(true)]
+    fn submit(&mut self, job: Job) {
+        self.pending.push_back(job);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn start(&mut self) -> Option<(Job, jbotci_interrupt::CancellationToken)> {
+        if self.active.is_some() {
+            return None;
+        }
+        let job = self.pending.pop_front()?;
+        let cancellation = jbotci_interrupt::CancellationSource::new();
+        let token = cancellation.token();
+        self.active = Some(Active {
+            id: job.id.clone(),
+            cancellation,
+        });
+        Some((job, token))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn cancel(&mut self, id: &Value) {
+        if let Some(active) = &self.active {
+            if &active.id == id {
+                active.cancellation.cancel();
+                return;
+            }
+        }
+        if let Some(index) = self.pending.iter().position(|job| &job.id == id) {
+            self.pending.remove(index);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn complete(&mut self) -> bool {
+        self.active
+            .take()
+            .is_some_and(|active| !active.cancellation.is_cancelled())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn shutdown(&mut self) {
+        self.pending.clear();
+        if let Some(active) = &self.active {
+            active.cancellation.cancel();
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn read_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<usize> {
@@ -144,9 +231,285 @@ fn write_reply(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     writer.flush()
 }
 
+#[invariant(::Frame(_) => true)]
+#[invariant(::Done(_) => true)]
+#[invariant(::InputError(_) => true)]
+#[derive(Debug)]
+enum Event {
+    Frame(Vec<u8>),
+    InputEnd,
+    InputError(io::ErrorKind),
+    Done(Vec<u8>),
+    WorkerExit,
+}
+
+#[invariant(::Run { .. } => true)]
+enum WorkerCommand {
+    Run {
+        job: Job,
+        token: jbotci_interrupt::CancellationToken,
+    },
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn drive<R, W, F>(mut reader: R, mut writer: W, mut run_tool: F) -> io::Result<()>
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+    F: FnMut(Job, jbotci_interrupt::CancellationToken) -> io::Result<Vec<u8>> + Send + 'static,
+{
+    use std::sync::mpsc;
+    let (events, incoming) = mpsc::channel();
+    let reader_events = events.clone();
+    std::thread::spawn(move || {
+        let mut frame = Vec::new();
+        loop {
+            match read_frame(&mut reader, &mut frame) {
+                Ok(0) => {
+                    let _ = reader_events.send(Event::InputEnd);
+                    break;
+                }
+                Ok(_) => {
+                    if reader_events
+                        .send(Event::Frame(std::mem::take(&mut frame)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = reader_events.send(Event::InputError(error.kind()));
+                    break;
+                }
+            }
+        }
+    });
+    let (work, commands) = mpsc::channel();
+    let worker_events = events;
+    let worker = std::thread::spawn(move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            while let Ok(WorkerCommand::Run { job, token }) = commands.recv() {
+                match run_tool(job, token) {
+                    Ok(bytes) => {
+                        if worker_events.send(Event::Done(bytes)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+        }));
+        let _ = outcome;
+        let _ = worker_events.send(Event::WorkerExit);
+    });
+    let mut session = Session::new();
+    let mut queue = WorkQueue::default();
+    let result = loop {
+        let event = match incoming.recv() {
+            Ok(event) => event,
+            Err(_) => break Err(io::Error::other("MCP worker stopped")),
+        };
+        let write = match event {
+            Event::Frame(frame) => match session.frame(&frame) {
+                Action::Reply(reply) => write_reply(&mut writer, &reply),
+                Action::Tool { id, params } => {
+                    queue.submit(Job { id, params });
+                    Ok(())
+                }
+                Action::Cancel(id) => {
+                    queue.cancel(&id);
+                    Ok(())
+                }
+                Action::None => Ok(()),
+            },
+            Event::Done(bytes) => {
+                if queue.complete() {
+                    writer.write_all(&bytes).and_then(|_| writer.flush())
+                } else {
+                    Ok(())
+                }
+            }
+            Event::InputEnd => break Ok(()),
+            Event::InputError(kind) => break Err(io::Error::from(kind)),
+            Event::WorkerExit => break Err(io::Error::other("MCP worker stopped")),
+        };
+        if let Err(error) = write {
+            if error.kind() == io::ErrorKind::BrokenPipe {
+                break Ok(());
+            }
+            break Err(error);
+        }
+        if let Some((job, token)) = queue.start() {
+            if work.send(WorkerCommand::Run { job, token }).is_err() {
+                break Err(io::Error::other("MCP worker stopped"));
+            }
+        }
+    };
+    queue.shutdown();
+    drop(work);
+    let _ = worker.join();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn queue_cancellation_and_shutdown_are_deterministic() {
+        let mut queue = WorkQueue::default();
+        queue.submit(Job {
+            id: serde_json::json!(7),
+            params: None,
+        });
+        queue.submit(Job {
+            id: serde_json::json!("7"),
+            params: None,
+        });
+        let (_, token) = queue.start().unwrap();
+        assert!(queue.start().is_none());
+        queue.cancel(&serde_json::json!("7"));
+        assert!(!token.is_cancelled());
+        queue.cancel(&serde_json::json!(7));
+        assert!(token.is_cancelled());
+        assert!(!queue.complete());
+        assert!(queue.start().is_none());
+        queue.submit(Job {
+            id: serde_json::json!(8),
+            params: None,
+        });
+        let (_, token) = queue.start().unwrap();
+        queue.shutdown();
+        assert!(token.is_cancelled());
+        assert!(!queue.complete());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn broken_output_does_not_wait_for_open_input() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (mut input, server_input) = UnixStream::pair().unwrap();
+        let (server_output, output) = UnixStream::pair().unwrap();
+        drop(output);
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = drive(io::BufReader::new(server_input), server_output, |_, _| {
+                Ok(Vec::new())
+            });
+            done.send(outcome.is_ok()).unwrap();
+        });
+        input
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}\n")
+            .unwrap();
+        assert!(result.recv_timeout(Duration::from_secs(10)).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn failed_worker_wakes_dispatcher_with_input_open() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (mut input, server_input) = UnixStream::pair().unwrap();
+        let (server_output, output) = UnixStream::pair().unwrap();
+        output
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut output = io::BufReader::new(output);
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = drive(io::BufReader::new(server_input), server_output, |_, _| {
+                Err(io::Error::other("failure"))
+            });
+            done.send(outcome.is_err()).unwrap();
+        });
+        input
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}\n")
+            .unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        input.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n").unwrap();
+        assert!(result.recv_timeout(Duration::from_secs(10)).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn worker_cancellation_does_not_block_ping_or_next_job() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (mut input, server_input) = UnixStream::pair().unwrap();
+        let (server_output, output) = UnixStream::pair().unwrap();
+        output
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut output = io::BufReader::new(output);
+        let (started, starts) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (cancelled, cancellations) = mpsc::channel();
+        let runner = std::thread::spawn(move || {
+            drive(
+                io::BufReader::new(server_input),
+                server_output,
+                move |job, token| {
+                    started.send(job.id.clone()).unwrap();
+                    if job.id == 1 {
+                        released.recv().unwrap();
+                        cancelled.send(token.is_cancelled()).unwrap();
+                    }
+                    let mut bytes =
+                        serde_json::to_vec(&json_rpc_success(job.id, serde_json::json!({})))
+                            .unwrap();
+                    bytes.push(b'\n');
+                    Ok(bytes)
+                },
+            )
+        });
+        let send = |input: &mut UnixStream, text: &str| {
+            input.write_all(text.as_bytes()).unwrap();
+        };
+        let read = |output: &mut io::BufReader<UnixStream>| {
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        send(
+            &mut input,
+            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\"}\n",
+        );
+        assert_eq!(read(&mut output)["id"], 0);
+        send(
+            &mut input,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n",
+        );
+        assert_eq!(starts.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+        send(
+            &mut input,
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n",
+        );
+        assert_eq!(read(&mut output)["id"], 9);
+        release.send(()).unwrap();
+        assert!(cancellations.recv_timeout(Duration::from_secs(10)).unwrap());
+        send(
+            &mut input,
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\"}\n",
+        );
+        assert_eq!(starts.recv_timeout(Duration::from_secs(10)).unwrap(), 3);
+        assert_eq!(read(&mut output)["id"], 3);
+        input.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(runner.join().unwrap().is_ok());
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -173,6 +536,16 @@ mod tests {
         let init = br#"{"jsonrpc":"2.0","id":"i","method":"initialize"}"#;
         assert!(
             matches!(session.frame(init), Action::Reply(ref v) if v["result"]["protocolVersion"] == "2025-06-18")
+        );
+        assert!(
+            matches!(session.frame(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#), Action::Reply(ref v) if v["error"]["code"] == -32600)
+        );
+        assert!(matches!(
+            session.frame(br#"{"jsonrpc":"2.0","id":7,"result":{}}"#),
+            Action::None
+        ));
+        assert!(
+            matches!(session.frame(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"7","reason":"private"}}"#), Action::Cancel(ref id) if id == "7")
         );
         assert!(matches!(
             session.frame(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
