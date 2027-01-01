@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   RUSTUP_HOME: /usr/local/rustup
@@ -97,6 +98,7 @@ jobs:
       image: ${{ needs.build-image.outputs.image }}
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
       JBOTCI_GIT_COMMIT: ${{ github.sha }}
       JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
@@ -187,10 +189,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CARGO_TARGET_DIR }}
-          key: jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-
-            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-
+          key: jbotci-1592-off-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore
@@ -268,9 +267,14 @@ jobs:
         with:
           path: ${{ env.CARGO_HOME }}
           key: ${{ steps.cargo-home-cache.outputs.cache-primary-key }}
+      - name: Prepare trial cache save
+        if: ${{ success() && github.event_name == 'pull_request' && steps.target-cache.outputs.cache-hit != 'true' }}
+        run: python3 .github/trial-1592/prepare_action.py
       - name: Save test target cache
-        if: ${{ success() && github.event_name != 'pull_request' }}
-        uses: actions/cache/save@v5
+        if: ${{ success() && github.event_name == 'pull_request' && steps.target-cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/trial-1592/generated-action
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           path: ${{ env.CARGO_TARGET_DIR }}
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
@@ -284,6 +288,7 @@ jobs:
       image: ${{ needs.build-image.outputs.image }}
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
       JBOTCI_GIT_COMMIT: ${{ github.sha }}
       JBOTCI_BUILD_IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
       # Serial compilation is required: at exact head d08d0a798f, two-way concurrency exceeded
@@ -360,10 +365,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CARGO_TARGET_DIR }}
-          key: jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}-
-            jbotci-test-target-v6-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-
+          key: jbotci-1592-off-${{ runner.os }}-${{ steps.build-environment.outputs.key }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Check restored unit inputs
         run: python3 -m tools.cargo_inputs restore
