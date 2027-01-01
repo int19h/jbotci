@@ -30,7 +30,7 @@ Otherwise it waits for the full syntax analysis. It never publishes a guess that
 A pull requests the final report for the revision open at dispatch.
 A pull on a closed document returns an empty report without a result ID.
 An edit, close or reopen invalidates a pending pull with error -32801.
-Ordinary edits do not trigger a workspace refresh.
+Pull clients request diagnostics after edits. The server never sends a workspace diagnostic refresh request.
 When the server reads a feature request, it stores the open revision.
 If no document is open, the result is null.
 A later open does not change that result.

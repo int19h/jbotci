@@ -277,6 +277,7 @@ impl LspClient {
     #[requires(message.is_object())]
     #[ensures(true)]
     fn send_until(&mut self, message: Value, deadline: Instant) {
+        lsp_frame::trace_frame("client -> server", &message);
         let label = lsp_stdin::message_label(&message);
         let Some(stdin) = self.stdin.as_ref() else {
             panic!("LSP stdin writer stopped before it sent {label}");
@@ -530,6 +531,7 @@ fn initialize_with_options(
             "general": {
                 "positionEncodings": [position_encoding]
             },
+            // Exercise the no-refresh guarantee even when the client supports refresh.
             "workspace": {
                 "diagnostic": {
                     "refreshSupport": pull_diagnostics
@@ -3192,7 +3194,7 @@ fn completion_transcript_keeps_crossed_replies() {
     client.messages = receive;
     client.next_id = 3;
     for message in [
-        json!({"jsonrpc":"2.0","id":2,"method":"workspace/diagnostic/refresh"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"window/showMessageRequest","params":{"type":3,"message":"Test"}}),
         json!({"jsonrpc":"2.0","id":2,"result":{"isIncomplete":false,"items":[]}}),
         json!({"jsonrpc":"2.0","id":1,"result":null}),
     ] {

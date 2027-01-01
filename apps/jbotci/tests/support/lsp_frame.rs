@@ -12,6 +12,16 @@ use std::thread::{self, JoinHandle};
 use bityzba::{ensures, requires};
 use serde_json::Value;
 
+/// Set JBOTCI_TRACE_LSP_TEST to keep both directions of a failing process
+/// test in the test log. Use --nocapture to keep successful runs too.
+#[requires(message.is_object())]
+#[ensures(true)]
+pub(crate) fn trace_frame(direction: &str, message: &Value) {
+    if std::env::var_os("JBOTCI_TRACE_LSP_TEST").is_some() {
+        eprintln!("{direction} {message}");
+    }
+}
+
 /// Parse frames from `stdout` and send each value.
 ///
 /// The caller waits on the channel.
@@ -26,6 +36,7 @@ where
     let reader = thread::spawn(move || {
         let mut stdout = BufReader::new(stdout);
         while let Some(message) = read_lsp_message(&mut stdout) {
+            trace_frame("server -> client", &message);
             if sender.send(message).is_err() {
                 break;
             }
