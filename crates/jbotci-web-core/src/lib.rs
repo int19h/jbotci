@@ -9518,6 +9518,23 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn wordless_gentufa_keeps_empty_web_projection() {
+        for text in ["y", "mi klama sa y"] {
+            let result = parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(text),
+                &GentufaWebOptions::default(),
+            );
+            let GentufaWebResult::Success(success) = result else {
+                panic!("{text}: {result:?}")
+            };
+            assert!(success.brackets_text.is_empty(), "{text}");
+            assert!(success.bracket_fragments.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn blank_input_returns_blank() {
         let request = GentufaWebRequest {
             text: "  \n ".to_owned(),
