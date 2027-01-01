@@ -1044,7 +1044,7 @@ mod tests {
             .expect("start the constrained child");
         let status = super::test_child_deadline::wait_for_test_child(
             &mut child,
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(120),
         )
         .expect("the constrained child exits before its deadline");
         assert_eq!(

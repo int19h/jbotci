@@ -7312,7 +7312,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let destination = dir.path().join("model.bin");
         let partial = dir.path().join("model.bin.downloadInProgress");
-        let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(b"Z");
+        let mut reader = jbotci_test_helpers::stub_io::InterruptBeforeEachByte::new(b"Z");
         let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
         let mut progress = |_event: SetupProgress| {};
         let loaded = stream_reader_to_file_with_progress(

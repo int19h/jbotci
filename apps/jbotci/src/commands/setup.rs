@@ -218,7 +218,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn cli_setup_catalog_503_prints_retry_guidance_with_no_output_or_report() {
-        let listener = xtask_common::stub_io::bind_loopback(TcpListener::bind)
+        let listener = jbotci_test_helpers::stub_io::bind_loopback(TcpListener::bind)
             .expect("bind loopback 503 server");
         let address = listener.local_addr().expect("loopback address");
         let worker = std::thread::spawn(move || {
@@ -425,7 +425,7 @@ mod tests {
         ];
 
         for (label, policy, catalog_body, manifest_body, expected_cause) in cases {
-            let listener = xtask_common::stub_io::bind_loopback(TcpListener::bind)
+            let listener = jbotci_test_helpers::stub_io::bind_loopback(TcpListener::bind)
                 .expect("bind loopback server");
             let address = listener.local_addr().expect("loopback address");
             let expected_requests = if manifest_body.is_some() { 2 } else { 1 };

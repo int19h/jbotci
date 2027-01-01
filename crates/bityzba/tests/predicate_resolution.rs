@@ -220,7 +220,7 @@ fn each_predicate_selects_its_own_alias_form() {
 }
 
 #[invariant(self.limit > 0)]
-#[invariant(values.len() > 0)]
+#[invariant(!values.is_empty())]
 struct MixedPredicates {
     limit: u8,
     values: Vec<u8>,
