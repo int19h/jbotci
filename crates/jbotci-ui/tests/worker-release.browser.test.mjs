@@ -94,7 +94,17 @@ for (const changed of [true, false]) {
           await versionResponse;
           await page.waitForFunction(() => window.__versionBodyRead === true);
           assert.equal(await page.locator("#jbotci-update-notice").count(), 0);
+          await page.evaluate(() => {
+            const trigger = document.getElementById("gimfihi-ipa-help-trigger");
+            const focus = trigger.focus;
+            window.__helpFocusRestored = false;
+            trigger.focus = function (...args) {
+              focus.apply(this, args);
+              window.__helpFocusRestored = true;
+            };
+          });
           await page.getByRole("button", { name: "Close IPA input quick reference" }).click();
+          await page.waitForFunction(() => window.__helpFocusRestored && document.activeElement?.id === "gimfihi-ipa-help-trigger");
         }
         if (pageKind === "cukta") {
           await page.evaluate(async (modulePath) => {

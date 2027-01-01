@@ -145,6 +145,10 @@ test(`${engine}: open contents header clears the button`, { skip: !url }, async 
     const button = page.locator('.cll-sidebar-toggle');
     if (viewport.width < 1100) await button.tap();
     await visible(page, true);
+    await page.locator('.cll-toc-popup').evaluate((el) => getComputedStyle(el).transform);
+    await page.waitForFunction(() => document.querySelector('.cll-toc-popup')?.getAnimations().every(
+      (animation) => !Number.isFinite(animation.effect?.getComputedTiming().endTime) || animation.playState === 'finished' || animation.playState === 'idle',
+    ), null, wait);
     const hits = await page.evaluate(() => {
       const header = document.querySelector('.cll-toc-head');
       const button = document.querySelector('.cll-sidebar-toggle').getBoundingClientRect();
