@@ -157,6 +157,15 @@ static CLL_CORPUS_CACHE: jbotci_process_table::ProcessTable<
     Mutex<HashMap<LoadedCorpusCacheKey, Arc<LoadedCorpus<CllEmbeddingItem>>>>,
 > = jbotci_process_table::ProcessTable::new(|| Mutex::new(HashMap::new()));
 
+/// Why a local search index is unavailable.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchIndexFailure {
+    Stale,
+    Missing,
+    Damaged,
+}
+
 #[derive(Debug, Error)]
 #[invariant(::Environment { .. } => true)]
 #[invariant(::Io { .. } => true)]
@@ -164,6 +173,8 @@ static CLL_CORPUS_CACHE: jbotci_process_table::ProcessTable<
 #[invariant(::Http { .. } => true)]
 #[invariant(::InvalidModel { .. } => true)]
 #[invariant(::InvalidIndex { .. } => true)]
+#[invariant(::MissingIndexFile { .. } => true)]
+#[invariant(::SearchIndex { .. } => true)]
 #[invariant(::UnsupportedModel { .. } => true)]
 #[invariant(::SkipValidationRequiresPrecomputed => true)]
 #[invariant(::SymlinkCopySource { .. } => true)]
@@ -189,8 +200,16 @@ pub enum EmbeddingError {
     Http { message: String },
     #[error("{message}")]
     InvalidModel { message: String },
+    #[error("{source}")]
+    SearchIndex {
+        kind: SearchIndexFailure,
+        #[source]
+        source: Box<EmbeddingError>,
+    },
     #[error("{message}")]
     InvalidIndex { message: String },
+    #[error("{description} `{}` is missing", path.display())]
+    MissingIndexFile { path: PathBuf, description: String },
     #[error("unsupported embedding model `{model_key}`")]
     UnsupportedModel { model_key: String },
     #[error("--skip-validation requires precomputed setup without --reuse-index-dir")]
@@ -1618,12 +1637,32 @@ fn read_native_partial_vector_shard(
 #[requires(!description.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|_| path.is_file()) || ret.is_err())]
 fn require_index_file(path: &Path, description: &str) -> Result<(), EmbeddingError> {
-    if path.is_file() {
-        return Ok(());
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(EmbeddingError::MissingIndexFile {
+                path: path.to_owned(),
+                description: description.to_owned(),
+            })
+        }
+        _ => Err(EmbeddingError::InvalidIndex {
+            message: format!("{description} `{}` is missing", path.display()),
+        }),
     }
-    Err(EmbeddingError::InvalidIndex {
-        message: format!("{description} `{}` is missing", path.display()),
-    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn search_index_failure_kind(error: &EmbeddingError) -> SearchIndexFailure {
+    match error {
+        EmbeddingError::MissingIndexFile { .. } | EmbeddingError::MissingCompatiblePack { .. } => {
+            SearchIndexFailure::Missing
+        }
+        EmbeddingError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+            SearchIndexFailure::Missing
+        }
+        _ => SearchIndexFailure::Damaged,
+    }
 }
 
 #[requires(true)]
@@ -5934,8 +5973,15 @@ mod tests {
             );
             assert_eq!(dictionary_result.is_ok(), !stale_dictionary);
             if let Err(error) = dictionary_result {
-                let EmbeddingError::InvalidIndex { message } = error else {
+                let EmbeddingError::SearchIndex {
+                    kind: SearchIndexFailure::Stale,
+                    source,
+                } = error
+                else {
                     panic!("unexpected index error: {error}");
+                };
+                let EmbeddingError::InvalidIndex { message } = *source else {
+                    panic!("unexpected index error: {source}");
                 };
                 assert_eq!(
                     message,
@@ -5958,8 +6004,15 @@ mod tests {
             );
             assert_eq!(result.is_ok(), stale_dictionary);
             if let Err(error) = result {
-                let EmbeddingError::InvalidIndex { message } = error else {
+                let EmbeddingError::SearchIndex {
+                    kind: SearchIndexFailure::Stale,
+                    source,
+                } = error
+                else {
                     panic!("unexpected index error: {error}");
+                };
+                let EmbeddingError::InvalidIndex { message } = *source else {
+                    panic!("unexpected index error: {source}");
                 };
                 assert_eq!(
                     message,
@@ -8646,15 +8699,38 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn catalog_pointing_to_missing_manifest_returns_invalid_index() {
+    fn catalog_pointing_to_missing_manifest_returns_missing_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let spec = EmbeddingModelSpec::default_f2llm();
         write_catalog(dir.path(), &spec, "missing-pack").expect("catalog");
 
         let error =
             read_latest_pack_manifest(dir.path(), &spec.model_key).expect_err("missing manifest");
-        assert!(matches!(error, EmbeddingError::InvalidIndex { .. }));
+        assert!(matches!(error, EmbeddingError::MissingIndexFile { .. }));
         assert!(error.to_string().contains("manifest"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn index_file_check_distinguishes_absence_from_other_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let error = require_index_file(&missing, "index file").unwrap_err();
+        assert!(matches!(error, EmbeddingError::MissingIndexFile { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!("index file `{}` is missing", missing.display())
+        );
+        let parent = dir.path().join("regular-file");
+        std::fs::write(&parent, b"x").unwrap();
+        let invalid = parent.join("child");
+        let error = require_index_file(&invalid, "index file").unwrap_err();
+        assert!(matches!(error, EmbeddingError::InvalidIndex { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!("index file `{}` is missing", invalid.display())
+        );
     }
 
     #[test]
@@ -8694,7 +8770,7 @@ mod tests {
         write_json_file(&pack_dir.join("manifest.json"), &missing_items_manifest)
             .expect("missing items manifest");
         let error = validate_pack_dir(&pack_dir).expect_err("missing items");
-        assert!(matches!(error, EmbeddingError::InvalidIndex { .. }));
+        assert!(matches!(error, EmbeddingError::MissingIndexFile { .. }));
         assert!(error.to_string().contains("items.json"));
 
         let items_dir = pack_dir.join("corpora").join(VLACKU_CORPUS_ID);
