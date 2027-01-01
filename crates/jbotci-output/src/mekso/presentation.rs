@@ -49,6 +49,8 @@ pub(crate) enum Slot {
     RootIndex,
     /// The digits before a repeating part.
     RepeatPrefix,
+    SumVariable,
+    SumRange,
     Function,
     /// An argument of a call. `first` tells whether it opens the list.
     Argument {
@@ -236,7 +238,23 @@ fn push_children_reversed<'a>(
             push(body, Slot::NamedBody);
             push(introducer, Slot::Introducer);
         }
-        data!(MeksoExpr::NamedInfix {
+        data!(MeksoExpr::Sum {
+            body,
+            variable,
+            range,
+            ..
+        }) => {
+            push(body, Slot::Body);
+            push(range.inside_parentheses(), Slot::SumRange);
+            push(variable, Slot::SumVariable);
+        }
+        data!(MeksoExpr::Interval {
+            left,
+            operator,
+            right,
+            ..
+        })
+        | data!(MeksoExpr::NamedInfix {
             left,
             operator,
             right,
