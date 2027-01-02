@@ -13,7 +13,7 @@ pub(crate) mod requires;
 pub(crate) mod traits;
 pub(crate) mod type_invariant;
 
-use bityzba_contract_syntax::bityzba_attribute_name;
+use bityzba_contract_syntax::{bityzba_attribute_name, expr_is_true_literal};
 pub(crate) use data::{data, new_value, try_new_value};
 pub(crate) use ensures::ensures;
 pub(crate) use invariant::invariant;
@@ -120,6 +120,22 @@ impl Contract {
             desc,
         }
     }
+
+    fn remove_true_assertions(&mut self) {
+        let keep = self
+            .assertions
+            .iter()
+            .map(|assertion| !expr_is_true_literal(assertion))
+            .collect::<Vec<_>>();
+        retain_marked(&mut self.assertions, &keep);
+        retain_marked(&mut self.streams, &keep);
+        retain_marked(&mut self.old_assertions, &keep);
+    }
+}
+
+fn retain_marked<T>(items: &mut Vec<T>, keep: &[bool]) {
+    let mut marks = keep.iter();
+    items.retain(|_| *marks.next().expect("one mark for each item"));
 }
 
 /// A function that is annotated with contracts
@@ -200,6 +216,12 @@ impl FuncWithContracts {
         let doc_attrs = doc::generate_attributes(&self.contracts);
         self.contracts
             .retain(|contract| contract.mode.final_mode() != ContractMode::Disabled);
+        // A literal `true` states a decision. It has nothing to run.
+        for contract in &mut self.contracts {
+            contract.remove_true_assertions();
+        }
+        self.contracts
+            .retain(|contract| !contract.assertions.is_empty());
 
         if self.contracts.is_empty() {
             self.function.attrs.extend(doc_attrs);

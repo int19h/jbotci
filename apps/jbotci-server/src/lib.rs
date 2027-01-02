@@ -1287,8 +1287,10 @@ fn run_semantic_cukta_search<S: ServerEmbeddingSearch>(
         .map_err(SemanticSearchError::embedding)
 }
 
+/// Run `runner` with the embedding search of the cache. An error of `runner`
+/// returns unchanged.
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
 fn run_with_embedding_cache<T, S: ServerEmbeddingSearch + jbotci_cli::ToolEmbeddingSearch>(
     cache: &mut EmbeddingSearchCache<S>,
     runner: impl FnOnce(&mut ToolExecutionContext<'_>) -> Result<T>,

@@ -427,7 +427,7 @@ fn write_tex_numeral(text: &str, output: &mut impl Write) -> io::Result<()> {
 }
 
 #[requires(true)]
-#[ensures(run.is_empty())]
+#[ensures(ret.is_err() || run.is_empty())]
 fn write_tex_hexadecimal_run(run: &mut String, output: &mut impl Write) -> io::Result<()> {
     if !run.is_empty() {
         write!(output, "\\mathrm{{{run}}}")?;
@@ -2730,5 +2730,14 @@ pub(super) mod tests {
         ] {
             assert_indented_mathml(&expression);
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_hexadecimal_run_reports_a_full_writer() {
+        let error = super::write_tex_hexadecimal_run(&mut "AB".to_owned(), &mut [].as_mut_slice())
+            .expect_err("a full writer refuses the run");
+        assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
     }
 }

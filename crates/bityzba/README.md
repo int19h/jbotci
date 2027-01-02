@@ -59,6 +59,64 @@ fn greeting(name: Option<&str>) -> String {
 }
 ```
 
+### Exits
+
+A postcondition and a function invariant run at each exit of the function: at
+the end of the body, at a `return`, and at a `?`. A `?` in a contracted function
+converts the error, orders its operands, and drops its temporaries as usual.
+
+```rust
+use bityzba::ensures;
+
+#[ensures(*depth == old(*depth))]
+fn read_nested(depth: &mut usize, text: &str) -> Result<u8, std::num::ParseIntError> {
+    *depth += 1;
+    let value = text.parse::<u8>();
+    *depth -= 1;
+    let value = value?;
+    Ok(value)
+}
+```
+
+A closure, an `async` block, and an inner function own their exits. Such an exit
+does not leave the contracted function, so its contracts do not run there.
+
+A function without an exit contract keeps its body as you wrote it. The literal
+`true` is not a check, so it changes nothing. If all exit contracts of a function
+are off in a build, each `?` stays as you wrote it.
+
+The contract macros receive the input of another macro as plain tokens. They
+find an exit there only if they know the macro:
+
+- `new!`, `try_new!`, `data!`, `vec!`, `matches!`, `dbg!`, and the format, print,
+  panic, and assert macros of the standard library run their arguments in the
+  function. Each `?` and `return` in an argument is an exit. `new!`, `try_new!`,
+  and `with_data(data! { ... })` set named fields in a closure of their own. A `?`
+  there is a compile error, so bind the value first.
+- `bail!` always returns. The call is an exit. A `.await` in its arguments does
+  not compile in a function with an exit contract. Bind the value first.
+- `quote!`, `quote_spanned!`, `parse_quote!`, `parse_quote_spanned!`,
+  `stringify!`, and `tree_model!` do not run their input. A `?` there is not an
+  exit.
+
+The last name of the path decides, because a macro cannot see where a name comes
+from. If your crate defines a macro with one of these names, the contract macros
+treat it as the known macro. For example, `log::format!` counts as `format!`.
+
+The contract scanner rejects a `?`, a `return`, or a `bail!` in the input of any
+other macro, if the function has an exit contract. Bind the value before the macro. The
+scanner also rejects `ensure!` and `ready!` in such a function, because these
+macros can return on their own.
+
+These cases stay without a check of the exit contracts:
+
+- A panic ends the function.
+- A macro that is not in the lists returns, and its input does not show that.
+- The crate does not run the contract scanner, and a macro that is not in the
+  lists holds the exit.
+
+### Expensive contracts
+
 Expensive contracts use the same syntax and are enabled only when the consuming
 crate enables its `expensive_contracts` feature:
 
@@ -354,7 +412,9 @@ inherent method, and trait method to have both a precondition marker
 variant invariant arm, and every trait to use `contract_trait`. Unit variants
 do not require variant arms. The scanner rejects a whole-item `true`
 marker beside a real marker of the same kind. Cheap and expensive kinds
-are separate. A `::Variant => true` arm stays valid.
+are separate. A `::Variant => true` arm stays valid. In a function with an exit
+contract, the scanner also rejects a macro call that hides an exit. The section
+"Exits" gives the rule.
 
 Diagnostics are intentionally worded for coding agents: they ask for the real
 contract to be reasoned through and describe `true` markers as a last resort,
@@ -362,6 +422,6 @@ not as the default response. The scanner is syntactic and stable-Rust
 compatible. It parses a `tree_model!` body in two positions. One position is
 an item, including an item in an inline module. The other position is a
 function body: a statement, an expression, or a closure. Macro expansion stays
-outside the scanner. Other macro calls stay uninspected. Const, static, and
+outside the scanner. The scanner reads other macro calls only for hidden exits. Const, static, and
 associated-constant initializers stay uninspected. A contract hidden inside
 `cfg_attr` stays uncounted in v1.
