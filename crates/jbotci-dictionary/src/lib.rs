@@ -1638,7 +1638,7 @@ pub fn is_plain_lookup_key(text: &str) -> bool {
 #[invariant(!text.starts_with(' ') && !text.ends_with(' ') && !text.contains("  "), "one space between key words")]
 #[invariant(text.chars().all(|value| value == ' ' || is_lookup_char(value)), "only key characters")]
 #[invariant(literal_spelling.as_ref().is_none_or(|spelling| text.is_empty() && !spelling.is_empty()), "only an empty key keeps a literal spelling, and that spelling is not empty")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LookupKey {
     text: String,
     /// The stored spelling that an empty key probes as a literal row. A

@@ -59,6 +59,14 @@ struct CllChrestomathySectionMetadata {
     id: String,
 }
 
+#[invariant(!id.is_empty() && !title.is_empty())]
+struct MarkedSectionLink {
+    id: String,
+    number: String,
+    title: String,
+    primary: bool,
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn main() {
@@ -113,10 +121,7 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=src/xml_space.rs");
     let mut readings = reading::Table::new();
     let mut ebnf_rules = std::collections::BTreeMap::<String, String>::new();
-    let mut explained: Vec<(
-        jbotci_dictionary::LookupKey,
-        Vec<(String, String, String, bool)>,
-    )> = Vec::new();
+    let mut explained: Vec<(jbotci_dictionary::LookupKey, Vec<MarkedSectionLink>)> = Vec::new();
     let mut missing = std::collections::BTreeSet::new();
     for (chapter_index, path) in chapters.into_iter().enumerate() {
         let file_name = path
@@ -219,12 +224,12 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
                             explained.len() - 1
                         }
                     };
-                    explained[index].1.push((
-                        id.clone(),
-                        number.clone(),
-                        title_xml.clone(),
-                        word.attribute("primary") == Some("yes"),
-                    ));
+                    explained[index].1.push(bityzba::new!(MarkedSectionLink {
+                        id: id.clone(),
+                        number: number.clone(),
+                        title: title_xml.clone(),
+                        primary: word.attribute("primary") == Some("yes"),
+                    }));
                 }
             }
         }
@@ -266,13 +271,16 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
         "pub(crate) const EMBEDDED_EXPLANATIONS: &[(&str, &[(&str, &str, &str, bool)])] = &[\n",
     );
     for (key, mut sections) in explained {
-        sections.sort_by_key(|section| !section.3);
+        sections.sort_by_key(|section| !section.primary);
         explanation_source.push_str(&format!(
             "({:?}, &[",
             key.literal_spelling().unwrap_or_else(|| key.as_str())
         ));
-        for (id, number, title, primary) in sections {
-            explanation_source.push_str(&format!("({id:?}, {number:?}, {title:?}, {primary}),"));
+        for section in sections {
+            explanation_source.push_str(&format!(
+                "({:?}, {:?}, {:?}, {}),",
+                section.id, section.number, section.title, section.primary
+            ));
         }
         explanation_source.push_str("]),\n");
     }

@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
+use std::collections::HashMap;
+
 use jbotci_dictionary::LookupKey;
 use jbotci_process_table::ProcessTable;
 
@@ -20,12 +22,12 @@ pub struct CllExplanationSection {
     pub primary: bool,
 }
 
-static INDEX: ProcessTable<Vec<(LookupKey, Vec<CllExplanationSection>)>> =
+static INDEX: ProcessTable<HashMap<LookupKey, Vec<CllExplanationSection>>> =
     ProcessTable::new(load_index);
 
 #[requires(true)]
 #[ensures(true)]
-fn load_index() -> Vec<(LookupKey, Vec<CllExplanationSection>)> {
+fn load_index() -> HashMap<LookupKey, Vec<CllExplanationSection>> {
     EMBEDDED_EXPLANATIONS
         .iter()
         .map(|(word, sections)| {
@@ -56,10 +58,7 @@ fn load_index() -> Vec<(LookupKey, Vec<CllExplanationSection>)> {
 #[requires(true)]
 #[ensures(true)]
 pub fn cll_explanations(key: &LookupKey) -> &'static [CllExplanationSection] {
-    INDEX
-        .iter()
-        .find(|(candidate, _)| candidate == key)
-        .map_or(&[], |(_, sections)| sections.as_slice())
+    INDEX.get(key).map_or(&[], |sections| sections.as_slice())
 }
 
 #[cfg(test)]
