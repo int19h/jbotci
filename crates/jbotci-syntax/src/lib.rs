@@ -3278,6 +3278,8 @@ pub fn expected_continuations_with_time_limit(
 #[expensive_invariant(text_syntax_tokens_have_ordered_source_attribution(&parse_tree))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SyntaxParse {
+    #[serde(skip)]
+    pub features: jbotci_dialect::DialectFeatureSet,
     pub parse_tree: Box<TextSyntax>,
     #[serde(default)]
     pub warnings: Vec<SyntaxWarning>,

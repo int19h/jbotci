@@ -520,6 +520,7 @@ test("an unusable dialect name is rejected and a slash name stays out of the pic
     const names = await pickerNames(page);
     assert.equal(names.includes("A/b"), false);
     assert.equal(names.includes("cbm"), true);
+    assert.equal(names.includes("be-keeps-place-numbers"), true);
     await reopenSavedDialects(page, [
       { name: "A/b", definition: "(cbm)" },
       { name: "custom-2", definition: "(A/b)" },

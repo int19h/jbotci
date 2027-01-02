@@ -351,7 +351,8 @@ pub struct ToolGentufaRequest {
     /// `cbm`, `ce-ki-tau`) or a parenthesized formula combining them, e.g.
     /// `(cbm ce-ki-tau)`. In a formula, `+NAME` turns on one grammar feature:
     /// for example, `(+na-joik)` reads NA before JOI as one connective, as
-    /// camxes-exp does. Omit for standard Lojban.
+    /// camxes-exp does. With `be-keeps-place-numbers`, fe can name the second
+    /// place again after be fills it. Omit for standard Lojban.
     #[serde(default)]
     pub dialect: Option<String>,
     /// Prepend full dictionary definitions to `tree`, `brackets`, `plain`,

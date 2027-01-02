@@ -151,6 +151,7 @@ fn bracket_options(phonemes: PhonemeRenderOptions, decompose_lujvo: bool) -> Bra
 #[ensures(!ret.color && !ret.show_refs)]
 fn tree_options(phonemes: PhonemeRenderOptions, decompose_lujvo: bool) -> TreeRenderOptions {
     TreeRenderOptions {
+        features: Default::default(),
         color: false,
         indent: jbotci_output::Indentation::default(),
         phonemes,

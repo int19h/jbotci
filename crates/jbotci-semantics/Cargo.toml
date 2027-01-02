@@ -12,6 +12,7 @@ repository.workspace = true
 expensive_contracts = []
 
 [dependencies]
+jbotci-dialect.workspace = true
 bityzba.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,7 +30,6 @@ jbotci-tree.workspace = true
 bityzba = { workspace = true, features = ["contract_scanner"] }
 
 [dev-dependencies]
-jbotci-dialect.workspace = true
 jbotci-interrupt = { workspace = true, features = ["cancellation_test_hook"] }
 jbotci-test-helpers = { workspace = true, features = ["stub_io"] }
 

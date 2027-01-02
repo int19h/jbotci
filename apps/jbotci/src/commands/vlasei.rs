@@ -146,6 +146,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                 &words,
                 &text,
                 TreeRenderOptions {
+                    features: Default::default(),
                     color: color_policy.stdout,
                     indent: input.indent.unwrap_or_default(),
                     phonemes: phoneme_options,
@@ -220,6 +221,7 @@ fn render_recovered_vlasei_output(
             recovered,
             source,
             TreeRenderOptions {
+                features: Default::default(),
                 color,
                 indent: input.indent.unwrap_or_default(),
                 phonemes,
