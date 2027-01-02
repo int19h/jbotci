@@ -98,11 +98,6 @@ pub fn project_recovered_mekso(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<MeksoDocument, OutputError> {
-    if recovered.errors.is_empty()
-        && let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid()
-    {
-        return project_mekso(&valid, source, options, limit, cancellation);
-    }
     let request = RequestOutput::for_text(limit);
     let occurrences = crate::recovered::recovered_plain_occurrences(
         recovered.parse_tree.as_ref(),
@@ -444,6 +439,7 @@ struct Frame {
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryRole {
+    Bridi,
     Mekso,
     NumberWords,
     LetterString,
@@ -3481,6 +3477,11 @@ impl RecoveredRoles {
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredRoles {
     #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_bridi(&mut self, node: &'tree recovered::BridiSyntax) {
+        self.record(EntryRole::Bridi, |this| recovered::walk::bridi(this, node));
+    }
+    #[requires(true)]
     #[ensures(self.items == old(self.items) + 1)]
     fn walk_recovered_error(&mut self, _item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
         self.items += 1;
@@ -3738,6 +3739,7 @@ macro_rules! recovered_mekso_node {
     };
 }
 
+recovered_mekso_node!(BridiSyntax);
 recovered_mekso_node!(MeksoSyntax);
 recovered_mekso_node!(NumberWordsSyntax);
 recovered_mekso_node!(LetterStringSyntax);
@@ -3753,6 +3755,28 @@ recovered_mekso_node!(AtomicMeksoOperatorSyntax);
 recovered_mekso_node!(ExpMex2Syntax);
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi(&mut self, node: &'tree recovered::BridiSyntax) {
+        self.visit(EntryRole::Bridi, node, |this| {
+            let previous = this.inner.forethought_operand;
+            this.inner.forethought_operand = false;
+            recovered::walk::bridi(this, node);
+            this.inner.forethought_operand = previous;
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_forethought_bridi_connection(
+        &mut self,
+        node: &'tree recovered::ForethoughtBridiConnectionSyntax,
+    ) {
+        let previous = self.inner.forethought_operand;
+        self.inner.forethought_operand = true;
+        recovered::walk::forethought_bridi_connection(self, node);
+        self.inner.forethought_operand = previous;
+    }
     #[requires(true)]
     #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
     fn walk_sumti(&mut self, node: &'tree recovered::SumtiSyntax) {
@@ -6036,6 +6060,19 @@ mod tests {
             assert!(render_linear(source).contains(" = "), "{source}");
             assert_eq!(render_recovered(source, false), render(source), "{source}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_identity_survives_errors_outside_its_bridi() {
+        for source in ["mi klama ku ku .i li pa du li re"] {
+            let output = render_recovered(source, false);
+            assert!(output.contains("$`=`$"), "{source}: {output}");
+        }
+        // Recovery puts the unexpected word inside the right-hand number.
+        assert!(render_recovered("li pa du li re do'u", false).contains("du"));
+        assert!(render_recovered("li pa du li", false).contains("du"));
     }
 
     #[test]
