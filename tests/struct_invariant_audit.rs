@@ -2450,6 +2450,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "place cursor is private traversal state initialized by constructors that choose the first numbered slot",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:PlacementPlan",
+        "plan_predicate starts the steps at the plan’s frame. A linked list keeps its steps separately in pending_links.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:RawSyntaxNodeId",
         "raw syntax node ids are opaque SyntaxIndex keys whose bounds are checked by node lookup",
     ),
@@ -2464,6 +2468,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-semantics/src/references.rs:ReferenceFixtureProjection",
         "fixture projection is a sorted serialization aggregate derived from ReferenceAnalysis",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:Row",
+        "Both masks start empty or come from PlacePosition, which keeps bit zero clear. Conversion and JAI change only numbered bits.",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:SelbriNodeId",
