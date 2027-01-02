@@ -108,6 +108,7 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             data!(MeksoExpr::Operator { text, .. }) => {
                 let symbol = match text.as_str() {
                     "+" => "+",
+                    "=" => "=",
                     "−" => "-",
                     "×" => "\\times",
                     "÷" => "\\div",

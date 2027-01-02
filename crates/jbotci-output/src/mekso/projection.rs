@@ -98,6 +98,11 @@ pub fn project_recovered_mekso(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<MeksoDocument, OutputError> {
+    if recovered.errors.is_empty()
+        && let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid()
+    {
+        return project_mekso(&valid, source, options, limit, cancellation);
+    }
     let request = RequestOutput::for_text(limit);
     let occurrences = crate::recovered::recovered_plain_occurrences(
         recovered.parse_tree.as_ref(),
@@ -494,6 +499,10 @@ impl Attempt {
 #[invariant(true)]
 struct Projection<'o> {
     occurrences: &'o [PlainOccurrence],
+    /// Token selected by the enclosing simple identity bridi.
+    identity_token: Option<*const Token>,
+    /// Direct bridi operands of a forethought connection keep their words.
+    forethought_operand: bool,
     /// `next_words[index]` is the first occurrence at or after `index` that
     /// is not a supplied terminator, or the occurrence count.
     next_words: Vec<usize>,
@@ -593,6 +602,8 @@ impl<'o> Projection<'o> {
         }
         Self {
             occurrences,
+            identity_token: None,
+            forethought_operand: false,
             next_words,
             unsafe_before,
             cursor: 0,
@@ -1719,7 +1730,146 @@ impl<'tree> model::TreeWalker<'tree> for SimpleLetterName {
     }
 }
 
+/// A term that is exactly one unmodified `li` phrase.
+#[requires(true)]
+#[ensures(true)]
+fn plain_number_term(term: &model::TermSyntax) -> bool {
+    let model::TermSyntax::SumtiTerm(term) = term else {
+        return false;
+    };
+    let sumti = &term.0;
+    let grouped = &sumti.base_sumti;
+    let afterthought = &grouped.leading_sumti;
+    let bound = &afterthought.leading_sumti;
+    if sumti.vuho_attachment.is_some()
+        || grouped.grouped_tail.is_some()
+        || !afterthought.continuations.is_empty()
+        || bound.bound_tail.is_some()
+    {
+        return false;
+    }
+    let model::SumtiForethoughtSyntax::SimpleSumti(simple) = &*bound.leading_sumti else {
+        return false;
+    };
+    if simple.relative_clauses.is_some() {
+        return false;
+    }
+    let model::SumtiAtomSyntax::SumtiBase(base) = &*simple.base_sumti else {
+        return false;
+    };
+    let model::SumtiBaseSyntax::NumberSumti(number) = &**base else {
+        return false;
+    };
+    number.li.value.cmavo() == Some(Cmavo::Li)
+        && number.li.free_modifiers.is_empty()
+        && number
+            .loho
+            .as_ref()
+            .is_none_or(|loho| loho.free_modifiers.is_empty())
+}
+
+/// The only selbri eligible for an identity sign: one unmodified `du`.
+#[requires(true)]
+#[ensures(ret.is_none_or(|token| token.cmavo() == Some(Cmavo::Du)))]
+fn plain_identity_token(selbri: &model::SelbriSyntax) -> Option<&Token> {
+    let model::SelbriSyntax::UntaggedSelbri(selbri) = selbri else {
+        return None;
+    };
+    let model::UntaggedSelbriSyntax::CoSelbri(selbri) = &**selbri else {
+        return None;
+    };
+    if selbri.co_tail.is_some() || !selbri.leading_selbri.additional_selbri.is_empty() {
+        return None;
+    }
+    let connected = &selbri.leading_selbri.first_selbri;
+    if !connected.continuations.is_empty() || connected.leading_selbri.bo_tail.is_some() {
+        return None;
+    }
+    let model::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) =
+        &*connected.leading_selbri.leading_selbri
+    else {
+        return None;
+    };
+    let unit = &unit.leading_unit;
+    if !unit.assignments.is_empty()
+        || unit.base.linkargs.is_some()
+        || !unit.base.base.conversions.is_empty()
+    {
+        return None;
+    }
+    let model::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(word) = &*unit.base.base.base else {
+        return None;
+    };
+    (word.0.free_modifiers.is_empty()
+        && matches!(
+            word.0.value.as_indicators().as_data(),
+            WithIndicatorsData::Plain(_)
+        )
+        && word.0.value.cmavo() == Some(Cmavo::Du))
+    .then_some(&word.0.value)
+}
+
+/// Match an ordinary bridi with one `li` term on each side.
+#[requires(true)]
+#[ensures(ret.is_none_or(|token| token.cmavo() == Some(Cmavo::Du)))]
+fn identity_bridi(node: &model::BridiSyntax) -> Option<&Token> {
+    let model::BridiSyntax::BridiWithLeadingTerms(bridi) = node else {
+        return None;
+    };
+    if bridi.leading_terms.len() != 1 || !plain_number_term(&bridi.leading_terms[0]) {
+        return None;
+    }
+    let model::SentenceBridiTailSyntax::BridiTailWithPossibleTailTerms(tail) = &*bridi.bridi_tail
+    else {
+        return None;
+    };
+    if tail.ke_continuation.is_some() || !tail.first.0.links.is_empty() {
+        return None;
+    }
+    let grouped = &tail.first.0.first;
+    if grouped.bo_continuation.is_some() || grouped.cu.is_some() {
+        return None;
+    }
+    let model::SimpleBridiTailSyntax::SelbriSimpleBridiTail(simple) = &*grouped.first else {
+        return None;
+    };
+    if simple.terms.len() != 1 || !plain_number_term(&simple.terms[0]) {
+        return None;
+    }
+    plain_identity_token(&simple.selbri)
+}
+
 impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi(&mut self, node: &'tree model::BridiSyntax) {
+        if self.mode != Mode::Plain {
+            return model::walk::bridi(self, node);
+        }
+        let previous = self.identity_token;
+        let forethought = self.forethought_operand;
+        self.forethought_operand = false;
+        self.identity_token = (!forethought)
+            .then(|| identity_bridi(node))
+            .flatten()
+            .map(std::ptr::from_ref);
+        model::walk::bridi(self, node);
+        self.identity_token = previous;
+        self.forethought_operand = forethought;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_forethought_bridi_connection(
+        &mut self,
+        node: &'tree model::ForethoughtBridiConnectionSyntax,
+    ) {
+        let previous = self.forethought_operand;
+        self.forethought_operand = true;
+        model::walk::forethought_bridi_connection(self, node);
+        self.forethought_operand = previous;
+    }
+
     #[requires(true)]
     #[ensures(self.error.is_some() || self.abandoned() || self.cursor > old(self.cursor))]
     fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
@@ -1729,7 +1879,25 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             self.work.tokens += 1;
         }
         match self.mode {
-            Mode::Plain => self.advance(),
+            Mode::Plain => {
+                if self.identity_token == Some(std::ptr::from_ref(token))
+                    && !self.in_source_order()
+                    && let Some(start) = self.next_word()
+                    && self.range_is_safe(start, start + 1)
+                {
+                    let end = start + 1;
+                    let words = new!(WordSpan { start, end });
+                    self.formulas.insert(
+                        start,
+                        new!(PlannedFormula {
+                            start,
+                            end,
+                            expression: operator_symbol("=", words),
+                        }),
+                    );
+                }
+                self.advance();
+            }
             Mode::Build if self.abandoned() => {}
             Mode::Build => self.advance_token(token),
         }
@@ -5578,11 +5746,11 @@ mod tests {
             ("mi viska re lo ci prenu", "mi viska $`2`$ lo $`3`$ prenu"),
             (
                 "li ci su'i vo pi'i mu du li cimu",
-                "li $`(3+4) \\times 5`$ du li $`35`$",
+                "li $`(3+4) \\times 5`$ $`=`$ li $`35`$",
             ),
             (
                 "li ci su'i vo bi'e pi'i mu du li reci",
-                "li $`3+4 \\times 5`$ du li $`23`$",
+                "li $`3+4 \\times 5`$ $`=`$ li $`23`$",
             ),
             (
                 "li pa su'i re bi'e pi'i ci bi'e te'a vo",
@@ -5593,7 +5761,7 @@ mod tests {
             ("li ni'u re te'a ci", "li $`(-2)^{3}`$"),
             ("li fi'u ze su'i re fe'i mu", "li $`\\frac{1/7+2}{5}`$"),
             ("li so fe'a re", "li $`\\sqrt[2]{9}`$"),
-            ("li zy du li ma'o fy boi xy", "li $`z`$ du li $`f(x)`$"),
+            ("li zy du li ma'o fy boi xy", "li $`z`$ $`=`$ li $`f(x)`$"),
             ("li jo'i pa boi re te'u", "li $`[1,2]`$"),
             (
                 "li fu'a reboi ci pi'i voboi mu pi'i su'i",
@@ -5612,7 +5780,7 @@ mod tests {
             ("pa mai mi re roi klama", "$`1`$ mai mi $`2`$ roi klama"),
             (
                 "li xy boi xi ci du li xy boi xi pa su'i xy boi xi re",
-                "li $`x_{3}`$ du li $`x_{1}+x_{2}`$",
+                "li $`x_{3}`$ $`=`$ li $`x_{1}+x_{2}`$",
             ),
             ("pa ki'o re ci ki'o vo", "$`1\\,023\\,004`$"),
             (
@@ -5676,7 +5844,7 @@ mod tests {
             ("li re te'a ci bi'e te'a vo", "li $`2^{3^{4}}`$"),
             ("li re te'a ci te'a vo", "li $`(2^{3})^{4}`$"),
             ("me'o re su'i re du me'o vo", "me'o $`2+2`$ du me'o $`4`$"),
-            ("li re su'i re du li vo", "li $`2+2`$ du li $`4`$"),
+            ("li re su'i re du li vo", "li $`2+2`$ $`=`$ li $`4`$"),
             ("li re su'i pa lo'o", "li $`2+1`$ lo'o"),
             (
                 "vei re su'i ci ve'o prenu cu klama",
@@ -5786,6 +5954,122 @@ mod tests {
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("mekso projection")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_identity_between_number_phrases_is_a_formula() {
+        assert_eq!(render_linear("li pa du li re"), "li 1 = li 2");
+        assert_eq!(render("li pa du li re"), "li $`1`$ $`=`$ li $`2`$");
+        assert_eq!(
+            render_recovered("li pa du li re", false),
+            render("li pa du li re")
+        );
+        assert!(
+            formula_mathml("li pa du li re")
+                .iter()
+                .any(|formula| formula.contains("<mo>=</mo>"))
+        );
+        assert_eq!(render_linear("li pa lo'o du li re"), "li 1 lo'o = li 2");
+        let source = "li pa du li re";
+        let document = project(source, acceptance_options());
+        let original = document.runs.iter().find_map(|run| match run.as_data() {
+            data!(MeksoRun::Formula { original, expression })
+                if matches!(expression.as_data(), data!(MeksoExpr::Operator { text, .. }) if text == "=") => Some(original),
+            _ => None,
+        }).expect("identity formula");
+        assert_eq!(original.len(), 1);
+        let leaf = &original[0].leaves[0];
+        let range = leaf.range.as_ref().expect("source selection");
+        assert_eq!(&source[range.byte_start..range.byte_end], "du");
+        for source in [
+            "li pa na du li re",
+            "li pa du li re li ci",
+            "li pa se du li re",
+        ] {
+            assert!(render_linear(source).contains("du"), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_false_matches_keep_their_words() {
+        for source in [
+            "li pa na du li re",
+            "li pa se du li re",
+            "li pa pu du li re",
+            "fa li pa du fe li re",
+            "li pa du li re li ci",
+            "li pa li re du",
+            "me'o pa du li re",
+            "lo pa broda du li re",
+            "li pa poi broda ku'o du li re",
+            "li pa du broda li re",
+            "li pa du be li re bei li ci",
+            "li pa du je broda li re",
+            "li pa du li re gi'e broda",
+            "ge li pa du li re gi mi klama",
+            "li pa du sei broda se'u li re",
+            "li pa du ui li re",
+            "li pa dunli li re",
+            "li pa mleca li re",
+            "li pa zmadu li re",
+            "li pa du'o li re",
+        ] {
+            assert!(!render_linear(source).contains('='), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_in_nested_sentences() {
+        for source in [
+            "lo nu li pa du li re kei cu broda",
+            "lo poi li pa du li re ku'o broda cu klama",
+            "lo broda poi li pa du li re ku'o cu klama",
+            "lu li pa du li re li'u",
+            "mi klama .i li pa du li re",
+        ] {
+            assert!(render_linear(source).contains(" = "), "{source}");
+            assert_eq!(render_recovered(source, false), render(source), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_sentence_readings_are_distinct_and_damage_keeps_words() {
+        let mut seen = [
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        ];
+        for left in ["pa", "re"] {
+            for right in ["ci", "vo"] {
+                for predicate in ["du", "na du", "se du"] {
+                    let source = format!("li {left} {predicate} li {right}");
+                    let document = project(&source, acceptance_options());
+                    let mut mathml = Vec::new();
+                    crate::mekso::append_mekso_mathml(
+                        &document,
+                        crate::Indentation::compact(),
+                        &mut mathml,
+                    )
+                    .unwrap();
+                    for (set, reading) in seen.iter_mut().zip([
+                        render(&source),
+                        render_linear(&source),
+                        String::from_utf8(mathml).unwrap(),
+                    ]) {
+                        assert!(set.insert(reading.clone()), "duplicate {source}: {reading}");
+                    }
+                }
+            }
+        }
+        assert!(render_recovered("li pa du li", false).contains("du"));
     }
 
     /// The MathML output is one HTML fragment: the words are text with `&`,
@@ -7223,18 +7507,19 @@ mod tests {
                     format!("{first} {second}"),
                     format!("tei {first} {second} foi"),
                 ] {
-                    let source = format!("li {body}");
-                    let outputs = [
-                        render(&source),
-                        formula_mathml(&source).join(""),
-                        render_linear(&source),
-                    ];
-                    for (seen, output) in seen.iter_mut().zip(outputs) {
-                        if let Some(previous) = seen.insert(output.clone(), source.clone()) {
-                            assert_eq!(
-                                previous, source,
-                                "collision: {previous} and {source}: {output}"
-                            );
+                    for source in [format!("li {body}"), format!("li {body} du li pa")] {
+                        let outputs = [
+                            render(&source),
+                            formula_mathml(&source).join(""),
+                            render_linear(&source),
+                        ];
+                        for (seen, output) in seen.iter_mut().zip(outputs) {
+                            if let Some(previous) = seen.insert(output.clone(), source.clone()) {
+                                assert_eq!(
+                                    previous, source,
+                                    "collision: {previous} and {source}: {output}"
+                                );
+                            }
                         }
                     }
                 }
@@ -8044,17 +8329,17 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn tensor_contraction_keeps_each_index_and_the_separate_predicate() {
+    fn tensor_contraction_keeps_each_index_and_the_identity() {
         let source = "li si'i vei ge'o .ebu boi xi vei .ibu jy. ky. ve'o pi'i ge'o .ebu boi xi vei ky. ly. my. ve'o ve'o ky. vei pa bi'i ci ve'o du li vei ge'o dy. boi xi vei .ibu ly. ve'o pi'i ge'o dy. boi xi vei jy. my. ve'o ve'o vu'u vei ge'o dy. boi xi vei .ibu my. ve'o pi'i ge'o dy. boi xi vei jy. ly. ve'o ve'o";
         assert_eq!(
             render_linear(source),
-            "li ∑_(𝑘 ∈ 1 bi'i 3)(ε_(ijk) × ε_(klm)) du li (δ_(il) × δ_(jm)) − (δ_(im) × δ_(jl))"
+            "li ∑_(𝑘 ∈ 1 bi'i 3)(ε_(ijk) × ε_(klm)) = li (δ_(il) × δ_(jm)) − (δ_(im) × δ_(jl))"
         );
         assert_eq!(
             render(source),
-            r"li $`\sum_{k\in 1\;\text{bi'i}\;3}(ε_{(\mathrm{ijk})} \times ε_{(\mathrm{klm})})`$ du li $`(δ_{(\mathrm{il})} \times δ_{(\mathrm{jm})})-(δ_{(\mathrm{im})} \times δ_{(\mathrm{jl})})`$"
+            r"li $`\sum_{k\in 1\;\text{bi'i}\;3}(ε_{(\mathrm{ijk})} \times ε_{(\mathrm{klm})})`$ $`=`$ li $`(δ_{(\mathrm{il})} \times δ_{(\mathrm{jm})})-(δ_{(\mathrm{im})} \times δ_{(\mathrm{jl})})`$"
         );
-        assert_eq!(formula_outlines(source).len(), 2);
+        assert_eq!(formula_outlines(source).len(), 3);
     }
 
     #[test]
@@ -8136,7 +8421,7 @@ mod tests {
             render_linear(
                 "li si'i ky boi ky vei no bi'o ny du li pimu pi'i ny pi'i vei ny su'i pa"
             )
-            .starts_with("li ∑_(𝑘 ∈ 0 bi'o 𝑛)(𝑘) du li ")
+            .starts_with("li ∑_(𝑘 ∈ 0 bi'o 𝑛)(𝑘) = li ")
         );
         assert_eq!(
             linear_formula("li si'i xy. boi ky. boi ry. ku'e te'a re"),
@@ -9122,7 +9407,7 @@ mod tests {
         assert_eq!(cases, 151);
         assert_eq!(recovered, CLL_18_RECOVERED);
         assert_eq!(without_formula, CLL_18_WITHOUT_FORMULA);
-        assert_eq!(formulas, 205);
+        assert_eq!(formulas, 250);
     }
 
     /// One row per number, letter and call form that spec §2 names. Each
