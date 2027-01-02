@@ -102,11 +102,11 @@ test("word cards show the same section links", { skip: !baseUrl }, async (t) => 
     try {
       const page = await context.newPage();
       const url = new URL(`${basePath}/gentufa`, baseUrl);
-      url.search = new URLSearchParams({ text: "broda jai lo nai zo'e semau", dialect: "()", output: "plain" });
+      url.search = new URLSearchParams({ text: "lo broda cu jai broda .i mi pu nai klama .i zo'e cu broda .i semau lo broda cu broda .i denpa bu", dialect: "()", output: "plain" });
       await page.goto(url.href);
       await page.locator("#gentufa-text-output").waitFor(WAIT);
       await page.evaluate(() => document.fonts.ready);
-      for (const [word, expected] of [["broda", 1], ["jai", 3], ["lo", 6], ["nai", 8], ["zo'e", 2], ["semau", 2]]) {
+      for (const [word, expected] of [["broda", 1], ["jai", 3], ["lo", 6], ["nai", 8], ["zo'e", 2]]) {
         const destination = encodeURIComponent(word).replaceAll("'", "%27");
         const trigger = page.locator(`#gentufa-text-output .bracket-word-link[href$="/vlacku/${destination}"]`).first();
         await trigger.hover();
@@ -134,6 +134,33 @@ test("word cards show the same section links", { skip: !baseUrl }, async (t) => 
           if (screenshots && expected === 8) await page.screenshot({ path: join(screenshots, `word-card-nai-${width}-${colorScheme}-last.png`) });
         }
       }
+    } finally { await context.close(); }
+  }
+});
+
+test("compound headword cards show their own links", { skip: !baseUrl }, async (t) => {
+  const instance = await browser();
+  t.after(() => instance.close());
+  for (const word of ["denpa bu", "semau"]) for (const width of [390, 1200]) for (const colorScheme of ["light", "dark"]) {
+    const context = await instance.newContext({ viewport: { width, height: 844 }, colorScheme, hasTouch: width === 390 });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL(`${basePath}/host.html`, baseUrl).href);
+      await page.evaluate(async ({ scheme, word }) => {
+        const host = await import("/harness/browser_page_find.js");
+        await host.default();
+        host.mount(word === "semau" ? "dictionary-card-semau" : "dictionary-card-denpa");
+        host.pump();
+        document.querySelector(".spa-shell").classList.add("app-page", scheme === "dark" ? "theme-night" : "theme-day");
+        document.querySelector(".rich-dictionary-tooltip").setAttribute("data-jbotci-position-ready", "true");
+      }, { scheme: colorScheme, word });
+      const host = page.locator(".dictionary-tooltip-host");
+      await host.focus();
+      const card = host.locator(":scope > .rich-dictionary-tooltip");
+      await card.waitFor(WAIT);
+      const links = await checkLinks(card);
+      if (marked) assert.equal(await links.count(), word === "semau" ? 2 : 1);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `word-card-${word.replace(" ", "-")}-${width}-${colorScheme}.png`) });
     } finally { await context.close(); }
   }
 });

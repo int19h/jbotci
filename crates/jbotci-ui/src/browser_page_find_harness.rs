@@ -382,6 +382,7 @@ fn broken_dialect_settings() -> DialectSettings {
 #[ensures(true)]
 fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
     match case {
+        "dictionary-card-denpa" | "dictionary-card-semau" => AppRoute::Settings,
         "settings-default" => AppRoute::Settings,
         "settings-remove" => {
             pages.embedding_settings.set(EmbeddingSettingsState {
@@ -843,6 +844,11 @@ fn Host() -> Element {
     let slot = use_context::<Rc<HostSlot>>();
     let mut report_dialog = use_context_provider(|| Signal::new(None::<String>));
     let keyed_rows = slot.case == "keyed-rows";
+    let dictionary_word = match slot.case.as_str() {
+        "dictionary-card-denpa" => Some("denpa bu"),
+        "dictionary-card-semau" => Some("semau"),
+        _ => None,
+    };
     let report_case = matches!(
         slot.case.as_str(),
         "gimfihi-error"
@@ -932,7 +938,15 @@ fn Host() -> Element {
             }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
-                    if keyed_rows {
+                    if let Some(word) = dictionary_word {
+                        span { class: "dictionary-tooltip-host", tabindex: "0",
+                            "{word}"
+                            { render_dictionary_tooltip_card(
+                                &dictionary_tooltip_for_word("", word).expect("dictionary entry"),
+                                TooltipHeadwordTrigger::not_link_to_headword(),
+                                "", GentufaOrthography::Latin, "rich-dictionary-tooltip") }
+                        }
+                    } else if keyed_rows {
                         { render_page_find_presentation(find.presentation()) }
                     } else {
                         { render_route_page(route_value, pages, "", find.into_presentation()) }
