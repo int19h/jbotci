@@ -91,9 +91,13 @@ const KNOWN_MACROS: &[(KnownMacro, &[&str])] = &[
 /// Find a macro in the list by the last name of its path.
 pub fn known_macro(call: &Macro) -> Option<KnownMacro> {
     let name = macro_name(call);
+    known_name(&name)
+}
+
+fn known_name(name: &str) -> Option<KnownMacro> {
     KNOWN_MACROS
         .iter()
-        .find(|(_, names)| names.contains(&name.as_str()))
+        .find(|(_, names)| names.contains(&name))
         .map(|(known, _)| *known)
 }
 
@@ -113,7 +117,8 @@ pub fn visit_evaluated_arguments(
 ) -> syn::Result<TokenStream> {
     let parser = |input: ParseStream<'_>| match macro_name(call).as_str() {
         "matches" => matches_arguments(input, &mut visit),
-        "new" | "try_new" | "data" => construction_arguments(input, &mut visit),
+        "new" | "try_new" => construction_arguments(input, &mut visit),
+        "data" => data_arguments(input, &mut visit),
         "vec" => vec_arguments(input, &mut visit),
         _ => list_arguments(input, &mut visit),
     };
@@ -129,16 +134,13 @@ fn list_arguments(
     Ok(arguments.into_token_stream())
 }
 
-/// The struct form and the `field: value` form of these macros put their fields
-/// in a closure. An exit there belongs to the closure, so this function leaves
-/// both forms alone.
+/// `new!` and `try_new!` put the named fields of a struct in a closure. An exit
+/// there belongs to the closure, so this function leaves that form alone. The
+/// calling function runs all the other forms: a tuple struct, and each variant.
 fn construction_arguments(
     input: ParseStream<'_>,
     visit: &mut impl FnMut(&mut Expr),
 ) -> syn::Result<TokenStream> {
-    if input.peek(Ident::peek_any) && input.peek2(Token![:]) && !input.peek2(Token![::]) {
-        return input.parse();
-    }
     let tag = input.parse::<Option<Token![struct]>>()?;
     let mut value = input.parse::<Expr>()?;
     let in_closure = matches!(&value, Expr::Struct(value)
@@ -146,6 +148,23 @@ fn construction_arguments(
     if !in_closure {
         visit(&mut value);
     }
+    Ok(quote!(#tag #value))
+}
+
+/// `data!` puts a list of `field: value` updates in a closure. Each form with a
+/// path becomes a literal of the data type, and the calling function runs its
+/// fields and its update base.
+fn data_arguments(
+    input: ParseStream<'_>,
+    visit: &mut impl FnMut(&mut Expr),
+) -> syn::Result<TokenStream> {
+    let updates = input.peek(Ident::peek_any) && input.peek2(Token![:]) && !input.peek2(Token![::]);
+    if updates || input.is_empty() {
+        return input.parse();
+    }
+    let tag = input.parse::<Option<Token![struct]>>()?;
+    let mut value = input.parse::<Expr>()?;
+    visit(&mut value);
     Ok(quote!(#tag #value))
 }
 
@@ -301,19 +320,115 @@ impl<'ast> Visit<'ast> for HiddenExits {
     fn visit_item(&mut self, _item: &'ast Item) {}
 }
 
-/// Tell if tokens without a known grammar hold a `return`, or a `?` after an
-/// operand. A `?` in another position is not an operator, as in `?Sized`.
+/// Tell if tokens without a known grammar hold a `return`, a `?` after an
+/// operand, or a call of a macro that can return. A `?` in another position is
+/// not an operator, as in `?Sized`.
 fn tokens_show_exit(tokens: TokenStream) -> bool {
     let mut after_operand = false;
-    tokens.into_iter().any(|token| {
+    let mut tokens = tokens.into_iter();
+    while let Some(token) = tokens.next() {
         let (shows_exit, is_operand) = match &token {
-            TokenTree::Ident(ident) => (ident == "return", true),
+            TokenTree::Ident(ident) => {
+                let mut call = tokens.clone();
+                let is_call = matches!(call.next(), Some(TokenTree::Punct(mark)) if mark.as_char() == '!')
+                    && matches!(call.next(), Some(TokenTree::Group(_)));
+                let can_return = is_call
+                    && matches!(
+                        known_name(&unraw(ident).to_string()),
+                        Some(KnownMacro::Returns | KnownMacro::MayReturn)
+                    );
+                (ident == "return" || can_return, true)
+            }
             TokenTree::Literal(_) => (false, true),
             TokenTree::Group(group) => (tokens_show_exit(group.stream()), true),
             TokenTree::Punct(punct) if punct.as_char() == '?' => (after_operand, after_operand),
             TokenTree::Punct(_) => (false, false),
         };
+        if shows_exit {
+            return true;
+        }
         after_operand = is_operand;
-        shows_exit
-    })
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn construction_forms_state_who_owns_the_exit() {
+        // `caller` means that the exit leaves the calling function. `closure`
+        // means that the macro puts the value in a closure of its own.
+        let named = "{ field: value()? }";
+        for (macros, input, caller) in [
+            ("new try_new", format!("Type {named}"), false),
+            ("new try_new", format!("crate::Type {named}"), false),
+            ("new try_new", format!("super::super::Type {named}"), false),
+            ("new try_new", format!("Self {named}"), false),
+            ("new try_new", format!("struct module::Type {named}"), false),
+            ("new try_new data", format!("Type::Variant {named}"), true),
+            (
+                "new try_new data",
+                format!("self::Type::Variant {named}"),
+                true,
+            ),
+            ("new try_new data", "Type(value()?)".to_owned(), true),
+            ("new try_new data", "Self(value()?)".to_owned(), true),
+            (
+                "new try_new data",
+                "struct module::Type(value()?)".to_owned(),
+                true,
+            ),
+            (
+                "new try_new data",
+                "Type::Variant(value, value()?)".to_owned(),
+                true,
+            ),
+            ("data", format!("Type {named}"), true),
+            ("data", format!("crate::Type::<u8> {named}"), true),
+            ("data", format!("Self {named}"), true),
+            ("data", format!("Self::Variant {named}"), true),
+            ("data", format!("struct module::Type {named}"), true),
+            ("data", "Type { field, ..value()? }".to_owned(), true),
+            (
+                "data",
+                "struct module::Type { ..value()? }".to_owned(),
+                true,
+            ),
+            ("data", "field: value()?".to_owned(), false),
+            ("data", "first: 1, r#type: value()?,".to_owned(), false),
+            ("new try_new data", "Type::Variant".to_owned(), false),
+            ("data", String::new(), false),
+            ("data", "Type { first, ref second, .. }".to_owned(), false),
+            ("data", "Type::Variant(first @ 1, ..)".to_owned(), false),
+        ] {
+            for name in macros.split(' ') {
+                let call = syn::parse_str::<Expr>(&format!("{name}!({input})")).unwrap();
+                assert_eq!(visible_exit_in(&call), caller, "{name}!({input})");
+                // No form keeps an exit that only the scanner can report.
+                let body = syn::parse_str::<Block>(&format!("{{ {name}!({input}); }}")).unwrap();
+                assert!(hidden_exits(&body).is_empty(), "{name}!({input})");
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_input_shows_each_exit() {
+        for (input, hidden) in [
+            (r#"{ "value": value()? }"#, true),
+            (r#"{ "value": return }"#, true),
+            (r#"{ "value": bail!("text") }"#, true),
+            (r#"{ "value": [anyhow::bail!["text"]] }"#, true),
+            (r#"{ "value": { ::anyhow::ensure!(true); 1 } }"#, true),
+            (r#"{ "value": std::task::ready! { poll } }"#, true),
+            (r#"{ "value": r#bail!("text") }"#, true),
+            (r#"{ "value": format!("text") }"#, false),
+            (r#"{ "ready": ready, "bail": bail != (1) }"#, false),
+            (r#"{ "value": bail("text") }"#, false),
+        ] {
+            let body = syn::parse_str::<Block>(&format!("{{ json!({input}) }}")).unwrap();
+            assert_eq!(hidden_exits(&body).len(), usize::from(hidden), "{input}");
+        }
+    }
 }

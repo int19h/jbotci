@@ -90,8 +90,11 @@ find an exit there only if they know the macro:
 
 - `new!`, `try_new!`, `data!`, `vec!`, `matches!`, `dbg!`, and the format, print,
   panic, and assert macros of the standard library run their arguments in the
-  function. Each `?` and `return` in an argument is an exit.
-- `bail!` always returns. The call is an exit.
+  function. Each `?` and `return` in an argument is an exit. `new!`, `try_new!`,
+  and `with_data(data! { ... })` set named fields in a closure of their own. A `?`
+  there is a compile error, so bind the value first.
+- `bail!` always returns. The call is an exit. A `.await` in its arguments does
+  not compile in a function with an exit contract. Bind the value first.
 - `quote!`, `quote_spanned!`, `parse_quote!`, `parse_quote_spanned!`,
   `stringify!`, and `tree_model!` do not run their input. A `?` there is not an
   exit.
@@ -100,8 +103,8 @@ The last name of the path decides, because a macro cannot see where a name comes
 from. If your crate defines a macro with one of these names, the contract macros
 treat it as the known macro. For example, `log::format!` counts as `format!`.
 
-The contract scanner rejects a `?` or a `return` in the input of any other macro,
-if the function has an exit contract. Bind the value before the macro. The
+The contract scanner rejects a `?`, a `return`, or a `bail!` in the input of any
+other macro, if the function has an exit contract. Bind the value before the macro. The
 scanner also rejects `ensure!` and `ready!` in such a function, because these
 macros can return on their own.
 

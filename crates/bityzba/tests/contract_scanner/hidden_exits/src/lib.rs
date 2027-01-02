@@ -6,6 +6,14 @@ fn tokens() -> Result<Value, Error> {
 
 #[requires(true)]
 #[ensures(ret.is_ok())]
+fn nested_returns() -> Result<Value, Error> {
+    json!({ "value": bail!("message") }); // hidden
+    json!({ "value": [anyhow::ensure!(true, "message")] }); // hidden
+    Ok(json!({ "value": std::task::ready!(poll()) })) // hidden
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok())]
 fn expressions() -> Result<u8, Error> {
     own!(1, value()?); // hidden
     own!(1, return Ok(1)); // hidden
@@ -77,6 +85,8 @@ fn visible_or_owned() -> Result<Vec<u8>, Error> {
         own!(value()?)
     }
     let value = new!(Choice::Small { value: value()? });
+    let value = data!(Record { value: value()?, ..base()? });
+    let value = json!({ "value": format!("{}", ready(bail)) });
     println!("{} {value}", value()?, value = value()?);
     if matches!(value()?, 1 | 2 if value()? > 1) {
         bail!("{}", value()?);

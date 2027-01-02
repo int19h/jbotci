@@ -1869,8 +1869,10 @@ pub(crate) fn replacement_quote_spans_in_source_order(
 /// gets a typed `Err`, never a panic. That check is what makes the
 /// postcondition below true in every build. The check runs once on the
 /// mapped word; the recursion below does not repeat it.
+///
+/// An error of the mapper returns unchanged, even if its text is empty.
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+#[ensures(true)]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, word_like_has_ordered_source_attribution))]
 pub fn map_word_like_spans<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
 where
@@ -1887,7 +1889,7 @@ where
 ///
 /// The public [`map_word_like_spans`] runs the check once on the mapped word.
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+#[ensures(true)]
 fn map_word_like_spans_inner<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
@@ -1979,9 +1981,10 @@ where
 
 /// Map the span of one word through a fallible span mapper.
 ///
-/// A mapper that returns an empty span gets a typed `Err`, never a panic.
+/// A mapper that returns an empty span gets a typed `Err`, never a panic. An
+/// error of the mapper returns unchanged, even if its text is empty.
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+#[ensures(ret.as_ref().map_or(true, |word| word.span().char_len() > 0))]
 pub fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
@@ -1995,7 +1998,7 @@ where
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+#[ensures(true)]
 pub(crate) fn map_verbatim_span<F>(verbatim: Verbatim, map_span: &F) -> Result<Verbatim, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
@@ -4106,6 +4109,35 @@ mod tests {
     use jbotci_dialect::{
         CmavoDialectEntry, CmavoDialectEntryData, DialectDefinition, DialectFeature,
     };
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapping_returns_the_error_of_the_mapper() {
+        let words = segment_words_with_modifiers("mi zoi gy. text .gy.").unwrap();
+        let verbatim = SourceSpan::new(None, 11, 15, 11, 15).unwrap();
+        for message in ["", "no source"] {
+            let word = map_word_like_spans(words[0].clone(), &|_| Err(message.to_owned()));
+            assert_eq!(word.unwrap_err(), message);
+
+            // Only the quoted text fails, after the spans of the marker and the
+            // first delimiter.
+            let quote = map_word_like_spans(words[1].clone(), &|span| {
+                if span.byte_start == verbatim.byte_start {
+                    Err(message.to_owned())
+                } else {
+                    Ok(span)
+                }
+            });
+            assert_eq!(quote.unwrap_err(), message);
+        }
+        for word in words {
+            assert_eq!(
+                map_word_like_spans(word.clone(), &|span| Ok(span)),
+                Ok(word)
+            );
+        }
+    }
 
     #[test]
     #[requires(true)]

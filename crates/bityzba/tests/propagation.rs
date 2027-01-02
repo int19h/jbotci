@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use bityzba::{ensures, expensive_ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, invariant, new, requires, try_new};
 
 /// Run a call that breaks an exit contract. The contract must stop it, unless
 /// the contracts are off.
@@ -422,6 +422,210 @@ fn exits_in_known_macros_are_checked() {
     assert_checked(|| bail_forms(1));
     assert_checked(|| bail_forms(2));
     assert_eq!(bail_forms(3), Ok(3));
+}
+
+#[test]
+fn exits_in_construction_macros_are_checked() {
+    mod model {
+        use bityzba::invariant;
+
+        #[invariant(*low <= *high)]
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct Range {
+            pub low: u8,
+            pub high: u8,
+        }
+        #[invariant(self.as_data().0 < 100)]
+        #[derive(Debug, PartialEq)]
+        pub struct Small(pub u8);
+        #[invariant(::Named => *value < 100)]
+        #[invariant(::Tuple(value) => *value < 100)]
+        #[derive(Debug, PartialEq)]
+        pub enum Choice {
+            Named { value: u8 },
+            Tuple(u8),
+        }
+    }
+    use model::{Choice, ChoiceData, Range, RangeData, Small, SmallData};
+
+    type Parsed<T> = Result<T, ParseIntError>;
+
+    /// Define one function for a construction that fails for "x". Its exit
+    /// contract fails on that exit, because the function leaves `open` at one.
+    macro_rules! construct {
+        ($name:ident, $text:ident, $output:ty, $value:expr) => {
+            #[ensures(*open == old(*open))]
+            fn $name(open: &mut u8, $text: &str) -> Parsed<$output> {
+                *open += 1;
+                let value = $value;
+                *open -= 1;
+                Ok(value)
+            }
+        };
+    }
+
+    construct!(
+        data_struct,
+        text,
+        Range,
+        Range::from_data(data!(Range {
+            low: 1,
+            high: text.parse()?,
+        }))
+    );
+    construct!(
+        data_tagged_struct,
+        text,
+        Range,
+        Range::from_data(data!(struct model::Range {
+            low: 1,
+            high: text.parse()?,
+        }))
+    );
+    construct!(
+        data_base,
+        text,
+        Range,
+        Range::from_data(data!(Range {
+            low: 1,
+            ..RangeData {
+                low: 0,
+                high: text.parse()?
+            }
+        }))
+    );
+    construct!(
+        data_tagged_base,
+        text,
+        Range,
+        Range::from_data(data!(struct model::Range {
+            low: 1,
+            ..data!(Range { low: 0, high: text.parse()? })
+        }))
+    );
+    construct!(
+        data_tuple,
+        text,
+        Small,
+        Small::from_data(data!(Small(text.parse()?)))
+    );
+    construct!(
+        data_named_variant,
+        text,
+        Choice,
+        Choice::from_data(data!(Choice::Named {
+            value: text.parse()?,
+        }))
+    );
+    construct!(
+        data_tuple_variant,
+        text,
+        Choice,
+        Choice::from_data(data!(Choice::Tuple(text.parse()?,)))
+    );
+    construct!(new_tuple, text, Small, new!(Small(text.parse()?)));
+    construct!(
+        new_tagged_tuple,
+        text,
+        Small,
+        new!(struct model::Small(text.parse()?))
+    );
+    construct!(
+        new_named_variant,
+        text,
+        Choice,
+        new!(Choice::Named {
+            value: text.parse()?
+        })
+    );
+    construct!(
+        new_tuple_variant,
+        text,
+        Choice,
+        new!(Choice::Tuple(text.parse()?))
+    );
+    construct!(
+        try_new_tuple,
+        text,
+        Small,
+        try_new!(Small(text.parse()?)).unwrap()
+    );
+    construct!(try_new_tagged_tuple, text, Small, {
+        try_new!(struct model::Small(text.parse()?)).unwrap()
+    });
+    construct!(try_new_named_variant, text, Choice, {
+        try_new!(Choice::Named {
+            value: text.parse()?
+        })
+        .unwrap()
+    });
+    construct!(try_new_tuple_variant, text, Choice, {
+        try_new!(Choice::Tuple(text.parse()?)).unwrap()
+    });
+
+    let range = new!(Range { low: 1, high: 7 });
+    for run in [data_struct, data_tagged_struct, data_base, data_tagged_base] {
+        assert_checked(|| run(&mut 0, "x"));
+        assert_eq!(run(&mut 0, "7").as_ref(), Ok(&range));
+    }
+    for run in [
+        data_tuple,
+        new_tuple,
+        new_tagged_tuple,
+        try_new_tuple,
+        try_new_tagged_tuple,
+    ] {
+        assert_checked(|| run(&mut 0, "x"));
+        assert_eq!(run(&mut 0, "7"), Ok(new!(Small(7))));
+    }
+    for run in [data_named_variant, new_named_variant, try_new_named_variant] {
+        assert_checked(|| run(&mut 0, "x"));
+        assert_eq!(run(&mut 0, "7"), Ok(new!(Choice::Named { value: 7 })));
+    }
+    for run in [data_tuple_variant, new_tuple_variant, try_new_tuple_variant] {
+        assert_checked(|| run(&mut 0, "x"));
+        assert_eq!(run(&mut 0, "7"), Ok(new!(Choice::Tuple(7))));
+    }
+
+    // `Self` names the data type in its own methods.
+    impl RangeData {
+        #[ensures(ret.is_ok())]
+        fn read(text: &str) -> Parsed<Self> {
+            Ok(data!(Self {
+                low: 0,
+                high: text.parse()?
+            }))
+        }
+        #[ensures(ret.is_ok())]
+        fn raise(self, text: &str) -> Parsed<Self> {
+            Ok(data!(Self {
+                high: text.parse()?,
+                ..self
+            }))
+        }
+    }
+    assert_checked(|| RangeData::read("x").is_ok());
+    assert_eq!(
+        Range::from_data(RangeData::read("7").unwrap().raise("8").unwrap()).high,
+        8
+    );
+    assert_checked(|| RangeData::read("7").unwrap().raise("x").is_ok());
+
+    // `data!` as a pattern has no exit, and it keeps its exact tokens.
+    #[ensures(ret.is_some())]
+    fn pattern(range: Option<&Range>) -> Option<u8> {
+        match range?.as_data() {
+            data!(Range { low: 1, high }) => Some(*high),
+            data!(struct model::Range { high: high @ 0..=9, .. }) => Some(*high),
+            data!(Range { .. }) => Some(0),
+        }
+    }
+    assert_checked(|| pattern(None));
+    assert_eq!(pattern(Some(&range)), Some(7));
+
+    // The setters of these forms run in a closure, so no `?` can be there.
+    let range = range.with_data(data! { high: 9 });
+    assert_eq!(pattern(Some(&range)), Some(9));
 }
 
 #[test]

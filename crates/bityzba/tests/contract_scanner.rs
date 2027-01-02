@@ -314,7 +314,7 @@ fn hidden_exits_are_rejected() {
         .filter(|(_, line)| line.ends_with("// hidden"))
         .map(|(index, _)| format!("src/lib.rs:{}: macro `", index + 1))
         .collect::<Vec<_>>();
-    assert_eq!(expected.len(), 8);
+    assert_eq!(expected.len(), 11);
     for prefix in &expected {
         assert_eq!(output.matches(prefix).count(), 1, "{prefix}: {output}");
     }
