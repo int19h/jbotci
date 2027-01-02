@@ -5205,11 +5205,13 @@ enum PendingReference {
 }
 
 #[invariant(::Sentence(_) => true)]
+#[invariant(::Leading(_) => true)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum ReflexiveScope {
     #[default]
     Fragment,
     Parenthetical,
+    Leading(usize),
     Sentence(SelbriPlaceFrameId),
 }
 
@@ -5455,6 +5457,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
+    fn begin_sentence(&mut self) {
+        if self.reflexive_scope != ReflexiveScope::Parenthetical {
+            self.reflexive_scope = ReflexiveScope::Leading(self.pending.len());
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn enter_sentence(&mut self, bridi: BridiNodeId) -> ReflexiveScope {
         let previous = self.reflexive_scope;
         if previous != ReflexiveScope::Parenthetical {
@@ -5465,6 +5475,18 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 .first()
                 .copied()
                 .map_or(ReflexiveScope::Fragment, ReflexiveScope::Sentence);
+        }
+        // SOI can precede the sentence (CLL 7.62–63). Complete just
+        // these requests in place, without revisiting the modifiers.
+        if let ReflexiveScope::Leading(start) = previous {
+            for request in &mut self.pending[start..] {
+                if let PendingReference::Reflexive { scope, .. } = request
+                    && *scope == previous
+                {
+                    *scope = self.reflexive_scope;
+                }
+            }
+            return ReflexiveScope::Fragment;
         }
         previous
     }
@@ -7661,10 +7683,13 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_text(&mut self, node: &'tree GeneratedTextSyntax) {
+        let outer = self.reflexive_scope;
+        self.begin_sentence();
         for free_modifier in &node.leading_free_modifiers {
             self.walk_node(free_modifier);
         }
         for statement in &node.leading_i_statements {
+            self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
                 self.walk_node(free_modifier);
             }
@@ -7672,12 +7697,15 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_text_body(&mut self, node: &'tree generated::TextBodySyntax) {
+        let outer = self.reflexive_scope;
         for statement in &node.leading_i_statements {
+            self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
                 self.walk_node(free_modifier);
             }
@@ -7685,6 +7713,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -7723,6 +7752,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_niho_paragraph(&mut self, node: &'tree generated::NihoParagraphSyntax) {
+        self.begin_sentence();
         for free_modifier in &node.free_modifiers {
             self.walk_node(free_modifier);
         }
@@ -7739,6 +7769,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     ) {
         self.walk_node(&node.initial.0);
         for statement in &node.following {
+            self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
                 self.walk_node(free_modifier);
             }
@@ -7756,6 +7787,9 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
                 self.visit_statement(&statement.0);
             }
             generated::StatementOrFragmentSyntax::FragmentStatement(fragment) => {
+                if matches!(self.reflexive_scope, ReflexiveScope::Leading(_)) {
+                    self.reflexive_scope = ReflexiveScope::Fragment;
+                }
                 self.walk_node(fragment);
             }
         }
@@ -9467,6 +9501,25 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_in_leading_soi_wait_for_their_own_sentence() {
+        assert_eq!(
+            reflexives("soi vo'e vo'i mi bajykla ti ta", false),
+            ["ti", "ta"]
+        );
+        assert_eq!(
+            reflexives("mi klama ti .i soi vo'e vo'i do bajykla ta tu", false),
+            ["ta", "tu"]
+        );
+        assert_eq!(reflexives("mi bajykla ti soi vo'i se'u ta", false), ["ta"]);
+        assert_eq!(
+            reflexives("soi vo'e vo'i mi .i do bajykla ta tu", false),
+            ["no outer bridi", "no outer bridi"]
+        );
     }
 
     #[test]

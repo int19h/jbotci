@@ -11680,6 +11680,7 @@ mod tests {
     #[ensures(true)]
     fn reflexive_targets_match_in_blocks_and_tree() {
         for (text, word, target) in [
+            ("soi vo'e vo'i mi bajykla ti ta", "vo'e1", "ti"),
             ("mi klama be ta ti vo'e", "vo'e1", "ti"),
             ("mi viska lo mlatu poi terpa vo'a", "vo'a1", "mi"),
             (
