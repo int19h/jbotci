@@ -1,5 +1,120 @@
 use super::*;
 
+/// Draw a book title inside a single section link, without its original links.
+#[requires(true)]
+#[ensures(true)]
+fn explanation_title(
+    inlines: &[CllInline],
+    orthography: GentufaOrthography,
+    scope: CllLanguageScope,
+) -> PageFindNode {
+    page_find_seq(
+        inlines
+            .iter()
+            .map(|inline| {
+                let children =
+                    |inlines: &[CllInline], scope| explanation_title(inlines, orthography, scope);
+                match inline {
+                    CllInline::Text(text) => {
+                        page_find_text(scope.display_text(orthography, text).into_owned())
+                    }
+                    CllInline::Emphasis { inlines } => {
+                        page_find_wrap(children(inlines, scope), |c| rsx! { em { {c} } })
+                    }
+                    CllInline::Quote { inlines } => {
+                        page_find_wrap(children(inlines, scope), |c| rsx! { q { {c} } })
+                    }
+                    CllInline::CiteTitle { inlines } => {
+                        page_find_wrap(children(inlines, scope), |c| rsx! { cite { {c} } })
+                    }
+                    CllInline::Subscript { inlines } => {
+                        page_find_wrap(children(inlines, scope), |c| rsx! { sub { {c} } })
+                    }
+                    CllInline::Superscript { inlines } => {
+                        page_find_wrap(children(inlines, scope), |c| rsx! { sup { {c} } })
+                    }
+                    CllInline::LanguageSpan {
+                        kind,
+                        language,
+                        inlines,
+                    } => {
+                        let child = children(inlines, scope.in_span(kind, language.as_ref()));
+                        let class = cll_language_span_classes(kind).into_owned();
+                        page_find_wrap(child, move |c| rsx! { span { class: "{class}", {c} } })
+                    }
+                    CllInline::Link { kind, inlines, .. } => {
+                        let child = children(inlines, scope.in_link(*kind));
+                        if matches!(kind, CllLinkKind::Dictionary | CllLinkKind::Rafsi) {
+                            page_find_wrap(
+                                child,
+                                |c| rsx! { span { class: "spa-cll-jbophrase", {c} } },
+                            )
+                        } else {
+                            child
+                        }
+                    }
+                    CllInline::Code(text) => {
+                        page_find_wrap(page_find_text(text.as_str()), |c| rsx! { code { {c} } })
+                    }
+                    CllInline::Elidable { shown, inlines, .. } => {
+                        if inlines.is_empty() {
+                            page_find_text(scope.display_text(orthography, shown).into_owned())
+                        } else {
+                            children(inlines, scope)
+                        }
+                    }
+                    CllInline::InlineMath { text, .. } => page_find_text(text.as_str()),
+                    CllInline::Anchor { .. } => page_find_text(""),
+                    CllInline::Place { place } => page_find_text(place.plain_text()),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// A compact index supplies these links without loading the book.
+#[requires(true)]
+#[ensures(true)]
+fn dictionary_explanations(
+    word: &str,
+    base_path: &str,
+    orthography: GentufaOrthography,
+) -> PageFindNode {
+    let key = jbotci_dictionary::LookupKey::from_stored(word);
+    let links = jbotci_cll::cll_explanations(&key)
+        .iter()
+        .map(|section| {
+            let href = jbotci_web_core::cukta_web_url(
+                base_path,
+                &CuktaWebState {
+                    view: CuktaWebView::Section {
+                        reference: section.section_id.clone(),
+                    },
+                },
+            );
+            let prefix = section
+                .number
+                .map_or_else(|| "CLL: ".to_owned(), |number| format!("CLL {number}: "));
+            let label = page_find_seq(vec![
+                page_find_text(prefix),
+                explanation_title(&section.title, orthography, CllLanguageScope::OUTSIDE),
+            ]);
+            page_find_wrap(
+                page_find_route_link(label, "dictionary-cll-link", href, base_path),
+                |c| rsx! { span { class: "dictionary-cll-line", {c} } },
+            )
+        })
+        .collect::<Vec<_>>();
+    if links.is_empty() {
+        page_find_seq(links)
+    } else {
+        page_find_wrap(
+            page_find_seq(links),
+            |c| rsx! { span { class: "dictionary-cll-links", {c} } },
+        )
+    }
+}
+
 /// The draft owns one input per mode. Searches and URLs use its active input.
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1008,6 +1123,7 @@ pub(super) fn render_dictionary_tooltip_card(
                     { render_tooltip_inline_spans(&card.notes, base_path, orthography) }
                 }
             }
+            { render_page_find_node(&dictionary_explanations(&card.word, base_path, orthography), &PageFindPaint::default()) }
         }
     }
 }
@@ -1114,6 +1230,7 @@ pub(super) fn render_reference_dictionary_card(
                     { render_reference_tooltip_inline_spans(&tooltip.notes, base_path, orthography) }
                 }
             }
+            { render_page_find_node(&dictionary_explanations(&card.word, base_path, orthography), &PageFindPaint::default()) }
         }
     }
 }
@@ -2385,6 +2502,7 @@ pub(super) fn vlacku_card_view(
             |children| rsx! { p { class: "dictionary-note-copy", {children} } },
         ));
     }
+    children.push(dictionary_explanations(&card.word, base_path, orthography));
     if !card.etymology.is_empty() {
         let mut etymology = vec![page_find_wrap(page_find_text("etymology: "), |children| {
             rsx! { span { class: "dictionary-detail-label", {children} } }
