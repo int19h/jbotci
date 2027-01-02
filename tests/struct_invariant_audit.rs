@@ -2442,6 +2442,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "place-analysis map consistency is produced by PlaceAnalysisBuilder and exposed through typed lookup APIs",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:SavedRoutes",
+        "A join can leave zero or more routes. Each destination can have a replacement or inherit an empty place.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:PlaceCursor",
         "place cursor is private traversal state initialized by constructors that choose the first numbered slot",
     ),

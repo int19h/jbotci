@@ -4130,10 +4130,18 @@ impl NextPlace {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FramePlace {
     frame: SelbriPlaceFrameId,
     slot: PlaceSlot,
+}
+
+#[invariant(true)]
+#[derive(Debug, Default)]
+struct SavedRoutes {
+    crossed_join: bool,
+    // Dictionary destination and nearest written row, if any.
+    paths: SmallVec<[(FramePlace, Option<FramePlace>); 1]>,
 }
 
 #[invariant(filled[0] & 1 == 0)]
@@ -4871,6 +4879,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     link_masks: &'index LinkMasks,
     paths: &'index AssignmentPaths,
     bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
+    saved_routes: HashMap<(FramePlace, bool), SavedRoutes>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
@@ -4918,6 +4927,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             link_masks,
             paths,
             bindings: HashMap::new(),
+            saved_routes: HashMap::new(),
             projections: HashMap::new(),
             edges: Vec::new(),
             koha_bindings: HashMap::new(),
@@ -6138,21 +6148,21 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     slot: place.slot,
                 },
                 false,
-                |_, ids| {
+                |pass, _, ids| {
                     empty |= ids.is_empty();
                     for id in ids {
-                        let assignment = &self.places.assignments[id.0];
+                        let assignment = &pass.places.assignments[id.0];
                         if assignment.term.is_none() {
                             continue;
                         }
                         let site = assignment.sumti;
-                        empty |= self.paths.conditional.contains(&site);
+                        empty |= pass.paths.conditional.contains(&site);
                         if matches!(
-                            self.index.node(site.0),
+                            pass.index.node(site.0),
                             Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
                         ) {
                             empty = true;
-                        } else if indexed_koha(self.index, site) == Some(Cmavo::Ziho) {
+                        } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
                             deleted = true;
                         } else {
                             sites.push(site.0);
@@ -6767,11 +6777,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     slot: a.slot,
                 },
                 self.paths.joined.contains(id),
-                |place, _| {
+                |pass, place, _| {
                     let PlaceSlot::Numbered(rank) = place.slot else {
                         return;
                     };
-                    let promoted_tag = match self.index.node(self.places.frames[place.frame.0].node)
+                    let promoted_tag = match pass.index.node(pass.places.frames[place.frame.0].node)
                     {
                         Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_)) => {
                             None
@@ -6782,7 +6792,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                             let Some(tag) = unit.tense_modal.as_deref() else {
                                 return;
                             };
-                            Some(self.raw_for_node(tag))
+                            Some(pass.raw_for_node(tag))
                         }
                         _ => return,
                     };
@@ -6807,68 +6817,94 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(start.frame.0 < self.places.frames.len())]
     #[ensures(true)]
     fn visit_routes(
-        &self,
+        &mut self,
         start: FramePlace,
         joined: bool,
-        mut visit: impl FnMut(FramePlace, &[SumtiPlaceAssignmentId]),
+        mut visit: impl FnMut(&Self, FramePlace, &[SumtiPlaceAssignmentId]),
     ) -> bool {
-        let mut crossed_join = joined;
-        let mut pending = vec![(start, None, joined)];
-        while let Some((place, mut sites, joined)) = pending.pop() {
+        // A completed definition cannot change. Fill the cache from the
+        // leaves up so two GIhA tails can share the entire earlier dialogue.
+        let mut pending = vec![(start, joined)];
+        while let Some(key @ (place, joined)) = pending.pop() {
+            if self.saved_routes.contains_key(&key) {
+                continue;
+            }
             let frame = &self.places.frames[place.frame.0];
             let selbri_join = frame.kind == PlaceFrameKind::ConnectiveBranching;
-            crossed_join |= selbri_join;
-            if sites.is_none()
-                && (selbri_join
-                    || !matches!(
-                        frame.propagation,
-                        PlaceFramePropagation::ConnectiveBranches { .. }
-                    ))
+            let child_join = joined || selbri_join;
+            let mut result = SavedRoutes {
+                crossed_join: child_join,
+                ..Default::default()
+            };
+            let children: SmallVec<[FramePlace; 1]> =
+                if let Some(&row) = self.bindings.get(&place.frame) {
+                    smallvec![FramePlace {
+                        frame: row,
+                        ..place
+                    }]
+                } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
+                    &frame.propagation
+                {
+                    branches
+                        .iter()
+                        .map(|&frame| FramePlace { frame, ..place })
+                        .collect()
+                } else if let Ok(next) = inner_places(&self.places.frames, self.link_masks, place) {
+                    next
+                } else {
+                    self.saved_routes.insert(key, result);
+                    continue;
+                };
+            if children
+                .iter()
+                .any(|p| !self.saved_routes.contains_key(&(*p, child_join)))
             {
-                let ids = self
-                    .places
-                    .assignments_for_frame_slot(place.frame, place.slot);
-                // Links and their propagated copies have no term on the exposed row.
-                if ids
+                pending.push(key);
+                pending.extend(children.iter().rev().map(|p| (*p, child_join)));
+                continue;
+            }
+            // Structural wrappers union their arms. Links have no exposed term.
+            let sites = (selbri_join
+                || !matches!(
+                    frame.propagation,
+                    PlaceFramePropagation::ConnectiveBranches { .. }
+                ))
+            .then_some(place)
+            .filter(|p| {
+                self.places
+                    .assignments_for_frame_slot(p.frame, p.slot)
                     .iter()
                     .any(|id| self.places.assignments[id.0].term.is_some())
-                {
-                    sites = Some(ids);
-                }
-            }
-            if let Some(&row) = self.bindings.get(&place.frame) {
-                pending.push((
-                    FramePlace {
-                        frame: row,
-                        slot: place.slot,
-                    },
-                    sites,
-                    joined,
-                ));
-            } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
-                &frame.propagation
+            });
+            if children.is_empty()
+                && (!joined
+                    || !matches!(place.slot,PlaceSlot::Numbered(n) if !base_place_available(self.index,frame,n)))
             {
-                for &branch in branches.iter().rev() {
-                    pending.push((
-                        FramePlace {
-                            frame: branch,
-                            slot: place.slot,
-                        },
-                        sites,
-                        joined || selbri_join,
-                    ));
-                }
-            } else if let Ok(next) = inner_places(&self.places.frames, self.link_masks, place) {
-                if !next.is_empty() {
-                    pending.extend(next.into_iter().rev().map(|inner| (inner, sites, joined)));
-                } else if !joined
-                    || !matches!(place.slot,PlaceSlot::Numbered(n) if !base_place_available(self.index,frame,n))
-                {
-                    visit(place, sites.unwrap_or_default());
+                result.paths.push((place, sites));
+            }
+            for child in children {
+                let inner = &self.saved_routes[&(child, child_join)];
+                result.crossed_join |= inner.crossed_join;
+                for &(end, inherited) in &inner.paths {
+                    let route = (end, sites.or(inherited));
+                    if !result.paths.contains(&route) {
+                        result.paths.push(route);
+                    }
                 }
             }
+            self.saved_routes.insert(key, result);
         }
-        crossed_join
+        let result = &self.saved_routes[&(start, joined)];
+        for &(end, site) in &result.paths {
+            visit(
+                self,
+                end,
+                site.map_or(&[][..], |s| {
+                    self.places.assignments_for_frame_slot(s.frame, s.slot)
+                }),
+            );
+        }
+        result.crossed_join
     }
 
     #[requires(true)]
@@ -10128,6 +10164,38 @@ mod tests {
                 .unwrap();
             assert_resolved_node(&edge.target, nth_span_key(input, word, 0));
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn repeated_uses_share_routes_but_keep_local_replacements() {
+        for suffix in [" .i do go'i", " .i do pu go'i gi'e ba go'i"] {
+            let input = format!(
+                "mi klama be ta ti{} .i lo se go'i ku melbi",
+                suffix.repeat(22)
+            );
+            let p = places_for(&input);
+            let edge = p
+                .references
+                .iter()
+                .find(|e| e.kind == ReferenceKind::PlaceSelection)
+                .unwrap();
+            assert_resolved_node(&edge.target, nth_span_key(&input, "ti", 0));
+            assert!(
+                p.assignments
+                    .iter()
+                    .filter_map(|a| a.projection)
+                    .all(|p| p.place.get() == 1)
+            );
+        }
+        let p =
+            places_for("mi klama be ta ti .i do pu go'i tu gi'e ba go'i .i lo se go'i ku melbi");
+        assert!(
+            !p.references
+                .iter()
+                .any(|e| e.kind == ReferenceKind::PlaceSelection)
+        );
     }
 
     #[test]
