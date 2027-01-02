@@ -543,6 +543,14 @@ struct Row {
     inner: Mask,
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowState {
+    Pending,
+    Active,
+    Complete,
+}
+
 type LinkMasks = HashMap<SelbriPlaceFrameId, SmallVec<[[u64; 4]; 1]>>;
 
 // One step in the frame graph. Implicit heads use the same route as
@@ -1272,6 +1280,8 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_masks: HashMap<SumtiPlaceAssignmentId, SmallVec<[Mask; 1]>>,
     reserved_links: HashSet<SumtiPlaceAssignmentId>,
     plans: Vec<PlacementPlan>,
+    pending_links: HashMap<SelbriPlaceFrameId, Vec<PlacementOp>>,
+    row_state: Vec<RowState>,
     paths: AssignmentPaths,
     link_masks: LinkMasks,
     // The generated walker returns (). Keep its first error for finish().
@@ -1295,6 +1305,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_masks: HashMap::new(),
             reserved_links: HashSet::new(),
             plans: Vec::new(),
+            pending_links: HashMap::new(),
+            row_state: Vec::new(),
             places: PlaceAnalysis::default(),
             paths: AssignmentPaths::default(),
             link_masks: HashMap::new(),
@@ -1318,61 +1330,99 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(frame.0 < self.places.frames.len())]
     #[ensures(true)]
     fn prepare_rows(&mut self, frame: SelbriPlaceFrameId) {
-        if self.rows.is_empty() || self.rows.contains_key(&frame) {
+        if self.row_state[frame.0] == RowState::Complete {
             return;
         }
-        let mut stack = vec![frame];
-        while let Some(id) = stack.pop() {
-            if self.rows.contains_key(&id) {
-                continue;
-            }
-            let propagation = &self.places.frames[id.0].propagation;
-            let children: &[SelbriPlaceFrameId] = match propagation {
-                PlaceFramePropagation::None => {
-                    self.bindings.get(&id).map_or(&[], std::slice::from_ref)
-                }
-                PlaceFramePropagation::ConnectiveBranches { branches } => branches,
-                PlaceFramePropagation::Forward { inner }
-                | PlaceFramePropagation::Conversion { inner, .. }
-                | PlaceFramePropagation::Jai { inner } => std::slice::from_ref(inner),
-                PlaceFramePropagation::Compound { head, .. } => std::slice::from_ref(head),
-                PlaceFramePropagation::Co { leading, .. } => std::slice::from_ref(leading),
-            };
-            if children.iter().any(|c| !self.rows.contains_key(c)) {
-                stack.push(id);
-                stack.extend(
-                    children
-                        .iter()
-                        .copied()
-                        .filter(|c| !self.rows.contains_key(c)),
-                );
-                continue;
-            }
-            let mut rows = SmallVec::new();
-            for child in children {
-                for &Row { taken: inner, .. } in self.rows(*child) {
-                    let mut taken = inner;
-                    match propagation {
-                        PlaceFramePropagation::Conversion {
-                            converted_place, ..
-                        } => {
-                            let other = 1u64 << converted_place.get();
-                            if (taken[0] & 2 != 0) != (taken[0] & other != 0) {
-                                taken[0] ^= 2 | other;
-                            }
+        // A list must close before a use of its row, even when the
+        // definition was built later (CLL §§5.7, 7.5 and int19h/cll#658).
+        let mut stack = vec![(frame, 0)];
+        self.row_state[frame.0] = RowState::Active;
+        while let Some(&mut (id, ref mut next)) = stack.last_mut() {
+            if let Some(&child) = self.row_children(id).get(*next) {
+                *next += 1;
+                match self.row_state[child.0] {
+                    RowState::Complete => {}
+                    RowState::Pending => {
+                        self.row_state[child.0] = RowState::Active;
+                        stack.push((child, 0));
+                    }
+                    RowState::Active => {
+                        // Structural edges alone cannot form a cycle. Leave the
+                        // last use in the text unbound, independent of which
+                        // list first requested the row. Retry its descendants
+                        // only if another path needs them.
+                        let start = stack.iter().position(|&(id, _)| id == child).unwrap();
+                        let cut = (start..stack.len())
+                            .filter(|&i| self.bindings.contains_key(&stack[i].0))
+                            .max_by_key(|&i| {
+                                self.index
+                                    .metadata(self.places.frames[stack[i].0.0].node)
+                                    .map(|m| m.preorder)
+                            })
+                            .expect("a row cycle contains a binding");
+                        self.bindings.remove(&stack[cut].0);
+                        for (id, _) in stack.drain(cut + 1..) {
+                            self.row_state[id.0] = RowState::Pending;
                         }
-                        PlaceFramePropagation::Jai { .. } => taken[0] &= !2,
-                        _ => {}
-                    }
-                    let row = Row { taken, inner };
-                    if !rows.contains(&row) {
-                        rows.push(row);
                     }
                 }
+                continue;
             }
-            if rows.is_empty() {
-                rows.push(Row::default());
+            stack.pop();
+            if let Some(steps) = self.pending_links.remove(&id) {
+                let [inner] = self.row_children(id) else {
+                    unreachable!()
+                };
+                self.close_list(*inner, id, &steps);
+            } else if !self.rows.is_empty() {
+                self.inherit_rows(id);
             }
+            self.row_state[id.0] = RowState::Complete;
+        }
+    }
+
+    #[requires(id.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn row_children(&self, id: SelbriPlaceFrameId) -> &[SelbriPlaceFrameId] {
+        match &self.places.frames[id.0].propagation {
+            PlaceFramePropagation::None => self.bindings.get(&id).map_or(&[], std::slice::from_ref),
+            PlaceFramePropagation::ConnectiveBranches { branches } => branches,
+            PlaceFramePropagation::Forward { inner }
+            | PlaceFramePropagation::Conversion { inner, .. }
+            | PlaceFramePropagation::Jai { inner } => std::slice::from_ref(inner),
+            PlaceFramePropagation::Compound { head, .. } => std::slice::from_ref(head),
+            PlaceFramePropagation::Co { leading, .. } => std::slice::from_ref(leading),
+        }
+    }
+
+    #[requires(id.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn inherit_rows(&mut self, id: SelbriPlaceFrameId) {
+        let children = self.row_children(id);
+        let propagation = &self.places.frames[id.0].propagation;
+        let mut rows = SmallVec::new();
+        for child in children {
+            for &Row { taken: inner, .. } in self.rows(*child) {
+                let mut taken = inner;
+                match propagation {
+                    PlaceFramePropagation::Conversion {
+                        converted_place, ..
+                    } => {
+                        let other = 1u64 << converted_place.get();
+                        if (taken[0] & 2 != 0) != (taken[0] & other != 0) {
+                            taken[0] ^= 2 | other;
+                        }
+                    }
+                    PlaceFramePropagation::Jai { .. } => taken[0] &= !2,
+                    _ => {}
+                }
+                let row = Row { taken, inner };
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+        }
+        if rows.iter().any(|row| *row != Row::default()) {
             self.rows.insert(id, rows);
         }
     }
@@ -1419,61 +1469,70 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn place_arguments(&mut self) -> Result<(), ReferenceAnalysisError> {
-        // Nested lists precede their enclosing list or predicate in the plan.
+        self.row_state
+            .resize(self.places.frames.len(), RowState::Pending);
         for plan in std::mem::take(&mut self.plans) {
             if self.cancellation.is_cancelled_entry() {
                 return Err(ReferenceAnalysisError::Interrupted);
             }
-            let (frame, start) = match plan.target {
-                PlacementTarget::Predicate(frame) => (frame, NextPlace::FIRST),
-                PlacementTarget::Links { inner, .. } => (inner, NextPlace::SECOND),
-            };
-            let mut exits = self.cursors(frame, start);
-            let first = self.places.assignments.len();
-            self.run_steps(
-                &plan.steps,
-                &mut exits,
-                matches!(plan.target, PlacementTarget::Links { .. }),
-            );
+            self.prepare_rows(plan.frame);
+            if let Some(steps) = plan.predicate {
+                let mut exits = self.cursors(plan.frame, NextPlace::FIRST);
+                self.run_steps(&steps, &mut exits, false);
+            }
             if let Some(error) = self.error.take() {
                 return Err(error);
             }
-            if let PlacementTarget::Links { wrapper, .. } = plan.target {
-                // Only a closed list changes the row (CLL §5.7, int19h/cll#658).
-                if self
-                    .features
-                    .contains(jbotci_dialect::DialectFeature::BeKeepsPlaceNumbers)
-                {
-                    let mut rows = SmallVec::new();
-                    for exit in exits {
-                        let row = Row {
-                            taken: exit.position.filled,
-                            inner: exit.taken,
-                        };
-                        if !rows.contains(&row) {
-                            rows.push(row);
-                        }
-                    }
-                    if rows.iter().any(|r| r.taken != [0; 4]) {
-                        self.rows.insert(wrapper, rows);
-                        self.reserved_links.extend(
-                            (first..self.places.assignments.len()).map(SumtiPlaceAssignmentId),
-                        );
-                    }
-                    continue;
-                }
-                let mut masks = SmallVec::new();
-                for exit in exits {
-                    if !masks.contains(&exit.position.filled) {
-                        masks.push(exit.position.filled);
-                    }
-                }
-                if masks.iter().any(|m| *m != [0; 4]) {
-                    self.link_masks.insert(wrapper, masks);
-                }
-            }
+        }
+        // Definitions in modifiers may have no placement plan of their own.
+        for id in 0..self.places.frames.len() {
+            self.prepare_rows(SelbriPlaceFrameId(id));
         }
         Ok(())
+    }
+
+    #[requires(inner.0 < self.places.frames.len() && wrapper.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn close_list(
+        &mut self,
+        inner: SelbriPlaceFrameId,
+        wrapper: SelbriPlaceFrameId,
+        steps: &[PlacementOp],
+    ) {
+        let mut exits = self.cursors(inner, NextPlace::SECOND);
+        let first = self.places.assignments.len();
+        self.run_steps(steps, &mut exits, true);
+        // Only a closed list changes the row (CLL §5.7, int19h/cll#658).
+        if self
+            .features
+            .contains(jbotci_dialect::DialectFeature::BeKeepsPlaceNumbers)
+        {
+            let mut rows = SmallVec::new();
+            for exit in exits {
+                let row = Row {
+                    taken: exit.position.filled,
+                    inner: exit.taken,
+                };
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+            if rows.iter().any(|r| r.taken != [0; 4]) {
+                self.rows.insert(wrapper, rows);
+                self.reserved_links
+                    .extend((first..self.places.assignments.len()).map(SumtiPlaceAssignmentId));
+            }
+            return;
+        }
+        let mut masks = SmallVec::new();
+        for exit in exits {
+            if !masks.contains(&exit.position.filled) {
+                masks.push(exit.position.filled);
+            }
+        }
+        if masks.iter().any(|m| *m != [0; 4]) {
+            self.link_masks.insert(wrapper, masks);
+        }
     }
 
     #[requires(true)]
@@ -1482,8 +1541,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         let mut steps = Vec::new();
         let frame = self.plan_predicate(bridi, &mut steps);
         self.plans.push(PlacementPlan {
-            target: PlacementTarget::Predicate(frame),
-            steps,
+            frame,
+            predicate: Some(steps),
         });
         frame
     }
@@ -2233,12 +2292,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             propagation_forward(inner),
         );
         if !steps.is_empty() {
+            self.pending_links.insert(frame, steps);
             self.plans.push(PlacementPlan {
-                target: PlacementTarget::Links {
-                    inner,
-                    wrapper: frame,
-                },
-                steps,
+                frame,
+                predicate: None,
             });
         }
         frame
@@ -4279,19 +4336,8 @@ struct GeneratedBridiTailAnalysis<'tree> {
 #[invariant(true)]
 #[derive(Debug)]
 struct PlacementPlan {
-    target: PlacementTarget,
-    steps: Vec<PlacementOp>,
-}
-
-#[invariant(::Predicate(_) => true)]
-#[invariant(::Links => true)]
-#[derive(Debug, Clone, Copy)]
-enum PlacementTarget {
-    Predicate(SelbriPlaceFrameId),
-    Links {
-        inner: SelbriPlaceFrameId,
-        wrapper: SelbriPlaceFrameId,
-    },
+    frame: SelbriPlaceFrameId,
+    predicate: Option<Vec<PlacementOp>>,
 }
 
 #[invariant(::Argument => true)]
@@ -5096,7 +5142,6 @@ enum PendingReference {
     },
     Project {
         use_frame: SelbriPlaceFrameId,
-        row: SelbriPlaceFrameId,
     },
     Selection {
         argument: SumtiNodeId,
@@ -5230,8 +5275,10 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     target,
                     rule,
                 } => (kind, source, target, rule),
-                PendingReference::Project { use_frame, row } => {
-                    self.project_row(use_frame, row);
+                PendingReference::Project { use_frame } => {
+                    if let Some(&row) = self.placement.bindings.get(&use_frame) {
+                        self.project_row(use_frame, row);
+                    }
                     continue;
                 }
                 PendingReference::Selection { argument, node } => {
@@ -6459,6 +6506,17 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let mut deleted = false;
         // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
         for place in ends {
+            // A local link already supplies the selected place. The
+            // description cannot point past it to the saved argument.
+            if self
+                .placement
+                .places
+                .assignments_for_frame_slot(place.frame, place.slot)
+                .iter()
+                .any(|id| self.placement.reserved_links.contains(id))
+            {
+                return None;
+            }
             let Some(&row) = self.placement.bindings.get(&place.frame) else {
                 return None;
             };
@@ -7070,7 +7128,6 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         self.placement.bindings.insert(*use_frame, *row);
         self.pending.push(PendingReference::Project {
             use_frame: *use_frame,
-            row: *row,
         });
     }
 
@@ -9406,6 +9463,95 @@ mod tests {
                 .find(|e| e.kind == ReferenceKind::Cehu)
                 .unwrap();
             assert_resolved_node(&edge.target, nth_span_key(input, ka, 0));
+        }
+    }
+
+    // CLL §§5.7, 7.5–6, 9.3 and int19h/cll#658.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn saved_rows_close_their_lists_before_a_use() {
+        use jbotci_dialect::{DialectFeatureSet, parse_dialect_definition};
+        let named = parse_dialect_definition("(be-keeps-place-numbers)").unwrap();
+        let reserved = DialectFeatureSet::from_features(&named.features);
+        let analyze = |input: &str, features| {
+            let syntax = parse_generated_syntax(input);
+            GeneratedReferenceAnalysis::analyze(&syntax, features, &CancellationToken::never())
+                .unwrap()
+                .fixture_projection()
+        };
+        for features in [DialectFeatureSet::default(), reserved] {
+            for input in [
+                "fi'o tavla cei broda fe'u mi zo'u lo broda cei brode ku zo'u mi brode",
+                "fi'o tavla cei bu'a fe'u mi zo'u lo bu'a cei bu'e ku zo'u mi bu'e",
+                "mi tavla .i lo go'i cei broda ku cu broda be ti",
+            ] {
+                assert!(!analyze(input, features).assignments.is_empty(), "{input}");
+            }
+        }
+        for (input, expected) in [
+            (
+                "lo dunda be ta be'o cei broda cu broda be mi",
+                &[("mi", 3)][..],
+            ),
+            (
+                "lo klama be ta be'o cei bu'a ku cu bu'a be ti be'o tu",
+                &[("ti", 3), ("tu", 4)],
+            ),
+            (
+                "lo klama be ta be'o cei broda ku cu broda be fi ti be'o tu",
+                &[("ti", 3), ("tu", 4)],
+            ),
+            (
+                "lo klama be ta be'o cei broda ku cu se broda be ti be'o tu",
+                &[
+                    ("lo klama be ta be'o cei broda ku", 3),
+                    ("ti", 1),
+                    ("tu", 4),
+                ],
+            ),
+            (
+                "lo klama be ta be'o cei broda ku cu melbi gi'e broda be ti be'o",
+                &[("ti", 3)],
+            ),
+            (
+                "mi klama be ta .i lo go'i be ti be'o cei broda ku cu broda be tu",
+                &[("ti", 3), ("tu", 4)],
+            ),
+            (
+                "lo klama be ta be'o cei broda ku cu broda be fe ti be'o tu",
+                &[("ti", 2), ("tu", 3)],
+            ),
+            ("lo klama be ta be'o cei broda ku cu broda ti", &[("ti", 3)]),
+            (
+                "lo klama be ta be'o cei broda ku cu broda be ti be'o je tavla tu",
+                &[("ti", 3), ("tu", 4)],
+            ),
+        ] {
+            let p = analyze(input, reserved);
+            for &(word, rank) in expected {
+                let marks: Vec<_> = p
+                    .assignments
+                    .iter()
+                    .filter(|a| a.sumti == nth_span_key(input, word, 0))
+                    .filter_map(|a| a.projection.map(|r| r.place.get()))
+                    .collect();
+                assert_eq!(marks, [rank], "{input}: {word}");
+            }
+        }
+        for input in [
+            "mi citka lo plise .i lo go'i be fa do ku melbi",
+            "mi citka lo plise .i lo citka be fa do ku melbi",
+            "mi citka cei broda lo plise .i lo broda be fa do ku melbi",
+            "mi citka cei bu'a lo plise .i lo bu'a be fa do ku melbi",
+        ] {
+            assert!(
+                !analyze(input, reserved)
+                    .references
+                    .iter()
+                    .any(|e| e.kind == ReferenceKind::PlaceSelection),
+                "{input}"
+            );
         }
     }
 
