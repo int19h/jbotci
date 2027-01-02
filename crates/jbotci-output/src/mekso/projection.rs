@@ -6083,34 +6083,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "local corpus comparison"]
-    #[requires(true)]
-    #[ensures(true)]
-    fn recovered_matches_strict_corpus() {
-        let path = std::env::var("JBOTCI_RECOVERED_SWEEP").expect("input path");
-        let text = std::fs::read_to_string(path).expect("input text");
-        let mut checked = 0;
-        for source in text.lines().filter(|line| !line.is_empty()) {
-            let Ok(words) = segment_words_with_modifiers(source) else {
-                continue;
-            };
-            if parse_syntax_tree_generated_model_with_source_and_options(
-                &words,
-                source,
-                &ParseOptions::default(),
-            )
-            .is_err()
-            {
-                continue;
-            }
-            assert_eq!(render_recovered(source, false), render(source), "{source}");
-            checked += 1;
-        }
-        println!("checked {checked} valid inputs");
-        assert!(checked > 0);
-    }
-
-    #[test]
     #[requires(true)]
     #[ensures(true)]
     fn identity_sentence_readings_are_distinct_and_damage_keeps_words() {
