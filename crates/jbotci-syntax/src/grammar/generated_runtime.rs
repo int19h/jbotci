@@ -791,8 +791,12 @@ fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location:
 /// Carry out a `SkipThrough` field action: move the input over the active directive's claimed
 /// region and return the recovery item for exactly the range covered. The item is never built from
 /// the directive's resume index, so it can only claim tokens this frame consumed.
+///
+/// The recovered field parsers call this on their recursion path. A call keeps its locals out of
+/// their stack frames.
 #[requires(true)]
 #[ensures(true)]
+#[inline(never)]
 fn skip_through<'tokens>(
     input: &mut InputRef<'tokens, '_>,
     resume_token_index: TokenLocation,

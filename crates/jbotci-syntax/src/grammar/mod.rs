@@ -5,7 +5,7 @@ use bityzba::{
 };
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
     marker::PhantomData,
@@ -1975,6 +1975,20 @@ impl RecoveryDirective {
         self.with_data(data! {
             kind: RecoveryDirectiveKind::BoundaryResync,
             boundary_unwind_start_token_index: Some(unwind_start_token_index),
+        })
+    }
+
+    /// The place of this directive, without its trial mode and its error.
+    #[requires(true)]
+    #[ensures(ret.instance == self.instance && ret.resume_token_index == self.resume_token_index)]
+    fn site(&self) -> RecoverySiteKey {
+        new!(RecoverySiteKey {
+            kind: self.kind,
+            boundary_unwind_start_token_index: self.boundary_unwind_start_token_index,
+            instance: self.instance,
+            fail_token_index: self.fail_token_index,
+            resume_token_index: self.resume_token_index,
+            resume_field: self.resume_field,
         })
     }
 
@@ -7050,7 +7064,7 @@ fn recover_after_strict_failure(
     tokens: Vec<Token>,
     source: Option<&IndexedSource<'_>>,
     options: &ParseOptions,
-    mut failure: generated::generated_model::GeneratedParseFailure,
+    failure: generated::generated_model::GeneratedParseFailure,
     mut trace: Option<TraceReport>,
     continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
@@ -7070,6 +7084,7 @@ fn recover_after_strict_failure(
             continuation_time_limit,
         );
     let mut errors = vec![failure.public_error.clone()];
+    let mut current = RecoveryFailureSearch::new(failure, 0);
     let mut directives = Vec::new();
     let mut continuation_expectations = Vec::new();
     let mut continuation_cut_reached = false;
@@ -7096,7 +7111,7 @@ fn recover_after_strict_failure(
         let mut candidates = select_recovery_directives(
             &tokens,
             &recovery_token_scan,
-            &failure,
+            &current.failure,
             options,
             errors.len() - 1,
         );
@@ -7120,22 +7135,18 @@ fn recover_after_strict_failure(
         // withholds it in both cases: its claims are local, not boundary
         // resyncs.
         let mut final_selector_pending = !candidates.is_empty() && !local_cap_exhausted;
-        let mut candidates = if candidates.is_empty() {
-            if local_cap_exhausted {
-                Vec::new()
+        let mut candidates: Rc<[RecoveryDirective]> =
+            if candidates.is_empty() && !local_cap_exhausted {
+                current.final_directives(&tokens)
             } else {
-                select_final_recovery_directives(&tokens, &failure, errors.len() - 1)
-            }
-        } else {
-            candidates
-        };
+                Rc::from(candidates)
+            };
         if candidates.is_empty() {
             break;
         }
 
         let mut accepted_progress = None;
         let mut exact_position_success = None;
-        let mut rejected_exact_sites = Vec::new();
         'recovery_rounds: loop {
             'recovery_phases: for natural_stop_enabled in [false, true] {
                 let trial_limit = if natural_stop_enabled {
@@ -7178,13 +7189,11 @@ fn recover_after_strict_failure(
                             1,
                         );
                     }
-                    let paired_rejected_exact = natural_stop_enabled
-                        && rejected_exact_sites
-                            .iter()
-                            .any(|exact| same_recovery_site(exact, &directive));
+                    let paired_rejected_exact =
+                        natural_stop_enabled && current.exact_verdict(&directive).is_some();
                     if !natural_stop_enabled
                         && reachability_filter_enabled
-                        && !exact_trial_reachable(&failure, &directive)
+                        && !exact_trial_reachable(&current.failure, &directive)
                     {
                         record_recovery_reachability_telemetry(
                             directive.kind,
@@ -7203,7 +7212,7 @@ fn recover_after_strict_failure(
                                 &mut recovery_session,
                                 errors.len(),
                                 global_hard_cap,
-                                failure.reported_location,
+                                current.failure.reported_location,
                                 exact_trial_detail,
                             );
                             if matches!(verification, RecoveryTrialClassification::Rejected { .. })
@@ -7219,7 +7228,8 @@ fn recover_after_strict_failure(
                                     RecoveryReachabilityTelemetryEvent::SkipFalsePositive,
                                     1,
                                 );
-                                let related_checkpoints = failure
+                                let related_checkpoints = current
+                                    .failure
                                     .checkpoints
                                     .iter()
                                     .filter(|checkpoint| {
@@ -7231,7 +7241,7 @@ fn recover_after_strict_failure(
                                 );
                             }
                         }
-                        rejected_exact_sites.push(directive);
+                        current.record_exact_verdict(&directive, ExactTrialVerdict::Unreachable);
                         continue;
                     }
                     if !natural_stop_enabled {
@@ -7251,7 +7261,7 @@ fn recover_after_strict_failure(
                         &mut recovery_session,
                         errors.len(),
                         global_hard_cap,
-                        failure.reported_location,
+                        current.failure.reported_location,
                         exact_trial_detail,
                     );
                     #[cfg(test)]
@@ -7397,7 +7407,8 @@ fn recover_after_strict_failure(
                                     RecoveryReachabilityTelemetryEvent::ExactRunRejected,
                                     1,
                                 );
-                                rejected_exact_sites.push(directive);
+                                current
+                                    .record_exact_verdict(&directive, ExactTrialVerdict::Rejected);
                             }
                             // A rejected trial for this error replaces the report held so far.
                             trace = attempt_trace;
@@ -7417,7 +7428,7 @@ fn recover_after_strict_failure(
             // failed, or had none at all, is not a difference the recovery
             // outcome may depend on.
             final_selector_pending = false;
-            candidates = select_final_recovery_directives(&tokens, &failure, errors.len() - 1);
+            candidates = current.final_directives(&tokens);
         }
 
         // The wider phase preserves natural-stop recoveries as its first
@@ -7519,7 +7530,7 @@ fn recover_after_strict_failure(
         }
         directives = trial_directives;
         errors.push(next_failure.public_error.clone());
-        let previous_failure_token_index = failure.reported_location;
+        let previous_failure_token_index = current.failure.reported_location;
         let crossed_completed_boundary = completed_recovery_boundary_location
             .is_some_and(|location| location >= previous_failure_token_index);
         if crossed_completed_boundary
@@ -7533,7 +7544,7 @@ fn recover_after_strict_failure(
                 .checked_add(1)
                 .expect("the per-statement recovery error count does not overflow");
         }
-        failure = next_failure;
+        current = RecoveryFailureSearch::new(next_failure, errors.len() - 1);
         // This trial supplies the report when recovery moves to the next error.
         trace = progress_trace;
         if trial_reached_continuation_cut {
@@ -7552,7 +7563,7 @@ fn recover_after_strict_failure(
             &tokens,
             source,
             options,
-            &failure,
+            &current,
             &directives,
             &errors,
             &parser_tokens,
@@ -8464,7 +8475,8 @@ fn classify_recovery_trial(
 #[requires(!errors.is_empty())]
 #[requires(!directives.is_empty())]
 #[requires(directives.len() + 1 == errors.len())]
-#[requires(errors.last().is_some_and(|error| error == &failure.public_error))]
+#[requires(current.error_index + 1 == errors.len())]
+#[requires(errors.last().is_some_and(|error| error == &current.failure.public_error))]
 #[ensures(ret.as_ref().is_none_or(|attempt| {
     matches!(
         attempt.as_data(),
@@ -8476,7 +8488,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
     tokens: &[Token],
     source: Option<&IndexedSource<'tokens>>,
     options: &ParseOptions,
-    failure: &generated::generated_model::GeneratedParseFailure,
+    current: &RecoveryFailureSearch,
     directives: &[RecoveryDirective],
     errors: &[SyntaxError],
     parser_tokens: &'tokens [SpannedToken],
@@ -8484,7 +8496,12 @@ fn try_final_recovery_from_current_failure<'tokens>(
     continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<RecoveryParseOutcome> {
-    for directive in select_final_recovery_directives(tokens, failure, errors.len() - 1) {
+    for directive in current.final_directives(tokens).iter() {
+        // The trials for this error already showed that this chain does not recover the text. A
+        // site that the reachability filter left out did not run, so it runs here.
+        if current.exact_verdict(directive) == Some(ExactTrialVerdict::Rejected) {
+            continue;
+        }
         if !matches!(
             parse_stop(&options.cancellation, continuation_time_limit),
             ParseStop::Continue
@@ -8503,11 +8520,11 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 source,
                 options,
                 &trial_directives,
-                &directive,
+                directive,
                 recovery_session,
                 errors.len(),
                 options.recovery_error_policy.global_hard_cap().get(),
-                failure.reported_location,
+                current.failure.reported_location,
                 true,
             )
         } else {
@@ -8587,12 +8604,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
 #[requires(true)]
 #[ensures(true)]
 fn same_recovery_site(left: &RecoveryDirective, right: &RecoveryDirective) -> bool {
-    left.kind == right.kind
-        && left.fail_token_index == right.fail_token_index
-        && left.resume_token_index == right.resume_token_index
-        && left.resume_field == right.resume_field
-        && left.instance == right.instance
-        && left.boundary_unwind_start_token_index == right.boundary_unwind_start_token_index
+    left.site() == right.site()
 }
 
 #[requires(true)]
@@ -8676,6 +8688,65 @@ fn recovery_claim_site(claim: &RecoveryClaim, fail_token_index: TokenLocation) -
         resume_token_index: claim.resume_token_index,
         resume_field: claim.resume_field,
     })
+}
+
+/// Why the exact trial of one site did not recover the current failure.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExactTrialVerdict {
+    /// The checkpoints show that the site cannot fire, so the trial did not run.
+    Unreachable,
+    /// The trial ran to its end and did not recover the text.
+    Rejected,
+}
+
+/// The failure that recovery works on, with the results of its exact trials.
+///
+/// A result is true only for the directives that recovery committed before this failure. Recovery
+/// commits a directive only together with the next failure, and then starts a new value.
+#[invariant(true)]
+struct RecoveryFailureSearch {
+    failure: generated::generated_model::GeneratedParseFailure,
+    error_index: usize,
+    final_directives: OnceCell<Rc<[RecoveryDirective]>>,
+    exact_verdicts: FxHashMap<RecoverySiteKey, ExactTrialVerdict>,
+}
+
+impl RecoveryFailureSearch {
+    #[requires(true)]
+    #[ensures(ret.error_index == error_index && ret.exact_verdicts.is_empty())]
+    fn new(failure: generated::generated_model::GeneratedParseFailure, error_index: usize) -> Self {
+        Self {
+            failure,
+            error_index,
+            final_directives: OnceCell::new(),
+            exact_verdicts: FxHashMap::default(),
+        }
+    }
+
+    /// The final candidates of this failure. The last pass reads the same list as the trials for
+    /// the error.
+    #[requires(true)]
+    #[ensures(ret.iter().all(|directive| directive.error_index == self.error_index))]
+    fn final_directives(&self, tokens: &[Token]) -> Rc<[RecoveryDirective]> {
+        Rc::clone(self.final_directives.get_or_init(|| {
+            select_final_recovery_directives(tokens, &self.failure, self.error_index).into()
+        }))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exact_verdict(&self, directive: &RecoveryDirective) -> Option<ExactTrialVerdict> {
+        self.exact_verdicts.get(&directive.site()).copied()
+    }
+
+    /// A trial that can stop at an earlier place says nothing about the exact trial, so only an
+    /// exact trial has a verdict.
+    #[requires(!directive.natural_stop_enabled && directive.error_index == self.error_index)]
+    #[ensures(self.exact_verdict(directive) == Some(verdict))]
+    fn record_exact_verdict(&mut self, directive: &RecoveryDirective, verdict: ExactTrialVerdict) {
+        self.exact_verdicts.insert(directive.site(), verdict);
+    }
 }
 
 #[invariant(!directives.is_empty())]
