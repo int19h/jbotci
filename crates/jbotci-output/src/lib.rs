@@ -354,6 +354,8 @@ impl Default for JsonRenderOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct TreeRenderOptions {
+    #[serde(skip)]
+    pub features: jbotci_dialect::DialectFeatureSet,
     pub color: bool,
     pub indent: Indentation,
     pub phonemes: PhonemeRenderOptions,
@@ -411,6 +413,7 @@ impl Default for TreeRenderOptions {
             glyphs: GlyphStyle::default(),
             show_spans: false,
             show_refs: false,
+            features: Default::default(),
             place_notation: places::PlaceNotation::Display,
             decompose_lujvo: false,
             show_elided: false,

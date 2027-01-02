@@ -930,8 +930,11 @@ fn parse_gentufa_for_web_in_limits(
         diagnostics,
     }) = analysis.into_data();
     let words = Arc::unwrap_or_clone(morphology).into_data().words;
-    let generated_model = match parse.into_data() {
-        data!(SyntaxRecoveryParse::Valid { parse }) => parse.into_data().parse_tree,
+    let (generated_model, features) = match parse.into_data() {
+        data!(SyntaxRecoveryParse::Valid { parse }) => {
+            let p = parse.into_data();
+            (p.parse_tree, p.features)
+        }
         data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
             return Ok(GentufaWebResult::Error(GentufaError {
                 phase: Some(DiagnosticPhase::Syntax),
@@ -960,6 +963,7 @@ fn parse_gentufa_for_web_in_limits(
         &words,
         &morphology_options,
         generated_model,
+        features,
         diagnostics,
         options,
         limits,
@@ -974,6 +978,7 @@ fn valid_gentufa_result_for_web(
     words: &[WordLike],
     morphology_options: &MorphologyOptions,
     generated_model: Box<jbotci_syntax::generated_model::TextSyntax>,
+    features: jbotci_dialect::DialectFeatureSet,
     diagnostics: Vec<Diagnostic>,
     options: &GentufaWebOptions,
     limits: Option<jbotci_output::budget::RenderLimits>,
@@ -992,6 +997,7 @@ fn valid_gentufa_result_for_web(
     let surface_text = surface.render();
     let projection = match generated_model_gentufa_blocks_projection(
         &generated_model,
+        features,
         &surface,
         words,
         &gentufa_blocks_projection_options(&render_options),
@@ -1315,6 +1321,7 @@ fn gentufa_blocks_reference_options(options: &GentufaBlockOptions) -> TreeRender
         phonemes: options.phonemes,
         glyphs: GlyphStyle::Unicode,
         show_spans: false,
+        features: Default::default(),
         show_refs: true,
         place_notation: jbotci_output::PlaceNotation::Display,
         decompose_lujvo: false,
@@ -1328,6 +1335,7 @@ fn gentufa_blocks_reference_options(options: &GentufaBlockOptions) -> TreeRender
 #[ensures(ret.as_ref().is_ok_and(|projection| options.show_compounds || projection.coalesced.is_none()) || ret.is_err())]
 pub fn generated_model_gentufa_blocks_projection(
     syntax: &jbotci_syntax::generated_model::TextSyntax,
+    features: jbotci_dialect::DialectFeatureSet,
     surface: &SourceSurface<'_>,
     words: &[WordLike],
     options: &GentufaBlocksProjectionOptions,
@@ -1338,7 +1346,10 @@ pub fn generated_model_gentufa_blocks_projection(
     let reference_display = generated_reference_display(
         syntax,
         source,
-        gentufa_blocks_reference_options(&options.blocks),
+        TreeRenderOptions {
+            features,
+            ..gentufa_blocks_reference_options(&options.blocks)
+        },
         &|stem, kind| reference_stem_spelling(stem, kind, options.blocks.orthography),
         cancellation,
     )?;
@@ -4613,6 +4624,7 @@ pub fn render_gentufa_state_web_export_with_limits(
         .and_then(|surface| {
             generated_model_gentufa_blocks_projection(
                 &parse.parse_tree,
+                parse.features,
                 &surface,
                 &morphology.words,
                 &options,
@@ -10172,6 +10184,7 @@ mod tests {
                 &words,
                 &morphology_options,
                 strict_tree,
+                Default::default(),
                 diagnostics,
                 &options,
                 None,
@@ -12071,6 +12084,7 @@ mod tests {
         .unwrap();
         let analysis = GeneratedReferenceAnalysis::analyze(
             &syntax,
+            Default::default(),
             &jbotci_interrupt::CancellationToken::never(),
         )
         .unwrap();
