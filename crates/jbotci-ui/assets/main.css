@@ -5031,6 +5031,26 @@ body::-webkit-scrollbar-thumb:hover,
   color: var(--app-muted);
 }
 
+.dictionary-cll-links {
+  display: block;
+  margin-top: 0.68rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.dictionary-cll-line { display: block; }
+@media (pointer: coarse) {
+  .dictionary-cll-line .dictionary-cll-link { display: block; min-height: 24px; }
+}
+.dictionary-cll-links .cited-form,
+.dictionary-cll-links .spa-cll-jbophrase { font-style: italic; }
+.app-page.orthography-zbalermorna .dictionary-cll-links .cited-form,
+.app-page.orthography-zbalermorna .dictionary-cll-links .spa-cll-jbophrase {
+  font-family: var(--lojban-font);
+  font-style: normal;
+}
+
 .dictionary-page .dictionary-etymology-copy {
   margin: 0.68rem 0 0;
   white-space: normal;

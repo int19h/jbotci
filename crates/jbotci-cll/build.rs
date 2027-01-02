@@ -13,6 +13,8 @@ use bityzba::{ensures, invariant, requires};
 // use, so a test cannot pass against a laxer parse than the build performed.
 #[path = "src/ebnf_index.rs"]
 mod ebnf_index;
+#[path = "src/explains.rs"]
+mod explains;
 #[path = "src/reading.rs"]
 mod reading;
 #[path = "src/vendor_metadata.rs"]
@@ -55,6 +57,14 @@ struct CllChrestomathyMetadata {
 #[derive(Debug, Deserialize)]
 struct CllChrestomathySectionMetadata {
     id: String,
+}
+
+#[invariant(!id.is_empty() && !title.is_empty())]
+struct MarkedSectionLink {
+    id: String,
+    number: String,
+    title: String,
+    primary: bool,
 }
 
 #[requires(true)]
@@ -111,6 +121,8 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=src/xml_space.rs");
     let mut readings = reading::Table::new();
     let mut ebnf_rules = std::collections::BTreeMap::<String, String>::new();
+    let mut explained: Vec<(jbotci_dictionary::LookupKey, Vec<MarkedSectionLink>)> = Vec::new();
+    let mut missing = std::collections::BTreeSet::new();
     for (chapter_index, path) in chapters.into_iter().enumerate() {
         let file_name = path
             .file_name()
@@ -136,6 +148,10 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
         let source = fs::read(&path)?;
         let xml = reading::sanitize_xml_entities(std::str::from_utf8(&source)?);
         let document = roxmltree::Document::parse(&xml)?;
+        if let Err((node, message)) = explains::validate(document.root_element()) {
+            let pos = document.text_pos_at(node.range().start);
+            return Err(format!("{file_name}:{pos}: {message}").into());
+        }
         reading::candidates(&document, |mode, text| {
             readings
                 .entry(mode)
@@ -149,6 +165,74 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
                 format!("appendix-{}", file_name.trim_end_matches(".xml"))
             }
         };
+        let chapter_id = ebnf_index::xml_id(document.root_element())
+            .unwrap_or_else(|| fallback_chapter_id.clone());
+        let mut section_ids = std::collections::HashMap::new();
+        ebnf_index::collect_section_ids(document.root_element(), &chapter_id, &mut section_ids);
+        for (section_index, section) in document
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("section"))
+            .enumerate()
+        {
+            let mut sections = vec![(section, None)];
+            sections.extend(
+                section
+                    .children()
+                    .filter(|node| node.has_tag_name("section"))
+                    .enumerate()
+                    .map(|(index, child)| (child, Some(index + 1))),
+            );
+            for (node, subindex) in sections {
+                let Some(marks) = node.children().find(|child| child.has_tag_name("explains"))
+                else {
+                    continue;
+                };
+                let title = node
+                    .children()
+                    .find(|child| child.has_tag_name("title"))
+                    .ok_or("marked section has no title")?;
+                let title_xml = xml[title.range()].to_owned();
+                let number = match division {
+                    EmbeddedDivision::Chapter { number } => match subindex {
+                        Some(index) => format!("{}.{}.{}", number, section_index + 1, index),
+                        None => format!("{}.{}", number, section_index + 1),
+                    },
+                    EmbeddedDivision::Appendix => String::new(),
+                };
+                let id = section_ids[&node.id()].clone();
+                for word in marks.children().filter(|child| child.has_tag_name("word")) {
+                    let text = word
+                        .children()
+                        .filter(roxmltree::Node::is_text)
+                        .filter_map(|child| child.text())
+                        .collect::<String>();
+                    let spelling = xml_space::trim_xml_space(&text);
+                    let key = jbotci_dictionary::LookupKey::from_stored(spelling);
+                    if jbotci_dictionary_data::english()
+                        .lookup_word(&key)
+                        .is_none()
+                    {
+                        missing.insert(spelling.to_owned());
+                        continue;
+                    }
+                    let position = explained.iter().position(|(existing, _)| *existing == key);
+                    let index = match position {
+                        Some(index) => index,
+                        None => {
+                            explained.push((key, Vec::new()));
+                            explained.len() - 1
+                        }
+                    };
+                    explained[index].1.push(bityzba::new!(MarkedSectionLink {
+                        id: id.clone(),
+                        number: number.clone(),
+                        title: title_xml.clone(),
+                        primary: word.attribute("primary") == Some("yes"),
+                    }));
+                }
+            }
+        }
         collect_document_ebnf_rules(
             &document,
             &fallback_chapter_id,
@@ -176,6 +260,32 @@ fn write_embedded_chapters() -> Result<(), Box<dyn std::error::Error>> {
         compress_bzip2(&serde_json::to_vec(&readings)?)?,
     )?;
     write_embedded_ebnf_rules(&out_dir.join("embedded_cll_ebnf_rules.rs"), &ebnf_rules)?;
+    if !missing.is_empty() {
+        println!(
+            "cargo:warning=CLL explanation words missing from the dictionary ({}): {}",
+            missing.len(),
+            missing.into_iter().collect::<Vec<_>>().join(", ")
+        );
+    }
+    let mut explanation_source = String::from(
+        "pub(crate) const EMBEDDED_EXPLANATIONS: &[(&str, &[(&str, &str, &str, bool)])] = &[\n",
+    );
+    for (key, mut sections) in explained {
+        sections.sort_by_key(|section| !section.primary);
+        explanation_source.push_str(&format!(
+            "({:?}, &[",
+            key.literal_spelling().unwrap_or_else(|| key.as_str())
+        ));
+        for section in sections {
+            explanation_source.push_str(&format!(
+                "({:?}, {:?}, {:?}, {}),",
+                section.id, section.number, section.title, section.primary
+            ));
+        }
+        explanation_source.push_str("]),\n");
+    }
+    explanation_source.push_str("];\n");
+    fs::write(out_dir.join("embedded_explanations.rs"), explanation_source)?;
     fs::write(out_dir.join("embedded_cll.rs"), generated)?;
     Ok(())
 }

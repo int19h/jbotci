@@ -408,6 +408,7 @@ fn check_chapter_markup<'a, 'input>(
 #[requires(root.is_element())]
 #[ensures(true)]
 fn check_markup<'a, 'input>(root: Node<'a, 'input>) -> Result<(), (Node<'a, 'input>, String)> {
+    crate::explains::validate(root)?;
     for node in root.descendants().filter(Node::is_element) {
         let name = node.tag_name().name();
         if let Some(value) = node.attribute("role")
@@ -1001,6 +1002,7 @@ fn parse_section(
                 || (child.is_element()
                     && !child.has_tag_name("title")
                     && !child.has_tag_name("indexterm")
+                    && !child.has_tag_name("explains")
                     && !child.has_tag_name("section"))
         })
         .collect::<Vec<_>>();
@@ -2392,7 +2394,7 @@ fn parse_inlines(node: Node<'_, '_>) -> Vec<CllInline> {
 #[requires(!fallback.is_empty())]
 #[ensures(!ret.is_empty())]
 #[expensive_ensures(!ret.iter().any(|inline| matches!(inline, CllInline::Anchor { .. })))]
-fn title_inlines(title_node: Option<Node<'_, '_>>, fallback: &str) -> Vec<CllInline> {
+pub(crate) fn title_inlines(title_node: Option<Node<'_, '_>>, fallback: &str) -> Vec<CllInline> {
     let mut inlines = title_node.map(parse_inlines).unwrap_or_default();
     inlines.retain(|inline| !matches!(inline, CllInline::Anchor { .. }));
     let inlines = trim_inline_runs(merge_adjacent_text_inlines(inlines));
@@ -7969,6 +7971,102 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn explains_markup_does_not_change_imported_section_content() {
+        let plain = "<chapter xml:id=\"c\"><title>Chapter</title><section xml:id=\"s\"><title>Title</title><para>Body text.</para></section></chapter>";
+        let marked = "<chapter xml:id=\"c\"><title>Chapter</title><section xml:id=\"s\"><title>Title</title><explains><word primary=\"yes\">denpa bu</word></explains><para>Body text.</para></section></chapter>";
+        let division = CllDivision::Chapter {
+            number: std::num::NonZeroU16::new(1).unwrap(),
+        };
+        let parse = |xml: &str| {
+            let sanitized = sanitize_xml_entities(xml);
+            let doc = parse_chapter_document(xml, &sanitized, "probe.xml", division).unwrap();
+            let mut readings = Default::default();
+            let (chapter, sections, examples, anchors, index_entries) =
+                parse_chapter(doc.root_element(), division, "probe.xml", &mut readings).unwrap();
+            let section_order = sections
+                .iter()
+                .map(|section| section.section_id.clone())
+                .collect();
+            let sections_by_id = sections
+                .into_iter()
+                .map(|section| (section.section_id.clone(), section))
+                .collect();
+            let site = new!(CllSite {
+                metadata: CllMetadata {
+                    edition: cll_edition().clone(),
+                    chapter_count: 1
+                },
+                chapters: vec![chapter],
+                sections_by_id,
+                section_order,
+                section_ids_by_normalized_reference: BTreeMap::new(),
+                examples_by_id: examples
+                    .into_iter()
+                    .map(|example| (example.anchor_id.clone(), example))
+                    .collect(),
+                example_ids_by_normalized_reference: BTreeMap::new(),
+                anchors_by_id: anchors.into_iter().collect(),
+                index_entries: build_index_entries(index_entries).unwrap(),
+                search_chunks: Vec::new(),
+            });
+            build_search_chunks(site, &readings)
+        };
+        let plain = parse(plain);
+        let marked = parse(marked);
+        assert_eq!(plain.sections_by_id, marked.sections_by_id);
+        assert_eq!(plain.search_chunks, marked.search_chunks);
+        // The embedding crate depends on this crate, so its test copy of the
+        // chunk type is separate. Pass the public serialized representation.
+        let inputs = |site: &CllSite| {
+            site.search_chunks
+                .iter()
+                .map(|chunk| {
+                    let chunk =
+                        serde_json::from_value(serde_json::to_value(chunk).unwrap()).unwrap();
+                    jbotci_embedding_inputs::cll_embedding_input(&chunk)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(inputs(&plain), inputs(&marked));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn explains_markup_requires_a_section_and_plain_headwords() {
+        let valid = "<appendix><section><title>T</title><explains><word primary=\"yes\">denpa bu</word><word>jai</word></explains><para>body</para></section></appendix>";
+        let sanitized = sanitize_xml_entities(valid);
+        parse_chapter_document(valid, &sanitized, "probe.xml", CllDivision::Appendix)
+            .expect("valid explains markup");
+
+        for xml in [
+            "<appendix><explains><word>jai</word></explains></appendix>",
+            "<appendix><section><title>T</title><para>x</para><explains><word>jai</word></explains></section></appendix>",
+            "<appendix><section><title>T</title><explains/><explains/></section></appendix>",
+            "<appendix><section><title>T</title><explains other=\"x\"><word>jai</word></explains></section></appendix>",
+            "<appendix><section><title>T</title><explains><word primary=\"no\">jai</word></explains></section></appendix>",
+            "<appendix><section><title>T</title><explains><word other=\"x\">jai</word></explains></section></appendix>",
+            "<appendix><section><title>T</title><explains><word><emphasis>jai</emphasis></word></explains></section></appendix>",
+            "<appendix><section><title>T</title><explains><word> </word></explains></section></appendix>",
+            "<appendix><section><title>T</title><explains><other>jai</other></explains></section></appendix>",
+            "<appendix><section><title>T</title><word>jai</word></section></appendix>",
+        ] {
+            let sanitized = sanitize_xml_entities(xml);
+            let error = parse_chapter_document(xml, &sanitized, "probe.xml", CllDivision::Appendix)
+                .expect_err("invalid explains markup must fail");
+            assert!(error.to_string().contains("probe.xml:1:"), "{error}");
+        }
+        let xml =
+            "<appendix><section><title>T</title><explains/>\n<explains/></section></appendix>";
+        let sanitized = sanitize_xml_entities(xml);
+        let error = parse_chapter_document(xml, &sanitized, "probe.xml", CllDivision::Appendix)
+            .expect_err("the second block must fail");
+        assert!(error.to_string().contains("probe.xml:2:"), "{error}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn chapter_import_reports_unknown_phrase_roles() {
         for tag in ["foreignphrase", "phrase"] {
             let xml = format!(
@@ -8305,6 +8403,10 @@ mod tests {
                     .map(|node| node.tag_name().name().to_owned()),
             );
         }
+        // Explanation marks are validated separately as source-only data, not
+        // dispatched through the block or inline element inventory below.
+        assert!(found.remove("explains"));
+        assert!(found.remove("word"));
         let inventoried = VENDORED_ELEMENTS
             .iter()
             .map(|(name, _)| (*name).to_owned())
