@@ -1266,7 +1266,7 @@ impl DiscourseReferences {
 #[derive(Debug, Default)]
 struct AssignmentPaths {
     joined: HashSet<SumtiPlaceAssignmentId>,
-    conditional: HashSet<SumtiNodeId>,
+    conditional: HashSet<SumtiPlaceAssignmentId>,
 }
 
 #[derive(Debug)]
@@ -3257,17 +3257,38 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 PlacementOp::Branches(arms) | PlacementOp::Termset(arms) => {
                     let start = self.places.assignments.len();
                     let mut exits = Vec::new();
+                    let mut common: Option<HashSet<FramePlace>> = None;
                     for arm in arms {
+                        let first = self.places.assignments.len();
                         let mut branch = cursors.clone();
                         self.run_steps(arm, &mut branch, linked);
                         exits.extend(branch);
+                        if matches!(step, PlacementOp::Termset(_)) {
+                            // Count a written deletion or a self-fill as occupied.
+                            // Only an arm that omits the rank leaves a genuine gap.
+                            let written: HashSet<_> = self.places.assignments[first..]
+                                .iter()
+                                .map(|a| FramePlace {
+                                    frame: a.frame,
+                                    slot: a.slot,
+                                })
+                                .collect();
+                            if let Some(all) = &mut common {
+                                all.retain(|p| written.contains(p));
+                            } else {
+                                common = Some(written);
+                            }
+                        }
                     }
-                    // Distinct arms never share a written site, even when
-                    // they leave identical cursors (CLL 14.74–75).
-                    if matches!(step, PlacementOp::Termset(_)) {
-                        self.paths
-                            .conditional
-                            .extend(self.places.assignments[start..].iter().map(|a| a.sumti));
+                    if let Some(all) = common {
+                        for a in &self.places.assignments[start..] {
+                            if !all.contains(&FramePlace {
+                                frame: a.frame,
+                                slot: a.slot,
+                            }) {
+                                self.paths.conditional.insert(a.id);
+                            }
+                        }
                     }
                     *cursors = exits;
                 }
@@ -3306,18 +3327,22 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         (*term, *source)
                     };
                     let mut emitted = HashMap::new();
-                    let mut first = None;
+                    let mut slots: SmallVec<[(SelbriPlaceFrameId, PlaceSlot); 1]> = SmallVec::new();
+                    let mut conditional = false;
                     for c in &mut *cursors {
                         let Some(slot) = self.slot_for_argument(c, *explicit) else {
                             return;
                         };
                         // An explicit tag can add a second written argument to a
                         // taken place. A description cannot select just one of them.
-                        if *first.get_or_insert(slot) != slot
+                        if slots
+                            .iter()
+                            .any(|&(frame, previous)| frame == c.frame && previous != slot)
                             || matches!(slot,PlaceSlot::Numbered(n) if c.taken[usize::from(n.get()/64)] & (1u64<<(n.get()%64)) != 0)
                         {
-                            self.paths.conditional.insert(*sumti);
+                            conditional = true;
                         }
+                        slots.push((c.frame, slot));
                         // A wrapper records the union, but each branch receives
                         // only the slot reached by its own cursor (CLL 14.54).
                         for &wrapper in &c.wrappers {
@@ -3342,6 +3367,9 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                             c.taken,
                             &mut emitted,
                         );
+                    }
+                    if conditional {
+                        self.paths.conditional.extend(emitted.into_values());
                     }
                 }
             }
@@ -5330,6 +5358,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                         {
                             sites.nodes.retain(|&node| node != source);
                         }
+                        if !sites.nodes.is_empty() {
+                            sites.deleted = false;
+                        }
                         let Some(target) = sites.target() else {
                             continue;
                         };
@@ -6561,7 +6592,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     continue;
                 }
                 let site = assignment.sumti;
-                sites.empty |= pass.placement.paths.conditional.contains(&site);
+                sites.empty |= pass.placement.paths.conditional.contains(id);
                 if matches!(
                     pass.index.node(site.0),
                     Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
@@ -9395,6 +9426,31 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_compare_written_sites_across_arms() {
+        for (input, expected) in [
+            ("mi klama be ti be'o gi'e tavla ta vau vo'e", "ta"),
+            ("mi klama ti pe'e ja zi'o ko'a vo'e", "ti"),
+            ("mi ge klama ti gi tavla ta vau vo'a", "mi"),
+            ("mi prami vo'a gi'e klama ta", "mi"),
+            ("mi pe'e ja do cu tavla ti vo'e", "ti"),
+        ] {
+            assert_eq!(reflexives(input, false), [expected], "{input}");
+        }
+        for input in [
+            "mi ce'e bau la .lojban. pe'e joi do ce'e bau la .gliban. casnu vo'a",
+            "mi klama ti gi'e tavla ta vau vo'e",
+            "mi klama ti gi'e tavla ti vau vo'e",
+            "mi klama fi ta gi'e tavla ti vau vo'e",
+            "mi pe'e ja do cu tavla ti vo'a",
+            "mi pe'e ja zu'a do cu tavla ta vo'a",
+        ] {
+            assert!(reflexives(input, false).is_empty(), "{input}");
+        }
     }
 
     #[test]
