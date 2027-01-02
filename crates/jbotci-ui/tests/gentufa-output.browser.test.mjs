@@ -867,7 +867,8 @@ for (const width of [1280, 390]) {
         return !!card && card.hasAttribute("data-jbotci-position-ready") && getComputedStyle(card).visibility === "visible";
       }, cardId);
       if (engine === "chromium") {
-        await popup.locator('.mekso-pane[data-mekso-tab="lojban"] .mekso-copy').click();
+        await popup.locator('.mekso-pane[data-mekso-tab="lojban"] .mekso-copy').focus();
+        await page.keyboard.press("Enter");
         const copied = await page.evaluate(() => navigator.clipboard.readText());
         assert.ok(copied.includes(word), copied);
         assert.ok(copied.includes("ky"), copied);
