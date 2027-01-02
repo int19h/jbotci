@@ -10108,17 +10108,17 @@ mod tests {
             (
                 "li ri'o xy. boi ky. vei no bi'o pa ve'o",
                 "ri'o",
-                "li ri'o $`x`$ boĭ $`k`$ boĭ veĭ $`0`$ boĭ bi'o $`1`$ boĭ ve'o ku'e lo'o vaŭ",
+                "li ri'o $`x`$ boi $`k`$ boi vei $`0`$ boi bi'o $`1`$ boi ve'o ku'e lo'o vau",
             ),
             (
                 "li sa'o xy. boi ky. boi re",
                 "sa'o",
-                "li sa'o $`x`$ boĭ $`k`$ boĭ $`2`$ boĭ ku'e lo'o vaŭ",
+                "li sa'o $`x`$ boi $`k`$ boi $`2`$ boi ku'e lo'o vau",
             ),
             (
                 "li xy. sa'o ky.",
                 "sa'o",
-                "li $`x`$ boĭ sa'o $`k`$ boĭ lo'o vaŭ",
+                "li $`x`$ boi sa'o $`k`$ boi lo'o vau",
             ),
         ] {
             let document = project(source, acceptance_options());
