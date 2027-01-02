@@ -3426,6 +3426,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The frame index owns the CO modifier ID.",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Termset",
+        "Each arm contains a sequence of operations. An empty sequence keeps the incoming position.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:PlacementOp::Wrapper",
         "The frame index owns the shared wrapper ID.",
     ),

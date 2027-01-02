@@ -2362,6 +2362,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "fixture assignment records are stable projections of typed reference analysis facts",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:AssignmentPaths",
+        "Joined assignments and conditional sites are independent sets of IDs in the same analysis.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:FramePlace",
         "any place can be queried at any frame in the current analysis",
     ),

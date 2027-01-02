@@ -704,13 +704,13 @@ pub fn analyze_generated_references<'tree>(
         GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
     }
     let link_masks = std::mem::take(&mut builder.link_masks);
-    let joined = std::mem::take(&mut builder.joined);
+    let paths = std::mem::take(&mut builder.paths);
     let place_analysis = builder.finish()?;
     let discourse_references = DiscourseReferences::analyze_generated(
         &syntax_index,
         &place_analysis,
         &link_masks,
-        &joined,
+        &paths,
         syntax,
         cancellation,
     )?;
@@ -1257,20 +1257,15 @@ impl DiscourseReferences {
         index: &GeneratedSyntaxIndex<'tree>,
         places: &PlaceAnalysis,
         link_masks: &LinkMasks,
-        joined: &HashSet<SumtiPlaceAssignmentId>,
+        paths: &AssignmentPaths,
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
         if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
-        let mut builder = GeneratedDiscourseReferenceBuilder::new(
-            index,
-            places,
-            link_masks,
-            joined,
-            cancellation,
-        );
+        let mut builder =
+            GeneratedDiscourseReferenceBuilder::new(index, places, link_masks, paths, cancellation);
         {
             let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
                 "semantics.discourse",
@@ -1287,6 +1282,13 @@ impl DiscourseReferences {
     }
 }
 
+#[invariant(true)]
+#[derive(Debug, Default)]
+struct AssignmentPaths {
+    joined: HashSet<SumtiPlaceAssignmentId>,
+    conditional: HashSet<SumtiNodeId>,
+}
+
 #[derive(Debug)]
 #[invariant(true)]
 struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
@@ -1299,7 +1301,7 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_ids_by_frame: HashMap<SelbriPlaceFrameId, Vec<SumtiPlaceAssignmentId>>,
     assignment_ids_by_frame_slot:
         HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
-    joined: HashSet<SumtiPlaceAssignmentId>,
+    paths: AssignmentPaths,
     link_masks: LinkMasks,
     // The generated walker returns (). Keep its first error for finish().
     error: Option<ReferenceAnalysisError>,
@@ -1319,7 +1321,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_ids_by_term: HashMap::new(),
             assignment_ids_by_frame: HashMap::new(),
             assignment_ids_by_frame_slot: HashMap::new(),
-            joined: HashSet::new(),
+            paths: AssignmentPaths::default(),
             link_masks: HashMap::new(),
             error: None,
             cancellation: cancellation.clone(),
@@ -2305,7 +2307,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         arm
                     })
                     .collect();
-                steps.push(PlacementOp::Branches(arms));
+                steps.push(PlacementOp::Termset(arms));
             }
             generated::TermSyntax::TermsetGroup(group) => {
                 self.assign_termset_group(steps, term, group);
@@ -2570,7 +2572,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     current: Vec::new(),
                 };
                 generated::TreeWalkable::walk_with(term.0.operands.as_ref(), &mut plan);
-                steps.push(PlacementOp::Branches(vec![
+                steps.push(PlacementOp::Termset(vec![
                     plan.before.expect("balanced operands contain GIK"),
                     plan.current,
                 ]));
@@ -2584,7 +2586,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         arm
                     })
                     .collect();
-                steps.push(PlacementOp::Branches(arms));
+                steps.push(PlacementOp::Termset(arms));
             }
         }
     }
@@ -2753,7 +2755,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             return;
         }
         if joined {
-            self.joined
+            self.paths
+                .joined
                 .insert(SumtiPlaceAssignmentId(self.assignments.len()));
         }
         self.record_assignment(frame, slot, sumti, term, source);
@@ -2931,12 +2934,20 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn run_steps(&mut self, steps: &[PlacementOp], cursors: &mut Vec<PlaceCursor>, linked: bool) {
         for step in steps {
             match step {
-                PlacementOp::Branches(arms) => {
+                PlacementOp::Branches(arms) | PlacementOp::Termset(arms) => {
+                    let start = self.assignments.len();
                     let mut exits = Vec::new();
                     for arm in arms {
                         let mut branch = cursors.clone();
                         self.run_steps(arm, &mut branch, linked);
                         exits.extend(branch);
+                    }
+                    // Distinct arms never share a written site, even when
+                    // they leave identical cursors (CLL 14.74–75).
+                    if !linked && matches!(step, PlacementOp::Termset(_)) {
+                        self.paths
+                            .conditional
+                            .extend(self.assignments[start..].iter().map(|a| a.sumti));
                     }
                     *cursors = exits;
                 }
@@ -2975,10 +2986,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         (*term, *source)
                     };
                     let mut emitted = HashSet::new();
+                    let mut first = None;
                     for c in &mut *cursors {
                         let Some(slot) = self.slot_for_argument(c, *explicit) else {
                             return;
                         };
+                        if !linked && *first.get_or_insert(slot) != slot {
+                            self.paths.conditional.insert(*sumti);
+                        }
                         // A wrapper records the union, but each branch receives
                         // only the slot reached by its own cursor (CLL 14.54).
                         for &wrapper in &c.wrappers {
@@ -3988,6 +4003,7 @@ struct GeneratedBridiTailAnalysis<'tree> {
 
 #[invariant(::Argument => true)]
 #[invariant(::Branches(_) => true)]
+#[invariant(::Termset(_) => true)]
 #[invariant(::Wrapper(_) => true)]
 #[invariant(::Destination(_) => true)]
 #[invariant(::Modifier(_) => true)]
@@ -3998,6 +4014,7 @@ enum PlacementOp {
     Modifier(SelbriPlaceFrameId),
     Tail,
     Branches(Vec<Vec<PlacementOp>>),
+    Termset(Vec<Vec<PlacementOp>>),
     Argument {
         sumti: SumtiNodeId,
         term: Option<TermNodeId>,
@@ -4784,7 +4801,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     places: &'index PlaceAnalysis,
     link_masks: &'index LinkMasks,
-    joined: &'index HashSet<SumtiPlaceAssignmentId>,
+    paths: &'index AssignmentPaths,
     bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
@@ -4824,14 +4841,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         index: &'index GeneratedSyntaxIndex<'tree>,
         places: &'index PlaceAnalysis,
         link_masks: &'index LinkMasks,
-        joined: &'index HashSet<SumtiPlaceAssignmentId>,
+        paths: &'index AssignmentPaths,
         cancellation: &CancellationToken,
     ) -> Self {
         Self {
             index,
             places,
             link_masks,
-            joined,
+            paths,
             bindings: HashMap::new(),
             projections: HashMap::new(),
             edges: Vec::new(),
@@ -6056,7 +6073,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 |_, ids| {
                     empty |= ids.is_empty();
                     for id in ids {
-                        let site = self.places.assignments[id.0].sumti;
+                        let assignment = &self.places.assignments[id.0];
+                        if assignment.term.is_none() {
+                            continue;
+                        }
+                        let site = assignment.sumti;
+                        empty |= self.paths.conditional.contains(&site);
                         if matches!(
                             self.index.node(site.0),
                             Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
@@ -6075,7 +6097,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         sites.dedup();
         let target = match sites.as_slice() {
             [one] if !empty && !deleted => target_resolved_node(*one),
-            [] if empty => target_unresolved("place value unspecified"),
+            [] if empty || !deleted => target_unresolved("place value unspecified"),
             [] => target_unresolved("place deleted"),
             _ => return,
         };
@@ -6671,12 +6693,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 continue;
             };
             let mut routes = Vec::new();
-            self.visit_routes(
+            let crossed_join = self.visit_routes(
                 FramePlace {
                     frame: *row,
                     slot: a.slot,
                 },
-                self.joined.contains(id),
+                self.paths.joined.contains(id),
                 |place, _| {
                     if let PlaceSlot::Numbered(rank) = place.slot
                         && matches!(
@@ -6694,7 +6716,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     }
                 },
             );
-            if !routes.is_empty() || self.joined.contains(id) {
+            if !routes.is_empty() || crossed_join {
                 self.projections.insert(*id, routes);
             }
         }
@@ -6709,11 +6731,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         start: FramePlace,
         joined: bool,
         mut visit: impl FnMut(FramePlace, &[SumtiPlaceAssignmentId]),
-    ) {
+    ) -> bool {
+        let mut crossed_join = joined;
         let mut pending = vec![(start, None, joined)];
         while let Some((place, mut sites, joined)) = pending.pop() {
             let frame = &self.places.frames[place.frame.0];
             let logical = frame.kind == PlaceFrameKind::ConnectiveBranching;
+            crossed_join |= logical;
             if sites.is_none()
                 && (logical
                     || !matches!(
@@ -6724,7 +6748,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 let ids = self
                     .places
                     .assignments_for_frame_slot(place.frame, place.slot);
-                if !ids.is_empty() {
+                // Links and their propagated copies have no term on the exposed row.
+                if ids
+                    .iter()
+                    .any(|id| self.places.assignments[id.0].term.is_some())
+                {
                     sites = Some(ids);
                 }
             }
@@ -6760,6 +6788,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 }
             }
         }
+        crossed_join
     }
 
     #[requires(true)]
@@ -9888,6 +9917,44 @@ mod tests {
             == nth_span_key(input, "lo go'i ku .e lo se go'i ku", 0)
             && a.frame_node == nth_span_key(input, "melbi", 0)
             && a.slot == FixturePlaceSlot::Numbered { place: 1 }));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn selection_uses_only_unconditional_exposed_sites() {
+        for input in [
+            "mi klama be nu'i ge fi ti nu'u gi fe ta nu'u be'o .i lo se go'i ku melbi",
+            "mi klama be nu'i ge ti nu'u gi ta tu nu'u bei ko'a be'o .i lo se go'i ku melbi",
+            "mi klama nu'i ge ti nu'u gi ta tu nu'u .i lo te go'i ku melbi",
+            "mi klama be ta ti .i do pe'e ja tu ce'e ko'a cu go'i .i lo se go'i ku melbi",
+            "mi klama ti .i lo se go'i je melbi ku xamgu",
+            "mi klama nu'i ge ti nu'u gi ta tu nu'u ko'a .i lo ve go'i ku melbi",
+        ] {
+            assert!(
+                !places_for(input)
+                    .references
+                    .iter()
+                    .any(|e| e.kind == ReferenceKind::PlaceSelection
+                        && matches!(e.target, FixtureReferenceTarget::ResolvedNode { .. })),
+                "{input}"
+            );
+        }
+        for (input, word) in [
+            (
+                "mi klama be nu'i ge fi ti nu'u gi fe ta nu'u be'o do .i lo se go'i ku melbi",
+                "do",
+            ),
+            ("mi klama joi tavla ti .i lo se go'i ku melbi", "ti"),
+        ] {
+            let p = places_for(input);
+            let edge = p
+                .references
+                .iter()
+                .find(|e| e.kind == ReferenceKind::PlaceSelection)
+                .unwrap();
+            assert_resolved_node(&edge.target, nth_span_key(input, word, 0));
+        }
     }
 
     #[test]

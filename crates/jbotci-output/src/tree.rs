@@ -5116,6 +5116,45 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn saved_joins_filter_the_final_dictionary_place() {
+        for (input, word, marks) in [
+            ("mi prami be do .i ti se go'i je klama ta", "ti", "k⟨1⟩→"),
+            ("mi prami be do .i ti klama je se go'i ta", "ti", "k⟨1⟩→"),
+            (
+                "mi prami cei broda do .i ti te broda je klama ta",
+                "ti",
+                "k⟨1⟩→",
+            ),
+            ("mi prami do .i ti go'i je prami ta tu", "tu", ""),
+            ("mi prami je prami do .i ti go'i ta tu", "tu", ""),
+            (
+                "mi klama be ta be'o je pu'u do cadzu kei ti .i do go'i tu",
+                "tu",
+                "⟨3⟩→",
+            ),
+            (
+                "mi klama je tavla ti .i do go'i je prami tu ko'a",
+                "ko'a",
+                "k⟨3⟩→ t⟨3⟩→",
+            ),
+        ] {
+            let text = render_refs(input, false);
+            let line = text
+                .lines()
+                .find(|l| l.contains(&format!("Cmavo {word:?}")))
+                .unwrap();
+            assert!(line.contains(marks), "{input}: {line}");
+            assert_eq!(
+                line.matches("⟨").count(),
+                marks.matches("⟨").count(),
+                "{input}: {line}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn shared_marks_are_plain() {
         for (input, marks) in [
             (
