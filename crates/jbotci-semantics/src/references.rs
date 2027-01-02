@@ -3840,10 +3840,8 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
 
     #[requires(true)]
     #[ensures(true)]
-    fn walk_text_quote(&mut self, _node: &'tree generated::TextQuoteSyntax) {
-        // Direct quote-as-paragraph nodes were not reached by the old
-        // place-analysis recursion. Quoted sumti still descend through the
-        // explicit `walk_quote` override below.
+    fn walk_text_quote(&mut self, node: &'tree generated::TextQuoteSyntax) {
+        self.walk_node(&node.text);
     }
 
     #[requires(true)]
@@ -6312,6 +6310,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_text_with_quote_anaphora_context(&mut self, text: &'tree GeneratedTextSyntax) {
+        let outer = std::mem::take(&mut self.reflexive_scope);
+        self.visit_quoted_text(text);
+        self.reflexive_scope = outer;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_quoted_text(&mut self, text: &'tree GeneratedTextSyntax) {
         if self.quote_depth > 0 {
             self.quote_depth += 1;
             self.walk_node(text);
@@ -7999,10 +8005,8 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
 
     #[requires(true)]
     #[ensures(true)]
-    fn walk_text_quote(&mut self, _node: &'tree generated::TextQuoteSyntax) {
-        // Direct quote-as-paragraph nodes never entered the old quote-context
-        // visitor. Quoted sumti still use `visit_quote`, which installs the
-        // dedicated quote anaphora context.
+    fn walk_text_quote(&mut self, node: &'tree generated::TextQuoteSyntax) {
+        self.visit_text_with_quote_anaphora_context(&node.text);
     }
 
     #[requires(true)]
@@ -9501,6 +9505,30 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_start_fresh_at_each_quote_depth() {
+        for input in [
+            "mi cusku lu do djica lo nu ti prami vo'a li'u",
+            "lu do djica lo nu ti prami vo'a li'u",
+        ] {
+            assert_eq!(reflexives(input, false), ["do"], "{input}");
+        }
+        assert_eq!(
+            reflexives("mi cusku lu do cusku lu ti prami vo'a li'u li'u", false),
+            ["ti"]
+        );
+        assert_eq!(
+            reflexives("mi cusku lu do tavla vo'a li'u vo'a", false),
+            ["do", "mi"]
+        );
+        assert_eq!(
+            reflexives("mi cusku lu do cusku lu vo'a li'u vo'a li'u vo'a", false),
+            ["no outer bridi", "do", "mi"]
+        );
     }
 
     #[test]
