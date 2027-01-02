@@ -2034,7 +2034,11 @@ fn the_app_keeps_a_cited_form_and_its_section_link_apart() {
     let block = embedded_cll_block_with("section-constructs-summary", "pe'e + jek");
     let html = crate::page_find_view_tests::cll_test_block_html(&block, GentufaOrthography::Latin);
     assert_eq!(html_link_depth(&html), 1, "{html}");
-    let links = html_text_links(&html);
+    // Dictionary hover cards also contain CLL links; they are not table-cell links.
+    let links = html_text_links(&html)
+        .into_iter()
+        .filter(|(_, text)| !text.starts_with("CLL "))
+        .collect::<Vec<_>>();
     for (label, section_id) in [
         ("+ jek", "section-termsets"),
         ("+ joik", "section-non-logical-continued"),
