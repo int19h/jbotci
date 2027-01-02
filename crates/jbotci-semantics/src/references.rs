@@ -1385,7 +1385,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         );
         if tail.steps.is_empty() {
             steps.push(PlacementOp::Tail);
-            self.assign_term_refs(steps, &tail.terms, AssignmentSource::SequentialTerm);
+            self.assign_term_lists(steps, &tail.terms, AssignmentSource::SequentialTerm);
         } else {
             steps.extend(tail.steps);
         }
@@ -1666,7 +1666,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 GeneratedBridiTailAnalysis {
                     shared: false,
                     frames: vec![frame],
-                    terms: selbri_tail.prefix_terms().collect(),
+                    terms: selbri_tail.prefixes.iter().map(|p|p.terms.as_slice()).collect(),
                     steps: Vec::new(),
                 }
             }
@@ -1698,13 +1698,15 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 let relation_frame = self.analyze_relation(&selbri_tail.tail.selbri);
                 // The prefix groups' terms fill places ahead of the tail's own, in source order.
                 let mut terms = selbri_tail
-                    .prefix_terms()
-                    .chain(selbri_tail.tail.terms.iter().map(Arc::as_ref))
+                    .prefixes
+                    .iter()
+                    .map(|p| p.terms.as_slice())
+                    .chain(std::iter::once(selbri_tail.tail.terms.as_slice()))
                     .collect::<Vec<_>>();
                 let mut steps = Vec::new();
                 if let Some(seltau_frame) = self.co_seltau_term_frame(relation_frame) {
                     steps.push(PlacementOp::Modifier(seltau_frame));
-                    self.assign_term_refs(&mut steps, &terms, AssignmentSource::CoSeltauTerm);
+                    self.assign_term_lists(&mut steps, &terms, AssignmentSource::CoSeltauTerm);
                     terms.clear();
                 }
                 let frame = self.add_frame(
@@ -2266,21 +2268,57 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         terms: &'tree [Arc<generated::TermSyntax>],
         source: AssignmentSource,
     ) {
-        for term in terms {
-            self.assign_term(steps, term, source);
+        // A tag can govern the next NUhI in this list (CLL §10.25,
+        // 10.193–194). Written KU ends the tag (ch. 21, rules 83 and 85).
+        let mut terms = terms.iter().map(Arc::as_ref).peekable();
+        while let Some(term) = terms.next() {
+            if let Some(&next) = terms.peek()
+                && matches!(
+                    GeneratedSimpleTermRef::from_term(next),
+                    Some(
+                        GeneratedSimpleTermRef::NuhiTermset(_)
+                            | GeneratedSimpleTermRef::ForethoughtTermset(_)
+                    )
+                )
+                && let Some(tag) = self.governing_tag(term)
+            {
+                terms.next();
+                let start = steps.len();
+                self.assign_term(steps, next, source);
+                govern_unmarked(&mut steps[start..], tag);
+            } else {
+                self.assign_term(steps, term, source);
+            }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_term_refs(
+    fn governing_tag(&mut self, term: &'tree generated::TermSyntax) -> Option<RawSyntaxNodeId> {
+        let elided = |s: &generated::TaggedOrElidedSumtiSyntax| matches!(s,generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(e) if e.0.is_none());
+        match GeneratedSimpleTermRef::from_term(term)? {
+            GeneratedSimpleTermRef::TaggedSumtiTerm(t) if elided(t.sumti) => {
+                self.walk_node(t.tense_modal);
+                Some(self.raw_for_node(t.tense_modal.as_ref()))
+            }
+            GeneratedSimpleTermRef::ElidedNaheFihoTagTerm(t) if elided(&t.sumti) => {
+                self.walk_node(&t.tense_modal);
+                Some(self.raw_for_node(t.tense_modal.as_ref()))
+            }
+            _ => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assign_term_lists(
         &mut self,
         steps: &mut Vec<PlacementOp>,
-        terms: &[&'tree generated::TermSyntax],
+        terms: &[&'tree [Arc<generated::TermSyntax>]],
         source: AssignmentSource,
     ) {
-        for term in terms {
-            self.assign_term(steps, term, source);
+        for list in terms {
+            self.assign_terms(steps, list, source);
         }
     }
 
@@ -2555,9 +2593,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 );
             }
             GeneratedSimpleTermRef::NuhiTermset(term) => {
-                for term in &term.termset {
-                    self.assign_term(steps, term, AssignmentSource::TermsetBranch);
-                }
+                self.assign_terms(steps, &term.termset, AssignmentSource::TermsetBranch);
             }
             GeneratedSimpleTermRef::TaggedSumtiBeforeTagTerm(term) => self.walk_node(term),
             GeneratedSimpleTermRef::FihoiProposalAdverbialTerm(term) => self.walk_node(term),
@@ -2900,7 +2936,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             };
             tail.steps.push(PlacementOp::Destination(*frame));
             tail.steps.push(PlacementOp::Tail);
-            self.assign_term_refs(
+            self.assign_term_lists(
                 &mut tail.steps,
                 &tail.terms,
                 AssignmentSource::SequentialTerm,
@@ -3997,7 +4033,7 @@ impl<'tree> generated::TreeWalker<'tree> for NormalTermPlan<'_, '_, 'tree> {
 struct GeneratedBridiTailAnalysis<'tree> {
     shared: bool,
     frames: Vec<SelbriPlaceFrameId>,
-    terms: Vec<&'tree generated::TermSyntax>,
+    terms: Vec<&'tree [Arc<generated::TermSyntax>]>,
     steps: Vec<PlacementOp>,
 }
 
@@ -4021,6 +4057,27 @@ enum PlacementOp {
         explicit: Option<PlaceSlot>,
         source: AssignmentSource,
     },
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn govern_unmarked(steps: &mut [PlacementOp], tag: RawSyntaxNodeId) {
+    for step in steps {
+        match step {
+            PlacementOp::Termset(arms) => {
+                for arm in arms {
+                    govern_unmarked(arm, tag);
+                }
+            }
+            PlacementOp::Argument {
+                explicit, source, ..
+            } if explicit.is_none() => {
+                *explicit = Some(modal_slot(Some(tag)));
+                *source = AssignmentSource::ModalTerm;
+            }
+            _ => {}
+        }
+    }
 }
 
 // Exhaustion sorts after every supported place, so minimum-place updates preserve it.
@@ -9525,6 +9582,72 @@ mod tests {
                 ("ko'a", 5),
             ],
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tags_govern_only_the_next_termset_in_the_same_list() {
+        for (input, expected) in [
+            ("mi klama zu'a nu'i do la'u li mu nu'u ti", "1 zu'a la'u 2"),
+            ("mi klama zu'a nu'i la'u li mu nu'u ti", "1 la'u 2"),
+            ("mi klama zu'a nu'i do nu'u ti vo'e", "1 zu'a 2 3"),
+            ("mi zu'a nu'i do nu'u cu klama ti gi'e tavla ta", "1 zu'a 2"),
+            (
+                "mi klama zu'a nu'i ge do ti nu'u gi ta tu nu'u ko'a",
+                "1 zu'a zu'a zu'a zu'a 2",
+            ),
+            ("mi klama zu'a nu'i do fi ta nu'u ti", "1 zu'a 3 4"),
+            ("mi klama zu'a nu'i do ti nu'u ta", "1 zu'a zu'a 2"),
+            ("mi klama zu'a ku nu'i do ti nu'u ta", "1 zu'a 2 3 4"),
+            ("pu ku mi klama nu'i do ti nu'u", "pu 1 2 3"),
+            ("pu cu klama nu'i do ti nu'u", "pu 2 3"),
+            (
+                "mi klama be nu'i zu'a nu'i do nu'u ti nu'u bei ta be'o tu",
+                "1 zu'a 2 3 4",
+            ),
+        ] {
+            let syntax = parse_generated_syntax(input);
+            let analysis =
+                GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+            let places = &analysis.place_analysis;
+            for word in ["klama", "tavla"].into_iter().filter(|w| input.contains(w)) {
+                let frame = places
+                    .frames()
+                    .iter()
+                    .find(|f| {
+                        f.kind == PlaceFrameKind::TanruUnit
+                            && fixture_span_key_for_generated_node(&analysis.syntax_index, f.node)
+                                == Some(nth_span_key(input, word, 0))
+                    })
+                    .unwrap();
+                let mut slots = places
+                    .assignments_for_frame(frame.id)
+                    .iter()
+                    .map(|id| {
+                        let a = &places.assignments[id.0];
+                        let offset =
+                            fixture_span_key_for_generated_node(&analysis.syntax_index, a.sumti.0)
+                                .map_or(0, |s| s.offset);
+                        let label =
+                            match generated_fixture_place_slot(&analysis.syntax_index, a.slot) {
+                                FixturePlaceSlot::Numbered { place } => place.to_string(),
+                                FixturePlaceSlot::Modal { tag: Some(t) } => {
+                                    input[t.offset..t.offset + t.length].to_owned()
+                                }
+                                _ => panic!("{input}"),
+                            };
+                        (offset, label)
+                    })
+                    .collect::<Vec<_>>();
+                slots.sort_by_key(|s| s.0);
+                assert_eq!(
+                    slots.into_iter().map(|s| s.1).collect::<Vec<_>>().join(" "),
+                    expected,
+                    "{input} {word}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -12021,6 +12021,35 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn governed_termset_marks_and_hover_share_the_recorded_slots() {
+        let success = parse_success("mi klama zu'a nu'i do la'u li mu nu'u ti");
+        for (word, label) in [
+            ("mi", "k<1>"),
+            ("do", "k<zu'a>"),
+            ("li mu", "k<la'u>"),
+            ("ti", "k<2>"),
+        ] {
+            let marker = block_marker(&success, word, ReferenceMarkerRole::Referent, label);
+            if word == "do" {
+                assert!(
+                    marker
+                        .tooltip
+                        .as_ref()
+                        .unwrap()
+                        .highlighted_places
+                        .is_empty()
+                );
+            }
+        }
+        assert_eq!(
+            outgoing_tooltip_for_block(&success, "klama").highlighted_places,
+            [1, 2]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reference_tooltips_render_modal_rows_without_numbered_highlight() {
         let success = parse_success("mi ta'i do klama");
 

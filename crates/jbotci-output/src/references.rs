@@ -12,8 +12,7 @@ use jbotci_orthography::LojbanOrthography;
 use jbotci_semantics::references::{
     DiscourseReferences, GeneratedReferenceAnalysis, GeneratedSyntaxIndex, PlaceAnalysis,
     PlaceFrameKind, PlaceSlot, RawSyntaxNodeId, ReferenceEdgeId, ReferenceKind, ReferenceTarget,
-    SelbriPlaceFrame, SelbriPlaceFrameId, SumtiPlaceAssignment, SumtiPlaceAssignmentId,
-    SyntaxNodeMetadata,
+    SelbriPlaceFrame, SelbriPlaceFrameId, SumtiPlaceAssignmentId, SyntaxNodeMetadata,
 };
 use jbotci_syntax::generated_model::{
     self as generated, AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
@@ -360,8 +359,10 @@ impl ReferenceDisplayModel {
                     let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
                     place_name.slot = Some(match path {
                         Some(p) => ReferenceSlotName::Numbered(p.place.get()),
-                        None => reference_slot_name_for_assignment(
-                            analysis, assignment, source, options,
+                        None => analysis.syntax_index().reference_slot_name_for_place_slot(
+                            assignment.slot,
+                            source,
+                            options,
                         ),
                     });
                     self.incoming_by_node
@@ -473,14 +474,6 @@ trait ReferenceIndexView<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn termset_ancestor_for_term(&self, term: RawSyntaxNodeId) -> Option<RawSyntaxNodeId>;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn sumti_is_omitted_placeholder(&self, sumti: RawSyntaxNodeId) -> bool;
-
-    #[requires(true)]
-    #[ensures(true)]
     fn modal_slot_words(
         &self,
         tag: RawSyntaxNodeId,
@@ -512,36 +505,6 @@ trait ReferenceIndexView<'tree> {
 impl<'tree> ReferenceIndexView<'tree> for GeneratedSyntaxIndex<'tree> {
     fn metadata(&self, id: RawSyntaxNodeId) -> Option<&SyntaxNodeMetadata> {
         GeneratedSyntaxIndex::metadata(self, id)
-    }
-
-    fn termset_ancestor_for_term(&self, term: RawSyntaxNodeId) -> Option<RawSyntaxNodeId> {
-        let mut current = Some(term);
-        while let Some(node) = current {
-            if self.node(node).is_some_and(|syntax| {
-                matches!(
-                    syntax,
-                    GeneratedSyntaxNodeRef::TermSyntaxTermsetGroup(_)
-                        | GeneratedSyntaxNodeRef::SimpleTermSyntaxNuhiTermset(_)
-                        | GeneratedSyntaxNodeRef::NuhiTermsetSyntax(_)
-                        | GeneratedSyntaxNodeRef::TermsetGroupSyntax(_)
-                )
-            }) {
-                return Some(node);
-            }
-            current =
-                GeneratedSyntaxIndex::metadata(self, node).and_then(|metadata| metadata.parent);
-        }
-        None
-    }
-
-    fn sumti_is_omitted_placeholder(&self, sumti: RawSyntaxNodeId) -> bool {
-        self.node(sumti).is_some_and(|node| {
-            matches!(
-                node,
-                GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_)
-                    | GeneratedSyntaxNodeRef::TaggedOrElidedSumtiSyntaxTaggedElidedSumti(_)
-            )
-        })
     }
 
     fn modal_slot_words(
@@ -984,100 +947,6 @@ pub fn generated_reference_slot_name_for_place_slot(
     options: TreeRenderOptions,
 ) -> ReferenceSlotName {
     ReferenceIndexView::reference_slot_name_for_place_slot(index, slot, source, options)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn reference_slot_name_for_assignment<'tree, A>(
-    analysis: &A,
-    assignment: &SumtiPlaceAssignment,
-    source: &str,
-    options: TreeRenderOptions,
-) -> ReferenceSlotName
-where
-    A: ReferenceAnalysisView<'tree>,
-{
-    let slot = governed_termset_display_slot(analysis, assignment)
-        .unwrap_or_else(|| analysis.discourse_references().dictionary_slot(assignment));
-    analysis
-        .syntax_index()
-        .reference_slot_name_for_place_slot(slot, source, options)
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|slot| matches!(slot, PlaceSlot::Modal(Some(_)))))]
-fn governed_termset_display_slot<'tree, A>(
-    analysis: &A,
-    assignment: &SumtiPlaceAssignment,
-) -> Option<PlaceSlot>
-where
-    A: ReferenceAnalysisView<'tree>,
-{
-    let PlaceSlot::Numbered(_) = assignment.slot else {
-        return None;
-    };
-    let term = assignment.term?;
-    let termset = analysis.syntax_index().termset_ancestor_for_term(term.0)?;
-    let termset_order = source_order_for_node(analysis.syntax_index(), termset)?;
-    analysis
-        .place_analysis()
-        .assignments_for_frame(assignment.frame)
-        .iter()
-        .filter_map(|assignment_id| {
-            let modal_assignment = analysis.place_analysis().assignment(*assignment_id)?;
-            let PlaceSlot::Modal(Some(tag)) = modal_assignment.slot else {
-                return None;
-            };
-            if !analysis
-                .syntax_index()
-                .sumti_is_omitted_placeholder(modal_assignment.sumti.0)
-            {
-                return None;
-            }
-            let modal_order = source_order_for_node(analysis.syntax_index(), tag)?;
-            if modal_order >= termset_order {
-                return None;
-            }
-            let following =
-                nearest_following_termset_for_assignment(analysis, modal_assignment, modal_order)?;
-            (following == termset).then_some((modal_order, tag))
-        })
-        .max_by_key(|(order, _tag)| *order)
-        .map(|(_order, tag)| PlaceSlot::Modal(Some(tag)))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn nearest_following_termset_for_assignment<'tree, A>(
-    analysis: &A,
-    assignment: &SumtiPlaceAssignment,
-    assignment_order: usize,
-) -> Option<RawSyntaxNodeId>
-where
-    A: ReferenceAnalysisView<'tree>,
-{
-    analysis
-        .place_analysis()
-        .assignments_for_frame(assignment.frame)
-        .iter()
-        .filter_map(|assignment_id| {
-            let candidate = analysis.place_analysis().assignment(*assignment_id)?;
-            let term = candidate.term?;
-            let termset = analysis.syntax_index().termset_ancestor_for_term(term.0)?;
-            let termset_order = source_order_for_node(analysis.syntax_index(), termset)?;
-            (termset_order > assignment_order).then_some((termset_order, termset))
-        })
-        .min_by_key(|(order, _termset)| *order)
-        .map(|(_order, termset)| termset)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn source_order_for_node<'tree, I>(index: &I, node: RawSyntaxNodeId) -> Option<usize>
-where
-    I: ReferenceIndexView<'tree>,
-{
-    index.metadata(node).map(|metadata| metadata.leaf_start)
 }
 
 #[requires(true)]

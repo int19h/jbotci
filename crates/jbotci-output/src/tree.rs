@@ -5220,6 +5220,16 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn renders_governed_termset_anchor_as_modal_reference() {
+        let text = render_refs("mi klama zu'a nu'i do la'u li mu nu'u ti", false);
+        for mark in [
+            r#"k⟨1⟩→ Cmavo "mi""#,
+            r#"k⟨zu'a⟩→ Cmavo "do""#,
+            "k⟨la'u⟩→",
+            r#"k⟨2⟩→ Cmavo "ti""#,
+        ] {
+            assert!(text.contains(mark), "{text}");
+        }
+        assert_eq!(text.matches("⟨").count(), 4);
         let output = render_refs(
             "la .frank. sanli zu'a nu'i la .djordj. la'u lo mitre be li mu",
             false,
