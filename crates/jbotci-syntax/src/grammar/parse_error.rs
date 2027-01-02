@@ -999,28 +999,30 @@ fn same_active_context_projection(
     left: &SharedStack<SyntaxContextFrame>,
     right: &SharedStack<SyntaxContextFrame>,
 ) -> bool {
-    if left.head.as_ref().is_some_and(|head| {
-        right
-            .head
-            .as_ref()
-            .is_some_and(|other| Rc::ptr_eq(head, other))
-    }) {
-        return true;
-    }
-    let mut left = left
-        .iter_inner_to_outer()
-        .map(|frame| (frame.construct(), frame.byte_start()));
-    let mut right = right
-        .iter_inner_to_outer()
-        .map(|frame| (frame.construct(), frame.byte_start()));
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    super::update_recovery_work(|work| work.context_comparison_requests += 1);
+    let mut left = left.head.as_deref();
+    let mut right = right.head.as_deref();
     loop {
-        match (left.next(), right.next()) {
-            (Some(left), Some(right)) => {
+        match (left, right) {
+            (Some(a), Some(b)) => {
+                if std::ptr::eq(a, b) {
+                    #[cfg(any(test, feature = "parser_work_counters"))]
+                    super::update_recovery_work(|work| work.context_shared_tail_stops += 1);
+                    return true;
+                }
                 #[cfg(any(test, feature = "parser_work_counters"))]
-                super::note_trial_context_frame_comparison();
-                if left != right {
+                {
+                    super::note_trial_context_frame_comparison();
+                    super::update_recovery_work(|work| work.context_value_comparisons += 1);
+                }
+                if (a.value.construct(), a.value.byte_start())
+                    != (b.value.construct(), b.value.byte_start())
+                {
                     return false;
                 }
+                left = a.parent.as_deref();
+                right = b.parent.as_deref();
             }
             (None, None) => return true,
             _ => return false,
@@ -1446,6 +1448,56 @@ mod tests {
     use bityzba::{ensures, requires};
 
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_context_tail_requires_only_one_value_comparison() {
+        let mut tail = SharedStack::empty();
+        for n in 0..128 {
+            tail = tail.pushed(SyntaxContextFrame::new("sumti", TokenLocation::eof(0), n));
+        }
+        let left = tail.pushed(SyntaxContextFrame::new("term", TokenLocation::eof(0), 200));
+        let right = tail.pushed(SyntaxContextFrame::new("term", TokenLocation::eof(0), 200));
+        let run =
+            super::super::with_recovery_work(|| same_active_context_projection(&left, &right));
+        assert!(run.result);
+        assert_eq!(run.work.context_value_comparisons, 1);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn context_projection_matches_scalar_oracle_for_independent_chains() {
+        let build = |outer: usize, label: &'static str, position: usize| {
+            SharedStack::empty()
+                .pushed(SyntaxContextFrame::new(label, TokenLocation::eof(0), outer))
+                .pushed(SyntaxContextFrame::new(
+                    "term",
+                    TokenLocation::eof(position),
+                    10,
+                ))
+        };
+        let left = build(3, "sumti", 0);
+        for right in [
+            build(3, "sumti", 2),
+            build(4, "sumti", 0),
+            build(3, "selbri", 0),
+            SharedStack::empty(),
+        ] {
+            let oracle = left
+                .iter_inner_to_outer()
+                .map(|f| (f.construct(), f.byte_start()))
+                .eq(right
+                    .iter_inner_to_outer()
+                    .map(|f| (f.construct(), f.byte_start())));
+            assert_eq!(same_active_context_projection(&left, &right), oracle);
+        }
+        assert!(same_active_context_projection(
+            &SharedStack::empty(),
+            &SharedStack::empty()
+        ));
+    }
 
     #[test]
     #[requires(true)]

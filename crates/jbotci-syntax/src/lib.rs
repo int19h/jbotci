@@ -181,6 +181,12 @@ pub struct RecoveryWork {
     pub source_calls: u64,
     pub prepared_token_calls: u64,
     pub token_reads: u64,
+    pub memo_advance_requests: u64,
+    pub memo_advance_distance: u64,
+    pub memo_advance_scalar_steps: u64,
+    pub context_comparison_requests: u64,
+    pub context_shared_tail_stops: u64,
+    pub context_value_comparisons: u64,
     pub trials: u64,
     pub detail_passes: u64,
     pub catch_up_passes: u64,
@@ -5986,11 +5992,11 @@ mod tests {
             }
             Ok("parse") => {}
             _ => {
-                // A parser loop can miss cancellation, so keep the deadline in the parent.
+                // A busy runner once needed over 10 seconds (#1412); only an endless loop needs 120.
                 let mut child = recovery_quote_child("parse");
                 let status = super::test_child_deadline::wait_for_test_child(
                     &mut child,
-                    std::time::Duration::from_secs(10),
+                    std::time::Duration::from_secs(120),
                 )
                 .expect("the recovered syntax probe exits before its deadline");
                 assert_eq!(

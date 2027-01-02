@@ -463,6 +463,31 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         Some(token.into_inner())
     }
 
+    /// Advance over a known range, retaining scalar token events until trace truncation.
+    #[requires(true)]
+    #[ensures(self.cursor.index.as_index() == old(self.cursor.index.as_index()).max(end.as_index().min(self.input.tokens.len())))]
+    #[ensures(old(self.cursor.index) < self.cursor.index -> self.cursor.last_end == Some(self.input.tokens[self.cursor.index.as_index() - 1].span.end))]
+    pub(crate) fn advance_to(&mut self, end: TokenLocation) {
+        let end = end.as_index().min(self.input.tokens.len());
+        #[cfg(any(test, feature = "parser_work_counters"))]
+        super::update_recovery_work(|work| {
+            work.memo_advance_requests += 1;
+            work.memo_advance_distance += end.saturating_sub(self.cursor.index.as_index()) as u64;
+        });
+        while self.cursor.index.as_index() < end && self.state.trace_token_observable() {
+            #[cfg(any(test, feature = "parser_work_counters"))]
+            super::update_recovery_work(|work| work.memo_advance_scalar_steps += 1);
+            self.next();
+        }
+        if self.cursor.index.as_index() < end {
+            self.cursor = self.cursor.with_data(data! {
+                index: TokenLocation::at_index(end, self.input.tokens.len()),
+                last_end: Some(self.input.tokens[end - 1].span.end),
+            });
+            self.state.note_observed_failure_location(self.cursor.index);
+        }
+    }
+
     /// Reports whether the next token is the unmatchable completion sentinel.
     /// Terminal parsers reject it, while the root EOF parser sees the token and
     /// therefore forces a parse failure at the completion cut.
@@ -1585,6 +1610,197 @@ mod tests {
     use bityzba::{invariant, requires};
 
     use super::{Parser, Recursive, RecursiveFamily, SharedSyntaxOutput};
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn range_advance_uses_mapped_ends_and_preserves_noops_and_rewind() {
+        use super::*;
+        use crate::grammar::{syntax_tokens, tokens::spanned_tokens};
+        let words = jbotci_morphology::segment_words_with_modifiers("ba'e mi   klama ui").unwrap();
+        let tokens = syntax_tokens(&words);
+        let spans = spanned_tokens(&tokens);
+        let mut state = ParserState::new(&tokens, &crate::ParseOptions::default());
+        state.begin_syntax_memo_rule_frame();
+        let mut errors = Errors::default();
+        let mut input = InputRef {
+            input: spans.as_slice().split_spanned(SimpleSpan::from(18..18)),
+            cursor: new!(CursorInner {
+                index: TokenLocation::eof(0),
+                last_end: None
+            }),
+            errors: &mut errors,
+            state: &mut state,
+        };
+        let saved = input.save();
+        input.advance_to(TokenLocation::eof(1));
+        assert_eq!(
+            (input.cursor.index.as_index(), input.cursor.last_end),
+            (1, Some(7))
+        );
+        input.advance_to(TokenLocation::eof(1));
+        input.advance_to(TokenLocation::eof(0));
+        assert_eq!(
+            (input.cursor.index.as_index(), input.cursor.last_end),
+            (1, Some(7))
+        );
+        input.advance_to(TokenLocation::eof(99));
+        assert_eq!(
+            (input.cursor.index.as_index(), input.cursor.last_end),
+            (2, Some(18))
+        );
+        assert_eq!(
+            input.state.observed_failure_upper_bound(),
+            TokenLocation::eof(2)
+        );
+        assert_eq!(
+            input
+                .state
+                .syntax_memo_rule_frames
+                .last()
+                .unwrap()
+                .observed_failure_upper_bound,
+            TokenLocation::eof(2)
+        );
+        input.rewind(saved);
+        assert_eq!(
+            input.state.observed_failure_upper_bound(),
+            TokenLocation::eof(2)
+        );
+        input.advance_to(TokenLocation::eof(99));
+        assert_eq!(
+            (input.cursor.index.as_index(), input.cursor.last_end),
+            (2, Some(18))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn range_advance_preserves_shared_expansion_spans() {
+        use super::*;
+        use crate::grammar::{syntax_tokens, tokens::spanned_tokens};
+        let dialect = jbotci_dialect::parse_dialect_definition("((ko'oi -> lo ku))").unwrap();
+        let morphology =
+            jbotci_morphology::MorphologyOptions::default().with_dialect_definition(&dialect);
+        let words = jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id(
+            "mi viska ko'oi",
+            &morphology,
+            None,
+        )
+        .unwrap();
+        let tokens = syntax_tokens(&words);
+        let spans = spanned_tokens(&tokens);
+        let mut state = ParserState::new(&tokens, &crate::ParseOptions::default());
+        let mut errors = Errors::default();
+        let mut input = InputRef {
+            input: spans.as_slice().split_spanned(SimpleSpan::from(14..14)),
+            cursor: new!(CursorInner {
+                index: TokenLocation::eof(0),
+                last_end: None
+            }),
+            errors: &mut errors,
+            state: &mut state,
+        };
+        input.advance_to(TokenLocation::eof(3));
+        assert_eq!(
+            (input.cursor.index.as_index(), input.cursor.last_end),
+            (3, Some(14))
+        );
+        input.advance_to(TokenLocation::eof(4));
+        assert_eq!(
+            (input.cursor.index.as_index(), input.cursor.last_end),
+            (4, Some(14))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn range_advance_records_first_overflow_before_jumping() {
+        use super::*;
+        use crate::grammar::{syntax_tokens, tokens::spanned_tokens};
+        use jbotci_diagnostics::{TraceLevel, TraceOptions, TracePhase};
+        let words = jbotci_morphology::segment_words_with_modifiers("mi klama do").unwrap();
+        let tokens = syntax_tokens(&words);
+        let spans = spanned_tokens(&tokens);
+        for limit in 1..=4 {
+            let options = crate::ParseOptions::default().with_trace_options(TraceOptions::enabled(
+                TraceLevel::Primitives,
+                None,
+                TracePhase::Syntax,
+                limit,
+            ));
+            let mut state = ParserState::new(&tokens, &options);
+            let mut errors = Errors::default();
+            let mut input = InputRef {
+                input: spans.as_slice().split_spanned(SimpleSpan::from(11..11)),
+                cursor: new!(CursorInner {
+                    index: TokenLocation::eof(0),
+                    last_end: None
+                }),
+                errors: &mut errors,
+                state: &mut state,
+            };
+            let run =
+                crate::grammar::with_recovery_work(|| input.advance_to(TokenLocation::eof(3)));
+            assert_eq!(
+                run.work.memo_advance_scalar_steps,
+                (limit + 1).min(3) as u64
+            );
+            let trace = state.finish().trace.unwrap();
+            assert_eq!(trace.events.len(), limit.min(3));
+            assert_eq!(trace.truncated, limit < 3);
+            let expected = [(0, 2), (3, 8), (9, 11)];
+            for (event, &(start, end)) in trace.events.iter().zip(&expected) {
+                assert_eq!((event.byte_start, event.byte_end), (start, end));
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn range_advance_respects_trace_filters() {
+        use super::*;
+        use crate::grammar::{syntax_tokens, tokens::spanned_tokens};
+        use jbotci_diagnostics::{TraceFilter, TraceLevel, TraceOptions, TracePhase};
+        let words = jbotci_morphology::segment_words_with_modifiers("mi klama do").unwrap();
+        let tokens = syntax_tokens(&words);
+        let spans = spanned_tokens(&tokens);
+        for (filter, level, enter, expected_steps, expected_events, truncated) in [
+            ("other", TraceLevel::Primitives, false, 0, 0, false),
+            ("token", TraceLevel::Top, false, 2, 1, true),
+            ("sumti", TraceLevel::Primitives, true, 1, 1, true),
+        ] {
+            let options = crate::ParseOptions::default().with_trace_options(TraceOptions::enabled(
+                level,
+                Some(TraceFilter::new(filter.to_owned())),
+                TracePhase::Syntax,
+                1,
+            ));
+            let mut state = ParserState::new(&tokens, &options);
+            if enter {
+                state.trace_enter_construct(TraceLevel::Top, "sumti", 0, 0);
+            }
+            let mut errors = Errors::default();
+            let mut input = InputRef {
+                input: spans.as_slice().split_spanned(SimpleSpan::from(11..11)),
+                cursor: new!(CursorInner {
+                    index: TokenLocation::eof(0),
+                    last_end: None
+                }),
+                errors: &mut errors,
+                state: &mut state,
+            };
+            let run =
+                crate::grammar::with_recovery_work(|| input.advance_to(TokenLocation::eof(3)));
+            assert_eq!(run.work.memo_advance_scalar_steps, expected_steps);
+            let trace = state.finish().trace.unwrap();
+            assert_eq!(trace.events.len(), expected_events);
+            assert_eq!(trace.truncated, truncated);
+        }
+    }
 
     #[invariant(true)]
     struct DropProbe;

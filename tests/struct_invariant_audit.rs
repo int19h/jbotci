@@ -294,23 +294,23 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The reader returns a connection reset on every read. The call count accepts any usize and has no second field.",
     ),
     (
-        "xtask-common/src/stub_io.rs:StopThenInterrupt",
+        "crates/jbotci-test-helpers/src/stub_io.rs:StopThenInterrupt",
         "The reader/writer sets the stop flag and returns an interrupt. The call count accepts any usize and has no relation to the flag.",
     ),
     (
-        "xtask-common/src/stub_io.rs:StopOnceChild",
+        "crates/jbotci-test-helpers/src/stub_io.rs:StopOnceChild",
         "The stop attempt and wait outcome are separate observations. A child can exit before any stop signal.",
     ),
     (
-        "xtask-common/src/stub_io.rs:InterruptedChild",
+        "crates/jbotci-test-helpers/src/stub_io.rs:InterruptedChild",
         "The fixture tracks the wait, poll, and signal calls independently. The real status arrives in its blocking wait.",
     ),
     (
-        "xtask-common/src/stub_io.rs:HangFlag",
+        "crates/jbotci-test-helpers/src/stub_io.rs:HangFlag",
         "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
     ),
     (
-        "xtask-common/src/stub_io.rs:HangWatch",
+        "crates/jbotci-test-helpers/src/stub_io.rs:HangWatch",
         "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
     ),
     (

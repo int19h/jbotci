@@ -11,7 +11,7 @@ use std::io;
 use bityzba::{contract_trait, data, ensures, invariant, requires};
 
 use super::model::MeksoExprData;
-use super::{FractionKind, HorizontalOperator, IndexKind, MeksoExpr};
+use super::{FractionKind, HorizontalOperator, IndexKind, MeksoExpr, StandardFunction};
 
 /// The place of a node in its parent. A writer decides from it what goes
 /// before and after the node: an operator before a chain operand, a fraction
@@ -52,6 +52,10 @@ pub(crate) enum Slot {
     SumVariable,
     SumRange,
     Function,
+    /// The displayed base of a logarithm.
+    LogBase,
+    /// The argument of a logarithm.
+    LogArgument,
     /// An argument of a call. `first` tells whether it opens the list.
     Argument {
         first: bool,
@@ -205,6 +209,23 @@ fn push_children_reversed<'a>(
             push(base, Slot::ScriptBase);
         }
         data!(MeksoExpr::Repeat { prefix, .. }) => push(prefix, Slot::RepeatPrefix),
+        data!(MeksoExpr::StandardFunction {
+            kind,
+            arguments,
+            ..
+        }) => {
+            push(
+                &arguments[0],
+                if matches!(kind, StandardFunction::Logarithm) {
+                    Slot::LogArgument
+                } else {
+                    Slot::Body
+                },
+            );
+            if matches!(kind, StandardFunction::Logarithm) && arguments.len() == 2 {
+                push(&arguments[1], Slot::LogBase);
+            }
+        }
         data!(MeksoExpr::Call {
             function,
             arguments,

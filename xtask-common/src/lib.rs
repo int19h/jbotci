@@ -2,6 +2,6 @@
 pub mod fixtures;
 pub mod service_worker;
 #[cfg(feature = "stub_io")]
-pub mod stub_io;
-pub mod tree_comparison;
+pub use jbotci_test_helpers::stub_io;
+pub use jbotci_test_helpers::tree_comparison;
 pub mod web_assets;

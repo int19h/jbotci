@@ -149,6 +149,21 @@ fn node_record(expression: &MeksoExpr) -> Value {
         data!(MeksoExpr::Interval { words, .. }) => {
             json("interval", [("words", words_to_json(words))])
         }
+        data!(MeksoExpr::StandardFunction {
+            kind,
+            arguments,
+            words
+        }) => json(
+            "standard-function",
+            [
+                (
+                    "function-kind",
+                    serde_json::to_value(kind).expect("function kind"),
+                ),
+                ("count", arguments.len().into()),
+                ("words", words_to_json(words)),
+            ],
+        ),
         data!(MeksoExpr::Call {
             arguments,
             words,
@@ -232,6 +247,9 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
         }
         data!(MeksoExpr::Index { base, index, .. }) => pending.extend([&**index, &**base]),
         data!(MeksoExpr::Repeat { prefix, .. }) => pending.push(prefix),
+        data!(MeksoExpr::StandardFunction { arguments, .. }) => {
+            pending.extend(arguments.iter().rev())
+        }
         data!(MeksoExpr::Call {
             function,
             arguments,
@@ -506,6 +524,22 @@ fn node_from_record(
             try_new!(MeksoExpr::Repeat {
                 prefix,
                 period,
+                words
+            })
+        }
+        "standard-function" => {
+            let kind = serde_json::from_value(
+                object
+                    .remove("function-kind")
+                    .ok_or("missing function kind")?,
+            )
+            .map_err(|e| format!("{e}"))?;
+            let count = count_field(object)?;
+            let words = words_field(object)?;
+            let arguments = take_children(built, count)?;
+            try_new!(MeksoExpr::StandardFunction {
+                kind,
+                arguments,
                 words
             })
         }

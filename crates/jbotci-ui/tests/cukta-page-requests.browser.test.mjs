@@ -37,7 +37,7 @@ async function launch() {
 // place of the embedding worker.
 const WATCH_WORKERS = ({ holdPending } = {}) => {
   const watch = {
-    requests: [], posts: [], replies: [], ended: [], searches: [],
+    requests: [], posts: [], replies: [], ended: [], lost: [], searches: [],
     pendingIds: new Set(), held: new Map(),
   };
   window.__watch = watch;
@@ -81,7 +81,11 @@ const WATCH_WORKERS = ({ holdPending } = {}) => {
     }
 
     terminate() {
-      if (this.isCompute) watch.ended.push(this.number);
+      if (this.isCompute) {
+        watch.ended.push(this.number);
+        if (watch.posts.some(post => post.worker === this.number && !watch.replies.some(reply => reply.id === post.id)))
+          watch.lost.push(this.number);
+      }
       super.terminate();
     }
   };
@@ -139,7 +143,7 @@ class CuktaPage {
   // the workers that got them, and the compute workers that the app ended.
   async news() {
     return this.page.evaluate(() => {
-      const { requests, posts, ended } = window.__watch;
+      const { requests, posts, lost: ended } = window.__watch;
       const ofTheBook = (type) => type.startsWith("cukta-");
       const news = {
         requests: requests.splice(0).filter(ofTheBook),

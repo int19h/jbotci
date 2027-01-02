@@ -2317,7 +2317,7 @@ fn named_trace_with_equals_uses_stdin_without_positional_text() {
         let args = ["jbotci", "gentufa", "--trace=doi"];
         let empty = run_cli_capture_with_stdin(&args, "");
         assert_eq!(empty.status, CliStatus::Success);
-        assert_eq!(empty.stdout, "Text {}\n");
+        assert_eq!(empty.stdout, "\n");
         assert!(empty.stderr.contains("!! doi @ 0..0: expected doi"));
 
         let source = "mi klama";
@@ -3242,17 +3242,30 @@ fn gentufa_mekso_recovery_keeps_the_strict_first_clause() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_wordless_text_is_an_empty_line_in_text_formats() {
+    run_on_normal_stack(|| {
+        for source in ["", "y", "mi klama sa y"] {
+            for format in ["brackets", "plain", "mekso/gfm", "mekso/mathml"] {
+                let run =
+                    run_cli_capture_with_stdin(&["jbotci", "gentufa", "--format", format], source);
+                assert_eq!(run.status, CliStatus::Success, "{source:?} {format}");
+                assert_eq!(run.stdout, "\n", "{source:?} {format}");
+            }
+        }
+    });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn gentufa_empty_erasure_has_exact_output_in_every_format() {
     run_on_normal_stack(|| {
         let source = "le broda sa le si";
 
-        assert_eq!(
-            run_success_bytes(&["jbotci", "gentufa", source]),
-            b"Text {}\n"
-        );
+        assert_eq!(run_success_bytes(&["jbotci", "gentufa", source]), b"\n");
         assert_eq!(
             run_success_bytes(&["jbotci", "gentufa", "--format", "brackets", source]),
-            b"Text {}\n"
+            b"\n"
         );
         assert_eq!(
             run_success_bytes(&["jbotci", "gentufa", "--format", "tree", source]),
@@ -3303,7 +3316,7 @@ fn gentufa_adjacent_empty_derivations_use_the_explicit_representation() {
         ] {
             assert_eq!(
                 run_success_bytes(&["jbotci", "gentufa", source]),
-                b"Text {}\n",
+                b"\n",
                 "{source:?}"
             );
         }

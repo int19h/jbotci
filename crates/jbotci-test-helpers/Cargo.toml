@@ -1,0 +1,27 @@
+[package]
+name = "jbotci-test-helpers"
+description = "Shared helpers for workspace tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+expensive_contracts = []
+stub_io = ["dep:jbotci-interrupt", "dep:tokio"]
+
+[dependencies]
+bityzba.workspace = true
+serde_json.workspace = true
+jbotci-interrupt = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["macros", "rt", "sync"] }
+
+[build-dependencies]
+bityzba = { workspace = true, features = ["contract_scanner"] }
+
+[lints]
+workspace = true
