@@ -764,15 +764,6 @@ impl PlaceAnalysis {
     }
 
     #[requires(true)]
-    #[ensures(ret.len() <= self.assignments.len())]
-    pub fn assignments_for_sumti(&self, sumti: SumtiNodeId) -> &[SumtiPlaceAssignmentId] {
-        self.assignment_ids_by_sumti
-            .get(&sumti)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    #[requires(true)]
     #[ensures(true)]
     pub fn assignment(&self, id: SumtiPlaceAssignmentId) -> Option<&SumtiPlaceAssignment> {
         self.assignments.get(id.0)
@@ -2642,7 +2633,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 self.assign_argument_to_steps(steps, term, sumti, explicit_slot, source);
             }
             generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(sumti) => {
-                self.assign_elided_argument_to_steps(steps, term, sumti, explicit_slot, source);
+                self.push_argument(
+                    steps,
+                    term,
+                    self.raw_for_elided_sumti(sumti),
+                    explicit_slot,
+                    source,
+                );
             }
         }
     }
@@ -2658,30 +2655,22 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         source: AssignmentSource,
     ) {
         self.walk_node(sumti);
-        let argument_id = SumtiNodeId(self.raw_for_node(sumti));
-        let term_id = term.map(|t| TermNodeId(self.raw_for_node(t)));
-        steps.push(PlacementOp::Argument {
-            sumti: argument_id,
-            term: term_id,
-            explicit: explicit_slot,
-            source,
-        });
+        self.push_argument(steps, term, self.raw_for_node(sumti), explicit_slot, source);
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn assign_elided_argument_to_steps(
-        &mut self,
+    fn push_argument(
+        &self,
         steps: &mut Vec<PlacementOp>,
         term: Option<&'tree generated::TermSyntax>,
-        sumti: &'tree generated::TaggedElidedSumtiSyntax,
+        sumti: RawSyntaxNodeId,
         explicit_slot: Option<PlaceSlot>,
         source: AssignmentSource,
     ) {
-        let argument_id = SumtiNodeId(self.raw_for_elided_sumti(sumti));
         let term_id = term.map(|t| TermNodeId(self.raw_for_node(t)));
         steps.push(PlacementOp::Argument {
-            sumti: argument_id,
+            sumti: SumtiNodeId(sumti),
             term: term_id,
             explicit: explicit_slot,
             source,
@@ -2869,10 +2858,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if let PlaceFramePropagation::ConnectiveBranches { branches } =
             &self.frames[frame.0].propagation
         {
-            let logical = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
+            let selbri_join = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
             let branches = branches.to_vec();
             for branch in branches {
-                if logical {
+                if selbri_join {
                     match self.accepts_join_place(FramePlace {
                         frame: branch,
                         slot,
@@ -2891,7 +2880,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     sumti,
                     term,
                     source,
-                    joined || logical,
+                    joined || selbri_join,
                     visited,
                 );
             }
@@ -4275,25 +4264,6 @@ impl PlaceCursor {
             .ok_or(ReferenceAnalysisError::NumberedPlaceExhausted { frame: self.frame })?;
         self.position = step.position;
         Ok(step.slot)
-    }
-
-    #[cfg(test)]
-    #[requires(true)]
-    #[ensures(self.position.next >= old(self.position.next))]
-    fn mark_filled_slot(&mut self, slot: PlaceSlot) {
-        if let PlaceSlot::Numbered(_) = slot {
-            let next = self.position.next;
-            self.advance(Some(slot)).expect("explicit place");
-            self.reset_next_place(next);
-        }
-    }
-
-    #[cfg(test)]
-    #[requires(true)]
-    #[ensures(self.position.next >= next)]
-    fn reset_next_place(&mut self, next: NextPlace) {
-        let position = self.position.with_data(data! { next: next });
-        self.position = position.with_data(data! { next: position.first_free() });
     }
 
     #[requires(true)]
@@ -6793,10 +6763,10 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let mut pending = vec![(start, None, joined)];
         while let Some((place, mut sites, joined)) = pending.pop() {
             let frame = &self.places.frames[place.frame.0];
-            let logical = frame.kind == PlaceFrameKind::ConnectiveBranching;
-            crossed_join |= logical;
+            let selbri_join = frame.kind == PlaceFrameKind::ConnectiveBranching;
+            crossed_join |= selbri_join;
             if sites.is_none()
-                && (logical
+                && (selbri_join
                     || !matches!(
                         frame.propagation,
                         PlaceFramePropagation::ConnectiveBranches { .. }
@@ -6832,7 +6802,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                             slot: place.slot,
                         },
                         sites,
-                        joined || logical,
+                        joined || selbri_join,
                     ));
                 }
             } else if let Ok(next) = inner_places(&self.places.frames, self.link_masks, place) {
@@ -8651,18 +8621,20 @@ mod tests {
         cursor.ensure_next_place_at_least(NextPlace::SECOND);
         assert_eq!(cursor.position.next, NextPlace::Exhausted);
 
-        cursor.reset_next_place(NextPlace::Numbered(below));
-        assert_eq!(cursor.position.next, NextPlace::Exhausted);
+        // An explicit FA can restart the cursor even after exhaustion.
+        assert_eq!(
+            cursor.advance(Some(numbered_slot(below))),
+            Ok(numbered_slot(below))
+        );
         assert_eq!(cursor.advance(None), Err(exhausted.clone()));
-        cursor.reset_next_place(NextPlace::FIRST);
-        assert_eq!(cursor.advance(None), Ok(numbered_slot(NonZeroU8::MIN)));
-
-        let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(below));
-        cursor.mark_filled_slot(numbered_slot(below));
-        assert_eq!(cursor.advance(None), Ok(numbered_slot(maximum)));
-        cursor.mark_filled_slot(numbered_slot(maximum));
-        assert_eq!(cursor.position.next, NextPlace::Exhausted);
-        assert_eq!(cursor.advance(None), Err(exhausted.clone()));
+        assert_eq!(
+            cursor.advance(Some(numbered_slot(NonZeroU8::MIN))),
+            Ok(numbered_slot(NonZeroU8::MIN))
+        );
+        assert_eq!(
+            cursor.advance(None),
+            Ok(numbered_slot(NonZeroU8::new(2).unwrap()))
+        );
 
         // Exercise the selection loop with an occupied maximum that is not normalized yet.
         let mut cursor = PlaceCursor::new_at(frame, NextPlace::Numbered(maximum));

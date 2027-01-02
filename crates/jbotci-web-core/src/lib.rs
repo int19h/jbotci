@@ -1850,12 +1850,10 @@ fn generated_reference_tooltip_for_marker(
                         }
                         continue;
                     }
-                    slots.push(analysis.discourse_references.dictionary_slot(assignment));
+                    let slot = analysis.discourse_references.dictionary_slot(assignment);
+                    slots.push(slot);
                     let slot = generated_reference_slot_label_for_place_slot(
-                        analysis.discourse_references.dictionary_slot(assignment),
-                        analysis,
-                        source,
-                        options,
+                        slot, analysis, source, options,
                     );
                     push_row(
                         reference_label_with_slot(&marker.label, slot),
