@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use bityzba_contract_syntax::unraw;
+use bityzba_contract_syntax::{construction_path_names, unraw};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream, Parser};
@@ -111,16 +111,7 @@ fn parse_target(mut path: Path, qself: Option<&QSelf>, tagged: bool) -> Result<C
         return Ok(ConstructionTarget::DataSelf { path });
     }
 
-    let ordinary_segments = path
-        .segments
-        .iter()
-        .skip_while(|segment| {
-            matches!(
-                segment.ident.to_string().as_str(),
-                "crate" | "self" | "super"
-            )
-        })
-        .count();
+    let ordinary_segments = construction_path_names(&path);
     if ordinary_segments == 0 {
         return Err(syn::Error::new_spanned(
             path,

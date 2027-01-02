@@ -2,6 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+mod exits;
+
+pub use exits::{
+    HiddenExit, KnownMacro, construction_path_names, hidden_exits, known_macro, visible_exit_in,
+    visit_evaluated_arguments,
+};
+
 use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::ext::IdentExt;

@@ -2,13 +2,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use bityzba_contract_syntax::{path_is_ident, unraw};
+use bityzba_contract_syntax::{
+    KnownMacro, known_macro, path_is_ident, unraw, visible_exit_in, visit_evaluated_arguments,
+};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::ToTokens;
 use syn::{
-    Attribute, Expr, ExprAsync, ExprCall, ExprClosure, Item, Lifetime, ReturnType, TypeImplTrait,
+    Attribute, Expr, ExprAsync, ExprCall, ExprClosure, ExprTry, Item, Lifetime, Macro, ReturnType,
+    Stmt, Type,
     spanned::Spanned,
-    visit::{Visit, visit_return_type},
     visit_mut::{self as visitor, VisitMut, visit_block_mut, visit_expr_mut},
 };
 
@@ -361,47 +363,28 @@ pub(crate) fn generate(mut func: FuncWithContracts, docs: Vec<Attribute>) -> Tok
         toks
     };
 
-    //
-    // wrap the function body in a block so that we can use its return value
-    //
-
-    let result = Ident::new("ret", Span::call_site());
-    let return_label = Lifetime::new("'run", Span::mixed_site());
-    let body = 'blk: {
-        let mut block = func.function.block.clone();
-        visit_block_mut(
-            &mut ReturnReplacer {
-                label: &return_label,
-            },
-            &mut block,
-        );
-
-        let mut impl_detector = ImplDetector { found_impl: false };
-        visit_return_type(&mut impl_detector, &func.function.sig.output);
-
-        if !impl_detector.found_impl
-            && let ReturnType::Type(.., ref return_type) = func.function.sig.output
-        {
-            break 'blk quote::quote! {
-                let #result: #return_type = #return_label: #block;
-            };
-        }
-
+    // A function without an exit contract has nothing to run after the body, so
+    // statements stay as the author wrote them.
+    let inner = if func
+        .contracts
+        .iter()
+        .all(|contract| contract.ty == ContractType::Requires)
+    {
+        let statements = &func.function.block.stmts;
         quote::quote! {
-            let #result = #return_label: #block;
+            #pre
+            #(#statements)*
         }
-    };
-
-    //
-    // create a new function body containing all assertions
-    //
-
-    let inner = quote::quote! {
-        #pre
-        #olds
-        #body
-        #post
-        #result
+    } else {
+        let result = Ident::new("ret", Span::call_site());
+        let body = bind_result(&func, &result);
+        quote::quote! {
+            #pre
+            #olds
+            #body
+            #post
+            #result
+        }
     };
     // Keep the source span on the braces so rustc can report unused items.
     // Contract tokens retain their own spans and macro hygiene.
@@ -419,40 +402,217 @@ pub(crate) fn generate(mut func: FuncWithContracts, docs: Vec<Attribute>) -> Tok
     func.function.into_token_stream()
 }
 
-struct ReturnReplacer<'label> {
-    label: &'label Lifetime,
-}
-
-impl VisitMut for ReturnReplacer<'_> {
-    fn visit_expr_mut(&mut self, node: &mut Expr) {
-        if let Expr::Return(ret_expr) = node {
-            let ret_expr_expr = ret_expr.expr.clone();
-            let label = self.label;
-            *node = syn::parse_quote!(break #label #ret_expr_expr);
+/// Bind the result of the body, and send each exit that leaves the function to
+/// the end of that binding, where the exit contracts run.
+fn bind_result(func: &FuncWithContracts, result: &Ident) -> TokenStream {
+    let binding_type = match &func.function.sig.output {
+        ReturnType::Type(_, return_type) => {
+            let mut return_type = return_type.clone();
+            ImplEraser.visit_type_mut(&mut return_type);
+            Some(return_type)
         }
+        ReturnType::Default => None,
+    };
+    let label = Lifetime::new("'run", Span::mixed_site());
+    let rewrite = |propagation: Propagation| {
+        let mut block = func.function.block.clone();
+        let mut rewriter = ExitRewriter {
+            label: &label,
+            return_type: binding_type.as_deref(),
+            propagation,
+            propagation_found: false,
+        };
+        visit_block_mut(&mut rewriter, &mut block);
+        let annotation = binding_type.as_ref().map(|ty| quote::quote!(: #ty));
+        (
+            quote::quote!(let #result #annotation = #label: #block;),
+            rewriter.propagation_found,
+        )
+    };
 
+    let (checked, propagation_found) = rewrite(Propagation::Jump);
+    let Some(condition) = exit_contracts_condition(func) else {
+        return checked;
+    };
+    if !propagation_found {
+        return checked;
+    }
+    // The exit contracts of this build can be off. Then a `?` has no check to
+    // run, and it stays as the author wrote it. The result still needs its
+    // name, because the compiler checks the types of the contracts.
+    let (unchecked, _) = rewrite(Propagation::Keep);
+    quote::quote! {
+        #[cfg(#condition)]
+        #checked
+        #[cfg(not(#condition))]
+        #unchecked
+    }
+}
+
+/// State when an exit contract runs. `None` means always.
+fn exit_contracts_condition(func: &FuncWithContracts) -> Option<TokenStream> {
+    let has_mode = |mode: ContractMode| {
+        func.contracts.iter().any(|contract| {
+            contract.ty != ContractType::Requires && contract.mode.final_mode() == mode
+        })
+    };
+    if has_mode(ContractMode::Always) {
+        return None;
+    }
+    let expensive =
+        has_mode(ContractMode::Expensive).then(|| quote::quote!(feature = "expensive_contracts",));
+    let test = has_mode(ContractMode::Test).then(|| quote::quote!(test,));
+    Some(quote::quote!(any(#expensive #test)))
+}
+
+/// What the rewrite does with a `?` and with the exits inside macro calls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Propagation {
+    Jump,
+    Keep,
+}
+
+/// Turn each exit of the function body into a `break` to the label.
+struct ExitRewriter<'body> {
+    label: &'body Lifetime,
+    return_type: Option<&'body Type>,
+    propagation: Propagation,
+    propagation_found: bool,
+}
+
+impl ExitRewriter<'_> {
+    /// Write `operand?` as the compiler does, but leave through the label.
+    ///
+    /// The operand stays in the scrutinee of a `match`, so its temporaries live
+    /// to the end of the statement, as they do with `?`. The parentheses are
+    /// necessary because `let ... else` refuses an initializer that ends with a
+    /// brace.
+    ///
+    /// The `match` covers the source text of the whole expression, and it keeps
+    /// the context of that text. The compiler then reports an unused value there
+    /// and not at the contract attribute.
+    fn propagate(&self, exit: &ExprTry) -> Expr {
+        let label = self.label;
+        let operand = &exit.expr;
+        let question = exit.question_token.span;
+        let span = Span::mixed_site().located_at(question);
+        let keyword = syn::token::Match(exit.span());
+        let value = Ident::new("value", span.located_at(exit.span()));
+        // The conversion keeps the context of the source text too, so a `From`
+        // that records its caller sees the line of the `?`. Its argument has the
+        // same context, or the compiler reports a missing `From` at the
+        // attribute. No user code is in the scope of this name.
+        let residual = Ident::new("__bityzba_residual", question);
+        let convert = quote::quote_spanned! { question=>
+            ::bityzba::__private::FromResidual::__bityzba_from_residual(#residual)
+        };
+        let arms = quote::quote_spanned! { span=>
+            #[allow(unreachable_code)]
+            ::core::ops::ControlFlow::Continue(#value) => #value,
+            #[allow(unreachable_code)]
+            ::core::ops::ControlFlow::Break(#residual) => break #label #convert,
+        };
+        let mut arms = proc_macro2::Group::new(proc_macro2::Delimiter::Brace, arms);
+        arms.set_span(question);
+        let jump = quote::quote_spanned! { span=>
+            #keyword ::bityzba::__private::Branch::__bityzba_branch(#operand) #arms
+        };
+        Expr::Paren(syn::ExprParen {
+            attrs: exit.attrs.clone(),
+            paren_token: syn::token::Paren(span.located_at(exit.span())),
+            expr: Box::new(Expr::Verbatim(jump)),
+        })
+    }
+
+    /// Catch the `return` of a macro that always returns.
+    fn catch_return(&self, attrs: &[Attribute], call: &Macro) -> Expr {
+        let label = self.label;
+        let return_type = self
+            .return_type
+            .map_or_else(|| quote::quote!(()), ToTokens::to_token_stream);
+        syn::parse_quote!(#(#attrs)* break #label (|| -> #return_type { #call })())
+    }
+
+    fn catches(&self, call: &Macro) -> bool {
+        self.propagation == Propagation::Jump && known_macro(call) == Some(KnownMacro::Returns)
+    }
+}
+
+impl VisitMut for ExitRewriter<'_> {
+    fn visit_expr_mut(&mut self, node: &mut Expr) {
         visit_expr_mut(self, node);
+
+        match node {
+            Expr::Return(exit) => {
+                *node = Expr::Break(syn::ExprBreak {
+                    attrs: std::mem::take(&mut exit.attrs),
+                    break_token: syn::token::Break(exit.return_token.span),
+                    label: Some(self.label.clone()),
+                    expr: exit.expr.take(),
+                });
+            }
+            Expr::Try(exit) if self.propagation == Propagation::Jump => {
+                self.propagation_found = true;
+                *node = self.propagate(exit);
+            }
+            Expr::Macro(call) if self.catches(&call.mac) => {
+                self.propagation_found = true;
+                *node = self.catch_return(&call.attrs, &call.mac);
+            }
+            _ => {}
+        }
     }
 
-    fn visit_expr_closure_mut(&mut self, _node: &mut ExprClosure) {
-        // Do not replace return statements inside closures.  Skip calling the base visitor.
+    fn visit_stmt_mut(&mut self, node: &mut Stmt) {
+        if let Stmt::Macro(call) = node
+            && self.catches(&call.mac)
+        {
+            self.propagation_found = true;
+            *node = Stmt::Expr(
+                self.catch_return(&call.attrs, &call.mac),
+                Some(Default::default()),
+            );
+            return;
+        }
+        visitor::visit_stmt_mut(self, node);
     }
 
-    fn visit_expr_async_mut(&mut self, _node: &mut ExprAsync) {
-        // Async blocks have their own return scope.
+    fn visit_macro_mut(&mut self, call: &mut Macro) {
+        if self.propagation == Propagation::Keep
+            || known_macro(call) != Some(KnownMacro::RunsArguments)
+        {
+            return;
+        }
+        let mut rewritten = false;
+        let arguments = visit_evaluated_arguments(call, |argument| {
+            if visible_exit_in(argument) {
+                rewritten = true;
+                self.visit_expr_mut(argument);
+            }
+        });
+        // Input without an exit keeps its exact tokens. The contract scanner
+        // reports an exit in input that does not parse.
+        if rewritten && let Ok(arguments) = arguments {
+            self.propagation_found = true;
+            call.tokens = arguments;
+        }
     }
 
-    fn visit_item_mut(&mut self, _node: &mut Item) {
-        // Function-local items have their own return scopes.
-    }
+    // These own their `?` and their `return`.
+    fn visit_expr_closure_mut(&mut self, _node: &mut ExprClosure) {}
+    fn visit_expr_async_mut(&mut self, _node: &mut ExprAsync) {}
+    fn visit_item_mut(&mut self, _node: &mut Item) {}
 }
 
-struct ImplDetector {
-    found_impl: bool,
-}
+/// Replace each `impl Trait` with `_`, because a binding cannot name it.
+struct ImplEraser;
 
-impl<'a> Visit<'a> for ImplDetector {
-    fn visit_type_impl_trait(&mut self, _node: &'a TypeImplTrait) {
-        self.found_impl = true;
+impl VisitMut for ImplEraser {
+    fn visit_type_mut(&mut self, node: &mut Type) {
+        if matches!(node, Type::ImplTrait(_)) {
+            *node = syn::parse_quote!(_);
+        } else {
+            visitor::visit_type_mut(self, node);
+        }
     }
 }

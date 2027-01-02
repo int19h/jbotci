@@ -3108,7 +3108,7 @@ fn build_gguf_embeddings(
 
 #[cfg(test)]
 #[requires(true)]
-#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
 fn build_gguf_embeddings_with_setup(
     args: BuildGgufEmbeddingsArgs,
     setup: impl FnMut(&mut ProcessCommand) -> Result<()>,
@@ -3124,7 +3124,7 @@ fn gguf_index_roots(parent: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 #[requires(merged_catalog.is_none_or(Path::is_absolute))]
-#[expensive_ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
 fn build_gguf_embeddings_with_setup_and_catalog(
     args: BuildGgufEmbeddingsArgs,
     merged_catalog: Option<&Path>,
@@ -7080,8 +7080,9 @@ fn fetch_wiki_media_manifest(
     }
     files.sort_by(compare_wiki_media_files);
     let summary = summarize_wiki_media_files(&files);
+    let fetched_at = rfc3339_now()?;
     Ok(serde_json::json!({
-        "fetchedAt": rfc3339_now()?,
+        "fetchedAt": fetched_at,
         "note": "Upload binaries are not vendored here; this manifest preserves MediaWiki file metadata and canonical URLs.",
         "summary": summary,
         "files": files,

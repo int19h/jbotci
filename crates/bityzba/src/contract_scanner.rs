@@ -8,12 +8,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use bityzba_contract_syntax::{bityzba_attribute_name, unraw};
+use bityzba_contract_syntax::{bityzba_attribute_name, hidden_exits, unraw};
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
+    Attribute, Block, Fields, File, Ident, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
     ItemStruct, ItemTrait, Macro, ReturnType, TraitItem, TraitItemFn, Type,
 };
 use walkdir::WalkDir;
@@ -308,6 +308,9 @@ impl FileScanner {
             &unraw(&item.sig.ident).to_string(),
             item.sig.ident.span(),
         );
+        if has_exit_contract(&item.attrs) {
+            self.reject_hidden_exits(&item.block, "function", &item.sig.ident);
+        }
         self.scan_block(&item.block);
     }
 
@@ -395,6 +398,8 @@ impl FileScanner {
             &format!("{trait_name}::{}", unraw(&method.sig.ident)),
             method.sig.ident.span(),
         );
+        // The contracts of a trait method run around the call of its body, so
+        // each exit of a default body passes them.
         if let Some(block) = &method.default {
             self.scan_block(block);
         }
@@ -410,6 +415,7 @@ impl FileScanner {
             &impl_subject_name(&item.self_ty),
             item.self_ty.span(),
         );
+        let impl_has_exit_contract = has_exit_contract(&item.attrs);
         for impl_item in &item.items {
             if let ImplItem::Fn(method) = impl_item {
                 if item.trait_.is_none() {
@@ -438,8 +444,43 @@ impl FileScanner {
                         method.sig.ident.span(),
                     );
                 }
+                // An invariant of the impl block goes onto each method with a
+                // receiver.
+                if has_exit_contract(&method.attrs)
+                    || (impl_has_exit_contract && method.sig.receiver().is_some())
+                {
+                    self.reject_hidden_exits(&method.block, "method", &method.sig.ident);
+                }
                 self.scan_block(&method.block);
             }
+        }
+    }
+
+    /// Reject an exit that the contract macros cannot see, because the exit
+    /// contracts do not run for it.
+    fn reject_hidden_exits(&mut self, block: &Block, item_kind: &str, name: &Ident) {
+        let item_name = unraw(name);
+        for exit in hidden_exits(block) {
+            let macro_name = &exit.macro_name;
+            let (problem, help) = if exit.macro_returns {
+                (
+                    "can return from",
+                    "write the condition with `if` and an explicit `return`",
+                )
+            } else {
+                (
+                    "hides a `?` or a `return` of",
+                    "bind the value before the macro, for example with `let value = expression?;`, and pass the bound value to the macro",
+                )
+            };
+            self.diagnostics.push(Diagnostic::new(
+                self.path.clone(),
+                exit.span.start().line,
+                format!(
+                    "macro `{macro_name}!` {problem} {item_kind} `{item_name}`, and the exit contracts of the {item_kind} do not run there"
+                ),
+                help,
+            ));
         }
     }
 
@@ -650,6 +691,23 @@ fn has_postcondition(attrs: &[Attribute]) -> bool {
 
 fn has_type_invariant(attrs: &[Attribute]) -> bool {
     has_any_attr_named(attrs, &["invariant", "expensive_invariant"])
+}
+
+/// Tell if a contract with a predicate runs when the function ends.
+fn has_exit_contract(attrs: &[Attribute]) -> bool {
+    const EXIT_CONTRACTS: &[&str] = &[
+        "ensures",
+        "expensive_ensures",
+        "test_ensures",
+        "invariant",
+        "expensive_invariant",
+        "test_invariant",
+    ];
+    attrs.iter().any(|attr| {
+        bityzba_attribute_name(attr.path())
+            .is_some_and(|name| EXIT_CONTRACTS.iter().any(|contract| name == contract))
+            && !attribute_is_true_marker(attr)
+    })
 }
 
 fn has_any_attr_named(attrs: &[Attribute], names: &[&str]) -> bool {

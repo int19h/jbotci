@@ -1,0 +1,122 @@
+error[E0277]: the `?` operator cannot convert `Option<!>` to the return type `u8`
+  --> tests/ui/cheap/fail/propagation_error_location.rs:12:12
+   |
+12 |     Some(1)?
+   |            ^ `?` cannot leave this function with `Option<!>`
+   |
+   = help: the trait `bityzba::__private::FromResidual<Option<!>>` is not implemented for `u8`
+help: the trait `bityzba::__private::FromResidual<Option<!>>` is implemented for `Option<T>`
+  --> src/propagation.rs
+   |
+   | impl<T> FromResidual<Option<Infallible>> for Option<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: the `?` operator can only be applied to values that implement `Try`
+  --> tests/ui/cheap/fail/propagation_error_location.rs:17:5
+   |
+17 |     5u8?;
+   |     ^^^- required by a bound introduced by this call
+   |     |
+   |     the `?` operator cannot be applied to type `u8`
+   |
+   = help: the trait `bityzba::__private::Branch` is not implemented for `u8`
+   = help: the following other types implement trait `bityzba::__private::Branch`:
+             ControlFlow<B, C>
+             Option<T>
+             Poll<Option<Result<T, E>>>
+             Poll<Result<T, E>>
+             Result<T, E>
+
+error[E0277]: the `?` operator can only be applied to values that implement `Try`
+  --> tests/ui/cheap/fail/propagation_error_location.rs:17:8
+   |
+15 | #[ensures(ret.is_ok())]
+   | ----------------------- in this attribute macro expansion
+16 | fn no_propagation_in_the_operand() -> Result<u8, String> {
+17 |     5u8?;
+   |        ^ the `?` operator cannot be applied to type `u8`
+   |
+   = help: the trait `bityzba::__private::Branch` is not implemented for `u8`
+   = help: the following other types implement trait `bityzba::__private::Branch`:
+             ControlFlow<B, C>
+             Option<T>
+             Poll<Option<Result<T, E>>>
+             Poll<Result<T, E>>
+             Result<T, E>
+   = note: this error originates in the attribute macro `ensures` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `u32: From<ParseIntError>` is not satisfied
+  --> tests/ui/cheap/fail/propagation_error_location.rs:23:22
+   |
+23 |     "1".parse::<u8>()?;
+   |                      ^ the trait `From<ParseIntError>` is not implemented for `u32`
+   |
+   = help: `u32` implements trait `From<T>`:
+             From<Ipv4Addr>
+             From<bool>
+             From<char>
+             From<std::ascii::Char>
+             From<u16>
+             From<u8>
+   = note: required for `Result<u8, u32>` to implement `bityzba::__private::FromResidual<Result<!, ParseIntError>>`
+
+error[E0308]: mismatched types
+  --> tests/ui/cheap/fail/propagation_error_location.rs:29:23
+   |
+27 | #[ensures(ret.is_ok())]
+   | ----------------------- in this attribute macro expansion
+28 | fn wrong_type_of_the_value() -> Result<u8, String> {
+29 |     let _ticket: u8 = ticket()?;
+   |                       ^^^^^^ expected `u8`, found `Ticket`
+   |
+   = note: this error originates in the attribute macro `ensures` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the `?` operator cannot convert `Result<!, String>` to the return type `!`
+  --> tests/ui/cheap/fail/propagation_error_location.rs:35:13
+   |
+35 |     ticket()?;
+   |             ^ `?` cannot leave this function with `Result<!, String>`
+   |
+   = help: the trait `bityzba::__private::FromResidual<Result<!, String>>` is not implemented for `!`
+   = help: the following other types implement trait `bityzba::__private::FromResidual<R>`:
+             `ControlFlow<B, C>` implements `bityzba::__private::FromResidual<ControlFlow<B, !>>`
+             `Option<T>` implements `bityzba::__private::FromResidual<Option<!>>`
+             `Poll<Option<Result<T, F>>>` implements `bityzba::__private::FromResidual<Result<!, E>>`
+             `Poll<Result<T, F>>` implements `bityzba::__private::FromResidual<Result<!, E>>`
+             `Result<T, F>` implements `bityzba::__private::FromResidual<Result<!, E>>`
+
+warning: unreachable statement
+  --> tests/ui/cheap/fail/propagation_error_location.rs:33:11
+   |
+33 | #[ensures(false)]
+   | ----------^^^^^--
+   | |         |
+   | |         unreachable statement
+   | any code following this expression is unreachable
+   |
+   = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+error[E0277]: `Ticket` doesn't implement `std::fmt::Display`
+  --> tests/ui/cheap/fail/propagation_error_location.rs:41:22
+   |
+41 |     Ok(format!("{}", ticket()?))
+   |                 --   ^^^^^^ `Ticket` cannot be formatted with the default formatter
+   |                 |
+   |                 required by this formatting parameter
+   |
+help: the trait `std::fmt::Display` is not implemented for `Ticket`
+  --> tests/ui/cheap/fail/propagation_error_location.rs:4:1
+   |
+ 4 | struct Ticket;
+   | ^^^^^^^^^^^^^
+   = note: in format strings you may be able to use `{:?}` (or `{:#?}` for pretty-print) instead
+
+error[E0277]: the `?` operator can only be used in a closure that returns `Result` or `Option` (or another type that implements `FromResidual`)
+  --> tests/ui/cheap/fail/propagation_error_location.rs:52:34
+   |
+51 |       Ok(new!(Positive {
+   |  ________-
+52 | |         value: Err(String::new())?
+   | |                                  ^ cannot use the `?` operator in a closure that returns `__BityzbaBuilder0<__BityzbaSet3>`
+53 | |     }))
+   | |______- this function should return `Result` or `Option` to accept `?`
