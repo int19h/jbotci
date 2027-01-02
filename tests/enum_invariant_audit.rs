@@ -10,6 +10,34 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "apps/jbotci/src/lib.rs:Command::Mcp",
+        "The subcommand has no arguments.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Action::Cancel",
+        "The ID is checked before this notification is dispatched.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Action::Reply",
+        "The reply is constructed by the JSON-RPC dispatcher.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Action::Tool",
+        "Parameters are checked by the tool decoder.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Event::Done",
+        "The worker returns a complete encoded frame.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Event::Frame",
+        "Input bytes are validated by the dispatcher.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Event::InputError",
+        "Any input error kind can occur.",
+    ),
+    (
         "crates/jbotci-dictionary/src/places.rs:AliasPlace::Several",
         "A name of several places has no number to restrict.",
     ),

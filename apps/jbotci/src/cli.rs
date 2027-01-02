@@ -27,6 +27,13 @@ fn run() -> Result<CliStatus> {
         return Ok(CliStatus::Success);
     }
     suppress_llama_logs_for_cli();
+    if matches!(&cli.command, Command::Mcp) {
+        if cli.benchmark.is_some() {
+            bail!("`--benchmark` is not supported with mcp");
+        }
+        super::mcp::stdio::run()?;
+        return Ok(CliStatus::Success);
+    }
     let color_policy = CliColorPolicy {
         stdout: stream_supports_ansi_color(concolor::Stream::Stdout),
         stderr: stream_supports_ansi_color(concolor::Stream::Stderr),
@@ -378,6 +385,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
         ),
         Command::Setup(input) => run_setup(input, stdout, progress_policy),
         Command::Lsp { .. } => bail!("lsp requires the process standard input/output streams"),
+        Command::Mcp => bail!("mcp requires the process standard input/output streams"),
     }
 }
 
