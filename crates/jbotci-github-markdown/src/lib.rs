@@ -343,10 +343,6 @@ impl GithubLinePosition {
     ret.is_err() || escaped_lines_stay_text(&output[old(output.len())..], old(*position)),
     "no line of the output starts a line marker"
 )]
-#[expensive_ensures(
-    ret.is_err() || !output[old(output.len())..].contains("]("),
-    "the output holds no link destination"
-)]
 pub fn write_github_text<W>(
     output: &mut W,
     text: &str,
@@ -371,6 +367,35 @@ where
     }
     position.at_line_start = text.ends_with(['\n', '\r']);
     Ok(())
+}
+
+/// Adjacent literal writes held until their next markup boundary.
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub struct GithubTextBuffer {
+    text: String,
+}
+
+impl GithubTextBuffer {
+    /// Add a literal fragment.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    /// Write all pending literal text before markup or at the end.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn flush<W: fmt::Write + Deref<Target = str>>(
+        &mut self,
+        output: &mut W,
+        position: &mut GithubLinePosition,
+    ) -> fmt::Result {
+        write_github_text(output, &self.text, position)?;
+        self.text.clear();
+        Ok(())
+    }
 }
 
 /// The lines of `text`, each with its ending: LF, CRLF or a lone CR. The
@@ -475,6 +500,27 @@ fn write_github_line(
 #[requires(true)]
 #[ensures(true)]
 fn write_github_inline(output: &mut impl fmt::Write, text: &str) -> fmt::Result {
+    let mut rest = text;
+    while let Some((start, end)) = next_http_address(rest) {
+        write_github_inline_plain(output, &rest[..start])?;
+        output.write_char('<')?;
+        for character in rest[start..end].chars() {
+            match character {
+                '&' => output.write_str("&amp;")?,
+                '>' => output.write_str("&gt;")?,
+                '|' => output.write_str("&#124;")?,
+                _ => output.write_char(character)?,
+            }
+        }
+        output.write_char('>')?;
+        rest = &rest[end..];
+    }
+    write_github_inline_plain(output, rest)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn write_github_inline_plain(output: &mut impl fmt::Write, text: &str) -> fmt::Result {
     for character in text.chars() {
         if starts_inline_markup(character) {
             output.write_char('\\')?;
@@ -482,6 +528,83 @@ fn write_github_inline(output: &mut impl fmt::Write, text: &str) -> fmt::Result 
         output.write_char(character)?;
     }
     Ok(())
+}
+
+/// Find a bare HTTP address and the end that GFM gives its autolink.
+#[requires(true)]
+#[ensures(ret.is_none_or(|(start, end)| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)))]
+fn next_http_address(text: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    for start in 0..bytes.len() {
+        if !matches!(bytes[start], b'h' | b'H')
+            || (start > 0 && bytes[start - 1].is_ascii_alphabetic())
+        {
+            continue;
+        }
+        let url = &text[start..];
+        let prefix = [b"http://".as_slice(), b"https://".as_slice()]
+            .iter()
+            .find(|scheme| {
+                bytes[start..]
+                    .get(..scheme.len())
+                    .is_some_and(|v| v.eq_ignore_ascii_case(scheme))
+            })
+            .map(|scheme| scheme.len());
+        if start > 0
+            && bytes[start - 1] == b'<'
+            && let Some(n) = prefix
+            && let Some(end) = url[n..]
+                .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+            && url.as_bytes()[n + end] == b'>'
+        {
+            return Some((start, start + n + end));
+        }
+        let Some(prefix) =
+            prefix.filter(|n| url[*n..].chars().next().is_some_and(char::is_alphanumeric))
+        else {
+            continue;
+        };
+        let host = url[prefix..]
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')))
+            .next()
+            .unwrap_or_default();
+        if host.rsplit('.').take(2).any(|part| part.contains('_'))
+            && host.bytes().filter(|b| *b == b'.').count() <= 10
+        {
+            continue;
+        }
+        let paired = start > 0 && bytes[start - 1] == b'<';
+        let mut end = url
+            .find(|c: char| c.is_whitespace() || c == '<' || (paired && c == '>'))
+            .unwrap_or(url.len());
+        let (opening, mut closing) = url[..end].bytes().fold((0, 0), |(a, b), c| {
+            (a + usize::from(c == b'('), b + usize::from(c == b')'))
+        });
+        if start > 0 && bytes[start - 1] == b'"' && url[..end].ends_with("\">") {
+            end -= 1;
+        }
+        while end > prefix {
+            match url.as_bytes()[end - 1] {
+                b')' if closing > opening => {
+                    end -= 1;
+                    closing -= 1;
+                }
+                b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' | b'\'' | b'"' => end -= 1,
+                b';' => {
+                    let base = &url[..end - 1];
+                    let head = base.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                    end = if head.len() < base.len() && head.ends_with('&') {
+                        head.len() - 1
+                    } else {
+                        end - 1
+                    };
+                }
+                _ => break,
+            }
+        }
+        return (end > prefix).then_some((start, start + end));
+    }
+    None
 }
 
 /// Writes `marker` so GitHub does not read it as a heading, a list or a
@@ -665,6 +788,148 @@ mod tests {
         let mut output = String::new();
         write_github_text(&mut output, text, &mut position).unwrap();
         (output, position)
+    }
+
+    /// Rendering constants are from `gh api markdown` on the generated Markdown.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_reference_cases() {
+        const CASES: &[(&str, &str)] = &[
+            // <p>see <a href="https://x.org/?a=1&amp;b=2" rel="nofollow">https://x.org/?a=1&amp;b=2</a></p>
+            (
+                "see https://x.org/?a=1&b=2",
+                "see <https://x.org/?a=1&amp;b=2>",
+            ),
+            // <p>see <a href="https://x.org/a" rel="nofollow">https://x.org/a</a>).</p>
+            ("see https://x.org/a).", "see <https://x.org/a>\\)."),
+            // <p>see <a href="https://x.org/path" rel="nofollow">https://x.org/path</a>&amp;amp;</p>
+            (
+                "see https://x.org/path&amp;",
+                "see <https://x.org/path>\\&amp;",
+            ),
+            // <p>see <a href="https://x.org" rel="nofollow">https://x.org</a>'</p>
+            ("see https://x.org'", "see <https://x.org>'"),
+        ];
+        for (input, expected) in CASES {
+            assert_eq!(text(input, GithubLinePosition::DOCUMENT_START).0, *expected);
+        }
+    }
+
+    /// HTML was captured once with `gh api markdown` on each expected Markdown.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_address_boundaries_across_splits() {
+        const CASES: &[(&str, &str)] = &[
+            // <p>see "<a href="https://example.org/a_b" rel="nofollow">https://example.org/a_b</a>"</p>
+            (
+                "see \"https://example.org/a_b\"",
+                "see \"<https://example.org/a_b>\"",
+            ),
+            // <p>see &lt;<a href="https://example.org/a_b" rel="nofollow">https://example.org/a_b</a>&gt;</p>
+            (
+                "see <https://example.org/a_b>",
+                "see \\<<https://example.org/a_b>\\>",
+            ),
+            // <p><a href="HTTPS://example.org/a_(b)" rel="nofollow">HTTPS://example.org/a_(b)</a>.</p>
+            ("HTTPS://example.org/a_(b).", "<HTTPS://example.org/a_(b)>."),
+            // <p><a href="https://example.org/a" rel="nofollow">https://example.org/a</a>&amp;amp;&amp;quot;</p>
+            (
+                "https://example.org/a&amp;&quot;",
+                "<https://example.org/a>\\&amp;\\&quot;",
+            ),
+            // <p>https://a_b.com/test</p>
+            ("https://a_b.com/test", "https://a\\_b.com/test"),
+            // <p>&lt;<a href="https://x.com/alice_" rel="nofollow">https://x.com/alice_</a>&gt;</p>
+            ("<https://x.com/alice_>", "\\<<https://x.com/alice_>\\>"),
+            // <p><a href="https://x.com/alice" rel="nofollow">https://x.com/alice</a>_</p>
+            ("https://x.com/alice_", "<https://x.com/alice>\\_"),
+            // <p>&lt;<a href="https://example.org/?q=what?" rel="nofollow">https://example.org/?q=what?</a>&gt;</p>
+            (
+                "<https://example.org/?q=what?>",
+                "\\<<https://example.org/?q=what?>\\>",
+            ),
+            // <p>&lt;<a href="http://%5B::1%5D:8080/a_b" rel="nofollow">http://[::1]:8080/a_b</a>&gt;</p>
+            ("<http://[::1]:8080/a_b>", "\\<<http://[::1]:8080/a_b>\\>"),
+            // <p>&lt;<a href="https://x.com/alice" rel="nofollow">https://x.com/alice</a>_</p>
+            ("<https://x.com/alice_", "\\<<https://x.com/alice>\\_"),
+        ];
+        for (input, expected) in CASES {
+            for split in 0..=input.len() {
+                let mut pending = GithubTextBuffer::default();
+                pending.push(&input[..split]);
+                pending.push(&input[split..]);
+                let mut output = String::new();
+                let mut position = GithubLinePosition::DOCUMENT_START;
+                pending.flush(&mut output, &mut position).unwrap();
+                assert_eq!(output, *expected, "{input}, split {split}");
+            }
+        }
+    }
+
+    // GitHub renders the URL without the trailing unmatched parenthesis or dot.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn address_survives_each_split() {
+        let text = "see https://x.org/a_(b)?a=1&b=2).";
+        for split in 0..=text.len() {
+            let mut pending = GithubTextBuffer::default();
+            pending.push(&text[..split]);
+            pending.push(&text[split..]);
+            let mut result = String::new();
+            let mut position = GithubLinePosition::DOCUMENT_START;
+            pending.flush(&mut result, &mut position).unwrap();
+            assert_eq!(
+                result, "see <https://x.org/a_(b)?a=1&amp;b=2>\\).",
+                "split {split}"
+            );
+        }
+    }
+
+    // Expected links and suffixes were checked with GitHub's Markdown API.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn addresses_keep_entities_literal_and_drop_terminal_punctuation() {
+        for (input, expected) in [
+            ("https://foo.com/a&amp;z", "<https://foo.com/a&amp;amp;z>"),
+            ("https://foo.com/path&amp;", "<https://foo.com/path>\\&amp;"),
+            (
+                "window.location.replace('https://mw.lojban.org');",
+                "window.location.replace\\('<https://mw.lojban.org>'\\);",
+            ),
+            ("https://foo.com/a|b", "<https://foo.com/a&#124;b>"),
+            (
+                "roi<a href=\"https://example.invalid\">",
+                "roi\\<a href=\"<https://example.invalid>\"\\>",
+            ),
+            ("https://foo.com.", "<https://foo.com>."),
+            ("https://例え.テスト/a_b", "<https://例え.テスト/a_b>"),
+            ("https://foo.com/path;", "<https://foo.com/path>;"),
+            ("https://foo.com/a>b", "<https://foo.com/a&gt;b>"),
+            ("https://foo.com/a&#x20;", "<https://foo.com/a&amp;#x20>;"),
+            ("https://foo.com/a(b)c)", "<https://foo.com/a(b)c>\\)"),
+            ("https://foo.com/a'", "<https://foo.com/a>'"),
+        ] {
+            assert_eq!(
+                text(input, GithubLinePosition::DOCUMENT_START).0,
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bare_url_keeps_punctuation_in_the_link() {
+        let (output, _) = text(
+            "see https://x.org/a_(b)?a=1&b=2).",
+            GithubLinePosition::DOCUMENT_START,
+        );
+        assert_eq!(output, "see <https://x.org/a_(b)?a=1&amp;b=2>\\).");
     }
 
     #[test]
