@@ -34,8 +34,8 @@ use super::letters::*;
 use crate::budget::{ByteLimit, RequestOutput};
 use crate::mekso::model::{MeksoExprData, MeksoRunData, StandardFunction};
 use crate::mekso::{
-    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MeksoNumberSign,
-    MeksoPrefix, NotationOrigin, WordSpan,
+    CalculusKind, ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind,
+    MeksoNumberSign, MeksoPrefix, NotationOrigin, WordSpan,
 };
 use crate::{BracketRenderOptions, BracketSourceFragmentRole, OutputError};
 
@@ -247,6 +247,8 @@ enum OperatorKind {
     Factorial,
     AbsoluteValue,
     Sum,
+    Integral,
+    Derivative,
     /// `ma'o` with a simple letter name, such as `ma'o fy`. It shows as a
     /// named group, except as the head of a bare call, where the letter names
     /// the function (§2.2).
@@ -269,6 +271,8 @@ impl OperatorKind {
             Some(Cmavo::Feha) => Self::Root,
             Some(Cmavo::Juhu) => Self::RadixBase,
             Some(Cmavo::Sihi) => Self::Sum,
+            Some(Cmavo::Riho) => Self::Integral,
+            Some(Cmavo::Saho) => Self::Derivative,
             Some(Cmavo::Vaha) => Self::Negate,
             Some(Cmavo::Deho) => Self::Logarithm,
             Some(Cmavo::Neho) => Self::Factorial,
@@ -292,6 +296,8 @@ impl OperatorKind {
             | Self::Root
             | Self::RadixBase
             | Self::Sum
+            | Self::Integral
+            | Self::Derivative
             | Self::Negate
             | Self::Logarithm
             | Self::Factorial
@@ -351,7 +357,37 @@ impl SpannedOperator {
             OperatorKind::LetterFunction
                 if matches!(word.as_data(), data!(MeksoExpr::NamedGroup { body, .. })
                     if matches!(body.as_data(), data!(MeksoExpr::Identifier { name, .. })
-                        if matches!(ReservedNotation::for_text(&name.text()), Some(ReservedNotation::Logarithm | ReservedNotation::Derivative)))) =>
+                        if matches!(ReservedNotation::for_text(&name.text()), Some(ReservedNotation::Differential | ReservedNotation::Derivative)))) =>
+            {
+                let data!(MeksoExpr::NamedGroup {
+                    introducer,
+                    body,
+                    words
+                }) = word.into_data()
+                else {
+                    unreachable!()
+                };
+                let data!(MeksoExpr::Identifier {
+                    name,
+                    words: name_words,
+                    ..
+                }) = body.into_data()
+                else {
+                    unreachable!()
+                };
+                new!(MeksoExpr::NamedGroup {
+                    introducer,
+                    body: Box::new(new!(MeksoExpr::Literal {
+                        parts: vec![name.spelling.join(" ")],
+                        words: name_words
+                    })),
+                    words,
+                })
+            }
+            OperatorKind::LetterFunction
+                if matches!(word.as_data(), data!(MeksoExpr::NamedGroup { body, .. })
+                    if matches!(body.as_data(), data!(MeksoExpr::Identifier { name, .. })
+                        if matches!(ReservedNotation::for_text(&name.text()), Some(ReservedNotation::Logarithm | ReservedNotation::Differential | ReservedNotation::Derivative)))) =>
             {
                 word
             }
@@ -3733,9 +3769,21 @@ impl Projection<'_> {
         }
         let mut children = self.all_children(frame.base);
         let null_place = children.starts_with_null();
-        let Some(base) = children.expr() else {
+        let Some(mut base) = children.expr() else {
             return self.fail();
         };
+        if children.values.len() > 0
+            && let data!(MeksoExpr::Identifier { name, words, .. }) = base.as_data()
+            && matches!(
+                ReservedNotation::for_text(&name.text()),
+                Some(ReservedNotation::Differential | ReservedNotation::Derivative)
+            )
+        {
+            base = new!(MeksoExpr::Literal {
+                parts: vec![name.spelling.join(" ")],
+                words: *words,
+            });
+        }
         self.finish_subscripted(frame, base, children, null_place);
     }
 
@@ -4956,7 +5004,7 @@ fn fold_infix(mut children: Children) -> Option<MeksoExpr> {
         expression = if (left_is_null || right_is_null)
             && matches!(
                 operator.kind,
-                OperatorKind::Divide | OperatorKind::Logarithm
+                OperatorKind::Divide | OperatorKind::Logarithm | OperatorKind::Derivative
             ) {
             named_infix(expression, operator.into_data().word, right)
         } else {
@@ -5044,6 +5092,78 @@ fn fold_postfix(mut children: Children) -> Option<MeksoExpr> {
     Some(expression)
 }
 
+/// A written pair already bounds the body of a calculus operation.
+#[requires(body.words().is_some())]
+#[ensures(ret.words() == old(body.words()))]
+fn calculus_body(body: MeksoExpr) -> MeksoExpr {
+    if matches!(
+        body.as_data(),
+        data!(MeksoExpr::Group {
+            kind: GroupKind::Parentheses,
+            ..
+        })
+    ) {
+        body
+    } else if matches!(
+        body.as_data(),
+        data!(MeksoExpr::Group {
+            kind: GroupKind::LinearParentheses,
+            ..
+        })
+    ) {
+        let data!(MeksoExpr::Group { origin, body, .. }) = body.into_data() else {
+            unreachable!("the expression is a group")
+        };
+        new!(MeksoExpr::Group {
+            kind: GroupKind::Parentheses,
+            origin,
+            body
+        })
+    } else {
+        parenthesized(body)
+    }
+}
+
+/// The shared variable and range requirements for a sum or integral.
+#[requires(true)]
+#[ensures(true)]
+fn bounded_operator_arguments(arguments: &[MeksoExpr]) -> bool {
+    matches!(arguments, [_, variable, range] if variable.is_sum_variable() && range.is_sum_range())
+}
+
+/// A derivative has a simple variable and, if written, a valid order.
+#[requires(true)]
+#[ensures(true)]
+fn derivative_arguments(arguments: &[MeksoExpr]) -> bool {
+    match arguments {
+        [_, variable] => variable.is_sum_variable(),
+        [_, variable, order] => variable.is_sum_variable() && order.is_derivative_order(),
+        _ => false,
+    }
+}
+
+/// Construct a calculus expression after the caller has selected its kind.
+#[requires(body.words().is_some())]
+#[ensures(true)]
+fn calculus_expression(
+    kind: CalculusKind,
+    body: MeksoExpr,
+    variable: MeksoExpr,
+    parameter: Option<MeksoExpr>,
+    words: WordSpan,
+    operator_words: WordSpan,
+) -> Option<MeksoExpr> {
+    try_new!(MeksoExpr::Calculus {
+        kind,
+        operator_words,
+        body: Box::new(calculus_body(body)),
+        variable: Box::new(variable),
+        parameter: parameter.map(Box::new),
+        words,
+    })
+    .ok()
+}
+
 /// An operator applied to its operands in forethought.
 #[requires(true)]
 #[ensures(true)]
@@ -5070,29 +5190,34 @@ fn reduce_call(mut children: Children) -> Option<MeksoExpr> {
                 | OperatorKind::Logarithm
                 | OperatorKind::Factorial
                 | OperatorKind::AbsoluteValue
+                | OperatorKind::Integral
+                | OperatorKind::Derivative
         )
     {
         function = function.with_data(data! { kind: OperatorKind::Named });
     }
-    if !empty_body
-        && function.kind == OperatorKind::Sum
-        && let [_, variable, range] = arguments.as_slice()
-        && variable.is_sum_variable()
-        && range.is_sum_range()
+    let calculus_kind = match function.kind {
+        OperatorKind::Integral => Some(CalculusKind::Integral),
+        OperatorKind::Derivative => Some(CalculusKind::Derivative),
+        _ => None,
+    };
+    if !has_null
+        && let Some(kind) = calculus_kind
+        && match kind {
+            CalculusKind::Integral => bounded_operator_arguments(&arguments),
+            CalculusKind::Derivative => derivative_arguments(&arguments),
+        }
     {
+        let words = WordSpan::through(function.words, arguments.last()?.words()?);
+        let mut operands = arguments.into_iter();
+        let body = operands.next()?;
+        let variable = operands.next()?;
+        return calculus_expression(kind, body, variable, operands.next(), words, function.words);
+    }
+    if !empty_body && function.kind == OperatorKind::Sum && bounded_operator_arguments(&arguments) {
         let [body, variable, range]: [_; 3] = arguments.try_into().expect("three sum arguments");
         let words = WordSpan::through(function.words, range.words()?);
-        let body = if matches!(
-            body.as_data(),
-            data!(MeksoExpr::Group {
-                kind: GroupKind::Parentheses,
-                ..
-            })
-        ) {
-            body
-        } else {
-            parenthesized(body)
-        };
+        let body = calculus_body(body);
         return Some(new!(MeksoExpr::Sum {
             body: Box::new(body),
             variable: Box::new(variable),
@@ -5298,7 +5423,11 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
     // The operation stands for its operands and the operator word between
     // them.
     let words = span(&left, &right);
-    let data!(SpannedOperator { kind, word, .. }) = operator.into_data();
+    let data!(SpannedOperator {
+        kind,
+        word,
+        words: operator_words
+    }) = operator.into_data();
     match kind {
         OperatorKind::Add => chain(left, HorizontalOperator::Add, right),
         OperatorKind::Subtract => chain(left, HorizontalOperator::Subtract, right),
@@ -5324,6 +5453,15 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
         OperatorKind::Logarithm => {
             standard_function(StandardFunction::Logarithm, vec![left, right], words)
         }
+        OperatorKind::Derivative if right.is_sum_variable() => calculus_expression(
+            CalculusKind::Derivative,
+            left,
+            right,
+            None,
+            words,
+            operator_words,
+        )
+        .expect("valid derivative operands"),
         OperatorKind::RadixBase => {
             if is_digit_numeral(&left) && is_unsigned_decimal(&right) {
                 new!(MeksoExpr::Index {
@@ -5337,6 +5475,8 @@ fn make_infix(left: MeksoExpr, operator: SpannedOperator, right: MeksoExpr) -> M
             }
         }
         OperatorKind::Sum
+        | OperatorKind::Integral
+        | OperatorKind::Derivative
         | OperatorKind::Negate
         | OperatorKind::Factorial
         | OperatorKind::AbsoluteValue
@@ -5537,6 +5677,7 @@ fn signed_body(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Signed { .. })
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::Calculus { .. })
         | data!(MeksoExpr::Interval { .. })
         | data!(MeksoExpr::NamedInfix { .. })
         | data!(MeksoExpr::Postfix { .. }) => parenthesized(expression),
@@ -5597,6 +5738,7 @@ fn script_base(expression: MeksoExpr) -> MeksoExpr {
         | data!(MeksoExpr::Prefix { .. })
         | data!(MeksoExpr::Power { .. })
         | data!(MeksoExpr::Sum { .. })
+        | data!(MeksoExpr::Calculus { .. })
         | data!(MeksoExpr::Index { .. })
         | data!(MeksoExpr::Row { .. })
         | data!(MeksoExpr::Interval { .. })
@@ -6541,6 +6683,46 @@ mod tests {
                 expected_mathml_body(body, output);
                 expected_text_element("mo", "", ")", output);
                 output.push_str("</mrow></mrow>");
+            }
+            data!(MeksoExpr::Calculus {
+                kind,
+                body,
+                variable,
+                parameter,
+                ..
+            }) => {
+                output.push_str("<mrow>");
+                if *kind == CalculusKind::Derivative && parameter.is_some() {
+                    output.push_str("<msup>");
+                }
+                output.push_str("<msub>");
+                match kind {
+                    CalculusKind::Integral => {
+                        output.push_str("<mo>∫</mo>");
+                        expected_mathml_body(
+                            parameter
+                                .as_deref()
+                                .expect("integral range")
+                                .inside_parentheses(),
+                            output,
+                        );
+                        output.push_str("</msub>");
+                        expected_mathml_body(body, output);
+                        output.push_str("<mi mathvariant=\"normal\">d</mi>");
+                        expected_mathml_body(variable, output);
+                    }
+                    CalculusKind::Derivative => {
+                        output.push_str("<mi mathvariant=\"normal\">D</mi>");
+                        expected_mathml_body(variable, output);
+                        output.push_str("</msub>");
+                        if let Some(order) = parameter {
+                            expected_mathml_body(order, output);
+                            output.push_str("</msup>");
+                        }
+                        expected_mathml_body(body, output);
+                    }
+                }
+                output.push_str("</mrow>");
             }
             data!(MeksoExpr::Sum {
                 body,
@@ -8412,6 +8594,30 @@ mod tests {
                 }
             }
         }
+        for source in [
+            "li sa'o xy. boi ky.",
+            "li sa'o xy. boi ky. boi re",
+            "li ri'o xy. boi ky. vei no bi'o pa ve'o",
+            "li dy. xi ky.",
+            "li ga'e dy. xi ky.",
+            "li ma'o dy. te'u xy.",
+            "li ma'o ga'e dy. te'u xy.",
+            "li dy. pi'i ky.",
+            "li tei dy. ky. foi",
+            "li jau xi ky.",
+        ] {
+            let outputs = [
+                render(source),
+                formula_mathml(source).join(""),
+                render_linear(source),
+            ];
+            for (seen, output) in seen.iter_mut().zip(outputs) {
+                assert!(
+                    seen.insert(output.clone(), source.to_owned()).is_none(),
+                    "{source}: {output}"
+                );
+            }
+        }
     }
 
     /// Seed the generated comparisons with written digits and constants.
@@ -9441,6 +9647,19 @@ mod tests {
                 body,
                 ..
             }) => ("named".to_owned(), vec![&**introducer, &**body]),
+            data!(MeksoExpr::Calculus {
+                kind,
+                body,
+                variable,
+                parameter,
+                ..
+            }) => (
+                format!("calculus {kind:?}"),
+                std::iter::once(&**body)
+                    .chain(std::iter::once(&**variable))
+                    .chain(parameter.as_deref())
+                    .collect(),
+            ),
             data!(MeksoExpr::Sum {
                 body,
                 variable,
@@ -9497,6 +9716,418 @@ mod tests {
                 data!(MeksoRun::Plain { .. }) => None,
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bounded_operation_requires_a_variable_and_range() {
+        let w = |start| {
+            new!(WordSpan {
+                start,
+                end: start + 1
+            })
+        };
+        let body = numeral("2".to_owned(), w(0));
+        let variable = identifier(Base::Latin(Latin::X), false, w(1));
+        let range = new!(MeksoExpr::Interval {
+            left: Box::new(numeral("0".to_owned(), w(2))),
+            operator: Box::new(new!(MeksoExpr::Literal {
+                parts: vec!["bi'o".to_owned()],
+                words: w(3)
+            })),
+            right: Box::new(numeral("1".to_owned(), w(4))),
+            words: new!(WordSpan { start: 2, end: 5 }),
+        });
+        assert!(
+            calculus_expression(
+                CalculusKind::Integral,
+                body.clone(),
+                variable.clone(),
+                Some(range.clone()),
+                new!(WordSpan { start: 0, end: 5 }),
+                w(0),
+            )
+            .is_some()
+        );
+        assert!(
+            calculus_expression(
+                CalculusKind::Integral,
+                body.clone(),
+                variable.clone(),
+                None,
+                new!(WordSpan { start: 0, end: 5 }),
+                w(0),
+            )
+            .is_none()
+        );
+        assert!(bounded_operator_arguments(&[
+            body.clone(),
+            variable.clone(),
+            range
+        ]));
+        assert!(!bounded_operator_arguments(&[
+            body.clone(),
+            variable.clone()
+        ]));
+        assert!(!bounded_operator_arguments(&[body.clone(), variable, body]));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn calculus_body_keeps_one_pair() {
+        let words = new!(WordSpan { start: 0, end: 1 });
+        let body = numeral("1".to_owned(), words);
+        let grouped = parenthesized(body);
+        assert_eq!(calculus_body(grouped.clone()), grouped);
+        let fraction = new!(MeksoExpr::Fraction {
+            kind: FractionKind::Division,
+            numerator: Box::new(numeral("1".to_owned(), words)),
+            denominator: Box::new(numeral("2".to_owned(), new!(WordSpan { start: 2, end: 3 }))),
+            words: new!(WordSpan { start: 0, end: 3 }),
+        });
+        let linear_group = new!(MeksoExpr::Group {
+            kind: GroupKind::LinearParentheses,
+            origin: NotationOrigin::Supplied,
+            body: Box::new(fraction.clone()),
+        });
+        assert_eq!(calculus_body(linear_group), parenthesized(fraction));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn derivative_order_accepts_only_positive_decimal_integers() {
+        let words = new!(WordSpan { start: 0, end: 1 });
+        for (text, accepted) in [
+            ("1", true),
+            ("002", true),
+            ("1\u{202f}000", true),
+            ("0\u{202f}000", false),
+            ("0", false),
+            ("00", false),
+            ("1.5", false),
+            ("A", false),
+        ] {
+            assert_eq!(
+                numeral(text.to_owned(), words).is_derivative_order(),
+                accepted,
+                "{text}"
+            );
+        }
+        assert!(identifier(Base::Latin(Latin::X), false, words).is_derivative_order());
+        assert!(!identifier(Base::Latin(Latin::I), true, words).is_derivative_order());
+        let negative = new!(MeksoExpr::Signed {
+            sign: MeksoNumberSign::Negative,
+            body: Box::new(numeral("1".to_owned(), words)),
+            words,
+        });
+        assert!(!negative.is_derivative_order());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn derivative_arguments_require_variable_and_optional_order() {
+        let words = new!(WordSpan { start: 0, end: 1 });
+        let body = numeral("2".to_owned(), words);
+        let variable = identifier(Base::Latin(Latin::X), false, words);
+        let zero = numeral("0".to_owned(), words);
+        let one = numeral("1".to_owned(), words);
+        assert!(derivative_arguments(&[body.clone(), variable.clone()]));
+        assert!(derivative_arguments(&[body.clone(), variable.clone(), one]));
+        assert!(!derivative_arguments(&[
+            body.clone(),
+            variable.clone(),
+            zero
+        ]));
+        assert!(!derivative_arguments(&[body.clone(), body.clone()]));
+        assert!(!derivative_arguments(&[body]));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn calculus_expression_round_trips_operator_span() {
+        let word = |start| {
+            new!(WordSpan {
+                start,
+                end: start + 1
+            })
+        };
+        let expression = calculus_expression(
+            CalculusKind::Derivative,
+            numeral("2".to_owned(), word(1)),
+            identifier(Base::Latin(Latin::X), false, word(2)),
+            None,
+            new!(WordSpan { start: 0, end: 3 }),
+            word(0),
+        )
+        .unwrap();
+        let encoded = serde_json::to_string(&expression).unwrap();
+        let decoded: MeksoExpr = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, expression);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn calculus_constructor_checks_derivative_order() {
+        let word = |start| {
+            new!(WordSpan {
+                start,
+                end: start + 1
+            })
+        };
+        let body = numeral("2".to_owned(), word(0));
+        let variable = identifier(Base::Latin(Latin::X), false, word(1));
+        let words = new!(WordSpan { start: 0, end: 3 });
+        assert!(
+            calculus_expression(
+                CalculusKind::Derivative,
+                body.clone(),
+                variable.clone(),
+                Some(numeral("1".to_owned(), word(2))),
+                words,
+                word(0),
+            )
+            .is_some()
+        );
+        assert!(
+            calculus_expression(
+                CalculusKind::Derivative,
+                body,
+                variable,
+                Some(numeral("0".to_owned(), word(2))),
+                words,
+                word(0),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn indexed_calculus_letters_keep_their_words() {
+        for source in ["li dy. xi ky.", "li ga'e dy. xi ky."] {
+            assert!(render_linear(source).contains("dy"), "{source}");
+        }
+        assert!(!render_linear("li dy.").contains("dy"));
+        for source in ["li ma'o dy. te'u re", "li ma'o ga'e dy. te'u re"] {
+            assert!(render_linear(source).contains("dy"), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn calculus_uses_typed_integral_and_derivative_notation() {
+        for (source, expected) in [
+            (
+                "li ri'o xy. boi ky. vei no bi'o pa ve'o",
+                "li ∫_(0 bi'o 1)(𝑥) d𝑘",
+            ),
+            ("li sa'o xy. boi ky.", "li D_(𝑘)(𝑥)"),
+            ("li pe'o sa'o xy. boi ky. ku'e", "li D_(𝑘)(𝑥)"),
+            (
+                "li pe'o ri'o xy. boi ky. vei no bi'o pa ve'o ku'e",
+                "li ∫_(0 bi'o 1)(𝑥) d𝑘",
+            ),
+            ("li xy. sa'o ky.", "li D_(𝑘)(𝑥)"),
+            ("li sa'o xy. boi ky. boi re", "li D_(𝑘)²(𝑥)"),
+            ("li sa'o xy. boi ky. boi pa", "li D_(𝑘)¹(𝑥)"),
+            ("li sa'o xy. boi ky. boi zy.", "li D_(𝑘)^(𝑧)(𝑥)"),
+            ("li sa'o xy. boi ky. boi pa ki'o", "li D_(𝑘)^(1 000)(𝑥)"),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+            assert_eq!(render(source), render_recovered(source, false), "{source}");
+        }
+        for source in [
+            "li ri'o xy. boi ky.",
+            "li ri'o xy. boi ky. boi pa",
+            "li ri'o xy. boi ky. boi tu'o",
+            "li ri'o xy. boi ky. vei no bi'o pa ve'o re",
+            "li se ri'o xy. boi ky. vei no bi'o pa ve'o",
+            "li na'e ri'o xy. boi ky. vei no bi'o pa ve'o",
+            "li sa'o xy. boi ky. boi no",
+            "li sa'o xy. boi ky. boi pa fi'u re",
+            "li sa'o xy. boi ky. boi ni'u pa",
+            "li sa'o xy. boi ky. boi xo",
+            "li sa'o xy. boi ky. boi by cy",
+            "li sa'o xy. boi ky. boi re boi ci",
+            "li se sa'o xy. boi ky.",
+            "li na'e sa'o xy. boi ky.",
+            "li ri'o tu'o boi ky. vei no bi'o pa ve'o",
+            "li sa'o xy. boi tu'o",
+            "li sa'o tu'o boi ky.",
+            "li xy. sa'o tu'o",
+            "li tu'o sa'o ky.",
+            "li sa'o vei tu'o ve'o ky.",
+            "li xy. sa'o vei tu'o ve'o",
+            "li vei tu'o ve'o sa'o ky.",
+            "li xy. sa'o re",
+            "li xy. sa'o by cy",
+        ] {
+            assert!(
+                render_linear(source).contains(if source.contains("ri'o") {
+                    "ri'o"
+                } else {
+                    "sa'o"
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn clean_calculus_survives_an_error_in_another_sentence() {
+        let source =
+            "mi klama ku ku .i li ri'o xy. boi ky. vei no bi'o pa ve'o .i li sa'o xy. boi ky.";
+        let output = render_recovered(source, false);
+        assert!(output.contains("\\int"), "{output}");
+        assert!(output.contains("\\mathrm{D}"), "{output}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn damaged_calculus_keeps_the_operator_word() {
+        for (source, word, sign) in [
+            ("li sa'o xy. boi ky. do'u", "sa'o", "\\mathrm{D}"),
+            ("li ri'o xy. boi ky. vei no bi'o do'u ve'o", "ri'o", "\\int"),
+        ] {
+            let output = render_recovered(source, false);
+            assert!(output.contains(word), "{output}");
+            assert!(!output.contains(sign), "{output}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn derivative_has_complete_mathml() {
+        for source in ["li sa'o xy. boi ky.", "li xy. sa'o ky."] {
+            assert_eq!(
+                formula_mathml(source),
+                [concat!(
+                    r#"<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">"#,
+                    r#"<mrow><msub><mi mathvariant="normal">D</mi><mi>k</mi></msub>"#,
+                    "<mrow><mo>(</mo><mi>x</mi><mo>)</mo></mrow></mrow></math>",
+                )],
+                "{source}"
+            );
+        }
+        for (source, script) in [
+            ("li sa'o xy. boi ky. boi pa", "<mn>1</mn>"),
+            ("li sa'o xy. boi ky. boi zy.", "<mi>z</mi>"),
+        ] {
+            let expected = format!(
+                concat!(
+                    r#"<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">"#,
+                    r#"<mrow><msup><msub><mi mathvariant="normal">D</mi><mi>k</mi></msub>{}"#,
+                    "</msup><mrow><mo>(</mo><mi>x</mi><mo>)</mo></mrow></mrow></math>",
+                ),
+                script
+            );
+            assert_eq!(formula_mathml(source), [expected], "{source}");
+        }
+        let source = "li sa'o xy. boi ky. boi re";
+        assert_eq!(
+            formula_mathml(source),
+            [concat!(
+                r#"<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">"#,
+                r#"<mrow><msup><msub><mi mathvariant="normal">D</mi><mi>k</mi></msub>"#,
+                "<mn>2</mn></msup><mrow><mo>(</mo><mi>x</mi><mo>)</mo></mrow></mrow></math>",
+            )]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn integral_has_complete_mathml() {
+        let source = "li ri'o xy. boi ky. vei no bi'o pa ve'o";
+        assert_eq!(
+            formula_mathml(source),
+            [concat!(
+                r#"<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">"#,
+                "<mrow><msub><mo>∫</mo><mrow><mn>0</mn>",
+                r#"<mspace width="0.25em"/><mtext>bi'o</mtext><mspace width="0.25em"/>"#,
+                "<mn>1</mn></mrow></msub><mrow><mo>(</mo><mi>x</mi><mo>)</mo></mrow>",
+                r#"<mi mathvariant="normal">d</mi><mi>k</mi></mrow></math>"#,
+            )]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_calculus_keeps_operand_boundaries() {
+        for (source, expected) in [
+            (
+                "li sa'o vei sa'o xy. boi ky. ve'o zy.",
+                "li D_(𝑧)(D_(𝑘)(𝑥))",
+            ),
+            (
+                "li ri'o vei ri'o xy. boi ky. vei no bi'o pa ve'o ve'o zy. vei no bi'o pa ve'o",
+                "li ∫_(0 bi'o 1)(∫_(0 bi'o 1)(𝑥) d𝑘) d𝑧",
+            ),
+        ] {
+            assert_eq!(render_linear(source), expected, "{source}");
+            assert_eq!(render(source), render_recovered(source, false), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn calculus_keeps_required_outer_fences() {
+        for source in [
+            "li vei ri'o xy. boi ky. vei no bi'o pa ve'o ve'o te'a re",
+            "li vei sa'o xy. boi ky. ve'o te'a re",
+            "li ne'o vei sa'o xy. boi ky. ve'o",
+            "li va'a vei ri'o xy. boi ky. vei no bi'o pa ve'o ve'o",
+        ] {
+            let text = render_linear(source);
+            assert!(
+                text.contains("(∫_") || text.contains("(D_("),
+                "{source}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn calculus_preserves_source_and_show_elided_word_order() {
+        for (source, word, elided) in [
+            (
+                "li ri'o xy. boi ky. vei no bi'o pa ve'o",
+                "ri'o",
+                "li ri'o $`x`$ boi $`k`$ boi vei $`0`$ boi bi'o $`1`$ boi ve'o ku'e lo'o vau",
+            ),
+            (
+                "li sa'o xy. boi ky. boi re",
+                "sa'o",
+                "li sa'o $`x`$ boi $`k`$ boi $`2`$ boi ku'e lo'o vau",
+            ),
+            (
+                "li xy. sa'o ky.",
+                "sa'o",
+                "li $`x`$ boi sa'o $`k`$ boi lo'o vau",
+            ),
+        ] {
+            let document = project(source, acceptance_options());
+            let encoded = serde_json::to_string(&document).unwrap();
+            let restored: MeksoDocument = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(document, restored, "{source}");
+            assert!(encoded.contains(word), "{source}");
+            assert_eq!(render_recovered(source, true), elided, "{source}");
+        }
     }
 
     #[test]

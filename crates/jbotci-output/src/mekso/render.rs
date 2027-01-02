@@ -13,8 +13,8 @@ use super::letters::*;
 use super::model::{MeksoExprData, MeksoRunData};
 use super::presentation::{PresentationWriter, Slot, present};
 use super::{
-    FractionKind, GroupKind, HorizontalOperator, MathPlacement, MeksoDocument, MeksoExpr,
-    MeksoNumberSign, MeksoPrefix, PlainSpacing, StandardFunction,
+    CalculusKind, FractionKind, GroupKind, HorizontalOperator, MathPlacement, MeksoDocument,
+    MeksoExpr, MeksoNumberSign, MeksoPrefix, PlainSpacing, StandardFunction,
 };
 use crate::Indentation;
 
@@ -74,6 +74,14 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             })?,
             Slot::SumVariable => output.write_all(b"\\sum_{")?,
             Slot::SumRange => output.write_all(b"\\in ")?,
+            Slot::IntegralRange | Slot::DerivativeVariable => output.write_all(b"_{")?,
+            Slot::DerivativeOrder => output.write_all(b"^{")?,
+            Slot::IntegralVariable => write!(
+                output,
+                "\\,\\mathrm{{{}}}",
+                CalculusLetter::Differential.text()
+            )?,
+
             Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
             Slot::Denominator(FractionKind::Division) => output.write_all(b"}{")?,
             Slot::Exponent => output.write_all(b"^{")?,
@@ -161,6 +169,12 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
             } else {
                 b"\\sqrt"
             }),
+            data!(MeksoExpr::Calculus { kind, .. }) => match kind {
+                CalculusKind::Integral => output.write_all(b"\\int"),
+                CalculusKind::Derivative => {
+                    write!(output, "\\mathrm{{{}}}", CalculusLetter::Derivative.text())
+                }
+            },
             data!(MeksoExpr::StandardFunction { kind, .. }) => output.write_all(match kind {
                 StandardFunction::Logarithm => b"\\log".as_slice(),
                 StandardFunction::Factorial => b"",
@@ -225,6 +239,9 @@ impl<W: Write> PresentationWriter for TexWriter<'_, W> {
         match slot {
             Slot::LogArgument => output.write_all(b")"),
             Slot::SumRange
+            | Slot::IntegralRange
+            | Slot::DerivativeVariable
+            | Slot::DerivativeOrder
             | Slot::Exponent
             | Slot::Index(_)
             | Slot::LogBase
@@ -364,6 +381,19 @@ fn structural_height(root: &MeksoExpr) -> u8 {
                 pending.push((introducer, scripts));
                 pending.push((body, scripts));
                 scripts
+            }
+            data!(MeksoExpr::Calculus {
+                body,
+                variable,
+                parameter,
+                ..
+            }) => {
+                pending.push((body, scripts));
+                pending.push((variable, scripts + 1));
+                if let Some(parameter) = parameter {
+                    pending.push((parameter, scripts + 1));
+                }
+                scripts + 1
             }
             data!(MeksoExpr::Sum {
                 body,
@@ -1143,6 +1173,11 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.start(MathmlTag::Mrow)?;
             }
             Slot::SumRange => self.sink.token(MathmlTag::Mo, MathmlText::Plain("∈"))?,
+            Slot::IntegralVariable => self.sink.token(
+                MathmlTag::MiUpright,
+                MathmlText::Plain(CalculusLetter::Differential.text()),
+            )?,
+
             Slot::Denominator(FractionKind::Literal) => {
                 self.sink.token(MathmlTag::Mo, MathmlText::Plain("/"))?
             }
@@ -1206,6 +1241,26 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 MeksoPrefix::LessThan => "<",
                 MeksoPrefix::GreaterThan => ">",
             }),
+            data!(MeksoExpr::Calculus {
+                kind,
+                parameter,
+                ..
+            }) => {
+                self.sink.start(MathmlTag::Mrow)?;
+                if *kind == CalculusKind::Derivative && parameter.is_some() {
+                    self.sink.start(MathmlTag::Msup)?;
+                }
+                self.sink.start(MathmlTag::Msub)?;
+                match kind {
+                    CalculusKind::Integral => {
+                        self.sink.token(MathmlTag::Mo, MathmlText::Plain("∫"))
+                    }
+                    CalculusKind::Derivative => self.sink.token(
+                        MathmlTag::MiUpright,
+                        MathmlText::Plain(CalculusLetter::Derivative.text()),
+                    ),
+                }
+            }
             data!(MeksoExpr::StandardFunction {
                 kind,
                 arguments,
@@ -1317,6 +1372,7 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
             | data!(MeksoExpr::Chain { .. })
             | data!(MeksoExpr::Postfix { .. })
             | data!(MeksoExpr::Sum { .. })
+            | data!(MeksoExpr::Calculus { .. })
             | data!(MeksoExpr::Interval { .. })
             | data!(MeksoExpr::NamedInfix { .. })
             | data!(MeksoExpr::NamedGroup { .. }) => self.sink.end(MathmlTag::Mrow)?,
@@ -1326,6 +1382,8 @@ impl<S: MathmlSink> PresentationWriter for MathmlWriter<'_, S> {
                 self.sink.end(MathmlTag::Mrow)?;
                 self.sink.end(MathmlTag::Msub)
             }
+            Slot::IntegralRange | Slot::DerivativeVariable => self.sink.end(MathmlTag::Msub),
+            Slot::DerivativeOrder => self.sink.end(MathmlTag::Msup),
             Slot::NamedBody | Slot::LogArgument => self.close_fence(")"),
             Slot::LogBase => self.sink.end(MathmlTag::Msub),
             _ => Ok(()),
@@ -1536,9 +1594,12 @@ fn write_linear_name(name: &Name, upright: bool, output: &mut impl Write) -> io:
 /// Whether a linear slot holds a digit string that becomes Unicode
 /// superscript or subscript digits.
 #[requires(true)]
-#[ensures(ret -> matches!(slot, Slot::Exponent | Slot::Index(_) | Slot::LogBase))]
+#[ensures(ret -> matches!(slot, Slot::Exponent | Slot::Index(_) | Slot::LogBase | Slot::DerivativeOrder))]
 fn linear_script_digits(node: &MeksoExpr, slot: Slot) -> bool {
-    matches!(slot, Slot::Exponent | Slot::Index(_) | Slot::LogBase) && is_unsigned_decimal(node)
+    matches!(
+        slot,
+        Slot::Exponent | Slot::Index(_) | Slot::LogBase | Slot::DerivativeOrder
+    ) && is_unsigned_decimal(node)
 }
 
 /// Whether a node needs parentheses in its linear slot. Linear text reads
@@ -1615,6 +1676,12 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             )?,
             Slot::SumVariable => output.write_all("∑_(".as_bytes())?,
             Slot::SumRange => output.write_all(" ∈ ".as_bytes())?,
+            Slot::IntegralRange | Slot::DerivativeVariable => output.write_all(b"_(")?,
+            Slot::IntegralVariable => write!(output, " {}", CalculusLetter::Differential.text())?,
+            Slot::DerivativeOrder if !linear_script_digits(node, slot) => {
+                output.write_all(b"^(")?
+            }
+
             Slot::Denominator(FractionKind::Literal) => output.write_all(b"/")?,
             Slot::Denominator(FractionKind::Division) => output.write_all(" ÷ ".as_bytes())?,
             Slot::Exponent if !linear_script_digits(node, slot) => output.write_all(b"^")?,
@@ -1638,7 +1705,7 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
         }
         match node.as_data() {
             data!(MeksoExpr::Numeral { text, .. }) if linear_script_digits(node, slot) => {
-                let superscript = slot == Slot::Exponent;
+                let superscript = matches!(slot, Slot::Exponent | Slot::DerivativeOrder);
                 for digit in text.chars() {
                     let digit = digit.to_digit(10).expect("a decimal digit") as usize;
                     let mapped = if superscript {
@@ -1693,6 +1760,10 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             } else {
                 "√(".as_bytes()
             }),
+            data!(MeksoExpr::Calculus { kind, .. }) => output.write_all(match kind {
+                CalculusKind::Integral => "∫".as_bytes(),
+                CalculusKind::Derivative => CalculusLetter::Derivative.text().as_bytes(),
+            }),
             data!(MeksoExpr::StandardFunction { kind, .. }) => output.write_all(match kind {
                 StandardFunction::Logarithm => b"log".as_slice(),
                 StandardFunction::Factorial => b"",
@@ -1740,6 +1811,8 @@ impl<W: Write> PresentationWriter for LinearWriter<'_, W> {
             output.write_all(b")")?;
         }
         match slot {
+            Slot::IntegralRange | Slot::DerivativeVariable => output.write_all(b")"),
+            Slot::DerivativeOrder if !linear_script_digits(node, slot) => output.write_all(b")"),
             Slot::SumRange | Slot::NamedBody | Slot::LogArgument => output.write_all(b")"),
             _ => Ok(()),
         }
