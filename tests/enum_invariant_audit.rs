@@ -3498,6 +3498,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "vagueness kind owns the payload validity",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:ReflexiveScope::Leading",
+        "The offset can equal the length of the pending queue. Only the builder has the queue needed to check it.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:ReflexiveScope::Sentence",
+        "The frame ID names the outer bridi in the current place analysis. Its bounds depend on that analysis.",
+    ),
+    (
         "crates/jbotci-syntax-macros/src/containment.rs:Action::Array",
         "every recursive element plan is a valid array-element lowering action",
     ),

@@ -415,6 +415,7 @@ pub enum ReferenceRule {
         rename = "utterance pro-sumti resolves to a neighboring utterance when determined by form"
     )]
     NeighborUtteranceByForm,
+    // Legacy wire name. The current bridi here is the sentence's outer bridi (CLL §7.8).
     #[serde(rename = "vo'a-series refers to a place of the current bridi")]
     VohaCurrentBridiPlace,
     #[serde(rename = "later da/de/di mentions refer to the active variable binding")]
@@ -1266,7 +1267,7 @@ impl DiscourseReferences {
 #[derive(Debug, Default)]
 struct AssignmentPaths {
     joined: HashSet<SumtiPlaceAssignmentId>,
-    conditional: HashSet<SumtiNodeId>,
+    conditional: HashSet<SumtiPlaceAssignmentId>,
 }
 
 #[derive(Debug)]
@@ -3257,17 +3258,38 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 PlacementOp::Branches(arms) | PlacementOp::Termset(arms) => {
                     let start = self.places.assignments.len();
                     let mut exits = Vec::new();
+                    let mut common: Option<HashSet<FramePlace>> = None;
                     for arm in arms {
+                        let first = self.places.assignments.len();
                         let mut branch = cursors.clone();
                         self.run_steps(arm, &mut branch, linked);
                         exits.extend(branch);
+                        if matches!(step, PlacementOp::Termset(_)) {
+                            // Count a written deletion or a self-fill as occupied.
+                            // Only an arm that omits the rank leaves a genuine gap.
+                            let written: HashSet<_> = self.places.assignments[first..]
+                                .iter()
+                                .map(|a| FramePlace {
+                                    frame: a.frame,
+                                    slot: a.slot,
+                                })
+                                .collect();
+                            if let Some(all) = &mut common {
+                                all.retain(|p| written.contains(p));
+                            } else {
+                                common = Some(written);
+                            }
+                        }
                     }
-                    // Distinct arms never share a written site, even when
-                    // they leave identical cursors (CLL 14.74–75).
-                    if matches!(step, PlacementOp::Termset(_)) {
-                        self.paths
-                            .conditional
-                            .extend(self.places.assignments[start..].iter().map(|a| a.sumti));
+                    if let Some(all) = common {
+                        for a in &self.places.assignments[start..] {
+                            if !all.contains(&FramePlace {
+                                frame: a.frame,
+                                slot: a.slot,
+                            }) {
+                                self.paths.conditional.insert(a.id);
+                            }
+                        }
                     }
                     *cursors = exits;
                 }
@@ -3306,18 +3328,22 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         (*term, *source)
                     };
                     let mut emitted = HashMap::new();
-                    let mut first = None;
+                    let mut slots: SmallVec<[(SelbriPlaceFrameId, PlaceSlot); 1]> = SmallVec::new();
+                    let mut conditional = false;
                     for c in &mut *cursors {
                         let Some(slot) = self.slot_for_argument(c, *explicit) else {
                             return;
                         };
                         // An explicit tag can add a second written argument to a
                         // taken place. A description cannot select just one of them.
-                        if *first.get_or_insert(slot) != slot
+                        if slots
+                            .iter()
+                            .any(|&(frame, previous)| frame == c.frame && previous != slot)
                             || matches!(slot,PlaceSlot::Numbered(n) if c.taken[usize::from(n.get()/64)] & (1u64<<(n.get()%64)) != 0)
                         {
-                            self.paths.conditional.insert(*sumti);
+                            conditional = true;
                         }
+                        slots.push((c.frame, slot));
                         // A wrapper records the union, but each branch receives
                         // only the slot reached by its own cursor (CLL 14.54).
                         for &wrapper in &c.wrappers {
@@ -3342,6 +3368,9 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                             c.taken,
                             &mut emitted,
                         );
+                    }
+                    if conditional {
+                        self.paths.conditional.extend(emitted.into_values());
                     }
                 }
             }
@@ -3811,10 +3840,8 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
 
     #[requires(true)]
     #[ensures(true)]
-    fn walk_text_quote(&mut self, _node: &'tree generated::TextQuoteSyntax) {
-        // Direct quote-as-paragraph nodes were not reached by the old
-        // place-analysis recursion. Quoted sumti still descend through the
-        // explicit `walk_quote` override below.
+    fn walk_text_quote(&mut self, node: &'tree generated::TextQuoteSyntax) {
+        self.walk_node(&node.text);
     }
 
     #[requires(true)]
@@ -4407,6 +4434,27 @@ impl NextPlace {
 struct FramePlace {
     frame: SelbriPlaceFrameId,
     slot: PlaceSlot,
+}
+
+#[derive(Debug, Default)]
+#[invariant(true)]
+struct PlaceSites {
+    nodes: Vec<RawSyntaxNodeId>,
+    empty: bool,
+    deleted: bool,
+}
+
+impl PlaceSites {
+    #[requires(true)]
+    #[ensures(true)]
+    fn target(&self) -> Option<ReferenceTarget> {
+        match self.nodes.as_slice() {
+            [one] if !self.empty && !self.deleted => Some(target_resolved_node(*one)),
+            [] if self.empty || !self.deleted => Some(target_unresolved("place value unspecified")),
+            [] => Some(target_unresolved("place deleted")),
+            _ => None,
+        }
+    }
 }
 
 #[invariant(true)]
@@ -5149,9 +5197,20 @@ enum PendingReference {
     },
     Reflexive {
         source: RawSyntaxNodeId,
-        frame: Option<SelbriPlaceFrameId>,
+        scope: ReflexiveScope,
         slot: Option<PlaceSlot>,
     },
+}
+
+#[invariant(::Sentence(_) => true)]
+#[invariant(::Leading(_) => true)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ReflexiveScope {
+    #[default]
+    Fragment,
+    Parenthetical,
+    Leading(usize),
+    Sentence(SelbriPlaceFrameId),
 }
 
 // Boundary inventory for the prenex-binding flat scan.
@@ -5203,7 +5262,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     utterance_history: Vec<RawSyntaxNodeId>,
     current_utterance: Option<RawSyntaxNodeId>,
     pending_next_utterance_sources: Vec<RawSyntaxNodeId>,
-    current_bridi_frames: Vec<SelbriPlaceFrameId>,
+    reflexive_scope: ReflexiveScope,
     relative_heads: Vec<SumtiNodeId>,
     cancellation: CancellationToken,
     stopped: bool,
@@ -5243,7 +5302,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             utterance_history: Vec::new(),
             current_utterance: None,
             pending_next_utterance_sources: Vec::new(),
-            current_bridi_frames: Vec::new(),
+            reflexive_scope: ReflexiveScope::Fragment,
             relative_heads: Vec::new(),
 
             stopped: false,
@@ -5294,20 +5353,36 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 }
                 PendingReference::Reflexive {
                     source,
-                    frame,
+                    scope,
                     slot,
                 } => {
-                    let target = frame
-                        .zip(slot)
-                        .and_then(|(frame, slot)| {
-                            self.placement.places.first_argument_for_place(frame, slot)
-                        })
-                        .map(|sumti| target_resolved_node(sumti.0))
-                        .unwrap_or_else(|| {
-                            target_unresolved(
-                                "vo'a-series place is not filled in the current bridi",
-                            )
-                        });
+                    // Read the exposed rank before conversion or linking maps it to
+                    // the dictionary (CLL §7.8 and int19h/cll#658).
+                    let target =
+                        if let (ReflexiveScope::Sentence(frame), Some(slot)) = (scope, slot) {
+                            let mut sites = PlaceSites::default();
+                            self.collect_sites(FramePlace { frame, slot }, &mut sites);
+                            // Only the requesting occurrence itself is circular. A
+                            // larger sumti containing it remains a possible referent.
+                            if indexed_koha(self.index, SumtiNodeId(source)).and_then(voha_slot)
+                                == Some(slot)
+                            {
+                                sites.nodes.retain(|&node| node != source);
+                            }
+                            if !sites.nodes.is_empty() {
+                                sites.deleted = false;
+                            }
+                            let Some(target) = sites.target() else {
+                                continue;
+                            };
+                            target
+                        } else {
+                            target_unresolved(if scope == ReflexiveScope::Parenthetical {
+                                "parenthetical bridi"
+                            } else {
+                                "no outer bridi"
+                            })
+                        };
                     (
                         ReferenceKind::VohaSeries,
                         source,
@@ -5380,9 +5455,48 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
+    fn begin_sentence(&mut self) {
+        if self.reflexive_scope != ReflexiveScope::Parenthetical {
+            self.reflexive_scope = ReflexiveScope::Leading(self.pending.len());
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_sentence(&mut self, bridi: BridiNodeId) -> ReflexiveScope {
+        let previous = self.reflexive_scope;
+        if previous != ReflexiveScope::Parenthetical {
+            self.reflexive_scope = self
+                .placement
+                .places
+                .frames_for_node(bridi.0)
+                .first()
+                .copied()
+                .map_or(ReflexiveScope::Fragment, ReflexiveScope::Sentence);
+        }
+        // SOI can precede the sentence (CLL 7.62–63). Complete just
+        // these requests in place, without revisiting the modifiers.
+        if let ReflexiveScope::Leading(start) = previous {
+            for request in &mut self.pending[start..] {
+                if let PendingReference::Reflexive { scope, .. } = request
+                    && *scope == previous
+                {
+                    *scope = self.reflexive_scope;
+                }
+            }
+            return ReflexiveScope::Fragment;
+        }
+        previous
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn visit_statement_base(&mut self, statement: &'tree generated::StatementBaseSyntax) {
         match statement {
             generated::StatementBaseSyntax::PrenexStatement(statement) => {
+                let outer = self
+                    .statement_main_predicate_id(&statement.inner_statement)
+                    .map(|id| self.enter_sentence(id));
                 let previous_da_bindings = self.da_bindings.clone();
                 let previous_cei_bindings = self.cei_bindings.clone();
                 for term in &statement.prenex_terms {
@@ -5395,6 +5509,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     &statement.inner_statement,
                 );
                 self.visit_statement(&statement.inner_statement);
+                if let Some(previous) = outer {
+                    self.reflexive_scope = previous;
+                }
                 self.cei_bindings = previous_cei_bindings;
                 self.selbri_variable_bindings = previous_selbri_variable_bindings;
                 self.da_bindings = previous_da_bindings;
@@ -5437,12 +5554,6 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn visit_predicate(&mut self, bridi: &'tree generated::BridiSyntax) {
         let predicate_id = BridiNodeId(self.raw_for_node(bridi));
-        let frames = self
-            .placement
-            .places
-            .frames_for_node(predicate_id.0)
-            .to_vec();
-        let previous_frames = std::mem::replace(&mut self.current_bridi_frames, frames);
         let outer_description = std::mem::take(&mut self.in_description);
         let previous_predicate = self.current_bridi.replace(predicate_id);
         let was_top_predicate = self.predicate_stack.is_empty();
@@ -5459,7 +5570,6 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             self.discourse_predicate_stack.pop();
         }
         self.predicate_stack.pop();
-        self.current_bridi_frames = previous_frames;
         self.current_bridi = previous_predicate;
         self.in_description = outer_description;
         self.last_bridi = Some(predicate_id);
@@ -6200,6 +6310,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_text_with_quote_anaphora_context(&mut self, text: &'tree GeneratedTextSyntax) {
+        let outer = std::mem::take(&mut self.reflexive_scope);
+        self.visit_quoted_text(text);
+        self.reflexive_scope = outer;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_quoted_text(&mut self, text: &'tree GeneratedTextSyntax) {
         if self.quote_depth > 0 {
             self.quote_depth += 1;
             self.walk_node(text);
@@ -6501,10 +6619,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         ) else {
             return None;
         };
-        let mut sites = Vec::new();
-        let mut empty = false;
-        let mut deleted = false;
-        // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
+        let mut sites = PlaceSites::default();
         for place in ends {
             // A local link already supplies the selected place. The
             // description cannot point past it to the saved argument.
@@ -6517,49 +6632,37 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             {
                 return None;
             }
-            let Some(&row) = self.placement.bindings.get(&place.frame) else {
-                return None;
-            };
-            self.visit_routes(
-                FramePlace {
-                    frame: row,
-                    slot: place.slot,
-                },
-                false,
-                None,
-                |pass, _, ids| {
-                    empty |= ids.is_empty();
-                    for id in ids {
-                        let assignment = &pass.placement.places.assignments[id.0];
-                        if assignment.term.is_none() && !pass.placement.reserved_links.contains(id)
-                        {
-                            continue;
-                        }
-                        let site = assignment.sumti;
-                        empty |= pass.placement.paths.conditional.contains(&site);
-                        if matches!(
-                            pass.index.node(site.0),
-                            Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
-                        ) {
-                            empty = true;
-                        } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
-                            deleted = true;
-                        } else {
-                            sites.push(site.0);
-                        }
-                    }
-                },
-            );
+            let &frame = self.placement.bindings.get(&place.frame)?;
+            self.collect_sites(FramePlace { frame, ..place }, &mut sites);
         }
-        sites.sort_by_key(|&node| self.index.metadata(node).map(|m| m.preorder));
-        sites.dedup();
-        let target = match sites.as_slice() {
-            [one] if !empty && !deleted => target_resolved_node(*one),
-            [] if empty || !deleted => target_unresolved("place value unspecified"),
-            [] => target_unresolved("place deleted"),
-            _ => return None,
-        };
-        Some(target)
+        sites.target()
+    }
+
+    // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
+    #[requires(place.frame.0 < self.placement.places.frames.len())]
+    #[ensures(true)]
+    fn collect_sites(&mut self, place: FramePlace, sites: &mut PlaceSites) {
+        self.visit_routes(place, false, None, |pass, _, ids| {
+            sites.empty |= ids.is_empty();
+            for id in ids {
+                let assignment = &pass.placement.places.assignments[id.0];
+                if assignment.term.is_none() && !pass.placement.reserved_links.contains(id) {
+                    continue;
+                }
+                let site = assignment.sumti;
+                sites.empty |= pass.placement.paths.conditional.contains(id);
+                if matches!(
+                    pass.index.node(site.0),
+                    Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
+                ) {
+                    sites.empty = true;
+                } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
+                    sites.deleted = true;
+                } else if !sites.nodes.contains(&site.0) {
+                    sites.nodes.push(site.0);
+                }
+            }
+        });
     }
 
     #[requires(true)]
@@ -7076,7 +7179,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             Cmavo::Voha | Cmavo::Vohe | Cmavo::Vohi | Cmavo::Voho | Cmavo::Vohu => {
                 self.pending.push(PendingReference::Reflexive {
                     source: source.0,
-                    frame: self.current_bridi_frames.first().copied(),
+                    scope: self.reflexive_scope,
                     slot: voha_slot(cmavo),
                 });
                 None
@@ -7390,8 +7493,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 );
             }
             Cmavo::Gohe => {
-                let target = self
-                    .predicate_mention_target_by_recency(2)
+                let prior = self.predicate_mention_target_by_recency(2);
+                if let Some(node) = prior {
+                    self.bind_row(base, node);
+                }
+                let target = prior
                     .map(target_resolved_node)
                     .unwrap_or_else(|| target_unresolved("go'e has no second-prior bridi"));
                 self.add_edge(
@@ -7583,10 +7689,13 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_text(&mut self, node: &'tree GeneratedTextSyntax) {
+        let outer = self.reflexive_scope;
+        self.begin_sentence();
         for free_modifier in &node.leading_free_modifiers {
             self.walk_node(free_modifier);
         }
         for statement in &node.leading_i_statements {
+            self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
                 self.walk_node(free_modifier);
             }
@@ -7594,12 +7703,15 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_text_body(&mut self, node: &'tree generated::TextBodySyntax) {
+        let outer = self.reflexive_scope;
         for statement in &node.leading_i_statements {
+            self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
                 self.walk_node(free_modifier);
             }
@@ -7607,6 +7719,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -7645,6 +7758,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_niho_paragraph(&mut self, node: &'tree generated::NihoParagraphSyntax) {
+        self.begin_sentence();
         for free_modifier in &node.free_modifiers {
             self.walk_node(free_modifier);
         }
@@ -7661,6 +7775,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     ) {
         self.walk_node(&node.initial.0);
         for statement in &node.following {
+            self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
                 self.walk_node(free_modifier);
             }
@@ -7678,6 +7793,9 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
                 self.visit_statement(&statement.0);
             }
             generated::StatementOrFragmentSyntax::FragmentStatement(fragment) => {
+                if matches!(self.reflexive_scope, ReflexiveScope::Leading(_)) {
+                    self.reflexive_scope = ReflexiveScope::Fragment;
+                }
                 self.walk_node(fragment);
             }
         }
@@ -7743,7 +7861,9 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_bridi_statement(&mut self, node: &'tree generated::BridiStatementSyntax) {
+        let outer = self.enter_sentence(BridiNodeId(self.raw_for_node(&node.0)));
         self.visit_predicate(&node.0);
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -7885,10 +8005,8 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
 
     #[requires(true)]
     #[ensures(true)]
-    fn walk_text_quote(&mut self, _node: &'tree generated::TextQuoteSyntax) {
-        // Direct quote-as-paragraph nodes never entered the old quote-context
-        // visitor. Quoted sumti still use `visit_quote`, which installs the
-        // dedicated quote anaphora context.
+    fn walk_text_quote(&mut self, node: &'tree generated::TextQuoteSyntax) {
+        self.visit_text_with_quote_anaphora_context(&node.text);
     }
 
     #[requires(true)]
@@ -7965,6 +8083,14 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
+        let outer = self.reflexive_scope;
+        if matches!(
+            node,
+            generated::FreeModifierSyntax::SeiFreeModifier(_)
+                | generated::FreeModifierSyntax::ParentheticalText(_)
+        ) {
+            self.reflexive_scope = ReflexiveScope::Parenthetical;
+        }
         match node {
             generated::FreeModifierSyntax::SeiFreeModifier(free_modifier) => {
                 for term in &free_modifier.terms {
@@ -8004,6 +8130,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
             generated::FreeModifierSyntax::TextReplacementFreeModifier(_)
             | generated::FreeModifierSyntax::MaiFreeModifier(_) => {}
         }
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -9349,6 +9476,232 @@ mod tests {
                     && matches!(assignment.slot, FixturePlaceSlot::Numbered { place: 2 })
             }));
         });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives(input: &str, reserved: bool) -> Vec<String> {
+        let syntax = parse_generated_syntax(input);
+        let features = if reserved {
+            jbotci_dialect::DialectFeatureSet::from_features(
+                &jbotci_dialect::parse_dialect_definition("(be-keeps-place-numbers)")
+                    .unwrap()
+                    .features,
+            )
+        } else {
+            Default::default()
+        };
+        let p = GeneratedReferenceAnalysis::analyze(&syntax, features, &CancellationToken::never())
+            .unwrap()
+            .fixture_projection();
+        p.references
+            .iter()
+            .filter(|e| e.kind == ReferenceKind::VohaSeries)
+            .map(|e| match &e.target {
+                FixtureReferenceTarget::ResolvedNode { node } => {
+                    input[node.offset..node.offset + node.length].to_owned()
+                }
+                FixtureReferenceTarget::Unresolved { reason } => reason.clone(),
+                other => panic!("{input}: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_start_fresh_at_each_quote_depth() {
+        for input in [
+            "mi cusku lu do djica lo nu ti prami vo'a li'u",
+            "lu do djica lo nu ti prami vo'a li'u",
+        ] {
+            assert_eq!(reflexives(input, false), ["do"], "{input}");
+        }
+        assert_eq!(
+            reflexives("mi cusku lu do cusku lu ti prami vo'a li'u li'u", false),
+            ["ti"]
+        );
+        assert_eq!(
+            reflexives("mi cusku lu do tavla vo'a li'u vo'a", false),
+            ["do", "mi"]
+        );
+        assert_eq!(
+            reflexives("mi cusku lu do cusku lu vo'a li'u vo'a li'u vo'a", false),
+            ["no outer bridi", "do", "mi"]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_in_leading_soi_wait_for_their_own_sentence() {
+        assert_eq!(
+            reflexives("soi vo'e vo'i mi bajykla ti ta", false),
+            ["ti", "ta"]
+        );
+        assert_eq!(
+            reflexives("mi klama ti .i soi vo'e vo'i do bajykla ta tu", false),
+            ["ta", "tu"]
+        );
+        assert_eq!(reflexives("mi bajykla ti soi vo'i se'u ta", false), ["ta"]);
+        assert_eq!(
+            reflexives("soi vo'e vo'i mi .i do bajykla ta tu", false),
+            ["no outer bridi", "no outer bridi"]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_belong_to_the_sentence() {
+        for (input, target) in [
+            (
+                "la .alis. cu djica lo nu la .bob. cu prami vo'a",
+                "la .alis",
+            ),
+            ("la .alis. djuno lo du'u la .bob. prami vo'a", "la .alis"),
+            ("mi viska lo mlatu poi terpa vo'a", "mi"),
+            ("mi viska lo mlatu poi se terpa vo'a", "mi"),
+            ("mi viska lo se klama be vo'a", "mi"),
+            ("le se klama be vo'a", "no outer bridi"),
+            ("lo nu do prami vo'a", "no outer bridi"),
+            ("mi klama ti .i do tavla vo'a", "do"),
+        ] {
+            assert_eq!(reflexives(input, false), [target], "{input}");
+        }
+        assert_eq!(
+            reflexives("mi klama vo'a .ije do tavla vo'a", false),
+            ["mi", "do"]
+        );
+        assert!(reflexives("ge mi klama ti gi do tavla vo'a", false).is_empty());
+        for (v, target) in [
+            ("vo'a", "mi"),
+            ("vo'e", "do"),
+            ("vo'i", "ti"),
+            ("vo'o", "ta"),
+            ("vo'u", "tu"),
+        ] {
+            let input = format!("mi klama do ti ta tu bau lo nu ko'a prami {v}");
+            assert_eq!(reflexives(&input, false), [target], "{input}");
+        }
+        for input in [
+            "mi klama sei vo'a prami se'u ti",
+            "mi klama to do tavla vo'a toi",
+        ] {
+            assert!(
+                reflexives(input, false)
+                    .iter()
+                    .all(|v| v == "parenthetical bridi"),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_compare_written_sites_across_arms() {
+        for (input, expected) in [
+            ("mi klama be ti be'o gi'e tavla ta vau vo'e", "ta"),
+            ("mi klama ti pe'e ja zi'o ko'a vo'e", "ti"),
+            ("mi ge klama ti gi tavla ta vau vo'a", "mi"),
+            ("mi prami vo'a gi'e klama ta", "mi"),
+            ("mi pe'e ja do cu tavla ti vo'e", "ti"),
+        ] {
+            assert_eq!(reflexives(input, false), [expected], "{input}");
+        }
+        for input in [
+            "mi ce'e bau la .lojban. pe'e joi do ce'e bau la .gliban. casnu vo'a",
+            "mi klama ti gi'e tavla ta vau vo'e",
+            "mi klama ti gi'e tavla ti vau vo'e",
+            "mi klama fi ta gi'e tavla ti vau vo'e",
+            "mi pe'e ja do cu tavla ti vo'a",
+            "mi pe'e ja zu'a do cu tavla ta vo'a",
+        ] {
+            assert!(reflexives(input, false).is_empty(), "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_exclude_only_the_request_itself() {
+        for input in [
+            "mi klama vo'e",
+            "mi klama fi vo'e",
+            "mi klama be ti bei ta be'o vo'i",
+            "mi troci co klama ti vo'e",
+            "mi klama be ti bei vo'e be'o troci",
+            "mi troci be ta be'o co klama ti vo'e",
+            "mi klama be ti be'o vo'e",
+            "mi klama be ti be'o troci vo'e",
+            "mi klama be nu'i ge ti nu'u gi ta nu'u be'o vo'e",
+        ] {
+            assert_eq!(
+                reflexives(input, false),
+                ["place value unspecified"],
+                "{input}"
+            );
+        }
+        assert_eq!(
+            reflexives("mi klama be vo'e ti", true),
+            ["place value unspecified"]
+        );
+        assert_eq!(reflexives("mi klama zi'o vo'e", false), ["place deleted"]);
+        assert_eq!(reflexives("mi klama zo'e vo'e", false), ["zo'e"]);
+        assert_eq!(reflexives("mi klama fe ti fe vo'e", false), ["ti"]);
+        assert_eq!(reflexives("vo'a", false), ["no outer bridi"]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_use_exposed_ranks() {
+        for (input, expected) in [
+            ("mi klama ti vo'e", "ti"),
+            ("ti se prami mi vo'a", "ti"),
+            ("mi se ke klama be ta ke'e ti vo'e", "ti"),
+            ("mi klama be vo'e ti", "ti"),
+            ("mi klama be ta be'o je cadzu ti vo'e", "ti"),
+            ("mi klama zu'a nu'i do nu'u ti vo'e", "ti"),
+            ("mi klama be ta ti .i do go'i fi vo'e", "ti"),
+        ] {
+            assert_eq!(reflexives(input, false), [expected], "{input}");
+        }
+        for se in ["se", "te", "ve", "xe"] {
+            assert_eq!(reflexives(&format!("mi {se} klama do vo'a"), false), ["mi"]);
+            for (pair, expected) in [
+                ("vo'a vo'e", ["ti", "mi"]),
+                ("vo'e vo'i", ["mi", "do"]),
+                ("vo'o vo'u", ["ta", "tu soi vo'o vo'u"]),
+            ] {
+                assert_eq!(
+                    reflexives(&format!("ti {se} klama mi do ta tu soi {pair}"), false),
+                    expected
+                );
+            }
+        }
+        for reserved in [false, true] {
+            assert_eq!(
+                reflexives("mi klama be ta ti vo'e", reserved),
+                [if reserved { "ta" } else { "ti" }]
+            );
+            assert_eq!(
+                reflexives("mi se ke klama be ta ke'e ti vo'e", reserved),
+                [if reserved { "mi" } else { "ti" }]
+            );
+        }
+        for pro in ["go'e", "go'i xi re"] {
+            let input = format!("mi klama be ta ti .i do go'i .i tu {pro} ko'a");
+            assert!(
+                places_for(&input)
+                    .assignments
+                    .iter()
+                    .any(|a| a.sumti == nth_span_key(&input, "ko'a", 0)
+                        && a.projection.is_some_and(|r| r.place.get() == 3)),
+                "{input}"
+            );
+        }
     }
 
     #[requires(true)]
