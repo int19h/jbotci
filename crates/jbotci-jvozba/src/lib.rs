@@ -2254,8 +2254,8 @@ fn primary_rafsi_source_text<'a>(
 }
 
 /// The fu'ivla that a fu'ivla rafsi part comes from, ranked by score from
-/// high to low. Entries with the same score stay in source order, because
-/// `lookup_words` and `lookup_rafsi` rank their results that way.
+/// high to low. Entries with the same score are ordered by definition ID,
+/// as in `lookup_words` and `lookup_rafsi`.
 ///
 /// CLL 4.16 gives two forms. The full form is a fu'ivla itself before `'y`,
 /// and it names that fu'ivla alone (owner rule, #1136): when fu'ivla entries
@@ -2270,8 +2270,12 @@ fn primary_rafsi_source_text<'a>(
         .score
         .get()
         .total_cmp(&dictionary.entries()[pair[1].entry_index.0].score.get());
-    order.is_gt() || (order.is_eq() && pair[0].entry_index < pair[1].entry_index)
-}), "the sources are ranked by score, then by source order")]
+    order.is_gt() || (order.is_eq() && {
+        let left = &dictionary.entries()[pair[0].entry_index.0];
+        let right = &dictionary.entries()[pair[1].entry_index.0];
+        (left.definition_id.0, pair[0].entry_index) < (right.definition_id.0, pair[1].entry_index)
+    })
+}), "the sources are ranked by score, then by definition ID")]
 fn fuivla_rafsi_source_set<'a>(
     dictionary: &Dictionary<'a>,
     part: &str,
