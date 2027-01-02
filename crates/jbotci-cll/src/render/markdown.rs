@@ -1527,8 +1527,8 @@ fn render_cmavo_list_markdown(
             .map(|cell| {
                 if let Some(parts) = cell.word_parts() {
                     // The cell sits after `| `, so it does not start a line.
-                    // The GitHub escaper already wrote `\|`. A part has no
-                    // line ending, so the cell text needs no second pass.
+                    // The GitHub escaper protects pipes, including inside
+                    // addresses. A part has no line ending.
                     render_github_cmavo_word_parts(&parts, context, &scope, false)
                 } else {
                     markdown_table_cell_text(
@@ -2335,11 +2335,11 @@ mod tests {
         assert_eq!(github("[a](b)", false), r"\[a\]\(b\)");
         assert_eq!(
             github("https://example.invalid", false),
-            "https://example.invalid"
+            "<https://example.invalid>"
         );
         assert_eq!(
             github("http://www.lojban.org", false),
-            "http://www.lojban.org"
+            "<http://www.lojban.org>"
         );
         assert_eq!(github("user@example.com", false), "user@example.com");
         assert_eq!(github("mailto:a@b.co", false), "mailto:a@b.co");

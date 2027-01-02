@@ -1,5 +1,8 @@
-use crate::execution::{AdmittedWorkContext, ServerExecution};
+use crate::execution::AdmittedWorkContext;
+#[cfg(test)]
+use crate::execution::ServerExecution;
 use crate::policy::ServerRequest;
+#[cfg(test)]
 use std::future::Future;
 use std::sync::Arc;
 
@@ -17,7 +20,6 @@ use jbotci_cli::ToolStatus;
 use jbotci_cli::mcp::{
     Dispatch, JsonRpcMessage, ToolCallParams, dispatch, json_rpc_error, json_rpc_success,
 };
-use serde::Deserialize;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 #[cfg(test)]
@@ -532,13 +534,15 @@ fn resolve_tool(
     let params = params.into_data();
     match jbotci_cli::mcp::decode_tool(&params.name, params.arguments) {
         Some(Ok(call)) => Ok(call),
-        Some(Err(error)) => Err(ToolResult::error_bounded(
-            format_args!("Invalid tool arguments: {error}"),
-            policy,
+        Some(Err(error)) => Err(jbotci_cli::mcp::with_tool_decode_error(
+            &params.name,
+            Some(&error),
+            |message| ToolResult::error_bounded(message, policy),
         )),
-        None => Err(ToolResult::error_bounded(
-            format_args!("Unknown tool: {}", params.name),
-            policy,
+        None => Err(jbotci_cli::mcp::with_tool_decode_error(
+            &params.name,
+            None,
+            |message| ToolResult::error_bounded(message, policy),
         )),
     }
 }
@@ -564,144 +568,66 @@ async fn run_decoded_tool(
     tool_services: ToolServices,
     deadline: Option<tokio::time::Instant>,
 ) -> ToolResult {
+    use jbotci_cli::mcp::ToolCall;
     let execution = Arc::clone(&tool_services.execution);
+    let validation = match &call {
+        ToolCall::Cukta(request) => request.validate(&execution.policy),
+        ToolCall::Vlacku(request) => request.validate(&execution.policy),
+        ToolCall::Jvozba(request) => request.validate(&execution.policy),
+        ToolCall::Vlasei(request) => request.validate(&execution.policy),
+        ToolCall::Gentufa(request) => request.validate(&execution.policy),
+        ToolCall::Gimfihi(request) => request.validate(&execution.policy),
+    };
+    if let Err(error) = validation {
+        return ToolResult::failed(anyhow::Error::new(error), &execution.policy);
+    }
+    let context = match execution.admit(deadline).await {
+        Ok(context) => context,
+        Err(error) => return ToolResult::work_error(error),
+    };
     let limits = execution.policy.tool_limits();
-    match call {
-        jbotci_cli::mcp::ToolCall::Cukta(request) => {
-            call_async_typed_tool(
-                request,
-                execution,
-                deadline,
-                move |request, context| async move {
-                    tool_services.run_cukta_admitted(request, &context).await
-                },
-            )
-            .await
-        }
-        jbotci_cli::mcp::ToolCall::Vlacku(request) => {
-            call_async_typed_tool(
-                request,
-                execution,
-                deadline,
-                move |request, context| async move {
-                    tool_services
-                        .run_vlacku_admitted(request, &context, jbotci_output::PlaceNotation::Model)
-                        .await
-                },
-            )
-            .await
-        }
-        jbotci_cli::mcp::ToolCall::Jvozba(request) => {
-            call_typed_tool(
-                request,
-                execution,
-                deadline,
-                move |request, cancellation| {
-                    jbotci_cli::run_tool_jvozba_with_limits(request, &limits, cancellation)
-                },
-            )
-            .await
-        }
-        jbotci_cli::mcp::ToolCall::Vlasei(request) => {
-            call_typed_tool(
-                request,
-                execution,
-                deadline,
-                move |request, cancellation| {
-                    jbotci_cli::run_tool_vlasei_with_limits(request, &limits, cancellation)
-                },
-            )
-            .await
-        }
-        jbotci_cli::mcp::ToolCall::Gentufa(request) => {
-            call_typed_tool(
-                request,
-                execution,
-                deadline,
-                move |request, cancellation| {
-                    jbotci_cli::mcp::run_gentufa(request, &limits, cancellation)
-                },
-            )
-            .await
-        }
-        jbotci_cli::mcp::ToolCall::Gimfihi(request) => {
-            call_typed_tool(
-                request,
-                execution,
-                deadline,
-                move |request, cancellation| {
-                    jbotci_cli::mcp::run_gimfihi(request, &limits, cancellation)
-                },
-            )
-            .await
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-async fn call_async_typed_tool<T, F, Fut>(
-    request: T,
-    execution: Arc<ServerExecution>,
-    deadline: Option<tokio::time::Instant>,
-    runner: F,
-) -> ToolResult
-where
-    T: for<'de> Deserialize<'de> + ServerRequest + Send + 'static,
-    F: FnOnce(T, AdmittedWorkContext) -> Fut + Send + 'static,
-    Fut: Future<Output = anyhow::Result<ToolRenderedOutput>> + Send + 'static,
-{
-    if let Err(error) = request.validate(&execution.policy) {
-        return ToolResult::failed(anyhow::Error::new(error), &execution.policy);
-    }
-    let context = match execution.admit(deadline).await {
-        Ok(context) => context,
-        Err(error) => return ToolResult::work_error(error),
-    };
-    let payload = match runner(request, context.clone()).await {
-        Ok(output) => ToolPayload::Output(output),
-        Err(error) => return ToolResult::failed_admitted(error, context).await,
-    };
-    ToolResult {
-        payload,
-        context: Some(context),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-async fn call_typed_tool<T, F>(
-    request: T,
-    execution: Arc<ServerExecution>,
-    deadline: Option<tokio::time::Instant>,
-    runner: F,
-) -> ToolResult
-where
-    T: for<'de> Deserialize<'de> + ServerRequest + Send + 'static,
-    F: FnOnce(T, &jbotci_interrupt::CancellationToken) -> anyhow::Result<ToolRenderedOutput>
-        + Send
-        + 'static,
-{
-    if let Err(error) = request.validate(&execution.policy) {
-        return ToolResult::failed(anyhow::Error::new(error), &execution.policy);
-    }
-    let context = match execution.admit(deadline).await {
-        Ok(context) => context,
-        Err(error) => return ToolResult::work_error(error),
-    };
     let cancellation = context.token();
-    let payload = match context.run(move || runner(request, &cancellation)).await {
-        Ok(Ok(output)) => ToolPayload::Output(output),
-        Ok(Err(error)) => return ToolResult::failed_admitted(error, context).await,
+    let output = match call {
+        ToolCall::Cukta(request) => Ok(tool_services.run_cukta_admitted(request, &context).await),
+        ToolCall::Vlacku(request) => Ok(tool_services
+            .run_vlacku_admitted(request, &context, jbotci_output::PlaceNotation::Model)
+            .await),
+        ToolCall::Jvozba(request) => {
+            context
+                .run(move || {
+                    jbotci_cli::run_tool_jvozba_with_limits(request, &limits, &cancellation)
+                })
+                .await
+        }
+        ToolCall::Vlasei(request) => {
+            context
+                .run(move || {
+                    jbotci_cli::run_tool_vlasei_with_limits(request, &limits, &cancellation)
+                })
+                .await
+        }
+        ToolCall::Gentufa(request) => {
+            context
+                .run(move || jbotci_cli::mcp::run_gentufa(request, &limits, &cancellation))
+                .await
+        }
+        ToolCall::Gimfihi(request) => {
+            context
+                .run(move || jbotci_cli::mcp::run_gimfihi(request, &limits, &cancellation))
+                .await
+        }
+    };
+    match output {
+        Ok(Ok(output)) => ToolResult {
+            payload: ToolPayload::Output(output),
+            context: Some(context),
+        },
+        Ok(Err(error)) => ToolResult::failed_admitted(error, context).await,
         Err(error) => {
             let mut result = ToolResult::work_error(error);
             result.context = Some(context);
-            return result;
+            result
         }
-    };
-    ToolResult {
-        payload,
-        context: Some(context),
     }
 }
 
