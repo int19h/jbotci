@@ -15,8 +15,7 @@ use jbotci_orthography::LojbanOrthography;
 use jbotci_semantics::references::{
     DiscourseReferences, GeneratedReferenceAnalysis, GeneratedSyntaxIndex, PlaceAnalysis,
     PlaceFrameKind, PlaceSlot, RawSyntaxNodeId, ReferenceEdgeId, ReferenceKind, ReferenceTarget,
-    SelbriPlaceFrame, SelbriPlaceFrameId, SumtiPlaceAssignment, SumtiPlaceAssignmentId,
-    SyntaxNodeMetadata,
+    SelbriPlaceFrame, SelbriPlaceFrameId, SumtiPlaceAssignmentId, SyntaxNodeMetadata,
 };
 use jbotci_syntax::generated_model::{
     self as generated, AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
@@ -277,6 +276,15 @@ impl ReferenceDisplayModel {
 
     #[requires(true)]
     #[ensures(true)]
+    pub fn incoming(&self, node: RawSyntaxNodeId) -> &[RichReferenceAnnotation] {
+        self.incoming_by_node
+            .get(&node)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     pub fn rich_annotations_for_syntax_ids(
         &self,
         syntax_ids: &[RawSyntaxNodeId],
@@ -321,6 +329,23 @@ impl ReferenceDisplayModel {
                 continue;
             };
             let base_name = source_name.name.clone();
+            let discourse = analysis.discourse_references();
+            let mut origins = analysis
+                .place_analysis()
+                .assignments_for_frame(frame.id)
+                .iter()
+                .filter_map(|id| discourse.routes(*id))
+                .flatten()
+                .map(|p| p.origin);
+            let first = origins.next();
+            let mixed = origins.any(|id| Some(id) != first);
+            let lookup_word = first
+                .filter(|_| !mixed)
+                .and_then(|id| analysis.place_analysis().frame(id))
+                .and_then(|origin| displayed_place_frame_source_from_names(origin, source_names))
+                .and_then(|id| source_names.get(&id))
+                .map(|n| n.lookup_word.clone())
+                .unwrap_or_else(|| source_name.lookup_word.clone());
             self.outgoing_by_node
                 .entry(source_node)
                 .or_default()
@@ -330,31 +355,58 @@ impl ReferenceDisplayModel {
                         frame: frame.id,
                         source_node,
                         display_word: source_name.display_word.clone(),
-                        lookup_word: source_name.lookup_word.clone(),
+                        lookup_word: lookup_word.clone(),
                     }),
                 }));
             for assignment_id in analysis.place_analysis().assignments_for_frame(frame.id) {
                 let Some(assignment) = analysis.place_analysis().assignment(*assignment_id) else {
                     continue;
                 };
-                let mut place_name = base_name.clone();
-                place_name.slot = Some(reference_slot_name_for_assignment(
-                    analysis, assignment, source, options,
-                ));
-                self.incoming_by_node
-                    .entry(assignment.sumti.0)
-                    .or_default()
-                    .push(new!(RichReferenceAnnotation {
-                        name: place_name,
-                        source: new!(ReferenceAnnotationSource::PlaceAssignment {
-                            frame: frame.id,
-                            assignment: *assignment_id,
-                            source_node,
-                            target_node: assignment.sumti.0,
-                            display_word: source_name.display_word.clone(),
-                            lookup_word: source_name.lookup_word.clone(),
-                        }),
-                    }));
+
+                let paths = discourse.routes(*assignment_id);
+                for index in 0..paths.map_or(1, |r| r.len()) {
+                    let path = paths.map(|p| p[index]);
+                    let origin = path
+                        .and_then(|p| analysis.place_analysis().frame(p.origin))
+                        .and_then(|f| displayed_place_frame_source_from_names(f, source_names))
+                        .and_then(|id| source_names.get(&id));
+                    let mut place_name = if mixed {
+                        origin.map_or(&base_name, |n| &n.name)
+                    } else {
+                        &base_name
+                    }
+                    .clone();
+                    let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
+                    place_name.slot = Some(match path {
+                        Some(p) if p.promoted_tag.is_some() => {
+                            ReferenceSlotName::Modal(analysis.syntax_index().modal_slot_words(
+                                p.promoted_tag.unwrap(),
+                                source,
+                                options,
+                            ))
+                        }
+                        Some(p) => ReferenceSlotName::Numbered(p.place.get()),
+                        None => analysis.syntax_index().reference_slot_name_for_place_slot(
+                            assignment.slot,
+                            source,
+                            options,
+                        ),
+                    });
+                    self.incoming_by_node
+                        .entry(assignment.sumti.0)
+                        .or_default()
+                        .push(new!(RichReferenceAnnotation {
+                            name: place_name,
+                            source: new!(ReferenceAnnotationSource::PlaceAssignment {
+                                frame: frame.id,
+                                assignment: *assignment_id,
+                                source_node,
+                                target_node: assignment.sumti.0,
+                                display_word: source_name.display_word.clone(),
+                                lookup_word: lookup_word.clone(),
+                            }),
+                        }));
+                }
             }
         }
     }
@@ -449,14 +501,6 @@ trait ReferenceIndexView<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn termset_ancestor_for_term(&self, term: RawSyntaxNodeId) -> Option<RawSyntaxNodeId>;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn sumti_is_omitted_placeholder(&self, sumti: RawSyntaxNodeId) -> bool;
-
-    #[requires(true)]
-    #[ensures(true)]
     fn modal_slot_words(
         &self,
         tag: RawSyntaxNodeId,
@@ -490,36 +534,6 @@ impl<'tree> ReferenceIndexView<'tree> for GeneratedSyntaxIndex<'tree> {
         GeneratedSyntaxIndex::metadata(self, id)
     }
 
-    fn termset_ancestor_for_term(&self, term: RawSyntaxNodeId) -> Option<RawSyntaxNodeId> {
-        let mut current = Some(term);
-        while let Some(node) = current {
-            if self.node(node).is_some_and(|syntax| {
-                matches!(
-                    syntax,
-                    GeneratedSyntaxNodeRef::TermSyntaxTermsetGroup(_)
-                        | GeneratedSyntaxNodeRef::SimpleTermSyntaxNuhiTermset(_)
-                        | GeneratedSyntaxNodeRef::NuhiTermsetSyntax(_)
-                        | GeneratedSyntaxNodeRef::TermsetGroupSyntax(_)
-                )
-            }) {
-                return Some(node);
-            }
-            current =
-                GeneratedSyntaxIndex::metadata(self, node).and_then(|metadata| metadata.parent);
-        }
-        None
-    }
-
-    fn sumti_is_omitted_placeholder(&self, sumti: RawSyntaxNodeId) -> bool {
-        self.node(sumti).is_some_and(|node| {
-            matches!(
-                node,
-                GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_)
-                    | GeneratedSyntaxNodeRef::TaggedOrElidedSumtiSyntaxTaggedElidedSumti(_)
-            )
-        })
-    }
-
     fn modal_slot_words(
         &self,
         tag: RawSyntaxNodeId,
@@ -548,6 +562,7 @@ fn reference_slot_for_discourse_edge_kind(kind: ReferenceKind) -> Option<Referen
         | ReferenceKind::VohaSeries
         | ReferenceKind::DaSeries
         | ReferenceKind::BrodaSeries
+        | ReferenceKind::PlaceSelection
         | ReferenceKind::GohaSeries
         | ReferenceKind::Utterance => None,
     }
@@ -591,6 +606,20 @@ where
     A: ReferenceAnalysisView<'tree>,
 {
     let mut nodes = BTreeMap::<RawSyntaxNodeId, bool>::new();
+    // A saved side can supply its first written argument at the use.
+    for assignment in analysis.place_analysis().assignments() {
+        for route in analysis
+            .discourse_references()
+            .routes(assignment.id)
+            .unwrap_or_default()
+        {
+            if let Some(frame) = analysis.place_analysis().frame(route.origin)
+                && let Some(source) = displayed_place_frame_source_in_tree(frame, words)
+            {
+                nodes.entry(source).or_insert(false);
+            }
+        }
+    }
     for frame in analysis.place_analysis().frames().iter().filter(|frame| {
         !analysis
             .place_analysis()
@@ -973,99 +1002,6 @@ pub fn generated_reference_slot_name_for_place_slot(
     options: TreeRenderOptions,
 ) -> ReferenceSlotName {
     ReferenceIndexView::reference_slot_name_for_place_slot(index, slot, source, options)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn reference_slot_name_for_assignment<'tree, A>(
-    analysis: &A,
-    assignment: &SumtiPlaceAssignment,
-    source: &str,
-    options: TreeRenderOptions,
-) -> ReferenceSlotName
-where
-    A: ReferenceAnalysisView<'tree>,
-{
-    let slot = governed_termset_display_slot(analysis, assignment).unwrap_or(assignment.slot);
-    analysis
-        .syntax_index()
-        .reference_slot_name_for_place_slot(slot, source, options)
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|slot| matches!(slot, PlaceSlot::Modal(Some(_)))))]
-fn governed_termset_display_slot<'tree, A>(
-    analysis: &A,
-    assignment: &SumtiPlaceAssignment,
-) -> Option<PlaceSlot>
-where
-    A: ReferenceAnalysisView<'tree>,
-{
-    let PlaceSlot::Numbered(_) = assignment.slot else {
-        return None;
-    };
-    let term = assignment.term?;
-    let termset = analysis.syntax_index().termset_ancestor_for_term(term.0)?;
-    let termset_order = source_order_for_node(analysis.syntax_index(), termset)?;
-    analysis
-        .place_analysis()
-        .assignments_for_frame(assignment.frame)
-        .iter()
-        .filter_map(|assignment_id| {
-            let modal_assignment = analysis.place_analysis().assignment(*assignment_id)?;
-            let PlaceSlot::Modal(Some(tag)) = modal_assignment.slot else {
-                return None;
-            };
-            if !analysis
-                .syntax_index()
-                .sumti_is_omitted_placeholder(modal_assignment.sumti.0)
-            {
-                return None;
-            }
-            let modal_order = source_order_for_node(analysis.syntax_index(), tag)?;
-            if modal_order >= termset_order {
-                return None;
-            }
-            let following =
-                nearest_following_termset_for_assignment(analysis, modal_assignment, modal_order)?;
-            (following == termset).then_some((modal_order, tag))
-        })
-        .max_by_key(|(order, _tag)| *order)
-        .map(|(_order, tag)| PlaceSlot::Modal(Some(tag)))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn nearest_following_termset_for_assignment<'tree, A>(
-    analysis: &A,
-    assignment: &SumtiPlaceAssignment,
-    assignment_order: usize,
-) -> Option<RawSyntaxNodeId>
-where
-    A: ReferenceAnalysisView<'tree>,
-{
-    analysis
-        .place_analysis()
-        .assignments_for_frame(assignment.frame)
-        .iter()
-        .filter_map(|assignment_id| {
-            let candidate = analysis.place_analysis().assignment(*assignment_id)?;
-            let term = candidate.term?;
-            let termset = analysis.syntax_index().termset_ancestor_for_term(term.0)?;
-            let termset_order = source_order_for_node(analysis.syntax_index(), termset)?;
-            (termset_order > assignment_order).then_some((termset_order, termset))
-        })
-        .min_by_key(|(order, _termset)| *order)
-        .map(|(_order, termset)| termset)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn source_order_for_node<'tree, I>(index: &I, node: RawSyntaxNodeId) -> Option<usize>
-where
-    I: ReferenceIndexView<'tree>,
-{
-    index.metadata(node).map(|metadata| metadata.leaf_start)
 }
 
 #[requires(true)]
