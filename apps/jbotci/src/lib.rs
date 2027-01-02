@@ -294,6 +294,7 @@ pub struct Cli {
 #[invariant(::Cukta(..) => true)]
 #[invariant(::Setup(..) => true)]
 #[invariant(::Lsp { .. } => true)]
+#[invariant(::Mcp => true)]
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
     #[command(name = "vlasei", visible_alias = "lex")]
@@ -316,6 +317,9 @@ pub enum Command {
     Cukta(CuktaInput),
     #[command(name = "setup")]
     Setup(SetupInput),
+    /// Serve Lojban tools and resources over MCP on standard input and output.
+    #[command(name = "mcp")]
+    Mcp,
     /// Run the Language Server Protocol server over standard input/output.
     #[command(name = "lsp")]
     Lsp {

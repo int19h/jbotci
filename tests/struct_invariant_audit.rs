@@ -10,6 +10,22 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "apps/jbotci/src/mcp/stdio.rs:Active",
+        "An active request pairs its ID with its cancellation source.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Job",
+        "A job carries one validated ID and untrusted tool parameters.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:ToolReply",
+        "The result is serialized with the request ID.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:WorkQueue",
+        "Pending and active jobs are managed by the dispatcher.",
+    ),
+    (
         "apps/jbotci-server/src/lib.rs:CachedEmbeddingError",
         "The wrapper stores any shared search load failure unchanged.",
     ),
