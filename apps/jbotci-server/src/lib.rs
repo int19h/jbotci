@@ -4208,6 +4208,8 @@ mod tests {
                 .to_vec(),
         )
         .unwrap();
+        assert!(page.contains("Run it on your own computer"));
+        assert!(page.contains("https://github.com/int19h/jbotci#local-mcp-server"));
         let head = app
             .clone()
             .oneshot(request(Method::HEAD, browser_accept))
