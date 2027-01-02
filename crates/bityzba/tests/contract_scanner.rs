@@ -298,3 +298,40 @@ fn tree_model_positions_report_the_same_marker() {
     assert!(!output.contains("src/lib.rs:18:"));
     assert!(!output.contains("src/lib.rs:32:"));
 }
+
+#[test]
+fn hidden_exits_are_rejected() {
+    let error = ContractScanner::new(fixture("hidden_exits"))
+        .scan()
+        .expect_err("an exit that no exit contract sees must fail the scan");
+    let output = error.to_string();
+
+    // The fixture marks each line that the scanner must report.
+    let source = include_str!("contract_scanner/hidden_exits/src/lib.rs");
+    let expected = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.ends_with("// hidden"))
+        .map(|(index, _)| format!("src/lib.rs:{}: macro `", index + 1))
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 11);
+    for prefix in &expected {
+        assert_eq!(output.matches(prefix).count(), 1, "{prefix}: {output}");
+    }
+    assert_eq!(
+        output.matches(": macro `").count(),
+        expected.len(),
+        "{output}"
+    );
+
+    assert!(output.contains(
+        "macro `json!` hides a `?` or a `return` of function `tokens`, and the exit contracts of the function do not run there"
+    ));
+    assert!(output.contains(
+        "bind the value before the macro, for example with `let value = expression?;`, and pass the bound value to the macro"
+    ));
+    assert!(output.contains(
+        "macro `ensure!` can return from function `conditional_return`, and the exit contracts of the function do not run there"
+    ));
+    assert!(output.contains("write the condition with `if` and an explicit `return`"));
+}

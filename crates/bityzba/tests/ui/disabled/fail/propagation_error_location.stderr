@@ -1,0 +1,75 @@
+error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+  --> tests/ui/disabled/fail/propagation_error_location.rs:12:12
+   |
+11 | fn no_propagation_in_the_result() -> u8 {
+   | --------------------------------------- this function should return `Result` or `Option` to accept `?`
+12 |     Some(1)?
+   |            ^ cannot use the `?` operator in a function that returns `u8`
+
+error[E0277]: the `?` operator can only be applied to values that implement `Try`
+  --> tests/ui/disabled/fail/propagation_error_location.rs:17:5
+   |
+17 |     5u8?;
+   |     ^^^^ the `?` operator cannot be applied to type `u8`
+   |
+   = help: the nightly-only, unstable trait `Try` is not implemented for `u8`
+
+error[E0277]: `?` couldn't convert the error to `u32`
+  --> tests/ui/disabled/fail/propagation_error_location.rs:23:22
+   |
+22 | fn no_conversion_of_the_error() -> Result<u8, u32> {
+   |                                    --------------- expected `u32` because of this
+23 |     "1".parse::<u8>()?;
+   |         -------------^ the trait `From<ParseIntError>` is not implemented for `u32`
+   |         |
+   |         this can't be annotated with `?` because it has type `Result<_, ParseIntError>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+   = help: `u32` implements trait `From<T>`:
+             From<Ipv4Addr>
+             From<bool>
+             From<char>
+             From<std::ascii::Char>
+             From<u16>
+             From<u8>
+
+error[E0308]: `?` operator has incompatible types
+  --> tests/ui/disabled/fail/propagation_error_location.rs:29:23
+   |
+29 |     let _ticket: u8 = ticket()?;
+   |                       ^^^^^^^^^ expected `u8`, found `Ticket`
+   |
+   = note: `?` operator cannot convert from `Ticket` to `u8`
+
+error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+  --> tests/ui/disabled/fail/propagation_error_location.rs:35:13
+   |
+34 | fn no_propagation_without_a_result() -> ! {
+   | ----------------------------------------- this function should return `Result` or `Option` to accept `?`
+35 |     ticket()?;
+   |             ^ cannot use the `?` operator in a function that returns `!`
+
+error[E0277]: `Ticket` doesn't implement `std::fmt::Display`
+  --> tests/ui/disabled/fail/propagation_error_location.rs:41:22
+   |
+41 |     Ok(format!("{}", ticket()?))
+   |                 --   ^^^^^^^^^ `Ticket` cannot be formatted with the default formatter
+   |                 |
+   |                 required by this formatting parameter
+   |
+help: the trait `std::fmt::Display` is not implemented for `Ticket`
+  --> tests/ui/disabled/fail/propagation_error_location.rs:4:1
+   |
+ 4 | struct Ticket;
+   | ^^^^^^^^^^^^^
+   = note: in format strings you may be able to use `{:?}` (or `{:#?}` for pretty-print) instead
+
+error[E0277]: the `?` operator can only be used in a closure that returns `Result` or `Option` (or another type that implements `FromResidual`)
+  --> tests/ui/disabled/fail/propagation_error_location.rs:52:34
+   |
+51 |       Ok(new!(Positive {
+   |  ________-
+52 | |         value: Err(String::new())?
+   | |                                  ^ cannot use the `?` operator in a closure that returns `__BityzbaBuilder0<__BityzbaSet3>`
+53 | |     }))
+   | |______- this function should return `Result` or `Option` to accept `?`

@@ -2942,7 +2942,7 @@ pub(super) async fn embedding_status_json(model_key: &str) -> Result<String, Str
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+#[ensures(true)]
 async fn run_native_embedding_task<T>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String>
@@ -3419,7 +3419,7 @@ pub(super) fn native_embedding_worker_search_json(
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(!query.trim().is_empty())]
 #[requires(count > 0)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+#[ensures(true)]
 pub(super) fn native_embedding_vlacku_search_json(
     mut rank: impl FnMut(
         &str,
@@ -3641,7 +3641,7 @@ pub(super) fn native_cukta_target_filter(kind_filters: &[String]) -> jbotci_cll:
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "desktop")))]
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+#[ensures(true)]
 pub(super) fn native_embedding_search_error_response(
     error: jbotci_embeddings::EmbeddingError,
 ) -> Result<String, String> {

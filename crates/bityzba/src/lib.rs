@@ -10,6 +10,8 @@ mod contract_scanner;
 #[cfg(feature = "contract_scanner")]
 pub use contract_scanner::{ContractScanError, ContractScanner, require_contracts};
 
+mod propagation;
+
 #[doc(hidden)]
 pub use bityzba_macros::__TypeInvariant;
 
@@ -21,6 +23,8 @@ pub use bityzba_macros::{
 /// Implementation interfaces shared by expansions in downstream crates.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::propagation::{Branch, FromResidual};
+
     // Every method name starts with `__bityzba_`, so that rustc does not
     // suggest these traits for a misspelled field or method of user code.
     pub trait Invariant {
