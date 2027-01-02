@@ -1634,6 +1634,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The error has no data. It says only that a text is not a marker key.",
     ),
     (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubTextBuffer",
+        "Any string is valid pending literal text.",
+    ),
+    (
         "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",
         "two independent facts about the text written before; a text can start a line under a line with text, or continue a line with no text yet, so every combination is valid",
     ),

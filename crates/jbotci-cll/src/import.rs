@@ -9331,7 +9331,7 @@ mod tests {
                 "roi[x](https://example.invalid)",
                 format!("{}{}", link("roi"), span("[x](https://example.invalid)")),
                 format!("roi{}", span("[x](https://example.invalid)")),
-                format!("roi{}", r"\[x\]\(https://example.invalid\)"),
+                format!("roi{}", r"\[x\]\(<https://example.invalid>\)"),
                 format!("roi{}", r"\[x\]\(https\://example.invalid\)"),
             ),
             (
@@ -9347,7 +9347,7 @@ mod tests {
                     "roi{}",
                     span("&lt;a href=&quot;https://example.invalid&quot;&gt;")
                 ),
-                format!("roi{}", r#"\<a href="https://example.invalid"\>"#),
+                format!("roi{}", r#"\<a href="<https://example.invalid>"\>"#),
                 format!("roi{}", r#"\<a href="https\://example.invalid"\>"#),
             ),
         ];
@@ -9775,6 +9775,21 @@ mod tests {
         let mut output = String::new();
         render::render_block_markdown(site, block, &mut output, 0, dialect);
         output
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn github_address_pipe_stays_in_one_table_cell() {
+        let site = embedded_cll_site().expect("embedded CLL loads");
+        let block = cmavo_list_with_gloss(
+            "<cmavo><valsi>https://example.org/a|b</valsi><valsi>roi</valsi></cmavo>",
+            true,
+        );
+        assert_eq!(
+            markdown_of(&site, &block, CllMarkdownDialect::GitHub),
+            "| cmavo | gloss |\n| --- | --- |\n| <https://example.org/a&#124;broi> | never |\n\n"
+        );
     }
 
     #[requires(!cmavo.is_empty())]
