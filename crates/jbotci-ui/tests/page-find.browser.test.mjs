@@ -1151,10 +1151,10 @@ const HOST_CASES = [
       await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
       await host.settle();
       const formulas = host.page.locator(".mekso-formula");
-      assert.equal(await formulas.count(), 4);
+      assert.equal(await formulas.count(), 6);
       const math = host.page.locator(".mekso-formula math");
-      assert.equal(await math.count(), 4);
-      for (let index = 0; index < 4; index += 1) {
+      assert.equal(await math.count(), 6);
+      for (let index = 0; index < 6; index += 1) {
         assert.equal(await math.nth(index).evaluate((node) => node.namespaceURI), "http://www.w3.org/1998/Math/MathML");
         const formula = formulas.nth(index);
         assert.equal(await formula.getAttribute("aria-label"), await formula.getAttribute("data-mekso-linear"));
@@ -1166,11 +1166,32 @@ const HOST_CASES = [
       await host.clear();
 
       await host.until(() => document.__jbotciMeksoController === true, null, "formula controller");
+      const equals = formulas.filter({ has: host.page.locator('math mo:text-is("=")') });
+      assert.equal(await equals.count(), 2);
+      for (const sign of await equals.all()) {
+        assert.equal(await sign.getAttribute("aria-label"), "=");
+        await sign.hover();
+        await sign.click();
+        const words = host.page.locator('.mekso-popup:not([hidden]) .mekso-pane[data-mekso-tab="lojban"]');
+        assert.equal((await words.textContent()).trim(), "du");
+        await sign.click();
+        assert.deepEqual(await sign.evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node.querySelector("mo"));
+          return window.__copyRange(range);
+        }), { prevented: true, text: "=" });
+      }
+      await host.clear();
+      checkFound(await host.find("="), "find equality signs", { count: 2, wholeMarks: true });
+      await host.clear();
       // Each formula sits on the text baseline with no vertical scroll range.
       for (const scroll of await formulas.evaluateAll((nodes) => nodes.map((node) => [node.scrollHeight, node.clientHeight]))) {
         assert.ok(scroll[0] <= scroll[1], JSON.stringify(scroll));
       }
-      const formula = formulas.first();
+      const quadratic = "𝑎 × (𝑥²) + 𝑏 × 𝑥 + 𝑐";
+      const formulaIndex = await formulas.evaluateAll((nodes, text) => nodes.findIndex((node) => node.dataset.meksoLinear === text), quadratic);
+      assert.ok(formulaIndex >= 0);
+      const formula = formulas.nth(formulaIndex);
       const state = (index) =>
         host.page.evaluate((index) => {
           const formula = document.querySelectorAll("#gentufa-text-output .mekso-formula")[index];
@@ -1188,15 +1209,15 @@ const HOST_CASES = [
       await formula.hover();
       await formula.focus();
       await new Promise((resolve) => setTimeout(resolve, 400));
-      await closed(0);
+      await closed(formulaIndex);
       // Enter opens the popup on the first tab of the page load, Lojban, and
       // leaving with pointer and focus keeps it open.
       await formula.press("Enter");
-      assert.deepEqual(await state(0), { open: true, expanded: "true", tab: "lojban", shown: ["lojban"] });
+      assert.deepEqual(await state(formulaIndex), { open: true, expanded: "true", tab: "lojban", shown: ["lojban"] });
       await host.page.locator(".page-find-input").focus();
       await host.page.mouse.move(0, 0);
       await new Promise((resolve) => setTimeout(resolve, 400));
-      assert.equal((await state(0)).open, true);
+      assert.equal((await state(formulaIndex)).open, true);
       // Tab goes from the formula to the current tab, and the arrows switch
       // tabs and wrap around.
       await formula.focus();
@@ -1205,7 +1226,7 @@ const HOST_CASES = [
       for (const [key, tab] of [["ArrowRight", "linear"], ["ArrowRight", "markdown"], ["ArrowRight", "mathml"], ["ArrowRight", "lojban"], ["ArrowLeft", "mathml"]]) {
         await host.page.keyboard.press(key);
         assert.equal(await active(), tab, key);
-        assert.deepEqual(await state(0), { open: true, expanded: "true", tab, shown: [tab] });
+        assert.deepEqual(await state(formulaIndex), { open: true, expanded: "true", tab, shown: [tab] });
       }
       // The MathML tab shows indented source.
       const mathml = await host.page.locator('.mekso-popup:not([hidden]) .mekso-pane[data-mekso-tab="mathml"]').textContent();
@@ -1213,13 +1234,13 @@ const HOST_CASES = [
       assert.ok(mathml.trimEnd().endsWith("\n</math>"), mathml);
       // Escape in the popup closes it and puts focus on the formula.
       await host.page.keyboard.press("Escape");
-      await closed(0);
+      await closed(formulaIndex);
       assert.equal(await formula.evaluate((node) => document.activeElement === node), true);
       // Enter closes an open popup too.
       await formula.press("Enter");
-      assert.equal((await state(0)).open, true);
+      assert.equal((await state(formulaIndex)).open, true);
       await formula.press("Enter");
-      await closed(0);
+      await closed(formulaIndex);
       // The popup opens on the tab used last, for any formula. A click on
       // another formula moves the popup there, and a press outside closes it.
       await formulas.nth(1).click();
@@ -1236,13 +1257,12 @@ const HOST_CASES = [
       await host.page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 8 });
       await host.page.mouse.up();
       assert.equal(await host.page.evaluate(() => !window.getSelection().isCollapsed), true, "the drag selects text");
-      await closed(0);
+      await closed(formulaIndex);
       await host.page.evaluate(() => window.getSelection().removeAllRanges());
       await host.page.mouse.move(0, 0);
 
       // Ctrl+C on a selection of just the exponent copies the whole formula
       // as linear text, with or without Find marks.
-      const quadratic = "𝑎 × (𝑥²) + 𝑏 × 𝑥 + 𝑐";
       assert.equal(await formula.getAttribute("data-mekso-linear"), quadratic);
       await host.page.evaluate(() => {
         window.addEventListener("copy", (event) => {
@@ -1254,7 +1274,8 @@ const HOST_CASES = [
           window.__copyRecord = undefined;
           // Ctrl+C in a focused field copies that field, so focus leaves it.
           document.activeElement?.blur();
-          const exponent = document.querySelector("#gentufa-text-output .mekso-formula msup mn:last-child").firstChild;
+          const expression = Array.from(document.querySelectorAll("#gentufa-text-output .mekso-formula")).find((node) => node.dataset.meksoLinear === "𝑎 × (𝑥²) + 𝑏 × 𝑥 + 𝑐");
+          const exponent = expression.querySelector("msup mn:last-child").firstChild;
           const range = document.createRange();
           range.setStart(exponent, 0);
           range.setEnd(exponent, exponent.length);
@@ -1285,7 +1306,7 @@ const HOST_CASES = [
       await host.page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
       await host.until(() => {
         const formulas = Array.from(document.querySelectorAll(".mekso-formula"));
-        return formulas.length === 4 && formulas.every((formula) => !formula.querySelector("math") && formula.textContent === formula.dataset.meksoLinear);
+        return formulas.length === 6 && formulas.every((formula) => !formula.querySelector("math") && formula.textContent === formula.dataset.meksoLinear);
       }, null, "forced linear MathML fallback");
       await host.page.evaluate(() => {
         Element.prototype.getBoundingClientRect = window.__originalBoundingClientRect;
@@ -1294,7 +1315,7 @@ const HOST_CASES = [
       // whole formula too.
       assert.deepEqual(
         await host.page.evaluate(() => {
-          const text = document.querySelector("#gentufa-text-output .mekso-formula .mekso-math").firstChild;
+          const text = Array.from(document.querySelectorAll("#gentufa-text-output .mekso-formula")).find((node) => node.dataset.meksoLinear === "𝑎 × (𝑥²) + 𝑏 × 𝑥 + 𝑐").querySelector(".mekso-math").firstChild;
           const range = document.createRange();
           range.setStart(text, 1);
           range.setEnd(text, 2);
@@ -1963,29 +1984,31 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
   };
   const lojbanCopy = (page, index) =>
     page.locator("#gentufa-text-output .mekso-popup").nth(index).locator('.mekso-pane[data-mekso-tab="lojban"] .mekso-copy');
-  // Formula 4 of the quadratic stands for these words, as plain writes them.
+  // The solution formula stands for these words, as plain writes them.
   const fourthWords =
     "veĭ va'a by ku'e su'i ja vu'u fe'a veĭ by bi'e te'a re vu'u vo bi'e pi'i .a bu bi'e pi'i cy ve'o ku'e ve'o fe'i re bi'e pi'i .a bu";
   try {
     await t.test("an open popup follows 520, 900 and 390 px", async () => {
       await withHost(520, "gentufa-mekso-quadratic", async (page, host) => {
-        const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
+        const index = await page.locator("#gentufa-text-output .mekso-formula").evaluateAll((nodes) => nodes.findIndex((node) => node.dataset.meksoLinear.includes("√")));
+        assert.ok(index >= 0);
+        const formula = page.locator("#gentufa-text-output .mekso-formula").nth(index);
         await formula.focus();
         await formula.press("Enter");
         await frames(page);
-        placed(await box(page, 3), "520");
+        placed(await box(page, index), "520");
         await resize(page, 900);
-        placed(await box(page, 3), "900");
+        placed(await box(page, index), "900");
         await resize(page, 390);
-        const narrow = await box(page, 3);
+        const narrow = await box(page, index);
         placed(narrow, "390");
         assert.equal(narrow.expanded, "true");
-        assert.deepEqual(await reachable(page, 3), { first: "veĭ", last: "bu", reachable: [true, true, true] });
+        assert.deepEqual(await reachable(page, index), { first: "veĭ", last: "bu", reachable: [true, true, true] });
         await stubClipboard(page);
-        await lojbanCopy(page, 3).click();
+        await lojbanCopy(page, index).click();
         await host.until(() => window.__copied !== undefined, null, "Copy");
         assert.equal(await page.evaluate(() => window.__copied), fourthWords);
-        assert.equal((await box(page, 3)).open, true);
+        assert.equal((await box(page, index)).open, true);
       });
     });
 
@@ -2010,6 +2033,8 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
     for (const fallback of [false, true]) {
       await t.test(`Escape after a reflow with Find keeps the popup closed${fallback ? " in the linear fallback" : ""}`, async () => {
         await withHost(520, "gentufa-mekso-quadratic", async (page, host) => {
+          const index = await page.locator("#gentufa-text-output .mekso-formula").evaluateAll((nodes) => nodes.findIndex((node) => node.dataset.meksoLinear.includes("√")));
+          assert.ok(index >= 0);
           if (fallback) {
             await page.evaluate(() => window.__host.set_gentufa_view("blocks", "plain", false));
             await host.settle();
@@ -2025,27 +2050,27 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
             await page.evaluate(() => window.__host.set_gentufa_view("blocks", "mekso", false));
             await host.until(() => {
               const formulas = Array.from(document.querySelectorAll(".mekso-formula"));
-              return formulas.length === 4 && formulas.every((formula) => !formula.querySelector("math") && formula.textContent === formula.dataset.meksoLinear);
+              return formulas.length === 6 && formulas.every((formula) => !formula.querySelector("math") && formula.textContent === formula.dataset.meksoLinear);
             }, null, "forced linear MathML fallback");
             await page.evaluate(() => {
               Element.prototype.getBoundingClientRect = window.__originalBoundingClientRect;
             });
           }
-          const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
+          const formula = page.locator("#gentufa-text-output .mekso-formula").nth(index);
           await formula.focus();
           await formula.press("Enter");
-          assert.equal((await box(page, 3)).open, true);
+          assert.equal((await box(page, index)).open, true);
           // Find marks reflow the text while the popup is open.
           checkFound(await host.find("𝑏"), "find while the popup is open", { wholeMarks: true });
           await resize(page, 900);
-          placed(await box(page, 3), "reflow with Find");
-          await lojbanCopy(page, 3).focus();
+          placed(await box(page, index), "reflow with Find");
+          await lojbanCopy(page, index).focus();
           await page.keyboard.press("Escape");
           const focused = () => formula.evaluate((node) => document.activeElement === node);
           assert.equal(await focused(), true);
           await resize(page, 390);
           await new Promise((resolve) => setTimeout(resolve, 400));
-          assert.deepEqual(await box(page, 3).then(({ open, expanded }) => ({ open, expanded })), { open: false, expanded: "false" });
+          assert.deepEqual(await box(page, index).then(({ open, expanded }) => ({ open, expanded })), { open: false, expanded: "false" });
           assert.equal(await focused(), true);
           await host.clear();
         });
@@ -2054,8 +2079,10 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
 
     await t.test("a new popup element for the open pair shows the tab used last", async () => {
       await withHost(900, "gentufa-mekso-quadratic", async (page, host) => {
-        await page.locator("#gentufa-text-output .mekso-formula").nth(3).click();
-        const popup = page.locator("#gentufa-text-output .mekso-popup").nth(3);
+        const index = await page.locator("#gentufa-text-output .mekso-formula").evaluateAll((nodes) => nodes.findIndex((node) => node.dataset.meksoLinear.includes("√")));
+        assert.ok(index >= 0);
+        await page.locator("#gentufa-text-output .mekso-formula").nth(index).click();
+        const popup = page.locator("#gentufa-text-output .mekso-popup").nth(index);
         await popup.locator('.mekso-tab[data-mekso-tab="markdown"]').click();
         // Find marks give the formula a new element, but no render of this
         // host gives the popup one. So the test puts a new popup element in
@@ -2086,7 +2113,7 @@ test(`${engine}: an open formula popup stays inside the viewport when the width 
             .map((pane) => pane.dataset.meksoTab),
         }));
         assert.deepEqual(state, { fresh: true, open: true, selected: ["markdown"], shown: ["markdown"] });
-        assert.equal((await box(page, 3)).expanded, "true");
+        assert.equal((await box(page, index)).expanded, "true");
       });
     });
 

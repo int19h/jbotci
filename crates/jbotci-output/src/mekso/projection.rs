@@ -439,6 +439,8 @@ struct Frame {
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryRole {
+    Bridi,
+    PlainBridi,
     Mekso,
     NumberWords,
     LetterString,
@@ -494,6 +496,10 @@ impl Attempt {
 #[invariant(true)]
 struct Projection<'o> {
     occurrences: &'o [PlainOccurrence],
+    /// Token selected by the enclosing simple identity bridi.
+    identity_token: Option<*const Token>,
+    /// Whether the enclosing sentence or connection supplies places.
+    shared_places: bool,
     /// `next_words[index]` is the first occurrence at or after `index` that
     /// is not a supplied terminator, or the occurrence count.
     next_words: Vec<usize>,
@@ -593,6 +599,8 @@ impl<'o> Projection<'o> {
         }
         Self {
             occurrences,
+            identity_token: None,
+            shared_places: false,
             next_words,
             unsafe_before,
             cursor: 0,
@@ -1719,7 +1727,621 @@ impl<'tree> model::TreeWalker<'tree> for SimpleLetterName {
     }
 }
 
+/// A boundary or predicate word with no indicators, emphasis or free modifiers.
+#[requires(true)]
+#[ensures(true)]
+fn plain_token<F>(token: &jbotci_syntax::tree::WithFreeModifiers<Token, F>, word: Cmavo) -> bool {
+    token.free_modifiers.is_empty()
+        && matches!(
+            token.value.as_indicators().as_data(),
+            WithIndicatorsData::Plain(_)
+        )
+        && token.value.cmavo() == Some(word)
+}
+
+/// A term that is exactly one unmodified `li` phrase.
+#[requires(true)]
+#[ensures(true)]
+fn plain_number_term(term: &model::TermSyntax) -> bool {
+    let model::TermSyntax::SumtiTerm(term) = term else {
+        return false;
+    };
+    let sumti = &term.0;
+    let grouped = &sumti.base_sumti;
+    let afterthought = &grouped.leading_sumti;
+    let bound = &afterthought.leading_sumti;
+    if sumti.vuho_attachment.is_some()
+        || grouped.grouped_tail.is_some()
+        || !afterthought.continuations.is_empty()
+        || bound.bound_tail.is_some()
+    {
+        return false;
+    }
+    let model::SumtiForethoughtSyntax::SimpleSumti(simple) = &*bound.leading_sumti else {
+        return false;
+    };
+    if simple.relative_clauses.is_some() {
+        return false;
+    }
+    let model::SumtiAtomSyntax::SumtiBase(base) = &*simple.base_sumti else {
+        return false;
+    };
+    let model::SumtiBaseSyntax::NumberSumti(number) = &**base else {
+        return false;
+    };
+    plain_token(&number.li, Cmavo::Li)
+        && number
+            .loho
+            .as_ref()
+            .is_none_or(|loho| plain_token(loho, Cmavo::Loho))
+}
+
+/// The only selbri eligible for an identity sign: one unmodified `du`.
+#[requires(true)]
+#[ensures(ret.is_none_or(|token| token.cmavo() == Some(Cmavo::Du)))]
+fn plain_identity_token(selbri: &model::SelbriSyntax) -> Option<&Token> {
+    let model::SelbriSyntax::UntaggedSelbri(selbri) = selbri else {
+        return None;
+    };
+    let model::UntaggedSelbriSyntax::CoSelbri(selbri) = &**selbri else {
+        return None;
+    };
+    let model::CoSelbriSyntax {
+        leading_selbri,
+        co_tail,
+    } = &**selbri;
+    let model::TanruSelbriSyntax {
+        first_selbri,
+        additional_selbri,
+    } = &**leading_selbri;
+    if co_tail.is_some() || !additional_selbri.is_empty() {
+        return None;
+    }
+    let model::ConnectedSelbriSyntax {
+        leading_selbri,
+        continuations,
+    } = &**first_selbri;
+    let model::BoundSelbriSyntax {
+        leading_selbri,
+        bo_tail,
+    } = &**leading_selbri;
+    if !continuations.is_empty() || bo_tail.is_some() {
+        return None;
+    }
+    let model::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) = &**leading_selbri else {
+        return None;
+    };
+    let model::PlainBoTanruUnitSyntax {
+        leading_unit,
+        bo_tail,
+    } = &**unit;
+    if bo_tail.is_some() {
+        return None;
+    }
+    let model::TanruUnitSyntax { base, assignments } = &**leading_unit;
+    let model::LinkedTanruUnitSyntax { base, linkargs } = &**base;
+    let model::TanruUnitAtomSyntax { conversions, base } = &**base;
+    if !assignments.is_empty() || linkargs.is_some() || !conversions.is_empty() {
+        return None;
+    }
+    let model::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(word) = &**base else {
+        return None;
+    };
+    plain_token(&word.0, Cmavo::Du).then_some(&word.0.value)
+}
+
+/// Match an ordinary bridi with one `li` term on each side.
+#[requires(true)]
+#[ensures(ret.is_none_or(|token| token.cmavo() == Some(Cmavo::Du)))]
+fn identity_bridi(node: &model::BridiSyntax) -> Option<&Token> {
+    let model::BridiSyntax::BridiWithLeadingTerms(bridi) = node else {
+        return None;
+    };
+    identity_leading_bridi(bridi)
+}
+
+#[requires(true)]
+#[ensures(ret.is_none_or(|token| token.cmavo() == Some(Cmavo::Du)))]
+fn identity_leading_bridi(bridi: &model::BridiWithLeadingTermsSyntax) -> Option<&Token> {
+    if bridi.leading_terms.len() != 1 || !plain_number_term(&bridi.leading_terms[0]) {
+        return None;
+    }
+    let model::SentenceBridiTailSyntax::BridiTailWithPossibleTailTerms(tail) = &*bridi.bridi_tail
+    else {
+        return None;
+    };
+    if tail.ke_continuation.is_some() || !tail.first.0.links.is_empty() {
+        return None;
+    }
+    let grouped = &tail.first.0.first;
+    if grouped.bo_continuation.is_some() || grouped.cu.is_some() {
+        return None;
+    }
+    let model::SimpleBridiTailSyntax::SelbriSimpleBridiTail(simple) = &*grouped.first else {
+        return None;
+    };
+    if simple.terms.len() != 1 || !plain_number_term(&simple.terms[0]) {
+        return None;
+    }
+    plain_identity_token(&simple.selbri)
+}
+
 impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi(&mut self, node: &'tree model::BridiSyntax) {
+        if self.mode != Mode::Plain {
+            return model::walk::bridi(self, node);
+        }
+        let previous = self.identity_token;
+        let inherited = std::mem::take(&mut self.shared_places);
+        self.identity_token = (!inherited)
+            .then(|| identity_bridi(node))
+            .flatten()
+            .map(std::ptr::from_ref);
+        self.shared_places = inherited;
+        model::walk::bridi(self, node);
+        self.shared_places = false;
+        self.identity_token = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_plain_bridi(&mut self, node: &'tree model::PlainBridiSyntax) {
+        let previous = self.identity_token;
+        if self.mode == Mode::Plain {
+            self.identity_token = match node {
+                model::PlainBridiSyntax::BridiWithLeadingTerms(bridi) if !self.shared_places => {
+                    identity_leading_bridi(bridi).map(std::ptr::from_ref)
+                }
+                _ => None,
+            };
+        }
+        model::walk::plain_bridi(self, node);
+        self.identity_token = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_with_leading_terms(&mut self, node: &'tree model::BridiWithLeadingTermsSyntax) {
+        let _ = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.leading_terms, self);
+        model::TreeWalkable::walk_with(&node.cu, self);
+        self.shared_places = true;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bare_cu_bridi(&mut self, node: &'tree model::BareCuBridiSyntax) {
+        let inherited = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.cu, self);
+        self.shared_places = inherited;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_trailed_bridi(&mut self, node: &'tree model::ExpTrailedBridiSyntax) {
+        let inherited = std::mem::take(&mut self.shared_places);
+        self.shared_places = inherited;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.trailers, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_selbri_simple_bridi_tail(&mut self, node: &'tree model::SelbriSimpleBridiTailSyntax) {
+        let _ = std::mem::take(&mut self.shared_places);
+        model::walk::selbri_simple_bridi_tail(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_selbri_simple_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree model::SelbriSimpleBridiTailWithoutTailTermsSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.shared_places);
+        model::walk::selbri_simple_bridi_tail_without_tail_terms(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_prefixed_simple_bridi_tail(
+        &mut self,
+        node: &'tree model::ExpPrefixedSimpleBridiTailSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.shared_places);
+        model::walk::exp_prefixed_simple_bridi_tail(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_prefixed_simple_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree model::ExpPrefixedSimpleBridiTailWithoutTailTermsSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.shared_places);
+        model::walk::exp_prefixed_simple_bridi_tail_without_tail_terms(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_forethought_bridi_connection(
+        &mut self,
+        node: &'tree model::ForethoughtBridiConnectionSyntax,
+    ) {
+        let inherited = std::mem::take(&mut self.shared_places);
+        self.shared_places = inherited;
+        model::walk::forethought_bridi_connection(self, node);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_direct_forethought_bridi_connection(
+        &mut self,
+        node: &'tree model::DirectForethoughtBridiConnectionSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places) || !node.tail_terms.is_empty();
+        model::TreeWalkable::walk_with(&node.gek, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first_branch, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.tail_terms, self);
+        model::TreeWalkable::walk_with(&node.vau, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_forethought_bridi_branch(&mut self, node: &'tree model::ForethoughtBridiBranchSyntax) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.gik, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.branch, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_prenex_subbridi(&mut self, node: &'tree model::PrenexSubbridiSyntax) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.prenex_terms, self);
+        model::TreeWalkable::walk_with(&node.zohu, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.inner_subbridi, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_grouped_forethought_bridi_connection(
+        &mut self,
+        node: &'tree model::GroupedForethoughtBridiConnectionSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.tense_modals, self);
+        model::TreeWalkable::walk_with(&node.ke, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.inner, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.kehe, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_negated_forethought_bridi_connection(
+        &mut self,
+        node: &'tree model::NegatedForethoughtBridiConnectionSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.na, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.inner, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_direct_forethought_bridi_connection_without_tail_terms(
+        &mut self,
+        node: &'tree model::DirectForethoughtBridiConnectionWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.gek, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first_branch, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.vau, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_grouped_forethought_bridi_connection_without_tail_terms(
+        &mut self,
+        node: &'tree model::GroupedForethoughtBridiConnectionWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.tense_modals, self);
+        model::TreeWalkable::walk_with(&node.ke, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.inner, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.kehe, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_negated_forethought_bridi_connection_without_tail_terms(
+        &mut self,
+        node: &'tree model::NegatedForethoughtBridiConnectionWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.na, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.inner, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_connected_bridi_tail(
+        &mut self,
+        node: &'tree model::ExpIntervalConnectedBridiTailSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first_joint, self);
+        self.shared_places = false;
+        for joint in &node.further_joints {
+            self.shared_places = shared;
+            model::TreeWalkable::walk_with(joint, self);
+        }
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_bo_bridi_tail_joint(
+        &mut self,
+        node: &'tree model::ExpIntervalBoBridiTailJointSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        model::TreeWalkable::walk_with(&node.tense_modal, self);
+        model::TreeWalkable::walk_with(&node.bo, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_ke_bridi_tail_joint(
+        &mut self,
+        node: &'tree model::ExpIntervalKeBridiTailJointSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        model::TreeWalkable::walk_with(&node.tense_modal, self);
+        model::TreeWalkable::walk_with(&node.ke, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.kehe, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_flat_bridi_tail_joint(
+        &mut self,
+        node: &'tree model::ExpIntervalFlatBridiTailJointSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_bo_led_bridi_tail_joints(
+        &mut self,
+        node: &'tree model::ExpIntervalBoLedBridiTailJointsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bo_joint, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.ke_joint, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_with_possible_tail_terms(
+        &mut self,
+        node: &'tree model::BridiTailWithPossibleTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places)
+            || node
+                .ke_continuation
+                .as_ref()
+                .is_some_and(|joint| !joint.tail_terms.is_empty());
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.ke_continuation, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree model::BridiTailWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places)
+            || node
+                .ke_continuation
+                .as_ref()
+                .is_some_and(|joint| !joint.tail_terms.is_empty());
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.ke_continuation, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_afterthought_bridi_tail(&mut self, node: &'tree model::AfterthoughtBridiTailSyntax) {
+        let inherited = std::mem::take(&mut self.shared_places);
+        let last_shared = node
+            .0
+            .links
+            .iter()
+            .rposition(|joint| !joint.tail_terms.is_empty());
+        self.shared_places = inherited || last_shared.is_some();
+        model::TreeWalkable::walk_with(&node.0.first, self);
+        for (index, link) in node.0.links.iter().enumerate() {
+            self.shared_places = inherited || last_shared.is_some_and(|last| index <= last);
+            model::TreeWalkable::walk_with(link, self);
+        }
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_continuation(&mut self, node: &'tree model::BridiTailContinuationSyntax) {
+        let inherited = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        self.shared_places = inherited;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.tail_terms, self);
+        model::TreeWalkable::walk_with(&node.vau, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_gihek_bridi_tail_ke_continuation(
+        &mut self,
+        node: &'tree model::GihekBridiTailKeContinuationSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        model::TreeWalkable::walk_with(&node.tense_modal, self);
+        model::TreeWalkable::walk_with(&node.ke, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.kehe, self);
+        model::TreeWalkable::walk_with(&node.tail_terms, self);
+        model::TreeWalkable::walk_with(&node.vau, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_bo_joint(&mut self, node: &'tree model::BridiTailBoJointSyntax) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        model::TreeWalkable::walk_with(&node.tense_modal, self);
+        model::TreeWalkable::walk_with(&node.bo, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+        model::TreeWalkable::walk_with(&node.tail_terms, self);
+        model::TreeWalkable::walk_with(&node.vau, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bo_grouped_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree model::BoGroupedBridiTailWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.cu, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bo_continuation, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_bo_joint_without_tail_terms(
+        &mut self,
+        node: &'tree model::BridiTailBoJointWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        model::TreeWalkable::walk_with(&node.tense_modal, self);
+        model::TreeWalkable::walk_with(&node.bo, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_continuation_without_tail_terms(
+        &mut self,
+        node: &'tree model::BridiTailContinuationWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        model::TreeWalkable::walk_with(&node.connective, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_afterthought_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree model::AfterthoughtBridiTailWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.shared_places);
+        let chain = &node.0;
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&chain.first, self);
+        for link in &chain.links {
+            self.shared_places = shared;
+            model::TreeWalkable::walk_with(link, self);
+        }
+        self.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bo_grouped_bridi_tail(&mut self, node: &'tree model::BoGroupedBridiTailSyntax) {
+        let shared = std::mem::take(&mut self.shared_places)
+            || node
+                .bo_continuation
+                .as_ref()
+                .is_some_and(|joint| !joint.tail_terms.is_empty());
+        model::TreeWalkable::walk_with(&node.cu, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.first, self);
+        self.shared_places = shared;
+        model::TreeWalkable::walk_with(&node.bo_continuation, self);
+        self.shared_places = false;
+    }
+
     #[requires(true)]
     #[ensures(self.error.is_some() || self.abandoned() || self.cursor > old(self.cursor))]
     fn walk_atom(&mut self, atom: model::AtomRef<'tree>) {
@@ -1729,7 +2351,25 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             self.work.tokens += 1;
         }
         match self.mode {
-            Mode::Plain => self.advance(),
+            Mode::Plain => {
+                if self.identity_token == Some(std::ptr::from_ref(token))
+                    && !self.in_source_order()
+                    && let Some(start) = self.next_word()
+                    && self.range_is_safe(start, start + 1)
+                {
+                    let end = start + 1;
+                    let words = new!(WordSpan { start, end });
+                    self.formulas.insert(
+                        start,
+                        new!(PlannedFormula {
+                            start,
+                            end,
+                            expression: operator_symbol("=", words),
+                        }),
+                    );
+                }
+                self.advance();
+            }
             Mode::Build if self.abandoned() => {}
             Mode::Build => self.advance_token(token),
         }
@@ -3313,9 +3953,23 @@ impl RecoveredRoles {
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredRoles {
     #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_bridi(&mut self, node: &'tree recovered::BridiSyntax) {
+        self.record(EntryRole::Bridi, |this| recovered::walk::bridi(this, node));
+    }
+
+    #[requires(true)]
     #[ensures(self.items == old(self.items) + 1)]
     fn walk_recovered_error(&mut self, _item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
         self.items += 1;
+    }
+
+    #[requires(true)]
+    #[ensures(self.records.len() > old(self.records.len()))]
+    fn walk_plain_bridi(&mut self, node: &'tree recovered::PlainBridiSyntax) {
+        self.record(EntryRole::PlainBridi, |this| {
+            recovered::walk::plain_bridi(this, node)
+        });
     }
 
     #[requires(true)]
@@ -3570,6 +4224,8 @@ macro_rules! recovered_mekso_node {
     };
 }
 
+recovered_mekso_node!(BridiSyntax);
+recovered_mekso_node!(PlainBridiSyntax);
 recovered_mekso_node!(MeksoSyntax);
 recovered_mekso_node!(NumberWordsSyntax);
 recovered_mekso_node!(LetterStringSyntax);
@@ -3585,6 +4241,539 @@ recovered_mekso_node!(AtomicMeksoOperatorSyntax);
 recovered_mekso_node!(ExpMex2Syntax);
 
 impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi(&mut self, node: &'tree recovered::BridiSyntax) {
+        let inherited = std::mem::take(&mut self.inner.shared_places);
+        self.inner.shared_places = inherited;
+        self.visit(EntryRole::Bridi, node, |this| {
+            recovered::walk::bridi(this, node)
+        });
+        self.inner.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_plain_bridi(&mut self, node: &'tree recovered::PlainBridiSyntax) {
+        self.visit(EntryRole::PlainBridi, node, |this| {
+            recovered::walk::plain_bridi(this, node)
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_with_leading_terms(
+        &mut self,
+        node: &'tree recovered::BridiWithLeadingTermsSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.leading_terms, self);
+        recovered::TreeWalkable::walk_with(&node.cu, self);
+        self.inner.shared_places = true;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bare_cu_bridi(&mut self, node: &'tree recovered::BareCuBridiSyntax) {
+        let inherited = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.cu, self);
+        self.inner.shared_places = inherited;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_trailed_bridi(&mut self, node: &'tree recovered::ExpTrailedBridiSyntax) {
+        let inherited = std::mem::take(&mut self.inner.shared_places);
+        self.inner.shared_places = inherited;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailers, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_selbri_simple_bridi_tail(
+        &mut self,
+        node: &'tree recovered::SelbriSimpleBridiTailSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.inner.shared_places);
+        recovered::walk::selbri_simple_bridi_tail(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_selbri_simple_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::SelbriSimpleBridiTailWithoutTailTermsSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.inner.shared_places);
+        recovered::walk::selbri_simple_bridi_tail_without_tail_terms(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_prefixed_simple_bridi_tail(
+        &mut self,
+        node: &'tree recovered::ExpPrefixedSimpleBridiTailSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.inner.shared_places);
+        recovered::walk::exp_prefixed_simple_bridi_tail(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_prefixed_simple_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::ExpPrefixedSimpleBridiTailWithoutTailTermsSyntax,
+    ) {
+        let _ = std::mem::take(&mut self.inner.shared_places);
+        recovered::walk::exp_prefixed_simple_bridi_tail_without_tail_terms(self, node);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_forethought_bridi_connection(
+        &mut self,
+        node: &'tree recovered::ForethoughtBridiConnectionSyntax,
+    ) {
+        let inherited = std::mem::take(&mut self.inner.shared_places);
+        self.inner.shared_places = inherited;
+        recovered::walk::forethought_bridi_connection(self, node);
+        self.inner.shared_places = false;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_direct_forethought_bridi_connection(
+        &mut self,
+        node: &'tree recovered::DirectForethoughtBridiConnectionSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places)
+            || !node.tail_terms.is_clean()
+            || !node.tail_terms.payload().is_empty();
+        recovered::TreeWalkable::walk_with(&node.gek, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first_branch, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.tail_terms, self);
+        recovered::TreeWalkable::walk_with(&node.vau, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_forethought_bridi_branch(
+        &mut self,
+        node: &'tree recovered::ForethoughtBridiBranchSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.gik, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.branch, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_prenex_subbridi(&mut self, node: &'tree recovered::PrenexSubbridiSyntax) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.prenex_terms, self);
+        recovered::TreeWalkable::walk_with(&node.zohu, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.inner_subbridi, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_grouped_forethought_bridi_connection(
+        &mut self,
+        node: &'tree recovered::GroupedForethoughtBridiConnectionSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.tense_modals, self);
+        recovered::TreeWalkable::walk_with(&node.ke, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.inner, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.kehe, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_negated_forethought_bridi_connection(
+        &mut self,
+        node: &'tree recovered::NegatedForethoughtBridiConnectionSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.na, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.inner, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_direct_forethought_bridi_connection_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::DirectForethoughtBridiConnectionWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.gek, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first_branch, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.vau, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_grouped_forethought_bridi_connection_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::GroupedForethoughtBridiConnectionWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.tense_modals, self);
+        recovered::TreeWalkable::walk_with(&node.ke, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.inner, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.kehe, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_negated_forethought_bridi_connection_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::NegatedForethoughtBridiConnectionWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.na, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.inner, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_connected_bridi_tail(
+        &mut self,
+        node: &'tree recovered::ExpIntervalConnectedBridiTailSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first_joint, self);
+        self.inner.shared_places = false;
+        for error in node.further_joints.prefix() {
+            recovered::TreeWalker::walk_recovered_error(self, error.item());
+        }
+        for joint in node.further_joints.payload() {
+            self.inner.shared_places = shared;
+            recovered::TreeWalkable::walk_with(joint, self);
+        }
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_bo_bridi_tail_joint(
+        &mut self,
+        node: &'tree recovered::ExpIntervalBoBridiTailJointSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        recovered::TreeWalkable::walk_with(&node.tense_modal, self);
+        recovered::TreeWalkable::walk_with(&node.bo, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_ke_bridi_tail_joint(
+        &mut self,
+        node: &'tree recovered::ExpIntervalKeBridiTailJointSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        recovered::TreeWalkable::walk_with(&node.tense_modal, self);
+        recovered::TreeWalkable::walk_with(&node.ke, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.kehe, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_flat_bridi_tail_joint(
+        &mut self,
+        node: &'tree recovered::ExpIntervalFlatBridiTailJointSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_exp_interval_bo_led_bridi_tail_joints(
+        &mut self,
+        node: &'tree recovered::ExpIntervalBoLedBridiTailJointsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bo_joint, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.ke_joint, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_with_possible_tail_terms(
+        &mut self,
+        node: &'tree recovered::BridiTailWithPossibleTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places)
+            || node
+                .ke_continuation
+                .payload()
+                .as_ref()
+                .is_some_and(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.ke_continuation, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::BridiTailWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places)
+            || node
+                .ke_continuation
+                .payload()
+                .as_ref()
+                .is_some_and(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.ke_continuation, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_afterthought_bridi_tail(
+        &mut self,
+        node: &'tree recovered::AfterthoughtBridiTailSyntax,
+    ) {
+        let inherited = std::mem::take(&mut self.inner.shared_places);
+        let chain = &node.0;
+        for error in chain.prefix() {
+            recovered::TreeWalker::walk_recovered_error(self, error.item());
+        }
+        let chain = chain.payload();
+        let last_shared = chain.links.iter().rposition(|joint| match joint.as_ref() {
+            jbotci_tree::Recovered::Valid(joint) => {
+                !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+            }
+            jbotci_tree::Recovered::Error(_) => false,
+        });
+        self.inner.shared_places = inherited || last_shared.is_some();
+        recovered::TreeWalkable::walk_with(&chain.first, self);
+        for (index, link) in chain.links.iter().enumerate() {
+            self.inner.shared_places = inherited || last_shared.is_some_and(|last| index <= last);
+            recovered::TreeWalkable::walk_with(link, self);
+        }
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.1, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_continuation(
+        &mut self,
+        node: &'tree recovered::BridiTailContinuationSyntax,
+    ) {
+        let inherited = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        self.inner.shared_places = inherited;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.tail_terms, self);
+        recovered::TreeWalkable::walk_with(&node.vau, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_gihek_bridi_tail_ke_continuation(
+        &mut self,
+        node: &'tree recovered::GihekBridiTailKeContinuationSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        recovered::TreeWalkable::walk_with(&node.tense_modal, self);
+        recovered::TreeWalkable::walk_with(&node.ke, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.kehe, self);
+        recovered::TreeWalkable::walk_with(&node.tail_terms, self);
+        recovered::TreeWalkable::walk_with(&node.vau, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_bo_joint(&mut self, node: &'tree recovered::BridiTailBoJointSyntax) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        recovered::TreeWalkable::walk_with(&node.tense_modal, self);
+        recovered::TreeWalkable::walk_with(&node.bo, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.tail_terms, self);
+        recovered::TreeWalkable::walk_with(&node.vau, self);
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bo_grouped_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::BoGroupedBridiTailWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.cu, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bo_continuation, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_bo_joint_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::BridiTailBoJointWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        recovered::TreeWalkable::walk_with(&node.tense_modal, self);
+        recovered::TreeWalkable::walk_with(&node.bo, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_continuation_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::BridiTailContinuationWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        recovered::TreeWalkable::walk_with(&node.connective, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bridi_tail, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_afterthought_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::AfterthoughtBridiTailWithoutTailTermsSyntax,
+    ) {
+        let shared = std::mem::take(&mut self.inner.shared_places);
+        for error in node.0.prefix() {
+            recovered::TreeWalker::walk_recovered_error(self, error.item());
+        }
+        let chain = node.0.payload();
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&chain.first, self);
+        for link in &chain.links {
+            self.inner.shared_places = shared;
+            recovered::TreeWalkable::walk_with(link, self);
+        }
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.1, self);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bo_grouped_bridi_tail(&mut self, node: &'tree recovered::BoGroupedBridiTailSyntax) {
+        let shared = std::mem::take(&mut self.inner.shared_places)
+            || node
+                .bo_continuation
+                .payload()
+                .as_ref()
+                .is_some_and(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        recovered::TreeWalkable::walk_with(&node.cu, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.first, self);
+        self.inner.shared_places = shared;
+        recovered::TreeWalkable::walk_with(&node.bo_continuation, self);
+        self.inner.shared_places = false;
+        recovered::TreeWalkable::walk_with(&node.trailing, self);
+    }
     #[requires(true)]
     #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
     fn walk_sumti(&mut self, node: &'tree recovered::SumtiSyntax) {
@@ -5578,11 +6767,11 @@ mod tests {
             ("mi viska re lo ci prenu", "mi viska $`2`$ lo $`3`$ prenu"),
             (
                 "li ci su'i vo pi'i mu du li cimu",
-                "li $`(3+4) \\times 5`$ du li $`35`$",
+                "li $`(3+4) \\times 5`$ $`=`$ li $`35`$",
             ),
             (
                 "li ci su'i vo bi'e pi'i mu du li reci",
-                "li $`3+4 \\times 5`$ du li $`23`$",
+                "li $`3+4 \\times 5`$ $`=`$ li $`23`$",
             ),
             (
                 "li pa su'i re bi'e pi'i ci bi'e te'a vo",
@@ -5593,7 +6782,7 @@ mod tests {
             ("li ni'u re te'a ci", "li $`(-2)^{3}`$"),
             ("li fi'u ze su'i re fe'i mu", "li $`\\frac{1/7+2}{5}`$"),
             ("li so fe'a re", "li $`\\sqrt[2]{9}`$"),
-            ("li zy du li ma'o fy boi xy", "li $`z`$ du li $`f(x)`$"),
+            ("li zy du li ma'o fy boi xy", "li $`z`$ $`=`$ li $`f(x)`$"),
             ("li jo'i pa boi re te'u", "li $`[1,2]`$"),
             (
                 "li fu'a reboi ci pi'i voboi mu pi'i su'i",
@@ -5612,7 +6801,7 @@ mod tests {
             ("pa mai mi re roi klama", "$`1`$ mai mi $`2`$ roi klama"),
             (
                 "li xy boi xi ci du li xy boi xi pa su'i xy boi xi re",
-                "li $`x_{3}`$ du li $`x_{1}+x_{2}`$",
+                "li $`x_{3}`$ $`=`$ li $`x_{1}+x_{2}`$",
             ),
             ("pa ki'o re ci ki'o vo", "$`1\\,023\\,004`$"),
             (
@@ -5676,7 +6865,7 @@ mod tests {
             ("li re te'a ci bi'e te'a vo", "li $`2^{3^{4}}`$"),
             ("li re te'a ci te'a vo", "li $`(2^{3})^{4}`$"),
             ("me'o re su'i re du me'o vo", "me'o $`2+2`$ du me'o $`4`$"),
-            ("li re su'i re du li vo", "li $`2+2`$ du li $`4`$"),
+            ("li re su'i re du li vo", "li $`2+2`$ $`=`$ li $`4`$"),
             ("li re su'i pa lo'o", "li $`2+1`$ lo'o"),
             (
                 "vei re su'i ci ve'o prenu cu klama",
@@ -5786,6 +6975,328 @@ mod tests {
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("mekso projection")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_identity_between_number_phrases_is_a_formula() {
+        assert_eq!(render_linear("li pa du li re"), "li 1 = li 2");
+        assert_eq!(render("li pa du li re"), "li $`1`$ $`=`$ li $`2`$");
+        assert_eq!(
+            render_recovered("li pa du li re", false),
+            render("li pa du li re")
+        );
+        assert!(
+            formula_mathml("li pa du li re")
+                .iter()
+                .any(|formula| formula.contains("<mo>=</mo>"))
+        );
+        assert_eq!(render_linear("li pa lo'o du li re"), "li 1 lo'o = li 2");
+        let source = "li pa du li re";
+        let document = project(source, acceptance_options());
+        let original = document.runs.iter().find_map(|run| match run.as_data() {
+            data!(MeksoRun::Formula { original, expression })
+                if matches!(expression.as_data(), data!(MeksoExpr::Operator { text, .. }) if text == "=") => Some(original),
+            _ => None,
+        }).expect("identity formula");
+        assert_eq!(original.len(), 1);
+        let leaf = &original[0].leaves[0];
+        let range = leaf.range.as_ref().expect("source selection");
+        assert_eq!(&source[range.byte_start..range.byte_end], "du");
+        for source in [
+            "li pa na du li re",
+            "li pa du li re li ci",
+            "li pa se du li re",
+        ] {
+            assert!(render_linear(source).contains("du"), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_false_matches_keep_their_words() {
+        for source in [
+            "li pa na du li re",
+            "li pa se du li re",
+            "li pa pu du li re",
+            "fa li pa du fe li re",
+            "li pa du li re li ci",
+            "li pa li re du",
+            "me'o pa du li re",
+            "lo pa broda du li re",
+            "li pa poi broda ku'o du li re",
+            "li pa du broda li re",
+            "li pa du be li re bei li ci",
+            "li pa du je broda li re",
+            "li pa du li re gi'e broda",
+            "li pa du sei broda se'u li re",
+            "li pa du ui li re",
+            "li pa dunli li re",
+            "li pa mleca li re",
+            "li pa zmadu li re",
+            "li pa du'o li re",
+        ] {
+            assert!(!render_linear(source).contains('='), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn modified_identity_boundaries_and_bo_keep_words() {
+        for source in [
+            "li pa du bo dunli li re",
+            "li pa du bo broda li re",
+            "li pa du je bo broda li re",
+            "li re su'i re lo'o .ui du li vo",
+            "li pa du ba'e li re",
+        ] {
+            assert!(!render_linear(source).contains('='), "{source}");
+            let broken = format!("mi klama ku ku .i {source}");
+            assert!(
+                !render_recovered(&broken, false).contains("$`=`$"),
+                "{broken}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_scope_does_not_leak_into_independent_sentences() {
+        for (source, count) in [
+            (
+                "zmadu fa li xy gi'a mleca fa li xy vau li no gi'a ge li xy du li no gi li xy su'i pa du li pa",
+                2,
+            ),
+            (
+                "zmadu fa li xy gi'a mleca fa li xy vau li no gi'a ke ge li xy du li no gi li xy su'i pa du li pa ke'e",
+                2,
+            ),
+            (
+                "zmadu fa li xy gi'a mleca fa li xy vau li no gi'a ge li xy du li no gi li xy su'i pa du li pa vau vau gi'a zmadu vau li re",
+                0,
+            ),
+            ("mi djuno xoi li xy su'i pa du li re", 1),
+            ("djuno xoi li xy su'i pa du li re", 1),
+            ("mi djuno fi'oi li xy su'i pa du li re fi'au", 1),
+            ("ge mi djuno gi do djuno vau xoi li xy su'i pa du li re", 1),
+            (
+                "li xy ge li pa du li re gi li ci du li vo vau vau je .i li xy su'i pa du li re",
+                1,
+            ),
+            (
+                "ge li pa du li re gi li pa du li ci je .i li re du li re vau li vo",
+                1,
+            ),
+        ] {
+            assert_eq!(
+                render_linear(source).matches('=').count(),
+                count,
+                "{source}"
+            );
+            let damaged = format!("mi klama ku ku .i {source}");
+            assert_eq!(
+                render_recovered(&damaged, false).matches("$`=`$").count(),
+                count,
+                "{damaged}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_in_forethought_obeys_shared_places() {
+        for (source, count) in [
+            ("ganai li xy du li re gi li xy su'i re du li vo", 2),
+            ("ge li pa du li re gi li pa du li ci vau li vo", 0),
+            ("li vo ge li pa du li re gi li pa du li ci", 0),
+            (
+                "ge li pa du li re gi li pa du li ci gi'e broda vau li vo",
+                1,
+            ),
+            (
+                "ge li pa du li re gi'e broda vau li vo gi li pa du li ci",
+                1,
+            ),
+            (
+                "ge li pa du li re gi li pa du li ci gi'e bo broda vau li vo",
+                1,
+            ),
+            (
+                "ge li pa du li re gi li pa du li ci gi'e ke broda ke'e vau li vo",
+                0,
+            ),
+            (
+                "ge ge li pa du li re gi li pa du li ci gi li pa du li vo vau li mu",
+                0,
+            ),
+            (
+                "li vo ge ge li pa du li re gi li pa du li ci gi li pa du li vo",
+                0,
+            ),
+            ("li xy ge du li re gi du li ci", 0),
+            (
+                "li vo ge li pa du li re gi li pa du li ci bi'i ge li pa du li re gi li pa du li ci",
+                0,
+            ),
+            // The second `du` is part of an interval-joined tail, not a whole selbri.
+            (
+                "ge li pa du li re gi li pa du li ci bi'i ge li pa du li re gi li pa du li ci",
+                1,
+            ),
+            (
+                "li mu broda gi'e ge li pa du li re gi li pa du li ci vau li vo",
+                0,
+            ),
+            (
+                "ge mi djuno gi do djuno vau lo du'u li re su'i re du li vo kei",
+                1,
+            ),
+            ("ge to li pa du li re toi mi klama gi do cadzu", 1),
+            (
+                "li vo ge to li pa du li re toi li pa du li re gi li pa du li ci",
+                1,
+            ),
+            ("ge mi djuno gi do djuno vau lu li pa du li re li'u", 1),
+            (
+                "ge lo nu li pa du li re kei zo'u li pa du li re gi li pa du li ci vau li vo",
+                1,
+            ),
+        ] {
+            assert_eq!(
+                render_linear(source).matches('=').count(),
+                count,
+                "{source}"
+            );
+            let broken = format!("mi klama ku ku .i {source}");
+            assert_eq!(
+                render_recovered(&broken, false).matches("$`=`$").count(),
+                count,
+                "{broken}"
+            );
+        }
+        let damaged = "li vo ge li pa du li re gi li pa du li ci vau do'u";
+        assert_eq!(
+            render_recovered(damaged, false).matches("$`=`$").count(),
+            0,
+            "{damaged}"
+        );
+        for (damaged, expected) in [
+            ("ge li pa du li re gi li pa du li ci do'u vau li vo", 0),
+            ("ge li pa du li re gi li pa du li ci do'u", 1),
+        ] {
+            assert_eq!(
+                render_recovered(damaged, false).matches("$`=`$").count(),
+                expected,
+                "{damaged}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn forethought_identity_readings_remain_distinct() {
+        let mut seen = [
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        ];
+        for source in [
+            "ge li pa du li re gi li pa du li ci",
+            "ge li pa na du li re gi li pa du li ci",
+            "ge li pa du li re gi li pa du li ci vau li vo",
+        ] {
+            let document = project(source, acceptance_options());
+            let mut mathml = Vec::new();
+            crate::mekso::append_mekso_mathml(
+                &document,
+                crate::Indentation::compact(),
+                &mut mathml,
+            )
+            .unwrap();
+            for (set, reading) in seen.iter_mut().zip([
+                render(source),
+                render_linear(source),
+                String::from_utf8(mathml).unwrap(),
+            ]) {
+                assert!(set.insert(reading), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_in_nested_sentences() {
+        for source in [
+            "lo nu li pa du li re kei cu broda",
+            "lo poi li pa du li re ku'o broda cu klama",
+            "lo broda poi li pa du li re ku'o cu klama",
+            "lu li pa du li re li'u",
+            "mi klama .i li pa du li re",
+        ] {
+            assert!(render_linear(source).contains(" = "), "{source}");
+            assert_eq!(render_recovered(source, false), render(source), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_identity_survives_errors_outside_its_bridi() {
+        for source in [
+            "mi klama ku ku .i li pa du li re",
+            "li pa du li re .i mi klama ku ku",
+            "mi klama ku ku .i lo nu li pa du li re kei cu broda",
+            "mi klama ku ku .i lu li pa du li re li'u",
+            "lo nu li pa du li re kei cu broda do'u",
+            "lu li pa du li re li'u do'u",
+        ] {
+            let output = render_recovered(source, false);
+            assert!(output.contains("$`=`$"), "{source}: {output}");
+        }
+        // Recovery puts the unexpected word inside the right-hand number.
+        assert!(render_recovered("li pa du li re do'u", false).contains("du"));
+        assert!(render_recovered("li pa du li", false).contains("du"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_sentence_readings_are_distinct_and_damage_keeps_words() {
+        let mut seen = [
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        ];
+        for left in ["pa", "re"] {
+            for right in ["ci", "vo"] {
+                for predicate in ["du", "na du", "se du"] {
+                    let source = format!("li {left} {predicate} li {right}");
+                    let document = project(&source, acceptance_options());
+                    let mut mathml = Vec::new();
+                    crate::mekso::append_mekso_mathml(
+                        &document,
+                        crate::Indentation::compact(),
+                        &mut mathml,
+                    )
+                    .unwrap();
+                    for (set, reading) in seen.iter_mut().zip([
+                        render(&source),
+                        render_linear(&source),
+                        String::from_utf8(mathml).unwrap(),
+                    ]) {
+                        assert!(set.insert(reading.clone()), "duplicate {source}: {reading}");
+                    }
+                }
+            }
+        }
+        assert!(render_recovered("li pa du li", false).contains("du"));
     }
 
     /// The MathML output is one HTML fragment: the words are text with `&`,
@@ -7223,18 +8734,19 @@ mod tests {
                     format!("{first} {second}"),
                     format!("tei {first} {second} foi"),
                 ] {
-                    let source = format!("li {body}");
-                    let outputs = [
-                        render(&source),
-                        formula_mathml(&source).join(""),
-                        render_linear(&source),
-                    ];
-                    for (seen, output) in seen.iter_mut().zip(outputs) {
-                        if let Some(previous) = seen.insert(output.clone(), source.clone()) {
-                            assert_eq!(
-                                previous, source,
-                                "collision: {previous} and {source}: {output}"
-                            );
+                    for source in [format!("li {body}"), format!("li {body} du li pa")] {
+                        let outputs = [
+                            render(&source),
+                            formula_mathml(&source).join(""),
+                            render_linear(&source),
+                        ];
+                        for (seen, output) in seen.iter_mut().zip(outputs) {
+                            if let Some(previous) = seen.insert(output.clone(), source.clone()) {
+                                assert_eq!(
+                                    previous, source,
+                                    "collision: {previous} and {source}: {output}"
+                                );
+                            }
                         }
                     }
                 }
@@ -7834,7 +9346,7 @@ mod tests {
     #[ensures(true)]
     fn renders_the_quadratic_formula_acceptance_case() {
         let source = "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu";
-        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ du li $`0`$ gi li $`x`$ du li $`\\frac{\\left((-b)\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
+        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ $`=`$ li $`0`$ gi li $`x`$ $`=`$ li $`\\frac{\\left((-b)\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
         assert_eq!(render(source), expected);
     }
 
@@ -8044,17 +9556,17 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn tensor_contraction_keeps_each_index_and_the_separate_predicate() {
+    fn tensor_contraction_keeps_each_index_and_the_identity() {
         let source = "li si'i vei ge'o .ebu boi xi vei .ibu jy. ky. ve'o pi'i ge'o .ebu boi xi vei ky. ly. my. ve'o ve'o ky. vei pa bi'i ci ve'o du li vei ge'o dy. boi xi vei .ibu ly. ve'o pi'i ge'o dy. boi xi vei jy. my. ve'o ve'o vu'u vei ge'o dy. boi xi vei .ibu my. ve'o pi'i ge'o dy. boi xi vei jy. ly. ve'o ve'o";
         assert_eq!(
             render_linear(source),
-            "li ∑_(𝑘 ∈ 1 bi'i 3)(ε_(ijk) × ε_(klm)) du li (δ_(il) × δ_(jm)) − (δ_(im) × δ_(jl))"
+            "li ∑_(𝑘 ∈ 1 bi'i 3)(ε_(ijk) × ε_(klm)) = li (δ_(il) × δ_(jm)) − (δ_(im) × δ_(jl))"
         );
         assert_eq!(
             render(source),
-            r"li $`\sum_{k\in 1\;\text{bi'i}\;3}(ε_{(\mathrm{ijk})} \times ε_{(\mathrm{klm})})`$ du li $`(δ_{(\mathrm{il})} \times δ_{(\mathrm{jm})})-(δ_{(\mathrm{im})} \times δ_{(\mathrm{jl})})`$"
+            r"li $`\sum_{k\in 1\;\text{bi'i}\;3}(ε_{(\mathrm{ijk})} \times ε_{(\mathrm{klm})})`$ $`=`$ li $`(δ_{(\mathrm{il})} \times δ_{(\mathrm{jm})})-(δ_{(\mathrm{im})} \times δ_{(\mathrm{jl})})`$"
         );
-        assert_eq!(formula_outlines(source).len(), 2);
+        assert_eq!(formula_outlines(source).len(), 3);
     }
 
     #[test]
@@ -8136,7 +9648,7 @@ mod tests {
             render_linear(
                 "li si'i ky boi ky vei no bi'o ny du li pimu pi'i ny pi'i vei ny su'i pa"
             )
-            .starts_with("li ∑_(𝑘 ∈ 0 bi'o 𝑛)(𝑘) du li ")
+            .starts_with("li ∑_(𝑘 ∈ 0 bi'o 𝑛)(𝑘) = li ")
         );
         assert_eq!(
             linear_formula("li si'i xy. boi ky. boi ry. ku'e te'a re"),
@@ -9122,7 +10634,7 @@ mod tests {
         assert_eq!(cases, 151);
         assert_eq!(recovered, CLL_18_RECOVERED);
         assert_eq!(without_formula, CLL_18_WITHOUT_FORMULA);
-        assert_eq!(formulas, 205);
+        assert_eq!(formulas, 254);
     }
 
     /// One row per number, letter and call form that spec §2 names. Each
@@ -9414,6 +10926,55 @@ mod tests {
                 "{name}: {ratios:?}"
             );
             assert!(ratios[2] <= ratios[0] * 1.25, "{name}: {ratios:?}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_nested_bridi_cost_linear_work() {
+        for damaged in [false, true] {
+            for depth in [8usize, 16, 32] {
+                let mut source = "li pa du li re".to_owned();
+                for _ in 0..depth {
+                    source = format!("lo nu {source} kei cu broda");
+                }
+                if damaged {
+                    source.push_str(" do'u");
+                }
+                let words = segment_words_with_modifiers(&source).expect("morphology");
+                let tree = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    &source,
+                    &ParseOptions::default(),
+                )
+                .expect("recovered syntax");
+                let never = jbotci_interrupt::CancellationToken::never();
+                let request = RequestOutput::for_text(ByteLimit::new(usize::MAX).unwrap());
+                let occurrences = crate::recovered::recovered_plain_occurrences(
+                    tree.parse_tree.as_ref(),
+                    &tree.errors,
+                    &source,
+                    acceptance_options(),
+                    &request.projection(),
+                    &never,
+                )
+                .expect("plain");
+                let mut roles = RecoveredRoles::default();
+                recovered::TreeWalkable::walk_with(tree.parse_tree.as_ref(), &mut roles);
+                let mut projection = RecoveredProjection {
+                    inner: Projection::new(&occurrences, acceptance_options(), &never),
+                    roles: roles.records,
+                    next_role: 0,
+                };
+                recovered::TreeWalkable::walk_with(tree.parse_tree.as_ref(), &mut projection);
+                assert!(
+                    projection.inner.work.tokens
+                        <= occurrences.len() * WORK_PER_OCCURRENCE as usize,
+                    "depth={depth} damaged={damaged}"
+                );
+                projection.inner.finish().expect("projection");
+            }
         }
     }
 

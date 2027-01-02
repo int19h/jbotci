@@ -619,17 +619,19 @@ test("Escape with nothing focused closes the popup after Find replaces its formu
   const { context, page } = await openOutput(browser, { text: QUADRATIC, output: "mekso" });
   t.after(() => context.close());
   await page.waitForFunction(() => document.__jbotciMeksoController === true);
-  const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
+  const index = await page.locator("#gentufa-text-output .mekso-formula").evaluateAll((nodes) => nodes.findIndex((node) => node.dataset.meksoLinear.includes("√")));
+  assert.ok(index >= 0);
+  const formula = page.locator("#gentufa-text-output .mekso-formula").nth(index);
   await formula.click();
   await formula.evaluate((node) => {
     node.__beforeFind = true;
   });
   // A fill types without a press, so no press outside the popup closes it.
   await page.locator(".page-find-input").fill("𝑏");
-  await page.waitForFunction(() => document.querySelectorAll("#gentufa-text-output .mekso-formula")[3].__beforeFind !== true);
+  await page.waitForFunction((index) => document.querySelectorAll("#gentufa-text-output .mekso-formula")[index].__beforeFind !== true, index);
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press("Escape");
-  const state = await meksoPairState(page, 3);
+  const state = await meksoPairState(page, index);
   assert.deepEqual({ open: state.open, expanded: state.expanded, focused: state.focused }, { open: false, expanded: "false", focused: true });
 });
 
@@ -677,8 +679,10 @@ for (const keyboard of [false, true]) {
     const { context, page } = await openOutput(browser, { text: QUADRATIC, output: "mekso", viewport: { width: 393, height: 650 } });
     t.after(() => context.close());
     await page.waitForFunction(() => document.__jbotciMeksoController === true);
-    const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
-    const popup = page.locator("#gentufa-text-output .mekso-popup").nth(3);
+    const index = await page.locator("#gentufa-text-output .mekso-formula").evaluateAll((nodes) => nodes.findIndex((node) => node.dataset.meksoLinear.includes("√")));
+    assert.ok(index >= 0);
+    const formula = page.locator("#gentufa-text-output .mekso-formula").nth(index);
+    const popup = page.locator("#gentufa-text-output .mekso-popup").nth(index);
     await formula.click();
     if (keyboard) {
       await page.keyboard.press("Tab");
@@ -691,7 +695,7 @@ for (const keyboard of [false, true]) {
     // Nothing in the test scrolls Copy into view before this measure. A
     // scroll moves by whole pixels, so the popup can end a fraction of a
     // pixel past the window.
-    const state = await meksoPairState(page, 3);
+    const state = await meksoPairState(page, index);
     assert.equal(await popup.locator(':scope > .mekso-pane[data-mekso-tab="mathml"]').isVisible(), true);
     assert.ok(state.popup.bottom < state.viewport + 1, `popup bottom ${state.popup.bottom} in a ${state.viewport} px window`);
     assert.ok(state.copy.top >= 0 && state.copy.bottom <= state.viewport, `Copy at ${state.copy.top}-${state.copy.bottom}`);
@@ -705,9 +709,11 @@ test("393 x 650 px: a popup that opens on a tall tab shows once, and a scroll aw
   const { context, page } = await openOutput(browser, { text: QUADRATIC, output: "mekso", viewport: { width: 393, height: 650 } });
   t.after(() => context.close());
   await page.waitForFunction(() => document.__jbotciMeksoController === true);
-  const formula = page.locator("#gentufa-text-output .mekso-formula").nth(3);
+  const index = await page.locator("#gentufa-text-output .mekso-formula").evaluateAll((nodes) => nodes.findIndex((node) => node.dataset.meksoLinear.includes("√")));
+  assert.ok(index >= 0);
+  const formula = page.locator("#gentufa-text-output .mekso-formula").nth(index);
   await formula.click();
-  await page.locator("#gentufa-text-output .mekso-popup").nth(3).locator('.mekso-tab[data-mekso-tab="mathml"]').click();
+  await page.locator("#gentufa-text-output .mekso-popup").nth(index).locator('.mekso-tab[data-mekso-tab="mathml"]').click();
   await page.keyboard.press("Escape");
   const main = page.locator("main.spa-main");
   await main.evaluate((node) => {
@@ -719,7 +725,7 @@ test("393 x 650 px: a popup that opens on a tall tab shows once, and a scroll aw
   // The popup opens on MathML, the tab used last, and the page shows it.
   await formula.click();
   await nextFrames(page);
-  let state = await meksoPairState(page, 3);
+  let state = await meksoPairState(page, index);
   assert.equal(state.open, true);
   assert.ok(state.scroll > 0, "the open scrolls the page");
   assert.ok(state.copy.bottom <= state.viewport, `Copy bottom ${state.copy.bottom} in a ${state.viewport} px window`);
@@ -732,7 +738,7 @@ test("393 x 650 px: a popup that opens on a tall tab shows once, and a scroll aw
   await page.mouse.wheel(0, -(state.scroll + 100));
   await page.waitForFunction(() => document.querySelector("main.spa-main").scrollTop === 0);
   await page.waitForTimeout(500);
-  state = await meksoPairState(page, 3);
+  state = await meksoPairState(page, index);
   assert.deepEqual({ open: state.open, scroll: state.scroll }, { open: true, scroll: 0 });
 });
 

@@ -1074,7 +1074,7 @@ fn gentufa_mekso_formula_is_searchable_as_one_object() {
 }
 
 /// The words and formulas of the mekso output form one search run. In
-/// `li 2 + 2 du li 4`, `2` gives two hits in the first formula, and a query
+/// `li 2 + 2 = li 4`, `2` gives two hits in the first formula, and a query
 /// that crosses either edge of a formula gives one hit.
 #[test]
 #[requires(true)]
@@ -1091,7 +1091,7 @@ fn gentufa_mekso_hits_cross_formula_edges() {
         false,
         true,
     );
-    for (query, expected) in [("2", 2), ("2 du", 1), ("li 2", 1), ("du li 4", 1)] {
+    for (query, expected) in [("2", 2), ("2 =", 1), ("li 2", 1), ("= li 4", 1)] {
         let result = result.clone();
         let (html, count) =
             render_page_find_view_case(query, move || gentufa_test_view(&result, source, values));
