@@ -6771,6 +6771,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 continue;
             };
             let mut routes = Vec::new();
+            let mut raised = false;
             let crossed_join = self.visit_routes(
                 FramePlace {
                     frame: *row,
@@ -6790,6 +6791,10 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                             if rank.get() == 1 =>
                         {
                             let Some(tag) = unit.tense_modal.as_deref() else {
+                                // Bare JAI raises a sumti into a new x1. Keep its site
+                                // for selection, but it has no dictionary place
+                                // (CLL §§9.12, 11.10 and int19h/cll#658).
+                                raised = true;
                                 return;
                             };
                             Some(pass.raw_for_node(tag))
@@ -6806,7 +6811,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     }
                 },
             );
-            if !routes.is_empty() || crossed_join {
+            if raised || crossed_join || !routes.is_empty() {
                 self.projections.insert(*id, routes);
             }
         }
@@ -10100,6 +10105,25 @@ mod tests {
             ),
         ] {
             assert_joined(input, expected);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn raised_sites_remain_available_to_descriptions() {
+        let input = "mi jai se krinu ti .i do go'i ta .i lo se go'i ku .e lo go'i ku melbi";
+        let p = places_for(input);
+        for (description, target) in [("lo se go'i ku", "ta"), ("lo go'i ku", "do")] {
+            let edge = p
+                .references
+                .iter()
+                .find(|e| {
+                    e.kind == ReferenceKind::PlaceSelection
+                        && e.source == nth_span_key(input, description, 0)
+                })
+                .unwrap();
+            assert_resolved_node(&edge.target, nth_span_key(input, target, 0));
         }
     }
 

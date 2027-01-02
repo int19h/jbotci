@@ -11859,6 +11859,119 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn saved_jai_marks_and_cards_agree() {
+        for (input, expected) in [
+            (
+                "mi jai se krinu ti .i do go'i ta fai ko'a",
+                &[("do", ""), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do se go'i ta",
+                &[("do", "1"), ("ta", "")][..],
+            ),
+            (
+                "mi jai se krinu cei broda ti .i do broda ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta .i lo se go'i ku .e lo go'i ku melbi",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai gau se krinu ti .i do go'i ta fai ko'a",
+                &[("do", "gau"), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai rinka ti .i do go'i ta",
+                &[("do", ""), ("ta", "2")][..],
+            ),
+            (
+                "mi jai se krinu cei bu'a ti .i do bu'a ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+        ] {
+            let success = parse_success(input);
+            let blocks = &success.blocks_layout.blocks;
+            let card = blocks
+                .iter()
+                .flat_map(|b| &b.ref_markers)
+                .filter(|m| {
+                    m.sources.iter().any(|source| {
+                        matches!(
+                            source.as_data(),
+                            data!(ReferenceMarkerSource::PlaceFrame { .. })
+                        )
+                    })
+                })
+                .filter_map(|m| m.tooltip.as_ref())
+                .find(|card| {
+                    card.rows
+                        .iter()
+                        .any(|r| matches!(r.target_text.as_str(), "ta" | "do"))
+                })
+                .unwrap_or_else(|| panic!("missing predicate card for {input}"));
+            let dictionary = if input.contains("rinka") {
+                "rinka"
+            } else {
+                "krinu"
+            };
+            if input.contains("gau") {
+                assert!(card.card.is_none());
+            } else {
+                assert_eq!(card.card.as_ref().unwrap().word, dictionary);
+            }
+            assert_eq!(
+                card.rows.len(),
+                expected.iter().filter(|(_, s)| !s.is_empty()).count(),
+                "{input}"
+            );
+            for &(target, slot) in expected {
+                let block = blocks
+                    .iter()
+                    .find(|b| b.raw_text == target || b.display_text == target)
+                    .unwrap();
+                let mut marks = block.ref_markers.iter().filter(|m| {
+                    m.sources.iter().any(|s| {
+                        matches!(
+                            s.as_data(),
+                            data!(ReferenceMarkerSource::PlaceAssignment { .. })
+                        )
+                    })
+                });
+                if slot.is_empty() {
+                    assert!(marks.next().is_none(), "{input} {target}");
+                    continue;
+                }
+                let mark = marks.next().unwrap();
+                assert!(marks.next().is_none());
+                assert!(
+                    mark.label.latin_text().ends_with(&format!("<{slot}>")),
+                    "{input}"
+                );
+                assert!(
+                    card.rows
+                        .iter()
+                        .any(|row| row.target_text == target && row.label == mark.label),
+                    "{input}"
+                );
+                let tip = mark.tooltip.as_ref().unwrap();
+                if slot == "gau" {
+                    assert!(tip.highlighted_places.is_empty());
+                } else {
+                    assert_eq!(tip.card.as_ref().unwrap().word, dictionary);
+                    assert_eq!(tip.highlighted_places, [slot.parse::<usize>().unwrap()]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reused_cards_keep_each_dictionary_row() {
         for (input, expected) in [
             (

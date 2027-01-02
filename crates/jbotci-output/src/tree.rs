@@ -5155,6 +5155,75 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reuse_marks_only_the_dictionary_places_below_jai() {
+        for (input, expected) in [
+            (
+                "mi jai se krinu ti .i do go'i ta fai ko'a",
+                &[("do", ""), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do se go'i ta",
+                &[("do", "1"), ("ta", "")][..],
+            ),
+            (
+                "mi jai se krinu cei broda ti .i do broda ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta .i lo se go'i ku .e lo go'i ku melbi",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai gau se krinu ti .i do go'i ta fai ko'a",
+                &[("do", "gau"), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai rinka ti .i do go'i ta",
+                &[("do", ""), ("ta", "2")][..],
+            ),
+            (
+                "mi jai se krinu cei bu'a ti .i do bu'a ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+        ] {
+            let text = render_refs(input, false);
+            for &(target, slot) in expected {
+                let line = text
+                    .lines()
+                    .find(|l| l.contains(&format!("Cmavo {target:?}")))
+                    .unwrap();
+                let slot = if slot == "gau" { "gaŭ" } else { slot };
+                assert_eq!(
+                    line.matches('⟨').count(),
+                    usize::from(!slot.is_empty()),
+                    "{input}: {line}"
+                );
+                assert!(
+                    slot.is_empty() || line.contains(&format!("⟨{slot}⟩")),
+                    "{input}: {line}"
+                );
+            }
+        }
+        for (input, mark) in [
+            ("mi klama ti .i do go'i ta fai ko'a", "⟨fai⟩"),
+            ("mi klama be fai ti .i do go'i ta", r#"⟨2⟩→ Cmavo "ta""#),
+            ("mi klama ti .i do go'i ta bau ko'a", "⟨baŭ⟩"),
+            (
+                "mi jai rinka je klama ti .i do go'i ta",
+                r#"k⟨1⟩→ Cmavo "do""#,
+            ),
+        ] {
+            assert!(render_refs(input, false).contains(mark), "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reused_marks_keep_dictionary_origins_and_promoted_modals() {
         let text = render_refs("mi klama be ta be'o je prami do .i ti go'i tu ko'a", false);
         for mark in [
