@@ -1,6 +1,5 @@
 use super::super::*;
 
-const EMPTY_TEXT_RENDERING: &str = "Text {}";
 const GENERATED_BLOCKS_TITLE: &str = "jbotci gentufa generated syntax";
 const RECOVERED_BLOCKS_TITLE: &str = "jbotci gentufa recovered syntax";
 
@@ -21,18 +20,6 @@ fn interruptible_export_error(error: jbotci_gentufa::GentufaExportError) -> anyh
     match error {
         jbotci_gentufa::GentufaExportError::Interrupted => jbotci_interrupt::Interrupted.into(),
         other => other.into(),
-    }
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-#[ensures(!rendered.is_empty() -> ret == rendered)]
-#[ensures(rendered.is_empty() -> ret == EMPTY_TEXT_RENDERING)]
-fn visible_bracket_rendering(rendered: &str) -> &str {
-    if rendered.is_empty() {
-        EMPTY_TEXT_RENDERING
-    } else {
-        rendered
     }
 }
 
@@ -416,11 +403,7 @@ fn render_gentufa(
                 cancellation,
             )
             .map_err(interruptible_output_error)?;
-            let empty = document.runs.is_empty();
             append_mekso_document(&document, input, &mut stdout)?;
-            if empty {
-                write!(stdout, "{EMPTY_TEXT_RENDERING}")?;
-            }
             writeln!(stdout)?;
         }
         GentufaFormat::Brackets | GentufaFormat::Plain => {
@@ -439,7 +422,7 @@ fn render_gentufa(
                 cancellation,
             )
             .map_err(interruptible_output_error)?;
-            writeln!(stdout, "{}", visible_bracket_rendering(&rendered))?;
+            writeln!(stdout, "{}", rendered)?;
         }
         GentufaFormat::Raw => {
             write_debug_output(&mut stdout, &generated_model, input.indent)?;
@@ -556,12 +539,8 @@ fn render_recovered_gentufa_output(
                 cancellation,
             )
             .map_err(interruptible_output_error)?;
-            let empty = document.runs.is_empty();
             let mut output = OutputBudget::new(render_limits.text).writer();
             append_mekso_document(&document, input, &mut output)?;
-            if empty {
-                write!(output, "{EMPTY_TEXT_RENDERING}")?;
-            }
             writeln!(output)?;
             output.into_string().expect("mekso output is UTF-8")
         }
@@ -580,10 +559,7 @@ fn render_recovered_gentufa_output(
                 cancellation,
             )
             .map_err(interruptible_output_error)?;
-            bounded_format(
-                format_args!("{}\n", visible_bracket_rendering(&rendered)),
-                render_limits.text,
-            )?
+            bounded_format(format_args!("{}\n", rendered), render_limits.text)?
         }
         GentufaFormat::Raw => {
             pretty_recovered_syntax_raw_with_limit(recovered, input.indent, render_limits.text)?

@@ -13,6 +13,7 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
     tool_context: Option<&mut ToolExecutionContext<'_>>,
     limits: Option<&ToolExecutionLimits>,
     show_embedding_setup_hint: bool,
+    propagate_embedding_errors: bool,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
     validate_vlacku_input(&input)?;
@@ -21,6 +22,15 @@ pub(crate) fn run_vlacku<WOut: Write, WErr: Write>(
         match run_semantic_vlacku(&query, &options, tool_context) {
             Ok(output) => output,
             Err(error) => {
+                if propagate_embedding_errors
+                    && error
+                        .downcast_ref::<jbotci_embeddings::EmbeddingError>()
+                        .is_some()
+                    || propagate_embedding_errors
+                        && error.downcast_ref::<ToolEmbeddingLoadError>().is_some()
+                {
+                    return Err(error);
+                }
                 let message =
                     super::semantic_search_error_message(&error, show_embedding_setup_hint);
                 writeln!(stderr, "vlacku: {message}")?;
@@ -76,8 +86,8 @@ fn run_semantic_vlacku(
     let hits = if let Some(context) = tool_context {
         if let Some(service) = context.embedding_search()? {
             service
-                .semantic_vlacku_hits_filtered(&query, options.count, &mut entry_allowed)
-                .map_err(|error| anyhow!(error.to_string()))?
+                .vlacku_hits(&query, options.count, &mut entry_allowed)
+                .map_err(anyhow::Error::new)?
         } else {
             semantic_vlacku_hits_with_new_backend(&query, options.count, &mut entry_allowed)?
         }
@@ -118,9 +128,8 @@ fn semantic_vlacku_hits_with_new_backend<F>(
 where
     F: FnMut(usize) -> bool,
 {
-    let index_root = default_index_root().map_err(|error| anyhow!(error.to_string()))?;
-    let mut backend = load_backend_for_search(DEFAULT_MODEL_KEY, None)
-        .map_err(|error| anyhow!(error.to_string()))?;
+    let index_root = default_index_root()?;
+    let mut backend = load_backend_for_search(DEFAULT_MODEL_KEY, None)?;
     semantic_vlacku_hits_filtered(
         &mut backend,
         query,

@@ -32,21 +32,48 @@ impl EmbeddingBackend for UnitBackend {
 
 #[invariant(true)]
 #[derive(Debug)]
-struct FixtureService {
+pub(super) struct FixtureService {
     model_key: ServerEmbeddingModelKey,
     index_root: PathBuf,
     backend: UnitBackend,
 }
 
 #[contract_trait]
+impl jbotci_cli::ToolEmbeddingSearch for FixtureService {
+    fn vlacku_hits(
+        &mut self,
+        query: &str,
+        count: usize,
+        filter: &mut dyn FnMut(usize) -> bool,
+    ) -> std::result::Result<Vec<DictionarySemanticHit>, EmbeddingError> {
+        self.semantic_vlacku_hits_window_filtered(query, 0, count, filter)
+    }
+
+    fn cukta_output(
+        &mut self,
+        chunks: &[jbotci_cll::CllSearchChunk],
+        query: &str,
+        window: CuktaSearchWindow,
+        targets: CuktaTargetFilter,
+    ) -> std::result::Result<CuktaSearchOutput, EmbeddingError> {
+        self.semantic_cukta_output(chunks, query, window, targets)
+    }
+}
+
+#[contract_trait]
 impl ServerEmbeddingSearch for FixtureService {
     fn load(model_key: &str, paths: &EmbeddingSearchPaths) -> Result<Self> {
         let spec = model_spec(model_key).expect("fixture model");
+        let index_root = paths.index_dir.clone().expect("fixture index");
+        jbotci_embeddings::native::validate_native_search_pack(&index_root, model_key)?;
+        if let Some(model_dir) = &paths.model_dir {
+            jbotci_embeddings::native::load_backend_for_search(model_key, Some(model_dir.clone()))?;
+        }
         Ok(Self {
             model_key: new!(ServerEmbeddingModelKey {
                 value: model_key.to_owned()
             }),
-            index_root: paths.index_dir.clone().expect("fixture index"),
+            index_root,
             backend: UnitBackend {
                 dimensions: NonZeroUsize::new(spec.dimensions).unwrap(),
                 calls: 0,
@@ -98,10 +125,35 @@ impl ServerEmbeddingSearch for FixtureService {
 #[requires(true)]
 #[ensures(true)]
 fn fixture_dir() -> tempfile::TempDir {
-    let root = std::env::var_os("CARGO_TARGET_DIR")
+    let root = std::env::var_os(FIXTURE_PARENT_ENV)
+        .or_else(|| std::env::var_os("CARGO_TARGET_DIR"))
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     tempfile::tempdir_in(root).unwrap()
+}
+
+pub(super) const FIXTURE_PARENT_ENV: &str = "JBOTCI_EMBEDDING_FIXTURE_PARENT";
+
+/// The spawning test owns this directory, including every child fixture.
+#[requires(true)]
+#[ensures(ret.path().is_dir())]
+pub(super) fn fixture_parent() -> tempfile::TempDir {
+    let parent = fixture_dir();
+    let spec = model_spec(SERVER_DEFAULT_EMBEDDING_MODEL_KEY).unwrap();
+    let mut backend = UnitBackend {
+        dimensions: NonZeroUsize::new(spec.dimensions).unwrap(),
+        calls: 0,
+    };
+    build_embedding_pack(
+        &mut backend,
+        jbotci_dictionary_data::english(),
+        cll_search_all_chunks(embedded_cll_site().unwrap()),
+        &parent.path().join("pack"),
+        &spec,
+        false,
+    )
+    .unwrap();
+    parent
 }
 
 #[requires(source.is_dir())]
@@ -213,6 +265,96 @@ fn query_calls(cache: &EmbeddingSearchCache<FixtureService>) -> usize {
     }
 }
 
+#[requires([VLACKU_CORPUS_ID, CUKTA_CORPUS_ID].contains(&corpus))]
+#[requires(["stale", "missing", "damaged", "empty", "catalog", "model", "no-pack", "catalog-alone", "manifest-missing", "manifest-truncated", "items-missing", "items-truncated", "shard-truncated"].contains(&damage))]
+#[ensures(true)]
+pub(super) fn fixture_cache(
+    corpus: &str,
+    damage: &str,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    EmbeddingSearchCache<FixtureService>,
+) {
+    let spec = model_spec(SERVER_DEFAULT_EMBEDDING_MODEL_KEY).unwrap();
+    let source = fixture_dir();
+    let parent = std::env::var_os(FIXTURE_PARENT_ENV).expect("parent-owned fixture directory");
+    let (original_root, original) =
+        read_latest_pack_manifest(&PathBuf::from(parent).join("pack"), &spec.model_key).unwrap();
+    let index = fixture_dir();
+    let other = if corpus == VLACKU_CORPUS_ID {
+        CUKTA_CORPUS_ID
+    } else {
+        VLACKU_CORPUS_ID
+    };
+    let stale = if damage == "stale" { corpus } else { other };
+    let root = stale_fixture(index.path(), &original_root, &original, &spec, stale);
+    if damage == "empty" {
+        fs::remove_dir_all(index.path().join(INDEX_BASE_VERSION)).unwrap();
+    } else if damage == "catalog" {
+        fs::write(
+            index.path().join(INDEX_BASE_VERSION).join("catalog.json"),
+            b"{",
+        )
+        .unwrap();
+    } else if damage == "no-pack" {
+        fs::write(
+            index.path().join(INDEX_BASE_VERSION).join("catalog.json"),
+            br#"{"schema_version":1,"models":[]}"#,
+        )
+        .unwrap();
+    } else if damage == "catalog-alone" {
+        fs::remove_dir_all(index.path().join(INDEX_BASE_VERSION).join("models")).unwrap();
+    } else if damage == "manifest-missing" {
+        fs::remove_file(root.join("manifest.json")).unwrap();
+    } else if damage == "manifest-truncated" {
+        fs::write(root.join("manifest.json"), b"{").unwrap();
+    } else if damage == "items-missing" || damage == "items-truncated" {
+        let entry = original
+            .corpora
+            .iter()
+            .find(|entry| entry.corpus_id == corpus)
+            .unwrap();
+        let path = root.join(&entry.items_url);
+        if damage == "items-missing" {
+            fs::remove_file(path).unwrap();
+        } else {
+            fs::write(path, b"[").unwrap();
+        }
+    } else if damage == "shard-truncated" {
+        let entry = original
+            .corpora
+            .iter()
+            .find(|entry| entry.corpus_id == corpus)
+            .unwrap();
+        fs::write(root.join(&entry.shards[0].url), b"x").unwrap();
+    } else if damage == "missing" || damage == "damaged" {
+        let entry = original
+            .corpora
+            .iter()
+            .find(|entry| entry.corpus_id == corpus)
+            .unwrap();
+        let path = root.join(&entry.shards[0].url);
+        if damage == "missing" {
+            fs::remove_file(path).unwrap();
+        } else {
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[0] ^= 1;
+            fs::write(path, bytes).unwrap();
+        }
+    }
+    let cache = EmbeddingSearchCache::<FixtureService>::Unloaded {
+        model_key: new!(ServerEmbeddingModelKey {
+            value: spec.model_key.clone()
+        }),
+        paths: EmbeddingSearchPaths {
+            model_dir: (damage == "model").then(|| source.path().join("missing-model")),
+            index_dir: Some(index.path().to_owned()),
+        },
+    };
+    (source, index, cache)
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -270,23 +412,29 @@ fn server_search_wrappers_keep_each_current_corpus_available() {
             };
             let error = query(&mut cache, stale).unwrap_err();
             assert!(
-                matches!(error.as_data(), bityzba::data!(SemanticSearchError::Failed { message })
-            if message.contains(stale) && message.contains("fingerprint mismatch")),
-                "{error}"
+                matches!(error.as_data(), bityzba::data!(SemanticSearchError::Embedding { error: actual }) if crate::failure::embedding_load_cause(actual) == crate::failure::Cause::IndexStale)
+            );
+            assert!(
+                error.to_string().contains(stale)
+                    && error.to_string().contains("fingerprint mismatch")
             );
             assert_eq!(query_calls(&cache), 0);
             if let Some(damage) = damage {
                 let error = query(&mut cache, current).unwrap_err();
+                let cause = if damage == "hash" {
+                    crate::failure::Cause::IndexDamaged
+                } else {
+                    crate::failure::Cause::IndexMissing
+                };
+                assert!(
+                    matches!(error.as_data(), bityzba::data!(SemanticSearchError::Embedding { error: actual }) if crate::failure::embedding_load_cause(actual) == cause)
+                );
                 let expected = if damage == "hash" {
                     "SHA-256 mismatch"
                 } else {
                     "failed to read"
                 };
-                assert!(
-                    matches!(error.as_data(), bityzba::data!(SemanticSearchError::Failed { message })
-                if message.contains(expected)),
-                    "{error}"
-                );
+                assert!(error.to_string().contains(expected), "{error}");
                 assert_eq!(query_calls(&cache), 0);
                 continue;
             }

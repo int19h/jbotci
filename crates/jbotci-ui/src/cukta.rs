@@ -1923,6 +1923,7 @@ pub(super) fn cukta_main_view(
     base_path: &str,
     orthography: GentufaOrthography,
     load_more: LoadMore,
+    report: Option<super::problem_report::ProblemReport>,
 ) -> PageFindView {
     let context = CllViewContext {
         references: &page.references,
@@ -1968,6 +1969,7 @@ pub(super) fn cukta_main_view(
                 message.as_deref(),
                 *has_more,
                 load_more,
+                report,
             )
         }
         CuktaPageKind::MissingSection => {
@@ -1994,11 +1996,14 @@ pub(super) fn cukta_main_view(
                 },
             )
         }
-        CuktaPageKind::Error { message } => {
-            page_find_wrap(page_find_text(message.as_str()), |children| {
-                rsx! { div { class: "spa-error", {children} } }
-            })
-        }
+        CuktaPageKind::Loading { message } => page_find_wrap(
+            page_find_text(message.as_str()),
+            |children| rsx! { div { class: "spa-error", {children} } },
+        ),
+        CuktaPageKind::Error { message } => page_find_wrap(
+            super::problem_report::problem_report_notice(page_find_text(message.as_str()), report),
+            |children| rsx! { div { class: "spa-error", {children} } },
+        ),
     };
     freeze_page_find_view(content)
 }
@@ -2234,7 +2239,7 @@ fn cukta_index_view(
                     ])
                 }
             };
-            let anchor_id = entry.anchor_id.clone().unwrap_or_default();
+            let anchor_id = entry.anchor_id.clone();
             page_find_wrap(
                 page_find_seq(vec![
                     page_find_wrap(cukta_index_path_view(context, &entry.path), |children| {
@@ -2244,7 +2249,7 @@ fn cukta_index_view(
                         rsx! { span { class: "cll-index-refs", {children} } }
                     }),
                 ]),
-                move |children| rsx! { div { id: "{anchor_id}", class: "cll-index-entry", {children} } },
+                move |children| rsx! { div { id: anchor_id.clone(), class: "cll-index-entry", {children} } },
             )
         })
         .collect();
@@ -2298,6 +2303,7 @@ fn cukta_search_view(
     message: Option<&str>,
     has_more: bool,
     load_more: LoadMore,
+    report: Option<super::problem_report::ProblemReport>,
 ) -> PageFindNode {
     let committed_for_controls = committed.clone();
     let mut children = vec![page_find_excluded(PageFindExclusion::Control, move || {
@@ -2310,9 +2316,10 @@ fn cukta_search_view(
         }
     })];
     if let Some(message) = message {
-        children.push(semantic_search_message_view(
-            "dictionary-empty cll-search-message",
-            message,
+        let notice = semantic_search_message_view("dictionary-empty cll-search-message", message);
+        children.push(super::problem_report::problem_report_notice(
+            notice,
+            report.clone(),
         ));
     }
     children.push(page_find_wrap(
@@ -2356,7 +2363,7 @@ fn cll_status_note_view(
         ]),
         move |children| {
             rsx! {
-                aside { id: anchor_id.clone().unwrap_or_default(), class: "{classes}", {children} }
+                aside { id: anchor_id.clone(), class: "{classes}", {children} }
             }
         },
     )
@@ -2431,9 +2438,8 @@ fn cll_blocks_view(context: CllViewContext<'_>, blocks: &[CllBlock]) -> PageFind
 fn cll_anchored_view(
     child: PageFindNode,
     id: Option<String>,
-    draw: impl Fn(String, Element) -> Element + 'static,
+    draw: impl Fn(Option<String>, Element) -> Element + 'static,
 ) -> PageFindNode {
-    let id = id.unwrap_or_default();
     page_find_wrap(child, move |children| draw(id.clone(), children))
 }
 
@@ -2444,7 +2450,7 @@ fn cll_anchored_view(
 fn cll_table_scroll_view(
     child: PageFindNode,
     id: Option<String>,
-    draw: impl Fn(String, Element) -> Element + 'static,
+    draw: impl Fn(Option<String>, Element) -> Element + 'static,
 ) -> PageFindNode {
     page_find_wrap(cll_anchored_view(child, id, draw), |children| {
         rsx! { div { class: "cll-table-scroll", {children} } }
@@ -2491,7 +2497,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 .map(|language| language.as_str().to_owned());
             cll_anchored_view(content, anchor_id.clone(), move |id, children| {
                 let language = language.clone();
-                rsx! { p { id: "{id}", class: "{class_name}", lang: language, {children} } }
+                rsx! { p { id: id.clone(), class: "{class_name}", lang: language, {children} } }
             })
         }
         CllBlock::List { ordered, items } => {
@@ -2596,7 +2602,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 |children| rsx! { tbody { {children} } },
             ));
             cll_table_scroll_view(page_find_seq(children), id.clone(), move |id, children| {
-                rsx! { table { id: "{id}", class: "{table_class}", {children} } }
+                rsx! { table { id: id.clone(), class: "{table_class}", {children} } }
             })
         }
         CllBlock::SimpleListTable {
@@ -2628,7 +2634,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 .collect();
             cll_table_scroll_view(page_find_seq(rows), id.clone(), move |id, children| {
                 rsx! {
-                    table { id: "{id}", class: "cll-simplelist cll-simplelist-{orientation_class}",
+                    table { id: id.clone(), class: "cll-simplelist cll-simplelist-{orientation_class}",
                         tbody { {children} }
                     }
                 }
@@ -2652,7 +2658,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 })
                 .collect();
             cll_anchored_view(page_find_seq(entries), id.clone(), |id, children| {
-                rsx! { dl { id: "{id}", class: "cll-variable-list", {children} } }
+                rsx! { dl { id: id.clone(), class: "cll-variable-list", {children} } }
             })
         }
         // The web reader shows the image. Its alternative text describes the
@@ -2686,7 +2692,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 ));
             }
             cll_anchored_view(page_find_seq(children), id.clone(), |id, children| {
-                rsx! { figure { id: "{id}", class: "cll-media", {children} } }
+                rsx! { figure { id: id.clone(), class: "cll-media", {children} } }
             })
         }
         CllBlock::Rule { id, term, body } => cll_anchored_view(
@@ -2701,17 +2707,17 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 ),
             ]),
             id.clone(),
-            |id, children| rsx! { div { id: "{id}", class: "cll-rule", {children} } },
+            |id, children| rsx! { div { id: id.clone(), class: "cll-rule", {children} } },
         ),
         CllBlock::Code { text, .. } => page_find_wrap(page_find_text(text.as_str()), |children| {
             rsx! { pre { class: "cll-code", code { {children} } } }
         }),
         CllBlock::DisplayMath { id, markup, .. } => {
-            let id = id.clone().unwrap_or_default();
+            let id = id.clone();
             let markup = markup.clone();
             page_find_excluded(PageFindExclusion::Math, move || {
                 rsx! {
-                    div { id: "{id}", class: "cll-math-block", dangerous_inner_html: "{markup}" }
+                    div { id: id.clone(), class: "cll-math-block", dangerous_inner_html: "{markup}" }
                 }
             })
         }
@@ -2723,7 +2729,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 cll_inlines_view(context, inlines, context.language),
                 id.clone(),
                 move |id, children| {
-                    rsx! { h2 { id: "{id}", class: "{class_name}", {children} } }
+                    rsx! { h2 { id: id.clone(), class: "{class_name}", {children} } }
                 },
             )
         }
@@ -2731,14 +2737,14 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
             cll_blocks_view(context, blocks),
             id.clone(),
             |id, children| {
-                rsx! { blockquote { id: "{id}", class: "cll-blockquote", {children} } }
+                rsx! { blockquote { id: id.clone(), class: "cll-blockquote", {children} } }
             },
         ),
         CllBlock::Definition { id, body } => cll_anchored_view(
             cll_inlines_view(context, body, context.language),
             id.clone(),
             |id, children| {
-                rsx! { p { id: "{id}", class: "cll-definition", {children} } }
+                rsx! { p { id: id.clone(), class: "cll-definition", {children} } }
             },
         ),
         CllBlock::InterlinearGloss {
@@ -2803,7 +2809,7 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 .collect();
             cll_table_scroll_view(page_find_seq(lines), id.clone(), |id, children| {
                 rsx! {
-                    table { id: "{id}", class: "cll-lojbanization cll-lojbanization-table",
+                    table { id: id.clone(), class: "cll-lojbanization cll-lojbanization-table",
                         tbody { {children} }
                     }
                 }
@@ -2853,14 +2859,14 @@ pub(super) fn cll_block_view(context: CllViewContext<'_>, block: &CllBlock) -> P
                 })
                 .collect();
             cll_anchored_view(page_find_seq(parts), id.clone(), |id, children| {
-                rsx! { ul { id: "{id}", class: "cll-lujvo-making", {children} } }
+                rsx! { ul { id: id.clone(), class: "cll-lujvo-making", {children} } }
             })
         }
         CllBlock::GrammarTemplate { id, body } => cll_anchored_view(
             cll_inlines_view(context, body, context.language),
             id.clone(),
             |id, children| {
-                rsx! { p { id: "{id}", class: "cll-grammar-template", {children} } }
+                rsx! { p { id: id.clone(), class: "cll-grammar-template", {children} } }
             },
         ),
         CllBlock::Ebnf { id, entries } => cll_ebnf_view(context, id.clone(), entries),
@@ -2875,7 +2881,7 @@ fn cll_table_row_view(
     header: bool,
 ) -> PageFindNode {
     let row_class = cll_table_row_parse_class(row);
-    let row_group_id = cll_table_row_parse_group_id(row).unwrap_or_default();
+    let row_group_id = cll_table_row_parse_group_id(row);
     let cells = row
         .iter()
         .map(|cell| {
@@ -2908,7 +2914,7 @@ fn cll_table_row_view(
         })
         .collect();
     page_find_wrap(page_find_seq(cells), move |children| {
-        rsx! { tr { class: "{row_class}", "data-cll-parse-group": "{row_group_id}", {children} } }
+        rsx! { tr { class: "{row_class}", "data-cll-parse-group": row_group_id.clone(), {children} } }
     })
 }
 
@@ -3053,7 +3059,7 @@ fn cll_inline_view(
             let id = id.clone();
             page_find_excluded(
                 PageFindExclusion::Chrome,
-                move || rsx! { span { id: "{id}" } },
+                move || rsx! { span { id: id.clone() } },
             )
         }
         // One leaf, so page find matches the plain form `x1` that people
@@ -3223,7 +3229,7 @@ fn cll_interlinear_view(
             }),
     );
     cll_anchored_view(page_find_seq(children), id, move |id, children| {
-        rsx! { div { id: "{id}", class: "{class_name}", {children} } }
+        rsx! { div { id: id.clone(), class: "{class_name}", {children} } }
     })
 }
 
@@ -3282,7 +3288,7 @@ fn cll_cmavo_list_view(
         rsx! { table { tbody { {children} } } }
     }));
     cll_anchored_view(page_find_seq(children), id, |id, children| {
-        rsx! { div { id: "{id}", class: "cll-cmavo-list", {children} } }
+        rsx! { div { id: id.clone(), class: "cll-cmavo-list", {children} } }
     })
 }
 
@@ -3413,7 +3419,7 @@ fn cll_ebnf_view(
         })
         .collect();
     cll_anchored_view(page_find_seq(entries), id, |id, children| {
-        rsx! { div { id: "{id}", class: "cll-ebnf", {children} } }
+        rsx! { div { id: id.clone(), class: "cll-ebnf", {children} } }
     })
 }
 
@@ -3553,4 +3559,101 @@ pub(super) fn cll_ebnf_link_view(
         ]),
         |children| rsx! { span { class: "dictionary-tooltip-host", {children} } },
     )
+}
+
+#[cfg(test)]
+mod empty_id_tests {
+    use super::*;
+
+    #[allow(non_snake_case)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn IndexAndNotes() -> Element {
+        let pending_cukta_scroll = use_signal(|| None);
+        let references = jbotci_cll::CllPageReferences::default();
+        let context = CllViewContext {
+            references: &references,
+            pending_cukta_scroll,
+            base_path: "",
+            orthography: GentufaOrthography::Latin,
+            language: CllLanguageScope::OUTSIDE,
+        };
+        let path = new!(struct jbotci_cll::CllIndexPath {
+            terms: vec![new!(struct jbotci_cll::CllIndexTerm {
+                inlines: vec![jbotci_cll::CllInline::Text("term".to_owned())],
+                language: None,
+                sort_text: "term".to_owned(),
+            })],
+        });
+        let entries = [None, Some("index-anchor".to_owned())].map(|anchor_id| {
+            new!(struct jbotci_web_core::CuktaIndexEntry {
+                anchor_id,
+                path: path.clone(),
+                target: new!(jbotci_web_core::CuktaIndexTarget::See {
+                    path: path.clone(), href: None,
+                }),
+            })
+        });
+        rsx! {
+            { render_page_find_node(&cukta_index_view(context, &entries), &PageFindPaint::default()) }
+            { render_page_find_node(&cll_status_note_view(None, "cll-test-note", page_find_text("note")), &PageFindPaint::default()) }
+            { render_page_find_node(&cll_status_note_view(Some("note-anchor".to_owned()), "cll-test-note", page_find_text("note")), &PageFindPaint::default()) }
+        }
+    }
+
+    #[allow(non_snake_case)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn RealBookSection() -> Element {
+        let site = jbotci_cll::embedded_cll_site().expect("embedded book");
+        let section = jbotci_cll::cll_lookup_section(site, "section-nahe").expect("15.4");
+        let mut collector = jbotci_cll::CllPageReferenceCollector::new(&site.examples_by_id);
+        collector.add_blocks(&section.blocks);
+        let references = collector.resolve(site).expect("book references");
+        let context = CllViewContext {
+            references: &references,
+            pending_cukta_scroll: use_signal(|| None),
+            base_path: "",
+            orthography: GentufaOrthography::Latin,
+            language: CllLanguageScope::OUTSIDE,
+        };
+        let math = CllBlock::DisplayMath {
+            id: None,
+            text: "x".into(),
+            latex: "x".into(),
+            markup: "<math><mi>x</mi></math>".into(),
+        };
+        rsx! {
+            { render_page_find_node(&cll_blocks_view(context, &section.blocks), &PageFindPaint::default()) }
+            { render_page_find_node(&cll_block_view(context, &math), &PageFindPaint::default()) }
+            { render_page_find_node(&cll_table_row_view(context, &[], false), &PageFindPaint::default()) }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn real_book_section_and_unanchored_math_omit_empty_attributes() {
+        let mut dom = VirtualDom::new(RealBookSection);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(
+            html.contains("cll-example"),
+            "real book section not rendered"
+        );
+        assert!(!html.contains("id=\"\""), "{html}");
+        assert!(!html.contains("data-cll-parse-group=\"\""), "{html}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn index_and_status_notes_omit_absent_ids() {
+        let mut dom = VirtualDom::new(IndexAndNotes);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(!html.contains("id=\"\""), "{html}");
+        assert!(html.contains("id=\"index-anchor\""), "{html}");
+        assert!(html.contains("id=\"note-anchor\""), "{html}");
+    }
 }

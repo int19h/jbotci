@@ -607,13 +607,20 @@ pub(crate) enum ToolOutcome {
 #[invariant(::Diagram(_) => true)]
 #[invariant(::Work(_) => true)]
 #[invariant(::Internal { .. } => true)]
+#[invariant(::Search { .. } => true)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OperationError {
     Invalid(RequestValidationError),
     Page(PageUnavailable),
     Diagram(DiagramError),
     Work(WorkError),
-    Internal { message: String },
+    Internal {
+        message: String,
+        cause: crate::failure::Cause,
+    },
+    Search {
+        cause: crate::failure::Cause,
+    },
 }
 
 impl fmt::Display for OperationError {
@@ -621,14 +628,19 @@ impl fmt::Display for OperationError {
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Search { .. } => formatter.write_str(&crate::failure::search_advice()),
             Self::Invalid(error) => write!(formatter, "{error}"),
             Self::Page(error) => write!(formatter, "{error}"),
-            Self::Diagram(error) => formatter.write_str(match error {
-                DiagramError::Render { .. } => crate::error::ServerErrorCode::Failed.message(),
-                _ => crate::error::ServerErrorCode::OutputLimit.message(),
-            }),
-            Self::Work(error) => write!(formatter, "{error}"),
-            Self::Internal { message } => write!(formatter, "internal error: {message}"),
+            Self::Diagram(DiagramError::Render { .. }) | Self::Internal { .. } => formatter
+                .write_str(&crate::failure::message(
+                    crate::error::ServerErrorCode::Failed,
+                )),
+            Self::Diagram(_) => {
+                formatter.write_str(crate::error::ServerErrorCode::OutputLimit.message())
+            }
+            Self::Work(error) => formatter.write_str(&crate::failure::message(
+                crate::error::ServerErrorCode::from(error),
+            )),
         }
     }
 }
@@ -840,6 +852,7 @@ fn run_gentufa(
         } else {
             OperationError::Internal {
                 message: error.to_string(),
+                cause: crate::failure::Cause::ParsingFailed,
             }
         }
     })?;
@@ -925,6 +938,7 @@ fn run_vlatai(
     )
     .map_err(|error| OperationError::Internal {
         message: error.to_string(),
+        cause: crate::failure::Cause::MorphologyFailed,
     })?;
     if matches!(
         report.analysis.result.status,
@@ -1117,9 +1131,20 @@ async fn run_vlacku(
 #[ensures(true)]
 fn semantic_failure(error: SemanticSearchError) -> Result<String, OperationError> {
     match error.into_data() {
-        data!(SemanticSearchError::Unavailable { reason }) => Ok(reason),
+        data!(SemanticSearchError::Unavailable { reason }) => Err(OperationError::Search {
+            cause: crate::failure::embedding_load_cause(&reason),
+        }),
         data!(SemanticSearchError::Lane(error)) => Err(OperationError::Work(error)),
-        data!(SemanticSearchError::Failed { message }) => Err(OperationError::Internal { message }),
+        data!(SemanticSearchError::Embedding { error }) => Err(OperationError::Search {
+            cause: crate::failure::embedding_load_cause(&error),
+        }),
+        data!(SemanticSearchError::Failed { cause, message }) => {
+            if cause.is_search_unavailable() {
+                Err(OperationError::Search { cause })
+            } else {
+                Err(OperationError::Internal { message, cause })
+            }
+        }
     }
 }
 
@@ -1252,6 +1277,7 @@ async fn run_cukta(
                     stop_if_cancelled(&cancellation)?;
                     let site = embedded_cll_site().map_err(|error| OperationError::Internal {
                         message: error.to_string(),
+                        cause: crate::failure::Cause::BookFailed,
                     })?;
                     // The book's index can start where the page starts, so
                     // the section text is copied for this page's window and
@@ -1281,6 +1307,7 @@ async fn run_cukta(
                     stop_if_cancelled(&cancellation)?;
                     let site = embedded_cll_site().map_err(|error| OperationError::Internal {
                         message: error.to_string(),
+                        cause: crate::failure::Cause::BookFailed,
                     })?;
                     let Some(section_id) = cll_resolve_section_reference(site, &query) else {
                         return Ok(CuktaOutcome::NotFound {
@@ -1307,6 +1334,7 @@ async fn run_cukta(
                     stop_if_cancelled(&cancellation)?;
                     let site = embedded_cll_site().map_err(|error| OperationError::Internal {
                         message: error.to_string(),
+                        cause: crate::failure::Cause::BookFailed,
                     })?;
                     let example = cll_resolve_example_reference(site, &query)
                         .and_then(|example_id| cll_lookup_example(site, &example_id));
@@ -1329,6 +1357,7 @@ async fn run_cukta(
                     stop_if_cancelled(&cancellation)?;
                     let site = embedded_cll_site().map_err(|error| OperationError::Internal {
                         message: error.to_string(),
+                        cause: crate::failure::Cause::BookFailed,
                     })?;
                     let chapters = site
                         .chapters
@@ -1508,6 +1537,7 @@ fn run_jvozba(
                     Err(error) => {
                         return Err(OperationError::Internal {
                             message: error.to_string(),
+                            cause: crate::failure::Cause::WordBuildingFailed,
                         });
                     }
                 };

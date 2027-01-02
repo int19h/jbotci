@@ -4361,7 +4361,7 @@ mod tests {
             PreparedDocumentAnalysis::prepare_indexed,
         ));
 
-        xtask_common::stub_io::wait_for_worker("morphology report", received)
+        jbotci_test_helpers::stub_io::wait_for_worker("morphology report", received)
             .await
             .unwrap();
         let early = expect_ready(
@@ -4381,7 +4381,7 @@ mod tests {
             .feature_target(&uri)
             .expect("the edited document stays open");
         let tree = expect_ready(
-            xtask_common::stub_io::wait_for_worker(
+            jbotci_test_helpers::stub_io::wait_for_worker(
                 "the version 2 feature tree",
                 store.snapshot_for_features(&target),
             )
@@ -4928,7 +4928,7 @@ mod tests {
                 PreparedDocumentAnalysis::prepare_indexed,
             );
             let _ = expect_ready(
-                xtask_common::stub_io::wait_for_worker(
+                jbotci_test_helpers::stub_io::wait_for_worker(
                     "version 1 confirmation",
                     store.diagnostics_for_current(&uri),
                 )
@@ -4980,7 +4980,8 @@ mod tests {
                 )
                 .await;
                 held.release.send(()).expect("release confirmation");
-                let tree = xtask_common::stub_io::wait_for_worker("demanded tree", tree).await;
+                let tree =
+                    jbotci_test_helpers::stub_io::wait_for_worker("demanded tree", tree).await;
                 assert!(matches!(tree, DocumentWait::Ready(_)));
             } else {
                 prepare_release_tx.send(()).expect("release preparation");
@@ -5001,7 +5002,8 @@ mod tests {
                 )
                 .await;
                 held.release.send(()).expect("release confirmation");
-                let tree = xtask_common::stub_io::wait_for_worker("demanded tree", tree).await;
+                let tree =
+                    jbotci_test_helpers::stub_io::wait_for_worker("demanded tree", tree).await;
                 assert!(matches!(tree, DocumentWait::Ready(_)));
             }
             assert_eq!(clock.elapsed(), Duration::ZERO);
@@ -5017,7 +5019,7 @@ mod tests {
             PreparedDocumentAnalysis::prepare_indexed,
         );
         let _ = expect_ready(
-            xtask_common::stub_io::wait_for_worker(
+            jbotci_test_helpers::stub_io::wait_for_worker(
                 "version 1 confirmation",
                 store.diagnostics_for_current(&uri),
             )

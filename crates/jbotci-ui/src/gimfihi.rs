@@ -1122,7 +1122,19 @@ pub(super) fn gimfihi_results_view(
         ));
     }
     if let Some(error) = &result_state.error {
-        children.push(gimfihi_error_view(error));
+        let failed_state = result_state.state.as_ref().unwrap_or(committed_state);
+        let report = super::problem_report::ProblemReport::failure(
+            base_path,
+            &WebRoute::Gimfihi(failed_state.clone()),
+            error.clone(),
+        );
+        children.push(page_find_wrap(
+            super::problem_report::problem_report_notice(
+                page_find_text(error.as_str()),
+                Some(report),
+            ),
+            |children| rsx! { div { class: "spa-error dictionary-error", {children} } },
+        ));
     }
     if gimfihi_state_has_any_source_word(committed_state) {
         children.extend(result.errors.iter().map(|error| gimfihi_error_view(error)));

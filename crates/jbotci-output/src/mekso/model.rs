@@ -18,6 +18,8 @@ pub enum MathPlacement {
 pub enum GroupKind {
     Parentheses,
     Brackets,
+    /// A supplied pair needed only by the linear form of a stacked division.
+    LinearParentheses,
 }
 
 /// The words that a notation node stands for, together with the words of its
@@ -80,6 +82,16 @@ pub enum FractionKind {
 pub enum IndexKind {
     Subscript,
     Base,
+}
+
+/// A conventional function selected from the identity of its parsed operator.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StandardFunction {
+    Logarithm,
+    Factorial,
+    AbsoluteValue,
 }
 
 #[invariant(true)]
@@ -258,10 +270,12 @@ pub struct MeksoDocument {
 #[invariant(::Literal { parts, .. } => !parts.is_empty() && parts.iter().all(|part| literal_part_is_valid(part)))]
 #[invariant(::Operator { text, .. } => !text.is_empty())]
 #[invariant(::Row { items, words } => items.len() >= 2 && nest(*words, items))]
-#[invariant(::Group { origin, body, .. } => match origin {
+#[invariant(::Group { kind, origin, body } => (match origin {
     NotationOrigin::Written { words } => body.words().is_some_and(|inner| words.contains(inner)),
     NotationOrigin::Supplied => body.words().is_some(),
-}, "written parentheses enclose the words of their body, and supplied ones enclose words")]
+}) && (!matches!(kind, GroupKind::LinearParentheses)
+    || matches!((origin, body.as_data()), (NotationOrigin::Supplied, data!(MeksoExpr::Fraction { kind: FractionKind::Division, .. })))),
+"written parentheses enclose the words of their body, and linear-only pairs enclose a supplied stacked division")]
 #[invariant(::Signed { body, words, .. } => nest(*words, [&**body]))]
 #[invariant(::Prefix { body, words, .. } => nest(*words, [&**body]))]
 #[invariant(::Chain { first, links, words } => !links.is_empty()
@@ -277,13 +291,18 @@ pub struct MeksoDocument {
     && nest(*words, [&**prefix]))]
 #[invariant(::Interval { left, operator, right, words } =>
     left.words().is_some() && right.words().is_some()
-    && matches!(operator.as_data(), data!(MeksoExpr::Literal { .. }))
+    && (matches!(operator.as_data(), data!(MeksoExpr::Literal { .. }))
+        || matches!(operator.as_data(), data!(MeksoExpr::Operator { text, .. }) if matches!(text.as_str(), "∪" | "∩")))
     && nest(*words, [&**left, &**operator, &**right]))]
 #[invariant(::Sum { body, variable, range, words } =>
     matches!(body.as_data(), data!(MeksoExpr::Group { kind: GroupKind::Parentheses, .. }))
     && body.words().is_some_and(|inner| words.start < inner.start)
     && variable.is_sum_variable() && range.is_sum_range()
     && nest(*words, [&**body, &**variable, &**range]))]
+#[invariant(::StandardFunction { kind, arguments, words } =>
+    (match kind { StandardFunction::Logarithm => (1..=2).contains(&arguments.len()),
+        StandardFunction::Factorial | StandardFunction::AbsoluteValue => arguments.len() == 1 })
+    && nest(*words, arguments))]
 #[invariant(::Call { function, arguments, words } => !arguments.is_empty()
     && nest(*words, std::iter::once(&**function).chain(arguments)))]
 #[invariant(::Vector { elements, words } => !elements.is_empty() && nest(*words, elements))]
@@ -368,8 +387,8 @@ pub enum MeksoExpr {
         period: String,
         words: WordSpan,
     },
-    /// A single unconverted BIhI operand link. The operator retains both
-    /// endpoint markers when present, in spoken order.
+    /// A single plain interval or set link. An interval operator retains
+    /// both endpoint markers when present, in spoken order.
     Interval {
         left: Box<MeksoExpr>,
         operator: Box<MeksoExpr>,
@@ -382,6 +401,12 @@ pub enum MeksoExpr {
         body: Box<MeksoExpr>,
         variable: Box<MeksoExpr>,
         range: Box<MeksoExpr>,
+        words: WordSpan,
+    },
+    /// Arguments remain in spoken order even if a writer presents them in a different order.
+    StandardFunction {
+        kind: StandardFunction,
+        arguments: Vec<MeksoExpr>,
         words: WordSpan,
     },
     Call {
@@ -417,6 +442,43 @@ pub enum MeksoExpr {
     },
 }
 
+/// Whether an infix word operand needs a boundary of its own.
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn infix_operand_needs_fence(node: &MeksoExpr) -> bool {
+    match node.as_data() {
+        data!(MeksoExpr::Numeral { .. })
+        | data!(MeksoExpr::Identifier { .. })
+        | data!(MeksoExpr::Operator { .. })
+        | data!(MeksoExpr::Group { .. })
+        | data!(MeksoExpr::Call { .. })
+        | data!(MeksoExpr::StandardFunction { .. })
+        | data!(MeksoExpr::Vector { .. }) => false,
+        data!(MeksoExpr::Literal { parts, .. }) => parts.len() > 1,
+        data!(MeksoExpr::Root { index, .. }) => index.is_some(),
+        data!(MeksoExpr::Power { base, .. }) | data!(MeksoExpr::Index { base, .. }) => {
+            !matches!(
+                base.as_data(),
+                data!(MeksoExpr::Numeral { .. })
+                    | data!(MeksoExpr::Identifier { .. })
+                    | data!(MeksoExpr::Operator { .. })
+            ) && !matches!(base.as_data(), data!(MeksoExpr::Literal { parts, .. }) if parts.len() == 1)
+        }
+        data!(MeksoExpr::Space)
+        | data!(MeksoExpr::Row { .. })
+        | data!(MeksoExpr::Signed { .. })
+        | data!(MeksoExpr::Prefix { .. })
+        | data!(MeksoExpr::Chain { .. })
+        | data!(MeksoExpr::Fraction { .. })
+        | data!(MeksoExpr::Repeat { .. })
+        | data!(MeksoExpr::Interval { .. })
+        | data!(MeksoExpr::Sum { .. })
+        | data!(MeksoExpr::Postfix { .. })
+        | data!(MeksoExpr::NamedGroup { .. })
+        | data!(MeksoExpr::NamedInfix { .. }) => true,
+    }
+}
+
 impl MeksoExpr {
     #[requires(true)]
     #[ensures(ret -> self.words().is_some())]
@@ -450,7 +512,7 @@ impl MeksoExpr {
             return None;
         }
         match letter.glyph() {
-            'π' | 'φ' | 'e' | 'A'..='F' => None,
+            'π' | 'φ' => None,
             glyph => Some(glyph),
         }
     }
@@ -475,8 +537,23 @@ impl MeksoExpr {
     pub(super) fn is_sum_range(&self) -> bool {
         let range = self.inside_parentheses();
         match range.as_data() {
-            data!(MeksoExpr::Interval { left, right, .. }) => {
+            data!(MeksoExpr::Interval {
+                left,
+                right,
+                operator,
+                ..
+            }) if matches!(operator.as_data(), data!(MeksoExpr::Literal { .. })) => {
                 [left, right].into_iter().all(|end| {
+                    // Display-only pairs do not change the endpoint's value;
+                    // a written group remains a distinct expression.
+                    let end = match end.as_data() {
+                        data!(MeksoExpr::Group {
+                            origin: NotationOrigin::Supplied,
+                            body,
+                            ..
+                        }) => body.as_ref(),
+                        _ => end.as_ref(),
+                    };
                     end.sum_letter().is_some_and(|glyph| glyph != 'i')
                         || matches!(end.as_data(), data!(MeksoExpr::Numeral { .. }))
                         || matches!(end.as_data(), data!(MeksoExpr::Signed { body, .. })
@@ -531,6 +608,7 @@ impl MeksoExpr {
                 | data!(MeksoExpr::Repeat { words, .. })
                 | data!(MeksoExpr::Interval { words, .. })
                 | data!(MeksoExpr::Sum { words, .. })
+                | data!(MeksoExpr::StandardFunction { words, .. })
                 | data!(MeksoExpr::Call { words, .. })
                 | data!(MeksoExpr::Vector { words, .. })
                 | data!(MeksoExpr::Postfix { words, .. })
@@ -620,6 +698,7 @@ fn set_words(mut data: MeksoExprData, span: WordSpan) -> MeksoExprData {
         | data!(MeksoExpr::Repeat { words, .. })
         | data!(MeksoExpr::Interval { words, .. })
         | data!(MeksoExpr::Sum { words, .. })
+        | data!(MeksoExpr::StandardFunction { words, .. })
         | data!(MeksoExpr::Call { words, .. })
         | data!(MeksoExpr::Vector { words, .. })
         | data!(MeksoExpr::Postfix { words, .. })

@@ -2186,7 +2186,23 @@ pub(super) fn vlacku_page_view(
                     |children| rsx! { p { class: "dictionary-empty", {children} } },
                 ));
             } else if let Some(message) = &result.message {
-                children.push(semantic_search_message_view("dictionary-empty", message));
+                let notice = semantic_search_message_view("dictionary-empty", message);
+                if result_state.error.is_some() || result_state.semantic_reportable {
+                    let report = super::problem_report::ProblemReport::failure(
+                        base_path,
+                        &WebRoute::Vlacku(result.state.clone()),
+                        result_state
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| message.clone()),
+                    );
+                    children.push(super::problem_report::problem_report_notice(
+                        notice,
+                        Some(report),
+                    ));
+                } else {
+                    children.push(notice);
+                }
             }
             children.extend(result.errors.iter().map(|error| {
                 page_find_wrap(page_find_text(error.as_str()), |children| {

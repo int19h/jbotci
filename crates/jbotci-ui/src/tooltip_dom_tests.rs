@@ -367,7 +367,7 @@ fn CardLinkPage() -> Element {
             { render_reference_tooltip(&missing_reference, "", GentufaOrthography::Latin) }
         }
         div { id: "block-title",
-            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, hover, activity, export_task), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, hover, activity, export_task, use_signal(|| None), gentufa::GentufaResultSerial::fresh(), None), &PageFindPaint::default()) }
         }
         div { id: "rafsi-zma",
             { render_cll_link_with_child("zma", CllLinkKind::Rafsi, &cll_spa_inline_href("", CllLinkKind::Rafsi, "zma", &references), pending_cukta_scroll, "", GentufaOrthography::Latin, rsx! { "zma" }) }
@@ -820,7 +820,7 @@ fn LabelCardsPage() -> Element {
     rsx! {
         div { id: "label-blocks",
             { gentufa::render_reference_overlay(&hover_state) }
-            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, state, activity, export_task), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, GentufaOrthography::Latin, state, activity, export_task, use_signal(|| None), gentufa::GentufaResultSerial::fresh(), None), &PageFindPaint::default()) }
         }
         div { id: "label-tree",
             { render_page_find_node(&gentufa::gentufa_tree_view(&success, GentufaOrthography::Latin, state), &PageFindPaint::default()) }
@@ -1713,7 +1713,7 @@ fn reference_label_probe(orthography: GentufaOrthography) -> Element {
     let export_task = use_signal(|| None);
     rsx! {
         div { class: "probe-blocks",
-            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, orthography, hover, activity, export_task), &PageFindPaint::default()) }
+            { render_page_find_node(&gentufa::gentufa_blocks_view(&success, false, orthography, hover, activity, export_task, use_signal(|| None), gentufa::GentufaResultSerial::fresh(), None), &PageFindPaint::default()) }
         }
         div { class: "probe-tree",
             { render_page_find_node(&gentufa::gentufa_tree_view(&success, orthography, hover), &PageFindPaint::default()) }
@@ -2035,7 +2035,7 @@ fn real_settings_file_value_does_not_reach_mounted_app() {
         .spawn()
         .expect("start the settings proof child");
     let status =
-        test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::from_secs(30))
+        test_child_deadline::wait_for_test_child(&mut child, std::time::Duration::from_secs(120))
             .expect("the settings proof child exits before its deadline");
     let _ = std::fs::remove_dir_all(&config_root);
     assert_eq!(

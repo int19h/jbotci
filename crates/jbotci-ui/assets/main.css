@@ -2992,6 +2992,11 @@ body::-webkit-scrollbar-thumb:hover,
   font-size: 1rem;
 }
 
+.settings-report-action {
+  margin-block: 0.4rem 0.85rem;
+}
+.settings-report-action .problem-report-trigger { margin: 0; }
+
 .settings-page-header {
   display: flex;
   align-items: baseline;
@@ -3564,6 +3569,40 @@ body::-webkit-scrollbar-thumb:hover,
   background: var(--app-surface-0);
   color: var(--app-text);
   box-shadow: 0 0.6rem 1.8rem rgb(0 0 0 / 0.22);
+}
+
+.problem-report-card {
+  width: min(42rem, 100%);
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+
+.problem-report-card { text-align: left; }
+.problem-report-card h2 { margin: 0; }
+.problem-report-status { min-height: 1.35em; }
+.problem-report-action { display: inline-flex; align-items: center; justify-content: center; min-height: 2.4rem; box-sizing: border-box; text-decoration: none; }
+.problem-report-trigger { margin-inline-start: 0.5rem; }
+@media (max-width: 600px) {
+  .problem-report-card .settings-actions { display: grid; grid-template-columns: 1fr; }
+  .problem-report-action { width: 100%; }
+  .problem-report-trigger { display: block; margin: 0.5rem 0 0; }
+}
+
+.problem-report-card textarea {
+  box-sizing: border-box;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--app-text);
+  background: var(--surface-elevated);
+  line-height: 1.45;
+  width: 100%;
+  min-height: 16rem;
+  resize: vertical;
+}
+
+.problem-report-card .settings-actions {
+  flex-wrap: wrap;
 }
 
 .settings-confirmation-card h3 {

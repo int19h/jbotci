@@ -2402,6 +2402,7 @@ pub struct CuktaSemanticSearchHit {
 #[invariant(::Index { .. } => true)]
 #[invariant(::Search { .. } => true)]
 #[invariant(::MissingSection => true)]
+#[invariant(::Loading { .. } => true)]
 #[invariant(::Error { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2428,6 +2429,9 @@ pub enum CuktaPageKind {
         load_more_href: Option<String>,
     },
     MissingSection,
+    Loading {
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -2478,7 +2482,7 @@ impl CuktaPageData {
         }))
     }
 
-    /// A page that shows only `message`: an error, or that the page loads.
+    /// A page that shows only an error message.
     #[requires(true)]
     #[ensures(matches!(ret.page_kind, CuktaPageKind::Error { .. }))]
     pub fn message(toc: Vec<CuktaTocNode>, message: String) -> Self {
@@ -2528,6 +2532,7 @@ fn cukta_page_reference_names<'a>(
         }
         CuktaPageKind::Search { .. }
         | CuktaPageKind::MissingSection
+        | CuktaPageKind::Loading { .. }
         | CuktaPageKind::Error { .. } => {}
     }
     names
@@ -9526,6 +9531,23 @@ mod tests {
             max_depth <= 2,
             "bracket fragment tree is too deep for wasm/browser rendering: count={count}, max_depth={max_depth}",
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn wordless_gentufa_keeps_empty_web_projection() {
+        for text in ["y", "mi klama sa y"] {
+            let result = parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(text),
+                &GentufaWebOptions::default(),
+            );
+            let GentufaWebResult::Success(success) = result else {
+                panic!("{text}: {result:?}")
+            };
+            assert!(success.brackets_text.is_empty(), "{text}");
+            assert!(success.bracket_fragments.is_empty(), "{text}");
+        }
     }
 
     #[test]

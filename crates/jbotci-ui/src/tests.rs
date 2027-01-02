@@ -1744,6 +1744,11 @@ fn cukta_tables_render_in_scroll_wrappers_with_table_ids_and_find_order() {
         "",
         GentufaOrthography::Latin,
     );
+    assert!(!html_3_12.contains("id=\"\""), "{html_3_12}");
+    assert!(
+        !html_3_12.contains("data-cll-parse-group=\"\""),
+        "{html_3_12}"
+    );
     assert!(
         html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"cll-table-"),
         "outer chart table in 3.12 must sit inside .cll-table-scroll with its anchor ID on table: {html_3_12}"
@@ -1753,9 +1758,24 @@ fn cukta_tables_render_in_scroll_wrappers_with_table_ids_and_find_order() {
         "{html_3_12}"
     );
     assert!(
-        html_3_12.contains("<div class=\"cll-table-scroll\"><table id=\"\" class=\"cll-simplelist cll-simplelist-vertical\""),
+        html_3_12.contains("<div class=\"cll-table-scroll\"><table class=\"cll-simplelist cll-simplelist-vertical\""),
         "nested simplelist table in 3.12 must sit inside .cll-table-scroll: {html_3_12}"
     );
+
+    let soft_rains = crate::page_find_view_tests::cukta_test_page_html(
+        &section_page("section-soft-rains"),
+        "",
+        GentufaOrthography::Latin,
+    );
+    assert!(
+        soft_rains.contains("data-cll-parse-group=\"section-soft-rains-body-7-8-9\""),
+        "{soft_rains}"
+    );
+    assert!(
+        !soft_rains.contains("data-cll-parse-group=\"\""),
+        "{soft_rains}"
+    );
+    assert!(!soft_rains.contains("id=\"\""), "{soft_rains}");
 
     let page = crate::page_find_fixtures::cukta_test_section(vec![
         CllBlock::Table {
@@ -5464,6 +5484,7 @@ fn cukta_scroll_waits_for_matching_rendered_page() {
         loading: false,
         semantic_loading: false,
         semantic_failed: false,
+        semantic_reportable: false,
         error: None,
     };
     assert!(cukta_page_ready_for_scroll(&ready_page, &state));
@@ -5752,6 +5773,7 @@ fn vlacku_semantic_result_is_pending_for_stale_or_loading_results() {
         hits: Vec::new(),
         message: Some("Loading semantic search model.".to_owned()),
         failed: false,
+        reportable: false,
         loading: true,
     };
     assert!(vlacku_semantic_result_is_pending(&state, &loading));
@@ -5780,6 +5802,7 @@ fn vlacku_semantic_pending_page_clears_previous_notice() {
         result: vlacku_loading_result(&previous_state, SEMANTIC_SEARCH_SETUP_MESSAGE),
         meta: None,
         semantic_failed: false,
+        semantic_reportable: false,
         loading: false,
         error: None,
     };
@@ -5813,6 +5836,7 @@ fn vlacku_semantic_result_ready_uses_compute_worker_path() {
         hits: Vec::new(),
         message: None,
         failed: false,
+        reportable: false,
         loading: false,
     };
 
@@ -8692,4 +8716,24 @@ fn gimfihi_bare_preset_replaces_entry_and_keeps_back_forward_history() {
             "one Back must leave {path}"
         );
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_vlacku_semantic_search_json(
+    json: &str,
+    during_setup: bool,
+) -> (Vec<VlackuSemanticSearchHit>, Option<String>, bool) {
+    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    super::layout::parse_vlacku_semantic_search_value(&value, during_setup)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_cukta_semantic_search_json(
+    json: &str,
+    during_setup: bool,
+) -> (Vec<CuktaSemanticSearchHit>, Option<String>, bool) {
+    let value = serde_json::from_str::<serde_json::Value>(json).unwrap_or(serde_json::Value::Null);
+    super::layout::parse_cukta_semantic_search_value(&value, during_setup)
 }

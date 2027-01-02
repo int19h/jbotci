@@ -16249,7 +16249,7 @@ mod tests {
         remove_path_if_exists(&root).unwrap();
         fs::create_dir_all(&root).unwrap();
         let python = root.join("stub-python");
-        fs::write(&python, r#"#!/usr/bin/env python3
+        let stub = r#"#!/usr/bin/env python3
 import json, sys
 from pathlib import Path
 root = Path(__file__).parent
@@ -16280,7 +16280,17 @@ elif 'build-vector-pack.py' in args[0]:
     key = value('--model-key')
     (out / 'models' / key).mkdir(parents=True, exist_ok=True)
     (out / 'catalog.json').write_text(json.dumps({'models': [{'model_key': key, 'vector_spaces': []}]}))
-"#).unwrap();
+"#;
+        // Write in a separate process so this multithreaded test process never
+        // holds the executable open while another test starts a child.
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])")
+            .arg(&python)
+            .arg(stub)
+            .status()
+            .unwrap();
+        assert!(status.success(), "stub writer failed: {status}");
         fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
         let artifacts = root.join("artifacts");
         for spec in F2LLM_MODEL_SPECS {
@@ -16308,6 +16318,7 @@ elif 'build-vector-pack.py' in args[0]:
             );
             if attempt == 0 {
                 assert!(result.is_err());
+                assert_eq!(fs::read_to_string(root.join("count")).unwrap().trim(), "2");
                 assert!(!models.exists());
                 assert!(!vectors.exists());
                 assert!(root.join("vectors.parts").is_dir());

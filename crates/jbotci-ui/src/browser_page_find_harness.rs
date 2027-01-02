@@ -28,9 +28,11 @@ type Renderer = Pin<Box<dyn Future<Output = ()>>>;
 /// in its own scope, so its signal writes reach the renderer.
 #[invariant(::Orthography(_) => true)]
 #[invariant(::GentufaView { .. } => true)]
+#[invariant(::ReplaceGentufa => true)]
 #[invariant(::RepaintRow(row) => *row < KEYED_ROWS.len())]
 #[derive(Clone, Copy)]
 enum HostRequest {
+    ReplaceGentufa,
     Orthography(GentufaOrthography),
     /// Bump the local signal of one row of the `keyed-rows` case.
     RepaintRow(usize),
@@ -185,6 +187,14 @@ pub fn set_gentufa_view(mode: String, output: String, glosses: bool) {
     }));
 }
 
+/// Replace the displayed result for the export regression test.
+#[requires(true)]
+#[ensures(true)]
+#[wasm_bindgen]
+pub fn replace_gentufa() {
+    request(new!(HostRequest::ReplaceGentufa));
+}
+
 /// `text` as the page shows Lojban text in `orthography`.
 #[requires(true)]
 #[ensures(true)]
@@ -312,6 +322,7 @@ fn use_host_route_page_signals(case: &str) -> (Signal<AppRoute>, RoutePageSignal
         }),
         reference_hover: use_signal(ReferenceInteractionState::default),
         export_task: use_signal(|| None),
+        export_failure: use_signal(|| None),
         cukta_page,
         cukta_draft_state,
         cukta_committed_state,
@@ -511,6 +522,14 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             );
             AppRoute::Cukta
         }
+        "cukta-report-loading" => AppRoute::Cukta,
+        "cukta-report-failure" => {
+            pages.cukta_page.set(cukta_async_error_state(
+                CuktaWebState::default(),
+                "The worker failed.",
+            ));
+            AppRoute::Cukta
+        }
         "cukta-error" => {
             inject_cukta(
                 pages,
@@ -692,8 +711,39 @@ fn inject_case(case: &str, mut pages: RoutePageSignals) -> AppRoute {
             inject_gentufa(pages, &source, result);
             AppRoute::Gentufa
         }
+        "gentufa-export-report" => {
+            let text = "mi klama le zarci";
+            let result = jbotci_web_core::parse_gentufa_indexed_for_web(
+                &IndexedSource::borrowed(text),
+                &GentufaWebOptions::default(),
+            );
+            inject_gentufa(pages, text, result);
+            pages.gentufa_page.write().state = Some(GentufaWebState {
+                text: text.to_owned(),
+                ..GentufaWebState::default()
+            });
+            AppRoute::Gentufa
+        }
         "gentufa-blank" => {
             inject_gentufa(pages, "", GentufaWebResult::Blank);
+            AppRoute::Gentufa
+        }
+        "gentufa-report-failure" => {
+            let text = "mi klama le zarci";
+            inject_gentufa(
+                pages,
+                text,
+                GentufaWebResult::Error(GentufaError {
+                    phase: None,
+                    message: "The worker failed.".to_owned(),
+                    diagnostics: Vec::new(),
+                }),
+            );
+            pages.gentufa_page.write().error = Some("The worker failed.".to_owned());
+            pages.gentufa_page.write().state = Some(GentufaWebState {
+                text: text.to_owned(),
+                ..GentufaWebState::default()
+            });
             AppRoute::Gentufa
         }
         "gentufa-error-fallback" => {
@@ -736,6 +786,7 @@ fn inject_cukta(mut pages: RoutePageSignals, page: CuktaPageData) {
         loading: false,
         semantic_loading: false,
         semantic_failed: false,
+        semantic_reportable: false,
         error: None,
     });
 }
@@ -790,7 +841,17 @@ fn inject_gentufa(mut pages: RoutePageSignals, text: &str, result: GentufaWebRes
 #[ensures(true)]
 fn Host() -> Element {
     let slot = use_context::<Rc<HostSlot>>();
+    let mut report_dialog = use_context_provider(|| Signal::new(None::<String>));
     let keyed_rows = slot.case == "keyed-rows";
+    let report_case = matches!(
+        slot.case.as_str(),
+        "gimfihi-error"
+            | "gentufa-report-failure"
+            | "cukta-report-loading"
+            | "cukta-report-failure"
+            | "settings-stale"
+            | "settings-remove"
+    );
     let (route, pages) = use_host_route_page_signals(&slot.case);
     let page_find_state = use_signal(PageFindState::default);
 
@@ -798,6 +859,18 @@ fn Host() -> Element {
         let slot = slot.clone();
         let mut pages = pages;
         move |_: BrowserEvent| match slot.request.take().expect("a host request").into_data() {
+            data!(HostRequest::ReplaceGentufa) => {
+                let text = "do klama le zdani";
+                let result = jbotci_web_core::parse_gentufa_indexed_for_web(
+                    &IndexedSource::borrowed(text),
+                    &GentufaWebOptions::default(),
+                );
+                inject_gentufa(pages, text, result);
+                pages.gentufa_page.write().state = Some(GentufaWebState {
+                    text: text.to_owned(),
+                    ..GentufaWebState::default()
+                });
+            }
             data!(HostRequest::Orthography(orthography)) => pages.settings.with_mut(|settings| {
                 settings.orthography = orthography;
             }),
@@ -850,9 +923,12 @@ fn Host() -> Element {
     });
     let route_value = *route.read();
     rsx! {
-        div { class: "spa-shell",
+        div { class: if report_case { "spa-shell app-page theme-day orthography-latin" } else { "spa-shell" },
             div { class: "app-topbar page-find-host-topbar",
                 { render_page_find_control(route_value, page_find_state, &find) }
+            }
+            if let Some(initial) = report_dialog.read().clone() {
+                super::problem_report::ProblemReportDialog { initial, on_dismiss: move |_| { report_dialog.set(None); #[cfg(target_arch = "wasm32")] super::problem_report::restore_report_focus(); } }
             }
             main { class: "spa-main", "data-app-scroll": "main",
                 div { class: "spa-stack",
@@ -860,6 +936,7 @@ fn Host() -> Element {
                         { render_page_find_presentation(find.presentation()) }
                     } else {
                         { render_route_page(route_value, pages, "", find.into_presentation()) }
+
                     }
                 }
             }

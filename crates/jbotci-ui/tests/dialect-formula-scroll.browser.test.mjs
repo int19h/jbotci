@@ -310,72 +310,81 @@ async function assertCopyMatchesNativePixels(page, wrapSelector, label, { expect
   }
 }
 
+function dialectFieldMeasurement(waitForEnd) {
+  const wrap = document.querySelector(".gentufa-dialect-formula-wrap");
+  const viewport = document.querySelector(".gentufa-dialect-formula-viewport");
+  const pre = document.querySelector(".gentufa-dialect-formula-highlight");
+  const ta = document.querySelector(".gentufa-dialect-formula-input");
+  const wrapRect = wrap.getBoundingClientRect();
+  const csWrap = getComputedStyle(wrap);
+  const clipRect = viewport ? viewport.getBoundingClientRect() : null;
+  const innerLeft = clipRect ? clipRect.left : wrapRect.left + parseFloat(csWrap.borderLeftWidth);
+  const innerRight = clipRect ? clipRect.right : wrapRect.right - parseFloat(csWrap.borderRightWidth);
+  const innerTop = clipRect ? clipRect.top : wrapRect.top + parseFloat(csWrap.borderTopWidth);
+  const innerBottom = clipRect ? clipRect.bottom : wrapRect.bottom - parseFloat(csWrap.borderBottomWidth);
+
+  const textNodes = [];
+  const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.textContent && node.textContent.length > 0) {
+      textNodes.push(node);
+    }
+  }
+
+  let firstChar = null;
+  let lastNonTrailingChar = null;
+  if (textNodes.length > 0) {
+    const firstNode = textNodes[0];
+    const firstRange = document.createRange();
+    firstRange.setStart(firstNode, 0);
+    firstRange.setEnd(firstNode, 1);
+    firstChar = firstRange.getBoundingClientRect().toJSON();
+
+    // Measure the last character of ta.value in pre (skipping any trailing sizer space after '\n').
+    let remaining = ta.value.length;
+    for (const node of textNodes) {
+      const len = node.textContent.length;
+      if (remaining <= len && remaining > 0) {
+        const lastRange = document.createRange();
+        lastRange.setStart(node, remaining - 1);
+        lastRange.setEnd(node, remaining);
+        lastNonTrailingChar = lastRange.getBoundingClientRect().toJSON();
+        break;
+      }
+      remaining -= len;
+    }
+  }
+
+  const wrapScrolls = csWrap.overflowX === "auto" || csWrap.overflowX === "scroll";
+  const scroller = wrapScrolls ? wrap : ta;
+  const state = {
+    value: ta.value,
+    scrollLeft: scroller.scrollLeft,
+    scrollTop: scroller.scrollTop,
+    wrapScrollLeft: wrap.scrollLeft,
+    wrapScrollTop: wrap.scrollTop,
+    taScrollLeft: ta.scrollLeft,
+    taScrollTop: ta.scrollTop,
+    scrollWidth: scroller.scrollWidth,
+    clientWidth: scroller.clientWidth,
+    innerLeft, innerRight, innerTop, innerBottom,
+    firstChar,
+    lastChar: lastNonTrailingChar,
+  };
+  if (!waitForEnd) return state;
+  if (!state.lastChar) return false;
+  const current = [state.scrollLeft, state.lastChar.left, state.lastChar.right];
+  const previous = ta.__testEndPosition;
+  ta.__testEndPosition = current;
+  return previous && current.every((value, index) => Math.abs(value - previous[index]) < 0.01) &&
+    ta.selectionStart === ta.value.length &&
+    (state.scrollWidth <= state.clientWidth || state.scrollLeft > 0) &&
+    state.lastChar.left >= innerLeft - 0.5 && state.lastChar.right <= innerRight + 0.5;
+}
+
 async function measureDialectField(page) {
   await painted(page);
-  return page.evaluate(() => {
-    const wrap = document.querySelector(".gentufa-dialect-formula-wrap");
-    const viewport = document.querySelector(".gentufa-dialect-formula-viewport");
-    const pre = document.querySelector(".gentufa-dialect-formula-highlight");
-    const ta = document.querySelector(".gentufa-dialect-formula-input");
-    const wrapRect = wrap.getBoundingClientRect();
-    const csWrap = getComputedStyle(wrap);
-    const clipRect = viewport ? viewport.getBoundingClientRect() : null;
-    const innerLeft = clipRect ? clipRect.left : wrapRect.left + parseFloat(csWrap.borderLeftWidth);
-    const innerRight = clipRect ? clipRect.right : wrapRect.right - parseFloat(csWrap.borderRightWidth);
-    const innerTop = clipRect ? clipRect.top : wrapRect.top + parseFloat(csWrap.borderTopWidth);
-    const innerBottom = clipRect ? clipRect.bottom : wrapRect.bottom - parseFloat(csWrap.borderBottomWidth);
-
-    const textNodes = [];
-    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.textContent && node.textContent.length > 0) {
-        textNodes.push(node);
-      }
-    }
-
-    let firstChar = null;
-    let lastNonTrailingChar = null;
-    if (textNodes.length > 0) {
-      const firstNode = textNodes[0];
-      const firstRange = document.createRange();
-      firstRange.setStart(firstNode, 0);
-      firstRange.setEnd(firstNode, 1);
-      firstChar = firstRange.getBoundingClientRect().toJSON();
-
-      // Measure the last character of ta.value in pre (skipping any trailing sizer space after '\n').
-      let remaining = ta.value.length;
-      for (const node of textNodes) {
-        const len = node.textContent.length;
-        if (remaining <= len && remaining > 0) {
-          const lastRange = document.createRange();
-          lastRange.setStart(node, remaining - 1);
-          lastRange.setEnd(node, remaining);
-          lastNonTrailingChar = lastRange.getBoundingClientRect().toJSON();
-          break;
-        }
-        remaining -= len;
-      }
-    }
-
-    const wrapScrolls = csWrap.overflowX === "auto" || csWrap.overflowX === "scroll";
-    return {
-      value: ta.value,
-      scrollLeft: wrapScrolls ? wrap.scrollLeft : ta.scrollLeft,
-      scrollTop: wrapScrolls ? wrap.scrollTop : ta.scrollTop,
-      wrapScrollLeft: wrap.scrollLeft,
-      wrapScrollTop: wrap.scrollTop,
-      taScrollLeft: ta.scrollLeft,
-      taScrollTop: ta.scrollTop,
-      scrollWidth: wrapScrolls ? wrap.scrollWidth : ta.scrollWidth,
-      clientWidth: wrapScrolls ? wrap.clientWidth : ta.clientWidth,
-      innerLeft,
-      innerRight,
-      innerTop,
-      innerBottom,
-      firstChar,
-      lastChar: lastNonTrailingChar,
-    };
-  });
+  return page.evaluate(dialectFieldMeasurement, false);
 }
 
 function assertEndVisible(state, label) {
@@ -399,10 +408,11 @@ function assertAtStart(state, label, { allowPaddingScroll = false } = {}) {
 }
 
 async function moveToEnd(page, ta) {
+  await ta.evaluate((element) => { delete element.__testEndPosition; });
   await ta.click({ position: { x: 10, y: 15 } });
   await ta.press("Home");
   await ta.press("End");
-  await painted(page);
+  await page.waitForFunction(dialectFieldMeasurement, true);
 }
 
 test("dialect formula and Settings dialect editor keep colored copy aligned", async (t) => {

@@ -1,4 +1,5 @@
 use super::*;
+use bityzba::contract_trait;
 use jbotci_output::Indentation;
 use schemars::transform::{Transform, transform_subschemas};
 use schemars::{JsonSchema, Schema};
@@ -7,6 +8,80 @@ use serde_json::Value;
 
 pub use jbotci_embeddings::native::NativeEmbeddingSearchService as ToolEmbeddingSearchService;
 pub const TOOL_DEFAULT_EMBEDDING_MODEL_KEY: &str = DEFAULT_MODEL_KEY;
+
+/// Search operations used by tool commands.
+#[contract_trait]
+pub trait ToolEmbeddingSearch: std::fmt::Debug {
+    #[requires(!query.trim().is_empty() && count > 0)]
+    #[ensures(true)]
+    fn vlacku_hits(
+        &mut self,
+        query: &str,
+        count: usize,
+        filter: &mut dyn FnMut(usize) -> bool,
+    ) -> std::result::Result<
+        Vec<jbotci_embeddings::DictionarySemanticHit>,
+        jbotci_embeddings::EmbeddingError,
+    >;
+
+    #[requires(!query.trim().is_empty())]
+    #[ensures(true)]
+    fn cukta_output(
+        &mut self,
+        chunks: &[jbotci_cll::CllSearchChunk],
+        query: &str,
+        window: CuktaSearchWindow,
+        targets: CuktaTargetFilter,
+    ) -> std::result::Result<jbotci_cll::CuktaSearchOutput, jbotci_embeddings::EmbeddingError>;
+}
+
+#[contract_trait]
+impl ToolEmbeddingSearch for ToolEmbeddingSearchService {
+    fn vlacku_hits(
+        &mut self,
+        query: &str,
+        count: usize,
+        filter: &mut dyn FnMut(usize) -> bool,
+    ) -> std::result::Result<
+        Vec<jbotci_embeddings::DictionarySemanticHit>,
+        jbotci_embeddings::EmbeddingError,
+    > {
+        self.semantic_vlacku_hits_filtered(query, count, filter)
+    }
+
+    fn cukta_output(
+        &mut self,
+        chunks: &[jbotci_cll::CllSearchChunk],
+        query: &str,
+        window: CuktaSearchWindow,
+        targets: CuktaTargetFilter,
+    ) -> std::result::Result<jbotci_cll::CuktaSearchOutput, jbotci_embeddings::EmbeddingError> {
+        self.semantic_cukta_output(chunks, query, window, targets)
+    }
+}
+
+/// A load error shared by requests that use the same search service.
+#[invariant(true)]
+#[derive(Debug, Clone)]
+pub struct ToolEmbeddingLoadError(pub std::sync::Arc<anyhow::Error>);
+
+impl PartialEq for ToolEmbeddingLoadError {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Display for ToolEmbeddingLoadError {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ToolEmbeddingLoadError {}
 
 /// Generate the model-facing JSON schema for a production tool request.
 #[requires(true)]
@@ -149,8 +224,8 @@ impl ToolRenderedOutput {
 #[invariant(true)]
 #[derive(Debug)]
 pub struct ToolExecutionContext<'a> {
-    embedding_search: Option<&'a mut ToolEmbeddingSearchService>,
-    embedding_search_error: Option<String>,
+    embedding_search: Option<&'a mut dyn ToolEmbeddingSearch>,
+    embedding_search_error: Option<anyhow::Error>,
 }
 
 impl<'a> ToolExecutionContext<'a> {
@@ -165,7 +240,7 @@ impl<'a> ToolExecutionContext<'a> {
 
     #[requires(true)]
     #[ensures(ret.embedding_search.is_some())]
-    pub fn with_embedding_search(embedding_search: &'a mut ToolEmbeddingSearchService) -> Self {
+    pub fn with_embedding_search(embedding_search: &'a mut dyn ToolEmbeddingSearch) -> Self {
         Self {
             embedding_search: Some(embedding_search),
             embedding_search_error: None,
@@ -177,15 +252,26 @@ impl<'a> ToolExecutionContext<'a> {
     pub fn embedding_search_unavailable(message: String) -> Self {
         Self {
             embedding_search: None,
-            embedding_search_error: Some(message),
+            embedding_search_error: Some(anyhow!(message)),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.embedding_search.is_none())]
+    pub fn with_embedding_search_error(error: anyhow::Error) -> Self {
+        Self {
+            embedding_search: None,
+            embedding_search_error: Some(error),
         }
     }
 
     #[requires(true)]
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-    pub(super) fn embedding_search(&mut self) -> Result<Option<&mut ToolEmbeddingSearchService>> {
-        if let Some(error) = self.embedding_search_error.as_deref() {
-            bail!("{error}");
+    pub(super) fn embedding_search(
+        &mut self,
+    ) -> Result<Option<&mut (dyn ToolEmbeddingSearch + 'a)>> {
+        if let Some(error) = self.embedding_search_error.take() {
+            return Err(error);
         }
         Ok(self.embedding_search.as_deref_mut())
     }
@@ -1856,6 +1942,7 @@ fn run_tool_command_with_context(
         tool_context,
         None,
         false,
+        true,
         PlaceNotation::Display,
         &jbotci_interrupt::CancellationToken::never(),
     )?;
@@ -3210,6 +3297,7 @@ fn run_tool_command_with_limits(
         context,
         Some(limits),
         false,
+        true,
         place_notation,
         cancellation,
     )?;

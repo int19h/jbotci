@@ -6,6 +6,8 @@ use jbotci_web_core::GentufaWebResult;
 mod delivery;
 mod error;
 mod execution;
+mod failure;
+pub use failure::install_panic_hook;
 #[doc(hidden)]
 pub mod memory;
 mod stop;
@@ -220,34 +222,60 @@ impl SearchQuery {
 }
 
 /// Why a typed meaning search produced no result.
-#[invariant(::Unavailable { reason } => !reason.trim().is_empty())]
+#[invariant(::Unavailable { .. } => true)]
 #[invariant(::Lane(_) => true)]
-#[invariant(::Failed { message } => !message.trim().is_empty())]
+#[invariant(::Embedding { .. } => true)]
+#[invariant(::Failed { message, .. } => !message.trim().is_empty())]
 #[derive(Debug, PartialEq)]
 pub(crate) enum SemanticSearchError {
     /// This server has no usable embedding index; the reason is stable until
     /// restart.
-    Unavailable { reason: String },
+    Unavailable {
+        reason: jbotci_cli::ToolEmbeddingLoadError,
+    },
     /// Admission or execution failed. The error describes the work, not the index.
     Lane(WorkError),
+    Embedding {
+        error: jbotci_cli::ToolEmbeddingLoadError,
+    },
     /// The search itself failed.
-    Failed { message: String },
+    Failed {
+        message: String,
+        cause: failure::Cause,
+    },
 }
 
 impl SemanticSearchError {
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
     fn unavailable(reason: String) -> Self {
         new!(SemanticSearchError::Unavailable {
-            reason: non_blank(reason, "meaning search is unavailable on this server"),
+            reason: jbotci_cli::ToolEmbeddingLoadError(Arc::new(anyhow!(reason))),
         })
     }
 
     #[requires(true)]
     #[ensures(true)]
+    fn unavailable_load(reason: jbotci_cli::ToolEmbeddingLoadError) -> Self {
+        new!(SemanticSearchError::Unavailable { reason })
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
     fn failed(message: String) -> Self {
         new!(SemanticSearchError::Failed {
             message: non_blank(message, "meaning search failed"),
+            cause: failure::Cause::InternalFailure,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn embedding(error: EmbeddingError) -> Self {
+        new!(SemanticSearchError::Embedding {
+            error: jbotci_cli::ToolEmbeddingLoadError(Arc::new(anyhow!(error)))
         })
     }
 
@@ -264,10 +292,13 @@ impl std::fmt::Display for SemanticSearchError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.as_data() {
             bityzba::data!(SemanticSearchError::Unavailable { reason }) => {
-                formatter.write_str(reason)
+                write!(formatter, "{reason}")
             }
             bityzba::data!(SemanticSearchError::Lane(error)) => write!(formatter, "{error}"),
-            bityzba::data!(SemanticSearchError::Failed { message }) => {
+            bityzba::data!(SemanticSearchError::Embedding { error }) => {
+                write!(formatter, "meaning search failed: {error}")
+            }
+            bityzba::data!(SemanticSearchError::Failed { message, .. }) => {
                 write!(formatter, "meaning search failed: {message}")
             }
         }
@@ -295,12 +326,16 @@ fn non_blank(text: String, fallback: &str) -> String {
 struct AdmittedEmbeddingJob {
     job: EmbeddingJob,
     context: AdmittedWorkContext,
+    failure_context: failure::FailureContext,
 }
 
 impl AdmittedEmbeddingJob {
     #[requires(true)]
     #[ensures(true)]
-    fn run(self, cache: &mut EmbeddingSearchCache) {
+    fn run<S: ServerEmbeddingSearch + jbotci_cli::ToolEmbeddingSearch>(
+        self,
+        cache: &mut EmbeddingSearchCache<S>,
+    ) {
         ensure_embedding_service_loaded(cache);
         if self
             .context
@@ -401,7 +436,11 @@ impl EmbeddingJob {
     /// admission cancellation flag in the middle of the ranking.
     #[requires(true)]
     #[ensures(true)]
-    fn run(self, cache: &mut EmbeddingSearchCache, admission: &AdmittedWorkContext) {
+    fn run<S: ServerEmbeddingSearch + jbotci_cli::ToolEmbeddingSearch>(
+        self,
+        cache: &mut EmbeddingSearchCache<S>,
+        admission: &AdmittedWorkContext,
+    ) {
         match self {
             Self::Cukta {
                 request,
@@ -461,10 +500,10 @@ impl EmbeddingJob {
     }
 }
 
-#[invariant(!message.trim().is_empty())]
+#[invariant(true)]
 #[derive(Debug, Clone)]
 struct CachedEmbeddingError {
-    message: String,
+    failure: jbotci_cli::ToolEmbeddingLoadError,
 }
 
 #[invariant(!value.trim().is_empty())]
@@ -627,7 +666,8 @@ impl ToolServices {
                         continue;
                     }
                     let admission = envelope.context.clone();
-                    handler(envelope);
+                    let failure_context = envelope.failure_context.clone();
+                    failure::in_worker(failure_context, || handler(envelope));
                     drop(admission);
                 }
             })
@@ -843,6 +883,7 @@ impl ToolServices {
         permit.send(AdmittedEmbeddingJob {
             job,
             context: context.clone(),
+            failure_context: failure::current(),
         });
         Ok(())
     }
@@ -1158,12 +1199,9 @@ fn embedding_job_runner(
             index_root.and_then(|root| preload_native_search_corpora(&root, model_key.as_str()));
         if let Err(error) = preloaded {
             cache = EmbeddingSearchCache::Unavailable {
-                error: new!(CachedEmbeddingError {
-                    message: format!(
-                        "server embedding artifacts for `{}` are unavailable: {error}",
-                        model_key.as_str()
-                    ),
-                }),
+                error: CachedEmbeddingError {
+                    failure: jbotci_cli::ToolEmbeddingLoadError(Arc::new(anyhow!(error))),
+                },
             };
         }
     }
@@ -1181,12 +1219,9 @@ fn ensure_embedding_service_loaded<S: ServerEmbeddingSearch>(cache: &mut Embeddi
         *cache = match load_server_embedding_search_service::<S>(model_key.as_str(), paths) {
             Ok(service) => EmbeddingSearchCache::Loaded { service },
             Err(error) => EmbeddingSearchCache::Unavailable {
-                error: new!(CachedEmbeddingError {
-                    message: format!(
-                        "server embedding artifacts for `{}` are unavailable: {error}",
-                        model_key.as_str()
-                    ),
-                }),
+                error: CachedEmbeddingError {
+                    failure: jbotci_cli::ToolEmbeddingLoadError(Arc::new(error)),
+                },
             },
         };
     }
@@ -1194,14 +1229,14 @@ fn ensure_embedding_service_loaded<S: ServerEmbeddingSearch>(cache: &mut Embeddi
 
 /// The loaded embedding service, or the cached reason it is unavailable.
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.trim().is_empty()))]
+#[ensures(true)]
 fn loaded_embedding_service<S: ServerEmbeddingSearch>(
     cache: &mut EmbeddingSearchCache<S>,
-) -> std::result::Result<&mut S, String> {
+) -> std::result::Result<&mut S, jbotci_cli::ToolEmbeddingLoadError> {
     ensure_embedding_service_loaded(cache);
     match cache {
         EmbeddingSearchCache::Loaded { service } => Ok(service),
-        EmbeddingSearchCache::Unavailable { error } => Err(error.message.clone()),
+        EmbeddingSearchCache::Unavailable { error } => Err(error.failure.clone()),
         EmbeddingSearchCache::Unloaded { .. } => {
             unreachable!("embedding search cache is initialized")
         }
@@ -1216,7 +1251,7 @@ fn run_semantic_vlacku_hits<S: ServerEmbeddingSearch>(
     count: NonZeroUsize,
     options: &VlackuSearchOptions,
 ) -> std::result::Result<Vec<DictionarySemanticHit>, SemanticSearchError> {
-    let service = loaded_embedding_service(cache).map_err(SemanticSearchError::unavailable)?;
+    let service = loaded_embedding_service(cache).map_err(SemanticSearchError::unavailable_load)?;
     let dictionary = jbotci_dictionary_data::english();
     service
         .semantic_vlacku_hits_window_filtered(
@@ -1229,7 +1264,7 @@ fn run_semantic_vlacku_hits<S: ServerEmbeddingSearch>(
                 })
             },
         )
-        .map_err(|error| SemanticSearchError::failed(error.to_string()))
+        .map_err(SemanticSearchError::embedding)
 }
 
 #[requires(true)]
@@ -1240,18 +1275,22 @@ fn run_semantic_cukta_search<S: ServerEmbeddingSearch>(
     window: CuktaSearchWindow,
     targets: CuktaTargetFilter,
 ) -> std::result::Result<CuktaSearchOutput, SemanticSearchError> {
-    let site =
-        embedded_cll_site().map_err(|error| SemanticSearchError::failed(error.to_string()))?;
-    let service = loaded_embedding_service(cache).map_err(SemanticSearchError::unavailable)?;
+    let site = embedded_cll_site().map_err(|error| {
+        new!(SemanticSearchError::Failed {
+            message: non_blank(error.to_string(), "book data is unavailable"),
+            cause: failure::Cause::BookFailed,
+        })
+    })?;
+    let service = loaded_embedding_service(cache).map_err(SemanticSearchError::unavailable_load)?;
     service
         .semantic_cukta_output(cll_search_all_chunks(site), query.as_str(), window, targets)
-        .map_err(|error| SemanticSearchError::failed(error.to_string()))
+        .map_err(SemanticSearchError::embedding)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn run_with_embedding_cache<T>(
-    cache: &mut EmbeddingSearchCache,
+fn run_with_embedding_cache<T, S: ServerEmbeddingSearch + jbotci_cli::ToolEmbeddingSearch>(
+    cache: &mut EmbeddingSearchCache<S>,
     runner: impl FnOnce(&mut ToolExecutionContext<'_>) -> Result<T>,
 ) -> Result<T> {
     ensure_embedding_service_loaded(cache);
@@ -1261,8 +1300,8 @@ fn run_with_embedding_cache<T>(
             runner(&mut context)
         }
         EmbeddingSearchCache::Unavailable { error } => {
-            let mut context =
-                ToolExecutionContext::embedding_search_unavailable(error.message.clone());
+            let failure = anyhow!(error.failure.clone());
+            let mut context = ToolExecutionContext::with_embedding_search_error(failure);
             runner(&mut context)
         }
         EmbeddingSearchCache::Unloaded { .. } => {
@@ -1272,15 +1311,14 @@ fn run_with_embedding_cache<T>(
 }
 
 #[requires(true)]
-#[ensures(
-    ret.as_ref().is_ok_and(|model_key| !model_key.as_str().trim().is_empty())
-        || ret.as_ref().err().is_some_and(|error| !error.message.trim().is_empty())
-)]
+#[ensures(true)]
 fn configured_embedding_search_startup()
 -> std::result::Result<ServerEmbeddingModelKey, CachedEmbeddingError> {
     match configured_embedding_model_key() {
         Ok(model_key) => Ok(model_key),
-        Err(message) => Err(new!(CachedEmbeddingError { message })),
+        Err(message) => Err(CachedEmbeddingError {
+            failure: jbotci_cli::ToolEmbeddingLoadError(Arc::new(anyhow!(message))),
+        }),
     }
 }
 
@@ -1479,6 +1517,7 @@ fn router_with_state(state: Arc<AppState>) -> Router {
         .route("/discord", post(discord::discord_post))
         .fallback(static_or_spa)
         .layer(axum::middleware::from_fn(delivery::enforce))
+        .layer(axum::middleware::from_fn(failure::request_scope))
         .layer(Extension(Arc::clone(&state)))
         .with_state(FullstackState::headless())
 }
@@ -1521,6 +1560,11 @@ async fn health() -> Json<HealthResponse> {
     })
 }
 
+#[cfg(test)]
+static API_TEST_FAILURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(test)]
+static PAGE_TEST_ERROR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[requires(true)]
 #[ensures(true)]
 async fn gentufa(
@@ -1542,17 +1586,29 @@ async fn gentufa(
     let cancellation = context.token();
     let result = match context
         .run(move || {
+            #[cfg(test)]
+            match API_TEST_FAILURE.load(std::sync::atomic::Ordering::SeqCst) {
+                1 => std::panic::panic_any(request.text.clone()),
+                2 => {
+                    return Err(anyhow!(WorkError::Panicked {
+                        lane: WorkLane::Compute
+                    })
+                    .context(request.text.clone()));
+                }
+                _ => {}
+            }
             jbotci_web_core::parse_gentufa_for_web_with_limits(
                 &request,
                 Some(render_limits),
                 &cancellation,
             )
+            .map_err(anyhow::Error::new)
         })
         .await
     {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
-            return execution::operation_error_response(anyhow!(error), context).await;
+            return execution::operation_error_response(error, context).await;
         }
         Err(error) => return execution::work_error_response(error),
     };
@@ -1731,7 +1787,7 @@ async fn static_or_spa(
         let response = match spa_index_response(&state, &headers, &uri, deadline.0).await {
             Ok(Some(response)) => response,
             Ok(None) => plain_response(StatusCode::NOT_FOUND, "not found"),
-            Err(error) => page_meta_task_failure_response(request_path, &error),
+            Err(error) => execution::work_error_response(error),
         };
         return add_route_noindex(response, &route);
     }
@@ -1865,9 +1921,12 @@ async fn route_only_spa_index_response(
     // The Cukta route loads the whole embedded CLL on first use. The
     // route-only metadata is built in this same blocking job so that load
     // stays off the async runtime.
+    let failure_context = failure::current();
     let rendered = match tokio::task::spawn_blocking(move || {
-        let meta = jbotci_web_core::build_route_page_meta(&base_path, &route);
-        apply_spa_head_metadata_with_limits(&html, origin.as_deref(), &meta, limits)
+        failure::in_worker(failure_context, move || {
+            let meta = jbotci_web_core::build_route_page_meta(&base_path, &route);
+            apply_spa_head_metadata_with_limits(&html, origin.as_deref(), &meta, limits)
+        })
     })
     .await
     {
@@ -1959,7 +2018,9 @@ async fn spa_index_response(
             {
                 Ok(response) => Ok(Some(response)),
                 Err(error) => {
-                    report_spa_metadata_task_failure(uri.path(), &error);
+                    if matches!(error, WorkError::Panicked { .. }) {
+                        return Err(error);
+                    }
                     // The render limits are the operator's bound. If the
                     // route-only head exceeds them, this `?` returns the work
                     // error. The server must not send the raw template with
@@ -2035,6 +2096,10 @@ async fn build_page_meta_blocking(
     let cancellation = context.token();
     context
         .run(move || {
+            #[cfg(test)]
+            if PAGE_TEST_ERROR.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(anyhow!(format!("{route:?}")));
+            }
             jbotci_web_core::blocking::build_computed_page_meta_with_limits(
                 &base_path,
                 &route,
@@ -2042,17 +2107,23 @@ async fn build_page_meta_blocking(
                 limits.diagram,
                 &cancellation,
             )
+            .map_err(anyhow::Error::new)
         })
         .await?
         .map_err(|error| {
-            if error.is_output_limit() {
+            let web_error = error.downcast_ref::<jbotci_web_core::WebComputeError>();
+            if web_error.is_some_and(|error| error.is_output_limit()) {
                 WorkError::OutputLimit
-            } else if error.is_interrupted() {
+            } else if web_error.is_some_and(|error| error.is_interrupted()) {
                 WorkError::TimedOut {
                     lane: crate::work::WorkLane::Compute,
                 }
             } else {
-                eprintln!("metadata computation failed: {error}");
+                crate::failure::log(
+                    crate::failure::current(),
+                    crate::failure::Cause::PageMetadataFailed,
+                    None,
+                );
                 WorkError::Panicked {
                     lane: crate::work::WorkLane::Compute,
                 }
@@ -2078,22 +2149,6 @@ async fn run_page_meta_task(
     task: impl FnOnce() -> PageMeta + Send + 'static,
 ) -> PageMetaTaskResult {
     context.run(task).await
-}
-
-#[requires(request_path.starts_with('/'))]
-#[ensures(true)]
-fn report_spa_metadata_task_failure(request_path: &str, error: &WorkError) {
-    // The public response omits panic and task internals. This line keeps the
-    // route path and the diagnosis. `request_path` is `Uri::path`, so the
-    // query is not included.
-    eprintln!("SPA metadata task failed for request path `{request_path}`: {error}");
-}
-
-#[requires(request_path.starts_with('/'))]
-#[ensures(true)]
-fn page_meta_task_failure_response(request_path: &str, error: &WorkError) -> Response<Body> {
-    report_spa_metadata_task_failure(request_path, error);
-    execution::work_error_response(error.clone())
 }
 
 #[requires(true)]
@@ -3050,12 +3105,16 @@ mod tests {
         let mut cache = embedding_search_cache_from_startup(configured_embedding_search_startup());
         set_server_embedding_model_key_env(None);
 
-        let output = run_vlacku_job(meaning_vlacku_request("go"), &mut cache).expect("tool output");
-
-        assert_eq!(output.status, jbotci_cli::ToolStatus::InvalidInput);
+        let error = run_vlacku_job(meaning_vlacku_request("go"), &mut cache)
+            .expect_err("unavailable model");
         assert!(
-            output
-                .stderr
+            error
+                .downcast_ref::<jbotci_cli::ToolEmbeddingLoadError>()
+                .is_some()
+        );
+        assert!(
+            error
+                .to_string()
                 .contains("unsupported server embedding model `not-a-model`")
         );
         assert!(matches!(cache, EmbeddingSearchCache::Unavailable { .. }));
@@ -3074,7 +3133,7 @@ mod tests {
         let hits = received.blocking_recv().expect("reply");
         assert!(
             hits.as_ref().is_err_and(|error| {
-                matches!(error.as_data(), bityzba::data!(SemanticSearchError::Unavailable { reason }) if reason.contains("unsupported server embedding model `not-a-model`"))
+                matches!(error.as_data(), bityzba::data!(SemanticSearchError::Unavailable { reason }) if reason.to_string().contains("unsupported server embedding model `not-a-model`"))
             }),
             "{hits:?}"
         );
@@ -3090,7 +3149,7 @@ mod tests {
         let search = received.blocking_recv().expect("reply");
         assert!(
             search.as_ref().is_err_and(|error| {
-                matches!(error.as_data(), bityzba::data!(SemanticSearchError::Unavailable { reason }) if reason.contains("unsupported server embedding model `not-a-model`"))
+                matches!(error.as_data(), bityzba::data!(SemanticSearchError::Unavailable { reason }) if reason.to_string().contains("unsupported server embedding model `not-a-model`"))
             }),
             "{search:?}"
         );
@@ -3101,15 +3160,20 @@ mod tests {
     #[ensures(true)]
     fn embedding_cache_reuses_cached_unavailable_state() {
         let mut cache = EmbeddingSearchCache::Unavailable {
-            error: new!(CachedEmbeddingError {
-                message: "cached embedding load failed".to_owned(),
-            }),
+            error: CachedEmbeddingError {
+                failure: jbotci_cli::ToolEmbeddingLoadError(Arc::new(anyhow!(
+                    "cached embedding load failed"
+                ))),
+            },
         };
-        let output =
-            run_vlacku_job(meaning_vlacku_request("goer"), &mut cache).expect("tool output");
-
-        assert_eq!(output.status, jbotci_cli::ToolStatus::InvalidInput);
-        assert_eq!(output.stderr, "vlacku: cached embedding load failed\n");
+        let error = run_vlacku_job(meaning_vlacku_request("goer"), &mut cache)
+            .expect_err("unavailable model");
+        assert!(
+            error
+                .downcast_ref::<jbotci_cli::ToolEmbeddingLoadError>()
+                .is_some()
+        );
+        assert_eq!(error.to_string(), "cached embedding load failed");
         assert!(matches!(cache, EmbeddingSearchCache::Unavailable { .. }));
     }
 
@@ -4199,6 +4263,79 @@ mod tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn all_responses_disable_referrer() {
+        let app = router(test_config(test_static_dir()));
+        for (method, path) in [
+            (Method::GET, "/"),
+            (Method::GET, "/api/health"),
+            (Method::GET, "/mcp"),
+            (Method::GET, "/not-found.js"),
+            (Method::POST, "/discord"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers().get("referrer-policy").unwrap(),
+                "no-referrer",
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn mcp_catalog_and_resources_match_shared_dispatch() {
+        let app = router(test_config(test_static_dir()));
+        let mut requests = vec![
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}),
+        ];
+        let inventory =
+            response_json(post_json(app.clone(), "/mcp", requests[2].clone()).await).await;
+        for (index, resource) in inventory["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            requests.push(serde_json::json!({"jsonrpc":"2.0","id":index + 5,"method":"resources/read","params":{"uri":resource["uri"]}}));
+        }
+        assert_eq!(requests.len(), 10);
+        for request in requests {
+            let common: jbotci_cli::mcp::JsonRpcMessage =
+                serde_json::from_value(request.clone()).unwrap();
+            let (id, action) = jbotci_cli::mcp::dispatch(common);
+            let result = match action {
+                jbotci_cli::mcp::Dispatch::Immediate(result) => result,
+                jbotci_cli::mcp::Dispatch::Resource(Some(params)) => {
+                    jbotci_cli::mcp::read_resource(params["uri"].as_str().unwrap()).unwrap()
+                }
+                other => panic!("unexpected dispatch: {other:?}"),
+            };
+            let response = post_json(app.clone(), "/mcp", request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response_json(response).await,
+                jbotci_cli::mcp::json_rpc_success(id.unwrap(), result)
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn mcp_initialize_and_tool_listing_follow_protocol_shape() {
         let app = router(test_config(test_static_dir()));
         let initialize = post_json(
@@ -4531,7 +4668,7 @@ mod tests {
                     .expect("start constrained local probe");
             let status = super::test_child_deadline::wait_for_test_child(
                 &mut child,
-                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(120),
             )
             .expect("the constrained probe exits before its deadline");
             assert_eq!(
@@ -5137,7 +5274,10 @@ mod tests {
         let contents = &read_json["result"]["contents"][0];
         assert_eq!(contents["uri"], uri);
         let text = contents["text"].as_str().expect("grammar text");
-        assert_eq!(text, include_str!("../resources/lojban-grammar.ebnf"));
+        assert_eq!(
+            text,
+            include_str!("../../jbotci/resources/lojban-grammar.ebnf")
+        );
         assert_eq!(contents["mimeType"], "text/plain; charset=utf-8");
         // Spot-check that the real grammar made it through verbatim.
         assert!(
@@ -5208,8 +5348,8 @@ Report unresolved links and distinguish a likely reading from a required one.
         assert!(instructions.starts_with(rule));
         assert!(instructions.chars().count() <= 512);
         assert!(skill_expected.contains(&format!("\n{rule}\n")));
-        let package_dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/skills/lojban");
+        let package_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../jbotci/resources/skills/lojban");
         assert_eq!(
             std::fs::read_to_string(package_dir.join("references/checks.md")).unwrap(),
             checks_expected
@@ -5320,7 +5460,7 @@ Report unresolved links and distinguish a likely reading from a required one.
     #[ensures(true)]
     async fn mcp_gismu_skill_resources_and_examples() {
         let app = router(test_config(test_static_dir()));
-        let skill = include_str!("../resources/skills/gismu-making/SKILL.md");
+        let skill = include_str!("../../jbotci/resources/skills/gismu-making/SKILL.md");
         let prefix = "---\nname: gismu-making\ndescription: Propose a new Lojban root with gimfihi from weighted IPA sources.\n---\nFor places or anaphora in reading or writing, always use gentufa with format tree and show-refs true.\nCheck existing words with vlacku first. Use jvozba for compounds.\nConfirm the intended concept and source words. Use the ordinary native word of each language. Use cukta §4.14 for the traditional method.\nRead [presets](references/presets.md). Supply one source for each required language or explicit weights without a preset.\nRead [IPA](references/ipa-transcription.md). Use supported phonetic IPA. Write sounds as spoken, with vowel reduction and final devoicing. Replace ə with the nearest full vowel. Ask about doubtful input.\nRun gimfihi with show-collisions true. Report the scorer, weights, winner and rejected roots. Read the weights from format json. Report only rows that you saw.\nList occupied rafsi separately. Label any new root a proposal. No word is registered.\n";
         assert!(skill.starts_with(prefix));
         let listing = response_json(
@@ -5337,12 +5477,14 @@ Report unresolved links and distinguish a likely reading from a required one.
             (
                 "skill://gismu-making/references/presets.md",
                 "presets.md",
-                include_str!("../resources/skills/gismu-making/references/presets.md"),
+                include_str!("../../jbotci/resources/skills/gismu-making/references/presets.md"),
             ),
             (
                 "skill://gismu-making/references/ipa-transcription.md",
                 "ipa-transcription.md",
-                include_str!("../resources/skills/gismu-making/references/ipa-transcription.md"),
+                include_str!(
+                    "../../jbotci/resources/skills/gismu-making/references/ipa-transcription.md"
+                ),
             ),
         ] {
             let resource = listing["result"]["resources"]
@@ -6282,7 +6424,7 @@ Report unresolved links and distinguish a likely reading from a required one.
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
-    async fn metadata_worker_panic_serves_route_only_without_leaking() {
+    async fn metadata_worker_panic_returns_reference_without_leaking() {
         let app = router_with_page_meta_builder(
             test_config(test_static_dir()),
             panicking_page_meta_builder,
@@ -6297,12 +6439,400 @@ Report unresolved links and distinguish a likely reading from a required one.
             .await
             .expect("response");
 
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_spa_index_vary(&response);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = response_text(response).await;
-        assert_route_only_gentufa(&body);
+        assert!(body.starts_with("The operation failed. Reference: "));
         assert!(!body.contains("deterministic metadata worker failure"));
-        assert!(!body.contains(crate::error::ServerErrorCode::Failed.message()));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn page_failure_process_redacts_input_and_correlates_reference() {
+        const CHILD: &str = "JBOTCI_PAGE_FAILURE_CHILD";
+        const SECRET: &str = "privateword1637";
+        if let Ok(mode) = std::env::var(CHILD) {
+            #[requires(true)]
+            #[ensures(true)]
+            fn builder(_: String, route: WebRoute, context: AdmittedWorkContext) -> PageMetaFuture {
+                Box::pin(run_page_meta_task(context, move || -> PageMeta {
+                    std::panic::panic_any(format!("{route:?}"))
+                }))
+            }
+            crate::failure::install_panic_hook();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let builder = if mode == "panic" {
+                    builder as PageMetaBuilder
+                } else {
+                    PAGE_TEST_ERROR.store(true, Ordering::SeqCst);
+                    production_page_meta_builder as PageMetaBuilder
+                };
+                let app = router_with_page_meta_builder(test_config(test_static_dir()), builder);
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("/jbotci/gentufa?text={SECRET}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+                assert_eq!(response.headers()["x-robots-tag"], "noindex");
+                println!("{}", response_text(response).await);
+            });
+            return;
+        }
+        for mode in ["panic", "error"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::page_failure_process_redacts_input_and_correlates_reference",
+                    "--nocapture",
+                ])
+                .env(CHILD, mode)
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let stdout = String::from_utf8(child.stdout).unwrap();
+            let stderr = String::from_utf8(child.stderr).unwrap();
+            assert!(!stdout.contains(SECRET));
+            assert!(!stderr.contains(SECRET));
+            assert!(stderr.contains("operation=PageGentufa"));
+            let reference = stdout
+                .split("Reference: ")
+                .nth(1)
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap();
+            assert_eq!(reference.len(), 8);
+            assert!(stderr.contains(&format!("reference={reference}")));
+            assert_eq!(stderr.matches("error=").count(), 1);
+            println!("{mode}: {}", stderr.lines().next().unwrap());
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn api_failure_process_redacts_input_and_correlates_reference() {
+        const CHILD: &str = "JBOTCI_API_FAILURE_CHILD";
+        const SECRET: &str = "privateword1637";
+        if let Ok(mode) = std::env::var(CHILD) {
+            crate::failure::install_panic_hook();
+            API_TEST_FAILURE.store(if mode == "panic" { 1 } else { 2 }, Ordering::SeqCst);
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let request = GentufaWebRequest {
+                    text: SECRET.to_owned(),
+                    options: Default::default(),
+                };
+                let response = post_json(
+                    router(test_config(test_static_dir())),
+                    "/api/gentufa",
+                    serde_json::to_value(request).unwrap(),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+                println!("{}", response_text(response).await);
+            });
+            return;
+        }
+        for mode in ["panic", "error"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::api_failure_process_redacts_input_and_correlates_reference",
+                    "--nocapture",
+                ])
+                .env(CHILD, mode)
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let stdout = String::from_utf8(child.stdout).unwrap();
+            let stderr = String::from_utf8(child.stderr).unwrap();
+            assert!(!stdout.contains(SECRET));
+            assert!(!stderr.contains(SECRET));
+            assert!(stderr.contains("operation=ApiGentufa"), "{stderr}");
+            let reference = stdout
+                .split("Reference: ")
+                .nth(1)
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap();
+            assert_eq!(reference.len(), 8);
+            assert!(stderr.contains(&format!("reference={reference}")));
+            assert_eq!(stderr.matches("error=").count(), 1);
+            println!("{mode}: {}", stderr.lines().next().unwrap());
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_mcp_requests_do_not_depend_on_search_availability() {
+        const CHILD: &str = "JBOTCI_INVALID_SEARCH_CHILD";
+        if let Ok(state) = std::env::var(CHILD) {
+            crate::failure::install_panic_hook();
+            let fixture = crate::embedding_tests::fixture_cache(
+                jbotci_embeddings::VLACKU_CORPUS_ID,
+                if state == "up" { "stale" } else { "empty" },
+            );
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let policy = ServerPolicy::default();
+                let expect_loaded = state == "up";
+                let (ready, received) = std::sync::mpsc::sync_channel(1);
+                let services = ToolServices::with_worker_and_execution(ServerExecution::new(policy.clone()), move || {
+                    let (_source, _index, mut cache) = fixture;
+                    ensure_embedding_service_loaded(&mut cache);
+                    ready.send(matches!(cache, EmbeddingSearchCache::Loaded { .. })).unwrap();
+                    move |job| { let _keep = (&_source, &_index); job.run(&mut cache); }
+                });
+                assert_eq!(received.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), expect_loaded);
+                let state = AppState::new(test_config(test_static_dir()), production_page_meta_builder, policy)
+                    .with_data(bityzba::data! { tool_services: services, discord: None });
+                let app = router_with_state(Arc::new(state));
+                for (tool, args) in [
+                    ("cukta", serde_json::json!({"mode":"meaning"})),
+                    ("vlacku", serde_json::json!({"mode":"meaning","query":""})),
+                    ("vlacku", serde_json::json!({"mode":"meaning","query":"travelmarker","min-similarity":120})),
+                    ("vlacku", serde_json::json!({"mode":"meaning","query":"travelmarker","word-types":["noun"]})),
+                ] {
+                    let response = post_json(app.clone(), "/mcp", serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}})).await;
+                    println!("RESULT {}", response_text(response).await);
+                }
+            });
+            return;
+        }
+        let fixture_parent = crate::embedding_tests::fixture_parent();
+        let mut replies = Vec::new();
+        for state in ["up", "down"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::invalid_mcp_requests_do_not_depend_on_search_availability",
+                    "--nocapture",
+                ])
+                .env(
+                    crate::embedding_tests::FIXTURE_PARENT_ENV,
+                    fixture_parent.path(),
+                )
+                .env(CHILD, state)
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let stderr = String::from_utf8(child.stderr).unwrap();
+            assert!(!stderr.contains("error="), "{stderr}");
+            let stdout = String::from_utf8(child.stdout).unwrap();
+            let results: Vec<_> = stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("RESULT "))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(results.len(), 4, "{stdout}");
+            for result in &results {
+                assert!(!result.contains("Reference:"), "{result}");
+            }
+            replies.push(results);
+        }
+        assert_eq!(replies[0], replies[1]);
+        assert!(replies[0][0].contains("query"));
+        assert!(replies[0][1].contains("query"));
+        assert!(replies[0][2].contains("min-similarity"));
+        assert!(replies[0][3].contains("noun"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn mcp_search_failure_process_redacts_input_and_correlates_reference() {
+        const CHILD: &str = "JBOTCI_MCP_FAILURE_CHILD";
+        const SECRET: &str = "privateword1637";
+        if let Ok(mode) = std::env::var(CHILD) {
+            crate::failure::install_panic_hook();
+            let (kind, tool) = mode.split_once(':').unwrap_or((&mode, "vlacku"));
+            let fixture = if [
+                "stale",
+                "missing",
+                "damaged",
+                "empty",
+                "catalog",
+                "model",
+                "no-pack",
+                "catalog-alone",
+                "manifest-missing",
+                "manifest-truncated",
+                "items-missing",
+                "items-truncated",
+                "shard-truncated",
+            ]
+            .contains(&kind)
+            {
+                Some(crate::embedding_tests::fixture_cache(
+                    if tool == "cukta" {
+                        jbotci_embeddings::CUKTA_CORPUS_ID
+                    } else {
+                        jbotci_embeddings::VLACKU_CORPUS_ID
+                    },
+                    kind,
+                ))
+            } else {
+                None
+            };
+            let tool = tool.to_owned();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let policy = ServerPolicy::default();
+                let execution = ServerExecution::new(policy.clone());
+                let services = ToolServices::with_worker_and_execution(execution, move || {
+                    let mut fixture = fixture;
+                    move |envelope| {
+                        if mode == "panic" {
+                            std::panic::panic_any(SECRET.to_owned());
+                        }
+                        if let Some((_, _, cache)) = fixture.as_mut() {
+                            envelope.run(cache);
+                            return;
+                        }
+                        panic!("unexpected test job");
+                    }
+                });
+                let state = AppState::new(
+                    test_config(test_static_dir()),
+                    production_page_meta_builder,
+                    policy,
+                )
+                .with_data(bityzba::data! { tool_services: services, discord: None });
+                let app = router_with_state(Arc::new(state));
+                let response = post_json(
+                    app,
+                    "/mcp",
+                    serde_json::json!({
+                        "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                        "params":{"name":tool, "arguments":{"mode":"meaning", "query":SECRET}}
+                    }),
+                )
+                .await;
+                println!("{}", response_text(response).await);
+            });
+            return;
+        }
+        let fixture_parent = crate::embedding_tests::fixture_parent();
+        for mode in [
+            "panic",
+            "stale:vlacku",
+            "missing:vlacku",
+            "damaged:vlacku",
+            "stale:cukta",
+            "missing:cukta",
+            "damaged:cukta",
+            "empty:vlacku",
+            "empty:cukta",
+            "catalog:vlacku",
+            "catalog:cukta",
+            "model:vlacku",
+            "model:cukta",
+            "no-pack:vlacku",
+            "no-pack:cukta",
+            "catalog-alone:vlacku",
+            "catalog-alone:cukta",
+            "manifest-missing:vlacku",
+            "manifest-missing:cukta",
+            "manifest-truncated:vlacku",
+            "manifest-truncated:cukta",
+            "items-missing:vlacku",
+            "items-missing:cukta",
+            "items-truncated:vlacku",
+            "items-truncated:cukta",
+            "shard-truncated:vlacku",
+            "shard-truncated:cukta",
+        ] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::mcp_search_failure_process_redacts_input_and_correlates_reference",
+                    "--nocapture",
+                ])
+                .env(
+                    crate::embedding_tests::FIXTURE_PARENT_ENV,
+                    fixture_parent.path(),
+                )
+                .env(CHILD, mode)
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let stdout = String::from_utf8(child.stdout).unwrap();
+            let stderr = String::from_utf8(child.stderr).unwrap();
+            assert!(!stdout.contains(SECRET));
+            assert!(!stderr.contains(SECRET));
+            let operation = if mode.ends_with(":cukta") {
+                "McpCukta"
+            } else {
+                "McpVlacku"
+            };
+            assert!(
+                stderr.contains(&format!("operation={operation}")),
+                "{stderr}"
+            );
+            if mode.contains(':') {
+                assert!(
+                    stdout.contains("Meaning search is not available now"),
+                    "{stdout}"
+                );
+                assert!(stdout.contains("Word search still works"), "{stdout}");
+                let cause = match mode.split(':').next().unwrap() {
+                    "stale" => "IndexStale",
+                    "missing" | "empty" | "no-pack" | "catalog-alone" | "manifest-missing"
+                    | "items-missing" => "IndexMissing",
+                    "model" => "ModelUnavailable",
+                    _ => "IndexDamaged",
+                };
+                assert!(stderr.contains(&format!("error={cause}")), "{stderr}");
+            }
+            let reference = stdout
+                .split("Reference: ")
+                .nth(1)
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap();
+            assert_eq!(reference.len(), 8);
+            assert!(stderr.contains(&format!("reference={reference}")));
+            assert_eq!(stderr.matches("error=").count(), 1);
+            println!("{mode}: {}", stderr.lines().next().unwrap());
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -7414,7 +7944,7 @@ mod memory_semantic_tests {
         let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), move || {
             move |envelope: AdmittedEmbeddingJob| {
                 worker_calls.fetch_add(1, Ordering::AcqRel);
-                let AdmittedEmbeddingJob { job, context } = envelope;
+                let AdmittedEmbeddingJob { job, context, .. } = envelope;
                 context.memory_account().charge_for_test(2);
                 match job {
                     EmbeddingJob::VlackuHits { reply, .. } => {

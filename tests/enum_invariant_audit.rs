@@ -790,11 +790,11 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The error carries an already validated byte limit.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ContentItem::Text",
+        "apps/jbotci/src/mcp/content.rs:ContentItem::Text",
         "The content contains a validated text representation.",
     ),
     (
-        "apps/jbotci-server/src/mcp.rs:ToolText::Plain",
+        "apps/jbotci/src/mcp/content.rs:ToolText::Plain",
         "Every borrowed UTF-8 string is a valid text payload.",
     ),
     (
@@ -804,6 +804,66 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/lib.rs:OutputError::Render",
         "The error carries a renderer failure message.",
+    ),
+    (
+        "apps/jbotci/src/mcp/content.rs:ToolPayloadView::Output",
+        "The view borrows an existing tool output.",
+    ),
+    (
+        "apps/jbotci/src/mcp/content.rs:ToolPayloadView::Error",
+        "The view borrows the message and optional wire code.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Cukta",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Vlacku",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Jvozba",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Vlasei",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Gentufa",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:ToolCall::Gimfihi",
+        "The variant holds the corresponding typed tool request.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Immediate",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Resource",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Tool",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::UnknownMethod",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::InvalidVersion",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::MissingMethod",
+        "The dispatch variant carries its protocol value without an additional constraint.",
+    ),
+    (
+        "apps/jbotci/src/mcp.rs:Dispatch::Notification",
+        "The dispatch variant carries its protocol value without an additional constraint.",
     ),
     (
         "apps/jbotci-server/src/mcp.rs:ToolPayload::Output",
@@ -1130,6 +1190,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "error carries only a message",
     ),
     (
+        "apps/jbotci-server/src/discord/operations.rs:OperationError::Search",
+        "The closed cause identifies the search failure.",
+    ),
+    (
         "apps/jbotci-server/src/discord/operations.rs:OperationError::Invalid",
         "error wraps the typed validation error unchanged",
     ),
@@ -1348,6 +1412,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/lib.rs:SemanticSearchError::Lane",
         "wraps a WorkError; nothing further to constrain",
+    ),
+    (
+        "apps/jbotci-server/src/lib.rs:SemanticSearchError::Embedding",
+        "The shared error retains the typed embedding failure.",
+    ),
+    (
+        "apps/jbotci-server/src/lib.rs:SemanticSearchError::Unavailable",
+        "The shared error retains the typed load failure.",
     ),
     (
         "apps/jbotci/src/commands/gentufa.rs:GentufaSyntaxStage::MorphologyFailed",
@@ -2162,8 +2234,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "embedding error variant carries only an already formatted diagnostic message",
     ),
     (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::MissingIndexFile",
+        "The path and description identify an absent index file.",
+    ),
+    (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::InvalidIndex",
         "embedding error variant carries only an already formatted diagnostic message",
+    ),
+    (
+        "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::SearchIndex",
+        "The closed kind and source describe a search-index failure.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:EmbeddingError::InvalidModel",
@@ -3554,6 +3634,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the spatial-prefix flag is intentionally unconstrained; both Boolean states identify valid ZAhO atoms",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointStorage::None",
+        "This variant has no payload; ParserState constrains the choice of storage.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointStorage::Strict",
+        "The index manages its own checkpoint data; ParserState constrains when strict storage is used.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryCheckpointStorage::Full",
+        "The collection manages its own checkpoint data; ParserState constrains when full storage is used.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryParseOutcome::Interrupted",
         "an interrupted recovery holds only the optional trace; the trace report has no further constraint on this arm",
     ),
@@ -3966,6 +4058,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Every view mode, output and gloss choice is a valid request.",
     ),
     (
+        "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRequest::ReplaceGentufa",
+        "The test command replaces the fixture result and carries no data.",
+    ),
+    (
         "crates/jbotci-ui/src/browser_page_find_harness.rs:HostRoute::Host",
         "The test route carries no data.",
     ),
@@ -4248,6 +4344,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::Index",
         "web Cukta page variants are presentation states produced by build_cukta_web_page",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::Loading",
+        "The loading presentation carries display text with no restriction on its contents.",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:CuktaPageKind::MissingSection",

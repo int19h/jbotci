@@ -25,6 +25,7 @@ name = "jbotci_cli"
 path = "src/lib.rs"
 
 [dependencies]
+base64.workspace = true
 anyhow.workspace = true
 async-lsp.workspace = true
 bityzba.workspace = true
@@ -78,14 +79,13 @@ bityzba = { workspace = true, features = ["contract_scanner"] }
 
 [dev-dependencies]
 jbotci-source = { workspace = true, features = ["source_work_test_hook"] }
-base64.workspace = true
 jbotci-interrupt = { workspace = true, features = ["cancellation_test_hook"] }
 jbotci-morphology = { workspace = true, features = ["cmevla_boundary_counter"] }
 jbotci-syntax = { workspace = true, features = ["parse_stop_counter"] }
 roxmltree.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-xtask-common = { workspace = true, features = ["stub_io"] }
+jbotci-test-helpers = { workspace = true, features = ["stub_io"] }
 
 [lints]
 workspace = true

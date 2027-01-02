@@ -8643,7 +8643,7 @@ mod tests {
         // The child runs both probes in this process and then exits.
         // There is no grandchild, so the stop signals this one process.
         // The test proves the probes finish within 30 seconds.
-        let mut probe = xtask_common::stub_io::StopOnceChild::new(
+        let mut probe = jbotci_test_helpers::stub_io::StopOnceChild::new(
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
