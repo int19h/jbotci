@@ -1,0 +1,34 @@
+error: unreachable statement
+  --> tests/ui/disabled/fail/propagation_lint_location.rs:22:5
+   |
+21 |     return Ok(1);
+   |     ------------ any code following this expression is unreachable
+22 |     let _ = ticket()?;
+   |     ^^^^^^^^^^^^^^^^^^ unreachable statement
+   |
+note: the lint level is defined here
+  --> tests/ui/disabled/fail/propagation_lint_location.rs:2:9
+   |
+ 2 | #![deny(unused)]
+   |         ^^^^^^
+   = note: `#[deny(unreachable_code)]` implied by `#[deny(unused)]`
+
+error: unreachable expression
+  --> tests/ui/disabled/fail/propagation_lint_location.rs:28:5
+   |
+27 |     Err::<std::convert::Infallible, _>(String::new())?;
+   |     -------------------------------------------------- any code following this expression is unreachable
+28 |     Ok(1)
+   |     ^^^^^ unreachable expression
+
+error: unused `Ticket` that must be used
+  --> tests/ui/disabled/fail/propagation_lint_location.rs:15:5
+   |
+15 |     ticket()?;
+   |     ^^^^^^^^^
+   |
+   = note: `#[deny(unused_must_use)]` implied by `#[deny(unused)]`
+help: use `let _ = ...` to ignore the resulting value
+   |
+15 |     let _ = ticket()?;
+   |     +++++++
