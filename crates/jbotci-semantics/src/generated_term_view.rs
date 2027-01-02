@@ -15,14 +15,14 @@ use std::sync::Arc;
 
 use jbotci_syntax::generated_model::{
     BareNaTermSyntax, BoGroupedBridiTailSyntax, BoGroupedBridiTailWithoutTailTermsSyntax,
-    BoundTermContinuationSyntax, BoundTermSyntax, BridiTailBoJointSyntax,
+    BoundNormalTermSyntax, BoundTermContinuationSyntax, BoundTermSyntax, BridiTailBoJointSyntax,
     BridiTailBoJointWithoutTailTermsSyntax, CeheTermSyntax, ElidedNaheFihoTagTermSyntax,
     ExpSoiAdverbialTermSyntax, ExpTailTermsPrefixSyntax, FaChainTaggedSumtiTermSyntax,
     FihoiProposalAdverbialTermSyntax, ForethoughtTermsetSyntax, GekTermsetSyntax,
     LeadingTermTagTenseModalSyntax, LinkedTermSyntax, LooseTermSyntax, NaKuTermSyntax,
     NonabsFaChainTaggedSumtiTermSyntax, NonabsTaggedSumtiTermSyntax, NonabsTermSyntax,
-    NormalTermSyntax, NuhiTermsetSyntax, PlaceTaggedLinkedSumtiSyntax, PlaceTaggedSumtiTermSyntax,
-    PlainLinkedSumtiSyntax, SelbriSimpleBridiTailSyntax,
+    NormalTermAtomSyntax, NormalTermSyntax, NuhiTermsetSyntax, PlaceTaggedLinkedSumtiSyntax,
+    PlaceTaggedSumtiTermSyntax, PlainLinkedSumtiSyntax, SelbriSimpleBridiTailSyntax,
     SelbriSimpleBridiTailWithoutTailTermsSyntax, SimpleBridiTailSyntax,
     SimpleBridiTailWithoutTailTermsSyntax, SimpleTermSyntax, SumtiBoundSyntax,
     SumtiBoundTailSyntax, SumtiTermSyntax, TaggedOrElidedSumtiSyntax,
@@ -282,6 +282,38 @@ pub(crate) enum GeneratedSimpleTermRef<'syntax> {
     NuhiTermset(&'syntax NuhiTermsetSyntax),
 }
 
+// The three normal levels list the same leaves and differ only in connections.
+macro_rules! normal_leaf {
+    ($term:expr, $level:ident $(,$connection:ident)*) => {
+        match $term {
+            $($level::$connection(_) => None,)*
+            $level::PlaceTaggedSumtiTerm(term) => Some(Self::PlaceTaggedSumtiTerm(term)),
+            $level::NonabsFaChainTaggedSumtiTerm(term) => Some(
+                Self::FaChainTaggedSumtiTerm(GeneratedFaChainTermRef::from_unguarded(term)),
+            ),
+            $level::ElidedNaheFihoTagTerm(term) => {
+                Some(Self::ElidedNaheFihoTagTerm(term))
+            }
+            $level::TaggedSumtiBeforeTagTerm(term) => {
+                Some(Self::TaggedSumtiBeforeTagTerm(term))
+            }
+            $level::NonabsTaggedSumtiTerm(term) => Some(Self::TaggedSumtiTerm(
+                GeneratedTaggedTermRef::from_unguarded(term),
+            )),
+            $level::FihoiProposalAdverbialTerm(term) => {
+                Some(Self::FihoiProposalAdverbialTerm(term))
+            }
+            $level::ExpSoiAdverbialTerm(term) => Some(Self::ExpSoiAdverbialTerm(term)),
+            $level::NaKuTerm(term) => Some(Self::NaKuTerm(term)),
+            $level::SumtiTerm(term) => Some(Self::SumtiTerm(term)),
+            $level::BareNaTerm(term) => Some(Self::BareNaTerm(term)),
+            $level::GekTermset(term) => Some(Self::GekTermset(term)),
+            $level::ForethoughtTermset(term) => Some(Self::ForethoughtTermset(term)),
+            $level::NuhiTermset(term) => Some(Self::NuhiTermset(term)),
+        }
+    };
+}
+
 impl<'syntax> GeneratedSimpleTermRef<'syntax> {
     /// Borrow a leaf from the original flat simple-term sum.
     #[requires(true)]
@@ -473,41 +505,25 @@ impl<'syntax> GeneratedSimpleTermRef<'syntax> {
         }
     }
 
-    /// Borrow a leaf from the normal-flavour loose level, or report a grouped connection.
-    ///
-    /// The normal flavour is a second ladder over the same leaf inventory, so the leaves it
-    /// yields are exactly the ones the `nonabs` ladder yields; only the connective tiers above
-    /// them differ.
     #[requires(true)]
     #[ensures(ret.is_none() == matches!(term, NormalTermSyntax::ConnectedNormalTerm(_) | NormalTermSyntax::BoundNormalTermConnection(_)))]
     pub(crate) fn from_normal(term: &'syntax NormalTermSyntax) -> Option<Self> {
-        match term {
-            NormalTermSyntax::ConnectedNormalTerm(_)
-            | NormalTermSyntax::BoundNormalTermConnection(_) => None,
-            NormalTermSyntax::PlaceTaggedSumtiTerm(term) => Some(Self::PlaceTaggedSumtiTerm(term)),
-            NormalTermSyntax::NonabsFaChainTaggedSumtiTerm(term) => Some(
-                Self::FaChainTaggedSumtiTerm(GeneratedFaChainTermRef::from_unguarded(term)),
-            ),
-            NormalTermSyntax::ElidedNaheFihoTagTerm(term) => {
-                Some(Self::ElidedNaheFihoTagTerm(term))
-            }
-            NormalTermSyntax::TaggedSumtiBeforeTagTerm(term) => {
-                Some(Self::TaggedSumtiBeforeTagTerm(term))
-            }
-            NormalTermSyntax::NonabsTaggedSumtiTerm(term) => Some(Self::TaggedSumtiTerm(
-                GeneratedTaggedTermRef::from_unguarded(term),
-            )),
-            NormalTermSyntax::FihoiProposalAdverbialTerm(term) => {
-                Some(Self::FihoiProposalAdverbialTerm(term))
-            }
-            NormalTermSyntax::ExpSoiAdverbialTerm(term) => Some(Self::ExpSoiAdverbialTerm(term)),
-            NormalTermSyntax::NaKuTerm(term) => Some(Self::NaKuTerm(term)),
-            NormalTermSyntax::SumtiTerm(term) => Some(Self::SumtiTerm(term)),
-            NormalTermSyntax::BareNaTerm(term) => Some(Self::BareNaTerm(term)),
-            NormalTermSyntax::GekTermset(term) => Some(Self::GekTermset(term)),
-            NormalTermSyntax::ForethoughtTermset(term) => Some(Self::ForethoughtTermset(term)),
-            NormalTermSyntax::NuhiTermset(term) => Some(Self::NuhiTermset(term)),
-        }
+        normal_leaf!(
+            term,
+            NormalTermSyntax,
+            ConnectedNormalTerm,
+            BoundNormalTermConnection
+        )
+    }
+    #[requires(true)]
+    #[ensures(ret.is_none() == matches!(term, BoundNormalTermSyntax::BoundNormalTermConnection(_)))]
+    pub(crate) fn from_bound_normal(term: &'syntax BoundNormalTermSyntax) -> Option<Self> {
+        normal_leaf!(term, BoundNormalTermSyntax, BoundNormalTermConnection)
+    }
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn from_normal_atom(term: &'syntax NormalTermAtomSyntax) -> Self {
+        normal_leaf!(term, NormalTermAtomSyntax).expect("every normal term atom is a leaf")
     }
 }
 
