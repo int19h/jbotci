@@ -100,12 +100,6 @@ pub struct WebSourceRange {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ReferenceLabel {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub choice: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub join: Option<jbotci_output::JoinLabel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alternative: Option<jbotci_output::SlotAlternative>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
@@ -122,9 +116,6 @@ impl ReferenceLabel {
         slot: Option<ReferenceSlotLabel>,
     ) -> Self {
         new!(ReferenceLabel {
-            choice: None,
-            join: None,
-            alternative: None,
             stem: stem.to_owned(),
             stem_kind,
             occurrence,
@@ -144,9 +135,6 @@ impl ReferenceLabel {
             text.push('<');
             text.push_str(&slot.text());
             text.push('>');
-        }
-        if self.choice.is_some() {
-            text.push('?');
         }
         text
     }
@@ -3972,7 +3960,6 @@ fn box_reference_markers(markers: &[ReferenceMarker]) -> Vec<ReferenceMarker> {
                 marker.role,
                 key.source_node(),
                 &marker.label.slot,
-                marker.label.join.as_ref().map(|j| (j.reading, j.route)),
                 &marker.label.stem,
                 marker.label.occurrence,
             ))
@@ -4049,9 +4036,6 @@ fn reference_kind_for_label(label: &ReferenceLabel) -> ReferenceMarkerKind {
 #[ensures(ret.stem == label.stem)]
 pub fn reference_label_from_output(label: &OutputReferenceName) -> ReferenceLabel {
     new!(ReferenceLabel {
-        choice: label.choice.clone(),
-        join: label.join.clone(),
-        alternative: label.alternative.clone(),
         stem: label.stem.clone(),
         stem_kind: label.stem_kind,
         occurrence: label.occurrence,

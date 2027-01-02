@@ -11898,48 +11898,6 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn selection_blocks_share_one_edge_and_list_the_sites() {
-        for (input, hint, count) in [
-            (
-                "mi klama ti gi'e tavla ta .i lo se go'i ku melbi",
-                "ti [9..11] / ta [23..25]",
-                2,
-            ),
-            (
-                "mi klama ti gi'e tavla .i lo se go'i ku melbi",
-                "ti [9..11] / unspecified",
-                1,
-            ),
-        ] {
-            let success = parse_success(input);
-            let markers = success
-                .blocks_layout
-                .blocks
-                .iter()
-                .flat_map(|b| &b.ref_markers)
-                .filter(|m| m.label.choice.is_some())
-                .collect::<Vec<_>>();
-            assert_eq!(markers.len(), count + 1, "{input}");
-            let mut ids = Vec::new();
-            for marker in markers {
-                assert_eq!(marker.label.choice.as_deref(), Some(hint));
-                assert!(marker.label.latin_text().ends_with('?'));
-                for source in &marker.sources {
-                    let data!(ReferenceMarkerSource::DiscourseEdge { edge, .. }) = source.as_data()
-                    else {
-                        panic!()
-                    };
-                    ids.push(*edge);
-                }
-            }
-            assert_eq!(ids.len(), count * 2);
-            assert!(ids.windows(2).all(|pair| pair[0] == pair[1]));
-        }
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
     fn selection_tooltip_names_the_inherited_site() {
         let success = parse_success("mi klama be ta ti .i do go'i .i lo se go'i ku melbi");
         assert!(
@@ -11957,40 +11915,6 @@ mod tests {
                         .as_ref()
                         .is_some_and(|t| t.rows.iter().any(|r| r.target_text == "ti")))
         );
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn termset_slots_have_distinct_markers_and_one_hint() {
-        let success = parse_success("mi klama be nu'i ge fe ti nu'u gi fi ta nu'u be'o do");
-        for (index, label) in ["k<3>", "k<2>"].into_iter().enumerate() {
-            let marker = block_marker(&success, "do", ReferenceMarkerRole::Referent, label);
-            let a = marker.label.alternative.as_ref().unwrap();
-            assert_eq!(a.hint, "klama x3 / klama x2");
-            assert_eq!(a.index, index);
-        }
-        let success = parse_success("mi pe'e ja do ce'e lo zarci cu klama lo briju");
-        let mut ids = Vec::new();
-        for (label, rank) in [("k<2>", 2), ("k<3>", 3)] {
-            let marker = block_marker(&success, "lo briju", ReferenceMarkerRole::Referent, label);
-            let data!(ReferenceMarkerSource::PlaceAssignment {
-                assignment,
-                lookup_word,
-                ..
-            }) = marker.sources[0].as_data()
-            else {
-                panic!()
-            };
-            assert_eq!(lookup_word, "klama");
-            assert_eq!(
-                marker.label.alternative.as_ref().unwrap().hint,
-                "klama x2 / klama x3"
-            );
-            assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [rank]);
-            ids.push(*assignment);
-        }
-        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
@@ -12032,41 +11956,6 @@ mod tests {
                 })
             }).unwrap();
         assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [3]);
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn joined_blocks_explain_optional_places() {
-        let reused = parse_success("mi klama be ta ti .i do go'i je tavla tu");
-        let marker = block_marker(&reused, "tu", ReferenceMarkerRole::Referent, "t<2>");
-        assert_eq!(
-            marker.label.join.as_ref().unwrap().hint,
-            "klama x3 + tavla x2 / tavla x2 only"
-        );
-        let success = parse_success("mi prami je xebni tu'a le cidjrpitsa");
-        for key in ["p<2>", "x<2>"] {
-            let markers = success
-                .blocks_layout
-                .blocks
-                .iter()
-                .flat_map(|b| &b.ref_markers)
-                .filter(|m| m.label.latin_text() == key)
-                .collect::<Vec<_>>();
-            assert_eq!(markers.len(), 1);
-            let join = markers[0].label.join.as_ref().unwrap();
-            assert_eq!(join.open, key == "p<2>");
-            assert_eq!(join.close, key == "p<2>");
-            assert_eq!(join.hint, "prami x2 + xebni x2 / xebni x2 only");
-            assert_eq!(markers[0].tooltip.as_ref().unwrap().highlighted_places, [2]);
-        }
-        let plain = parse_success("mi klama");
-        let marker = block_marker(&plain, "mi", ReferenceMarkerRole::Referent, "k<1>");
-        assert!(
-            serde_json::to_value(marker).unwrap()["label"]
-                .get("join")
-                .is_none()
-        );
     }
 
     #[test]

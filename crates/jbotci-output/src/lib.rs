@@ -93,10 +93,10 @@ pub use recovered::{
     pretty_recovered_syntax_tree_with_options, raw_with_limit,
 };
 pub use references::{
-    JoinLabel, ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
+    ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
     ReferenceDisplayModel, ReferenceLabelWord, ReferenceLabelWordData, ReferenceName,
     ReferenceSlotName, ReferenceSlotWord, ReferenceSlotWordData, ReferenceStemSpelling,
-    RichReferenceAnnotation, RichReferenceAnnotations, SlotAlternative, fai_slot_display_text,
+    RichReferenceAnnotation, RichReferenceAnnotations, fai_slot_display_text,
     generated_reference_slot_name_for_place_slot,
 };
 use serde::{Deserialize, Serialize};

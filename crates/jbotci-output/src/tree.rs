@@ -3132,25 +3132,12 @@ impl TreeRenderer<'_> {
             .map(|references| references.annotations_for_syntax_ids(syntax_ids));
         if let Some(annotations) = annotations.as_ref() {
             for name in &annotations.incoming {
-                if let Some(a) = &name.alternative {
-                    self.output
-                        .write_all(if a.index == 0 { b"{" } else { b"/ " })?;
-                }
-                if name.join.as_ref().is_some_and(|j| j.open) {
-                    self.output.write_all(b"[")?;
-                }
                 self.output.write_all(
                     self.reference_name(name, ReferenceRenderRole::Referent)
                         .as_bytes(),
                 )?;
                 self.output
                     .write_all(self.punctuation_token(self.glyphs.arrow()).as_bytes())?;
-                if name.join.as_ref().is_some_and(|j| j.close) {
-                    self.output.write_all(b"]")?;
-                }
-                if name.alternative.as_ref().is_some_and(|a| a.index == a.last) {
-                    self.output.write_all(b"}")?;
-                }
                 self.output.write_all(b" ")?;
             }
         }
@@ -3556,9 +3543,6 @@ impl TreeRenderer<'_> {
             if !model_number {
                 output.push_str(&self.punctuation_token(self.glyphs.slot_close()));
             }
-        }
-        if name.choice.is_some() {
-            output.push('?');
         }
         output
     }
@@ -5116,18 +5100,9 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn selection_marks_each_alternative_and_one_source() {
-        let text = render_refs("mi klama ti gi'e tavla ta .i lo se go'i ku melbi", false);
-        assert_eq!(text.matches("?→").count(), 2, "{text}");
-        assert_eq!(text.matches('?').count(), 3, "{text}");
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
     fn reused_join_shows_only_available_origins() {
         let text = render_refs("mi klama be ta be'o je tavla ti .i do go'i tu", false);
-        assert!(text.contains("[k⟨3⟩→] t⟨2⟩→ Cmavo \"tu\""), "{text}");
+        assert!(text.contains("k⟨3⟩→ t⟨2⟩→ Cmavo \"tu\""), "{text}");
         for input in [
             "mi prami be do .i ti klama je go'i ta",
             "mi prami be do .i ti go'i je klama ta",
@@ -5141,32 +5116,25 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn termset_slots_are_mutually_exclusive() {
-        let output = render_refs(
-            "mi klama be nu'i ge fe ti nu'u gi fi ta nu'u be'o do",
-            false,
-        );
-        assert_eq!(output.matches("{k⟨3⟩→ / k⟨2⟩→}").count(), 1, "{output}");
-        let output = render_refs("mi pe'e ja do ce'e lo zarci cu klama lo briju", false);
-        assert_eq!(output.matches("{k⟨2⟩→ / k⟨3⟩→}").count(), 1, "{output}");
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn joined_text_groups_optional_marks() {
-        let output = render_refs("mi klama je pu'u do klama kei ti", false);
-        assert!(output.contains("[k₁⟨2⟩→] Cmavo \"ti\""), "{output}");
-        let output = render_refs("mi prami je xebni tu'a le cidjrpitsa", false);
-        assert!(output.contains("p⟨1⟩→ x⟨1⟩→ Cmavo \"mi\""), "{output}");
-        assert!(output.contains("[p⟨2⟩→] x⟨2⟩→ LaheSumti {"), "{output}");
-        let output = render_refs("mi klama je tavla je cadzu do", false);
-        assert!(output.contains("[k⟨2⟩→ t⟨2⟩→] c⟨2⟩→"), "{output}");
-        let output = render_refs("mi klama je prami ta ti", false);
-        assert!(output.contains("k⟨3⟩→ Cmavo \"ti\""), "{output}");
-        assert!(!output.contains("p⟨3⟩"), "{output}");
-        let output = render_refs("mi klama be ta be'o joi cadzu ti", false);
-        assert_eq!(output.matches("⟨").count(), 1, "{output}");
+    fn shared_marks_are_plain() {
+        for (input, marks) in [
+            (
+                "mi pe'e ja do ce'e lo zarci cu klama lo briju",
+                "k⟨2⟩→ k⟨3⟩→",
+            ),
+            (
+                "mi pe'e ja do ce'e ti cu klama je prami ta",
+                "k⟨2⟩→ k⟨3⟩→ p⟨2⟩→",
+            ),
+            (
+                "mi pe'e ja do ce'e ti cu klama je tavla ta",
+                "k⟨2⟩→ k⟨3⟩→ t⟨2⟩→ t⟨3⟩→",
+            ),
+            ("mi klama je cadzu ti", "c⟨2⟩→ k⟨2⟩→"),
+        ] {
+            let text = render_refs(input, false);
+            assert_eq!(text.matches(marks).count(), 1, "{text}");
+        }
     }
 
     #[test]

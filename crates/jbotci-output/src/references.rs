@@ -26,152 +26,6 @@ use crate::TreeRenderOptions;
 use crate::supplied::supplied_fai;
 use crate::tree::{TreeValue, word_kind_from_constructor, word_leaf_in_orthography};
 
-/// Keep the assignment order so all the optional marks form one group,
-/// even when the name of the last predicate sorts first.
-#[invariant(!hint.is_empty())]
-#[invariant(reading.shared_only || (!open && !close))]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct JoinLabel {
-    pub order: usize,
-    #[serde(default)]
-    pub route: usize,
-    pub reading: jbotci_semantics::references::JoinReading,
-    pub open: bool,
-    pub close: bool,
-    pub hint: String,
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn join_label(
-    tree: &TreeValue,
-    discourse: &DiscourseReferences,
-    route: Option<jbotci_semantics::references::UseProjection>,
-    places: &PlaceAnalysis,
-    assignment: &SumtiPlaceAssignment,
-    names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
-) -> Option<JoinLabel> {
-    let reading = route.map_or(assignment.reading, |p| p.reading)?;
-    let key = (assignment.id, route);
-    let mut optional = Vec::new();
-    let mut required = Vec::new();
-    let mut first = None;
-    let mut last = None;
-    for id in places.assignments_for_sumti(assignment.sumti) {
-        let a = places.assignment(*id)?;
-        let paths = discourse.routes(*id);
-        for index in 0..paths.map_or(1, |p| p.len()) {
-            let path = paths.map(|p| p[index]);
-            let Some(r) = path.map_or(a.reading, |p| p.reading) else {
-                continue;
-            };
-            if r.join != reading.join || r.rank != reading.rank {
-                continue;
-            }
-            // Count each terminal route, including sides without a marker.
-            // Only the bracket endpoints depend on which marks the view prints.
-            let frame = places.frame(path.map_or(a.frame, |p| p.origin))?;
-            if !matches!(
-                frame.propagation,
-                jbotci_semantics::references::PlaceFramePropagation::None
-            ) {
-                continue;
-            }
-            let visible = displayed_place_frame_source_from_names(frame, names);
-            let word = visible
-                .and_then(|node| names.get(&node))
-                .map(|n| n.lookup_word.clone())
-                .or_else(|| {
-                    word_for_syntax_id(tree, frame.node).map(|w| canonicalize_text(&w.text))
-                })
-                .unwrap_or_else(|| "predicate".to_owned());
-            let label = format!(
-                "{word} x{}",
-                path.map_or(a.slot.numbered_index()?, |p| p.place.get())
-            );
-            if r.shared_only {
-                if visible.is_some() {
-                    first.get_or_insert((*id, path));
-                    last = Some((*id, path));
-                }
-                optional.push(label);
-            } else {
-                required.push(label);
-            }
-        }
-    }
-    if optional.is_empty() || required.is_empty() {
-        return None;
-    }
-    let common = required.join(" + ");
-    Some(new!(JoinLabel {
-        order: assignment.id.0,
-        route: discourse
-            .routes(assignment.id)
-            .and_then(|paths| paths.iter().position(|p| Some(*p) == route))
-            .unwrap_or_default(),
-        reading,
-        open: first == Some(key),
-        close: last == Some(key),
-        hint: format!("{} + {common} / {common} only", optional.join(" + "))
-    }))
-}
-
-/// Mutually exclusive dictionary places for one argument of one predicate.
-#[invariant(!self.hint.is_empty() && self.last > 0 && self.index <= self.last)]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct SlotAlternative {
-    pub index: usize,
-    pub last: usize,
-    pub hint: String,
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn slot_alternative(
-    places: &PlaceAnalysis,
-    discourse: &DiscourseReferences,
-    a: &SumtiPlaceAssignment,
-    route: Option<jbotci_semantics::references::UseProjection>,
-    word: &str,
-) -> Option<SlotAlternative> {
-    let rank = route.map_or(a.slot.numbered_index()?, |p| p.place.get());
-    if places.assignments_for_sumti(a.sumti).len() == 1 && discourse.routes(a.id).is_none() {
-        return None;
-    }
-    let mut ranks = Vec::new();
-    for id in places.assignments_for_sumti(a.sumti) {
-        let other = places.assignment(*id)?;
-        if a.frame != other.frame {
-            continue;
-        }
-        if let Some(path) = route {
-            for p in discourse.routes(*id)? {
-                if p.origin == path.origin && !ranks.contains(&p.place.get()) {
-                    ranks.push(p.place.get());
-                }
-            }
-        } else if let Some(n) = other.slot.numbered_index()
-            && !ranks.contains(&n)
-        {
-            ranks.push(n);
-        }
-    }
-    if ranks.len() < 2 {
-        return None;
-    }
-    let index = ranks.iter().position(|&n| n == rank)?;
-    Some(new!(SlotAlternative {
-        index,
-        last: ranks.len() - 1,
-        hint: ranks
-            .iter()
-            .map(|n| format!("{word} x{n}"))
-            .collect::<Vec<_>>()
-            .join(" / ")
-    }))
-}
-
 /// A reference name. `stem` is the start of the word that the name stands
 /// for, and `stem_kind` is the kind of that word. A view that writes the
 /// stem in another orthography needs the kind, because Zbalermorna writes
@@ -179,12 +33,9 @@ fn slot_alternative(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[invariant(true)]
 pub struct ReferenceName {
-    pub choice: Option<String>,
-    pub join: Option<JoinLabel>,
     pub stem: String,
     pub stem_kind: WordKind,
     pub occurrence: Option<NonZeroUsize>,
-    pub alternative: Option<SlotAlternative>,
     pub slot: Option<ReferenceSlotName>,
 }
 
@@ -399,7 +250,7 @@ impl ReferenceDisplayModel {
             outgoing_by_node: BTreeMap::new(),
         };
         model.add_place_annotations(analysis, tree, source, options, &source_names);
-        model.add_discourse_annotations(analysis, tree, source, &source_names);
+        model.add_discourse_annotations(analysis, tree, &source_names);
         model
     }
 
@@ -507,21 +358,6 @@ impl ReferenceDisplayModel {
                     }
                     .clone();
                     let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
-                    place_name.alternative = slot_alternative(
-                        analysis.place_analysis(),
-                        discourse,
-                        assignment,
-                        path,
-                        lookup_word,
-                    );
-                    place_name.join = join_label(
-                        tree,
-                        discourse,
-                        path,
-                        analysis.place_analysis(),
-                        assignment,
-                        source_names,
-                    );
                     place_name.slot = Some(match path {
                         Some(p) => ReferenceSlotName::Numbered(p.place.get()),
                         None => reference_slot_name_for_assignment(
@@ -553,64 +389,44 @@ impl ReferenceDisplayModel {
         &mut self,
         analysis: &A,
         tree: &TreeValue,
-        source: &str,
         source_names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
     ) where
         A: ReferenceAnalysisView<'tree>,
     {
         for edge in analysis.discourse_references().edges() {
-            let targets = reference_targets(analysis, &edge.target);
-            let choice = if matches!(edge.target, ReferenceTarget::AmbiguousNodes(_)) {
-                let mut hints = Vec::new();
-                for &id in targets {
-                    if let Some(meta) = analysis.syntax_index().metadata(id)
-                        && let (Some(first), Some(last)) =
-                            (&meta.first_source_span, &meta.last_source_span)
-                        && let Some(text) = source.get(first.byte_start..last.byte_end)
-                    {
-                        hints.push(format!("{text} [{}..{}]", first.char_start, last.char_end));
-                    }
-                }
-                if edge.includes_unspecified {
-                    hints.push("unspecified".to_owned());
-                }
-                Some(hints.join(" / "))
-            } else {
-                None
+            let Some(target) = resolved_reference_target_node(analysis, &edge.target) else {
+                continue;
             };
-            for &target in targets {
-                if !contains_syntax_id(tree, target) {
-                    continue;
-                }
-                let Some(source_name) = source_names.get(&edge.source).cloned() else {
-                    continue;
-                };
-                let source_name = source_name.into_data();
-                let mut name = source_name.name;
-                name.choice = choice.clone();
-                name.slot = reference_slot_for_discourse_edge_kind(edge.kind.clone());
-                // Both ends get the same record, so each end knows the edge that
-                // joins it to the other.
-                let annotation = new!(RichReferenceAnnotation {
-                    name,
-                    source: new!(ReferenceAnnotationSource::DiscourseEdge {
-                        edge: edge.id,
-                        kind: edge.kind,
-                        source_node: edge.source,
-                        target_node: target,
-                        display_word: source_name.display_word,
-                        lookup_word: source_name.lookup_word,
-                    }),
-                });
-                self.outgoing_by_node
-                    .entry(edge.source)
-                    .or_default()
-                    .push(annotation.clone());
-                self.incoming_by_node
-                    .entry(target)
-                    .or_default()
-                    .push(annotation);
+            if !contains_syntax_id(tree, target) {
+                continue;
             }
+            let Some(source_name) = source_names.get(&edge.source).cloned() else {
+                continue;
+            };
+            let source_name = source_name.into_data();
+            let mut name = source_name.name;
+            name.slot = reference_slot_for_discourse_edge_kind(edge.kind.clone());
+            // Both ends get the same record, so each end knows the edge that
+            // joins it to the other.
+            let annotation = new!(RichReferenceAnnotation {
+                name,
+                source: new!(ReferenceAnnotationSource::DiscourseEdge {
+                    edge: edge.id,
+                    kind: edge.kind,
+                    source_node: edge.source,
+                    target_node: target,
+                    display_word: source_name.display_word,
+                    lookup_word: source_name.lookup_word,
+                }),
+            });
+            self.outgoing_by_node
+                .entry(edge.source)
+                .or_default()
+                .push(annotation.clone());
+            self.incoming_by_node
+                .entry(target)
+                .or_default()
+                .push(annotation);
         }
     }
 }
@@ -807,22 +623,11 @@ where
             nodes.entry(source).or_insert(false);
         }
     }
-    for assignment in analysis.place_analysis().assignments() {
-        if let Some(routes) = analysis.discourse_references().routes(assignment.id) {
-            for route in routes {
-                if let Some(frame) = analysis.place_analysis().frame(route.origin)
-                    && let Some(node) = displayed_place_frame_source_in_tree(frame, tree)
-                {
-                    nodes.entry(node).or_insert(false);
-                }
-            }
-        }
-    }
     for edge in analysis.discourse_references().edges() {
-        if !reference_targets(analysis, &edge.target)
-            .iter()
-            .any(|&target| contains_syntax_id(tree, target))
-        {
+        let Some(target) = resolved_reference_target_node(analysis, &edge.target) else {
+            continue;
+        };
+        if !contains_syntax_id(tree, target) {
             continue;
         }
         let is_pro_cmavo = edge.kind != ReferenceKind::BrodaSeries
@@ -1094,9 +899,6 @@ fn number_sources(
                 source.node,
                 new!(ReferenceSourceName {
                     name: ReferenceName {
-                        choice: None,
-                        join: None,
-                        alternative: None,
                         stem: prefix.to_owned(),
                         stem_kind: source.word.kind,
                         occurrence: numbered
@@ -1114,21 +916,22 @@ fn number_sources(
 
 #[requires(true)]
 #[ensures(true)]
-fn reference_targets<'a, 'tree, A>(
-    analysis: &'a A,
-    target: &'a ReferenceTarget,
-) -> &'a [RawSyntaxNodeId]
+fn resolved_reference_target_node<'tree, A>(
+    analysis: &A,
+    target: &ReferenceTarget,
+) -> Option<RawSyntaxNodeId>
 where
     A: ReferenceAnalysisView<'tree>,
 {
     match target {
-        ReferenceTarget::ResolvedNode(node) => std::slice::from_ref(node),
+        ReferenceTarget::ResolvedNode(node) => Some(*node),
         ReferenceTarget::ResolvedFrame(frame) => analysis
             .place_analysis()
             .frame(*frame)
-            .map_or(&[], |f| std::slice::from_ref(&f.node)),
-        ReferenceTarget::AmbiguousNodes(nodes) => nodes,
-        ReferenceTarget::Unresolved(_) | ReferenceTarget::Vague(_) => &[],
+            .map(|frame| frame.node),
+        ReferenceTarget::AmbiguousNodes(_)
+        | ReferenceTarget::Unresolved(_)
+        | ReferenceTarget::Vague(_) => None,
     }
 }
 

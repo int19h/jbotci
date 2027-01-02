@@ -316,18 +316,6 @@ fn propagated_assignment_source(source: AssignmentSource) -> AssignmentSource {
     }
 }
 
-/// CLL §14.12 and int19h/cll#658. The join, exposed rank and
-/// argument site identify the choice. Only the shared reading uses
-/// assignments marked shared_only.
-#[invariant(rank.get() > 1)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct JoinReading {
-    pub join: SelbriPlaceFrameId,
-    pub rank: NonZeroU8,
-    pub shared_only: bool,
-}
-
 #[invariant(term.is_some() || matches!(source, AssignmentSource::LinkedSumti | AssignmentSource::Propagated))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SumtiPlaceAssignment {
@@ -337,8 +325,6 @@ pub struct SumtiPlaceAssignment {
     pub sumti: SumtiNodeId,
     pub term: Option<TermNodeId>,
     pub source: AssignmentSource,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading: Option<JoinReading>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -459,8 +445,6 @@ pub enum ReferenceRule {
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReferenceEdge {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub includes_unspecified: bool,
     pub id: ReferenceEdgeId,
     pub kind: ReferenceKind,
     pub source: RawSyntaxNodeId,
@@ -720,13 +704,13 @@ pub fn analyze_generated_references<'tree>(
         GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
     }
     let link_masks = std::mem::take(&mut builder.link_masks);
-    let nonlogical = std::mem::take(&mut builder.nonlogical_joins);
+    let joined = std::mem::take(&mut builder.joined);
     let place_analysis = builder.finish()?;
     let discourse_references = DiscourseReferences::analyze_generated(
         &syntax_index,
         &place_analysis,
         &link_masks,
-        &nonlogical,
+        &joined,
         syntax,
         cancellation,
     )?;
@@ -835,8 +819,6 @@ impl PlaceAnalysis {
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct UseProjection {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading: Option<JoinReading>,
     pub origin: SelbriPlaceFrameId,
     pub place: NonZeroU8,
 }
@@ -933,8 +915,6 @@ pub struct FixtureSumtiAssignment {
     pub term: Option<FixtureSpanKey>,
     pub source: AssignmentSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading: Option<JoinReading>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<UseProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routes: Option<Vec<UseProjection>>,
@@ -954,8 +934,6 @@ pub struct FixtureSelbriPlace {
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
 pub struct FixtureReferenceEdge {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub includes_unspecified: bool,
     pub kind: ReferenceKind,
     pub source: FixtureSpanKey,
     pub target: FixtureReferenceTarget,
@@ -1111,7 +1089,6 @@ fn generated_fixture_assignment(
             .term
             .and_then(|term| fixture_span_key_for_generated_node(&analysis.syntax_index, term.0)),
         source: assignment.source,
-        reading: assignment.reading,
         projection: analysis.discourse_references.projection(assignment.id),
         routes: analysis
             .discourse_references
@@ -1147,7 +1124,6 @@ fn generated_fixture_reference_edge(
     edge: &ReferenceEdge,
 ) -> Option<FixtureReferenceEdge> {
     Some(FixtureReferenceEdge {
-        includes_unspecified: edge.includes_unspecified,
         kind: edge.kind,
         source: fixture_span_key_for_generated_node(&analysis.syntax_index, edge.source)?,
         target: generated_fixture_reference_target(analysis, &edge.target)?,
@@ -1281,7 +1257,7 @@ impl DiscourseReferences {
         index: &GeneratedSyntaxIndex<'tree>,
         places: &PlaceAnalysis,
         link_masks: &LinkMasks,
-        nonlogical: &HashMap<SelbriPlaceFrameId, usize>,
+        joined: &HashSet<SumtiPlaceAssignmentId>,
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
@@ -1292,7 +1268,7 @@ impl DiscourseReferences {
             index,
             places,
             link_masks,
-            nonlogical,
+            joined,
             cancellation,
         );
         {
@@ -1323,7 +1299,7 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     assignment_ids_by_frame: HashMap<SelbriPlaceFrameId, Vec<SumtiPlaceAssignmentId>>,
     assignment_ids_by_frame_slot:
         HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
-    nonlogical_joins: HashMap<SelbriPlaceFrameId, usize>,
+    joined: HashSet<SumtiPlaceAssignmentId>,
     link_masks: LinkMasks,
     // The generated walker returns (). Keep its first error for finish().
     error: Option<ReferenceAnalysisError>,
@@ -1343,7 +1319,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             assignment_ids_by_term: HashMap::new(),
             assignment_ids_by_frame: HashMap::new(),
             assignment_ids_by_frame_slot: HashMap::new(),
-            nonlogical_joins: HashMap::new(),
+            joined: HashSet::new(),
             link_masks: HashMap::new(),
             error: None,
             cancellation: cancellation.clone(),
@@ -1923,25 +1899,17 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if selbri.continuations.is_empty() {
             return leading;
         }
-        // CLL §21.3.8 rule 134 groups from the left. Each JOIK
-        // absorbs the prefix through its right operand.
-        let mut opaque = 0;
         let mut branches = vec![leading];
         for continuation in &selbri.continuations {
             branches.push(match continuation.as_ref() {
                 generated::ConnectedSelbriContinuationSyntax::SimpleConnectedSelbriContinuation(
                     continuation,
                 ) => {
-                    if !matches!(
-                        continuation.connective.as_ref(),
-                        generated::SelbriAfterthoughtConnectiveSyntax::JekConnective(_)
-                    ) { opaque = branches.len() + 1; }
                     self.analyze_bound_selbri(&continuation.trailing_selbri)
                 }
                 generated::ConnectedSelbriContinuationSyntax::GroupedConnectedSelbriContinuation(
                     continuation,
                 ) => {
-                    opaque = branches.len() + 1;
                     if let Some(tense_modal) = continuation.tense_modal.as_deref() {
                         self.walk_node(tense_modal);
                     }
@@ -1957,17 +1925,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 }
             });
         }
-        let frame = self.add_frame(
+        self.add_frame(
             self.raw_for_node(selbri),
             PlaceFrameKind::ConnectiveBranching,
             Some(SelbriNodeId(self.raw_for_node(selbri))),
             None,
             propagation_connective_branches(branches),
-        );
-        if opaque > 0 {
-            self.nonlogical_joins.insert(frame, opaque);
-        }
-        frame
+        )
     }
 
     #[requires(true)]
@@ -2031,20 +1995,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             self.walk_node(tense_modal);
         }
         let trailing = self.analyze_bound_selbri(&tail.trailing_selbri);
-        let frame = self.add_frame(
+        self.add_frame(
             self.raw_for_node(selbri),
             PlaceFrameKind::ConnectiveBranching,
             Some(SelbriNodeId(self.raw_for_node(selbri))),
             None,
             propagation_connective_branches(vec![leading, trailing]),
-        );
-        if matches!(
-            tail.connective.as_ref(),
-            generated::SelbriAfterthoughtConnectiveSyntax::JoikConnective(_)
-        ) {
-            self.nonlogical_joins.insert(frame, 2);
-        }
-        frame
+        )
     }
 
     #[requires(true)]
@@ -2789,15 +2746,18 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         sumti: SumtiNodeId,
         term: Option<TermNodeId>,
         source: AssignmentSource,
-        reading: Option<JoinReading>,
         joined: bool,
         visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
     ) {
         if !visited.insert((frame, slot)) {
             return;
         }
-        self.record_assignment(frame, slot, sumti, term, source, reading);
-        self.propagate_assignment(frame, slot, sumti, term, source, reading, joined, visited);
+        if joined {
+            self.joined
+                .insert(SumtiPlaceAssignmentId(self.assignments.len()));
+        }
+        self.record_assignment(frame, slot, sumti, term, source);
+        self.propagate_assignment(frame, slot, sumti, term, source, joined, visited);
     }
 
     #[requires(frame.0 < self.frames.len())]
@@ -2809,7 +2769,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         sumti: SumtiNodeId,
         term: Option<TermNodeId>,
         source: AssignmentSource,
-        reading: Option<JoinReading>,
     ) {
         let id = SumtiPlaceAssignmentId(self.assignments.len());
         self.assignments.push(new!(SumtiPlaceAssignment {
@@ -2819,7 +2778,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             sumti: sumti,
             term: term,
             source: source,
-            reading,
         }));
         self.assignment_ids_by_sumti
             .entry(sumti)
@@ -2865,7 +2823,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         sumti: SumtiNodeId,
         term: Option<TermNodeId>,
         source: AssignmentSource,
-        reading: Option<JoinReading>,
         joined: bool,
         visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
     ) {
@@ -2873,15 +2830,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if let PlaceFramePropagation::ConnectiveBranches { branches } =
             &self.frames[frame.0].propagation
         {
-            let branches = &branches[self
-                .nonlogical_joins
-                .get(&frame)
-                .copied()
-                .unwrap_or_default()..];
             let logical = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
-            let start = self.assignments.len();
             let branches = branches.to_vec();
-            let last = branches.last().copied();
             for branch in branches {
                 if logical {
                     match self.accepts_join_place(FramePlace {
@@ -2896,51 +2846,15 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         }
                     }
                 }
-                let reading = match (reading, slot) {
-                    (None, PlaceSlot::Numbered(rank)) if logical && rank.get() > 1 => {
-                        Some(new!(JoinReading {
-                            join: frame,
-                            rank,
-                            shared_only: Some(branch) != last
-                        }))
-                    }
-                    (Some(group), _) if logical && Some(branch) != last => {
-                        Some(group.with_data(data! { shared_only: true }))
-                    }
-                    _ => reading,
-                };
                 self.add_assignment_recursive(
                     branch,
                     slot,
                     sumti,
                     term,
                     source,
-                    reading,
                     joined || logical,
                     visited,
                 );
-            }
-            // Only the outermost join knows whether the last side and
-            // at least one other side both have a dictionary place.
-            if logical && reading.is_none() && matches!(slot, PlaceSlot::Numbered(n) if n.get() > 1)
-            {
-                let group = &mut self.assignments[start..];
-                let mut sides = [false; 2];
-                for a in group.iter() {
-                    if let Some(r) = a.reading
-                        && matches!(
-                            self.frames[a.frame.0].propagation,
-                            PlaceFramePropagation::None
-                        )
-                    {
-                        sides[usize::from(r.shared_only)] = true;
-                    }
-                }
-                if sides != [true, true] {
-                    for a in group {
-                        *a = a.clone().with_data(data! { reading: None });
-                    }
-                }
             }
             return;
         }
@@ -2968,7 +2882,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 sumti,
                 term,
                 source,
-                reading,
                 joined,
                 visited,
             );
@@ -3070,7 +2983,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         // only the slot reached by its own cursor (CLL 14.54).
                         for &wrapper in &c.wrappers {
                             if emitted.insert((wrapper, slot)) {
-                                self.record_assignment(wrapper, slot, *sumti, term, source, None);
+                                self.record_assignment(wrapper, slot, *sumti, term, source);
                             }
                         }
                         self.add_assignment_recursive(
@@ -3079,7 +2992,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                             *sumti,
                             term,
                             source,
-                            None,
                             false,
                             &mut emitted,
                         );
@@ -4872,7 +4784,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     places: &'index PlaceAnalysis,
     link_masks: &'index LinkMasks,
-    nonlogical: &'index HashMap<SelbriPlaceFrameId, usize>,
+    joined: &'index HashSet<SumtiPlaceAssignmentId>,
     bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     edges: Vec<ReferenceEdge>,
@@ -4912,14 +4824,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         index: &'index GeneratedSyntaxIndex<'tree>,
         places: &'index PlaceAnalysis,
         link_masks: &'index LinkMasks,
-        nonlogical: &'index HashMap<SelbriPlaceFrameId, usize>,
+        joined: &'index HashSet<SumtiPlaceAssignmentId>,
         cancellation: &CancellationToken,
     ) -> Self {
         Self {
             index,
             places,
             link_masks,
-            nonlogical,
+            joined,
             bindings: HashMap::new(),
             projections: HashMap::new(),
             edges: Vec::new(),
@@ -6129,6 +6041,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         };
         let mut sites = Vec::new();
         let mut empty = false;
+        let mut deleted = false;
         // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
         for place in ends {
             let Some(&row) = self.bindings.get(&place.frame) else {
@@ -6139,8 +6052,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     frame: row,
                     slot: place.slot,
                 },
-                None,
-                |_, _, ids| {
+                false,
+                |_, ids| {
                     empty |= ids.is_empty();
                     for id in ids {
                         let site = self.places.assignments[id.0].sumti;
@@ -6149,7 +6062,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                             Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
                         ) {
                             empty = true;
-                        } else if indexed_koha(self.index, site) != Some(Cmavo::Ziho) {
+                        } else if indexed_koha(self.index, site) == Some(Cmavo::Ziho) {
+                            deleted = true;
+                        } else {
                             sites.push(site.0);
                         }
                     }
@@ -6158,19 +6073,17 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         }
         sites.sort_by_key(|&node| self.index.metadata(node).map(|m| m.preorder));
         sites.dedup();
-        let includes_unspecified = empty && !sites.is_empty();
         let target = match sites.as_slice() {
+            [one] if !empty && !deleted => target_resolved_node(*one),
             [] if empty => target_unresolved("place value unspecified"),
             [] => target_unresolved("place deleted"),
-            [only] if !empty => target_resolved_node(*only),
-            _ => ReferenceTarget::AmbiguousNodes(sites),
+            _ => return,
         };
-        self.push_edge(
+        self.add_edge(
             ReferenceKind::PlaceSelection,
             argument.0,
             target,
             ReferenceRule::SelectedBridiPlace,
-            includes_unspecified,
         );
     }
 
@@ -6763,8 +6676,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     frame: *row,
                     slot: a.slot,
                 },
-                a.reading,
-                |place, reading, _| {
+                self.joined.contains(id),
+                |place, _| {
                     if let PlaceSlot::Numbered(rank) = place.slot
                         && matches!(
                             self.index.node(self.places.frames[place.frame.0].node),
@@ -6774,7 +6687,6 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                         let projection = UseProjection {
                             origin: place.frame,
                             place: rank,
-                            reading,
                         };
                         if !routes.contains(&projection) {
                             routes.push(projection);
@@ -6782,20 +6694,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     }
                 },
             );
-            if a.reading.is_none() {
-                let mut sides = [false; 2];
-                for route in &routes {
-                    if let Some(r) = route.reading {
-                        sides[usize::from(r.shared_only)] = true;
-                    }
-                }
-                if sides != [true, true] {
-                    for route in &mut routes {
-                        route.reading = None;
-                    }
-                }
-            }
-            if !routes.is_empty() || a.reading.is_some() {
+            if !routes.is_empty() || self.joined.contains(id) {
                 self.projections.insert(*id, routes);
             }
         }
@@ -6808,11 +6707,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     fn visit_routes(
         &self,
         start: FramePlace,
-        group: Option<JoinReading>,
-        mut visit: impl FnMut(FramePlace, Option<JoinReading>, &[SumtiPlaceAssignmentId]),
+        joined: bool,
+        mut visit: impl FnMut(FramePlace, &[SumtiPlaceAssignmentId]),
     ) {
-        let mut pending = vec![(start, group, None, group.is_some())];
-        while let Some((place, reading, mut sites, joined)) = pending.pop() {
+        let mut pending = vec![(start, None, joined)];
+        while let Some((place, mut sites, joined)) = pending.pop() {
             let frame = &self.places.frames[place.frame.0];
             let logical = frame.kind == PlaceFrameKind::ConnectiveBranching;
             if sites.is_none()
@@ -6835,55 +6734,29 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                         frame: row,
                         slot: place.slot,
                     },
-                    reading,
                     sites,
                     joined,
                 ));
             } else if let PlaceFramePropagation::ConnectiveBranches { branches } =
                 &frame.propagation
             {
-                let branches = &branches[self
-                    .nonlogical
-                    .get(&place.frame)
-                    .copied()
-                    .unwrap_or_default()..];
-                for (index, &branch) in branches.iter().enumerate().rev() {
-                    let mut group = reading;
-                    if logical
-                        && let PlaceSlot::Numbered(rank) = place.slot
-                        && rank.get() > 1
-                    {
-                        let optional = index + 1 < branches.len();
-                        group = Some(match reading {
-                            Some(r) => r.with_data(data! {shared_only:r.shared_only||optional}),
-                            None => new!(JoinReading {
-                                join: place.frame,
-                                rank,
-                                shared_only: optional
-                            }),
-                        });
-                    }
+                for &branch in branches.iter().rev() {
                     pending.push((
                         FramePlace {
                             frame: branch,
                             slot: place.slot,
                         },
-                        group,
                         sites,
                         joined || logical,
                     ));
                 }
             } else if let Ok(next) = inner_places(&self.places.frames, self.link_masks, place) {
                 if !next.is_empty() {
-                    pending.extend(
-                        next.into_iter()
-                            .rev()
-                            .map(|inner| (inner, reading, sites, joined)),
-                    );
+                    pending.extend(next.into_iter().rev().map(|inner| (inner, sites, joined)));
                 } else if !joined
                     || !matches!(place.slot,PlaceSlot::Numbered(n) if !base_place_available(self.index,frame,n))
                 {
-                    visit(place, reading, sites.unwrap_or_default());
+                    visit(place, sites.unwrap_or_default());
                 }
             }
         }
@@ -7065,22 +6938,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         target: ReferenceTarget,
         rule: ReferenceRule,
     ) {
-        self.push_edge(kind, source, target, rule, false);
-    }
-
-    #[requires(!includes_unspecified || matches!(target, ReferenceTarget::AmbiguousNodes(_)))]
-    #[ensures(self.edges.len() == old(self.edges.len()) + 1)]
-    fn push_edge(
-        &mut self,
-        kind: ReferenceKind,
-        source: RawSyntaxNodeId,
-        target: ReferenceTarget,
-        rule: ReferenceRule,
-        includes_unspecified: bool,
-    ) {
         let id = ReferenceEdgeId(self.edges.len());
         self.edges.push(ReferenceEdge {
-            includes_unspecified,
             id,
             kind,
             source,
@@ -9619,7 +9478,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(valid.len(), 1);
         assert_eq!(valid[0].slot, FixturePlaceSlot::Numbered { place: 2 });
-        assert!(valid[0].reading.is_some_and(|r| r.shared_only));
         let input = "mi klama be nu'i ge ti nu'u gi tu do nu'u be'o ta ko'a";
         let p = places_for(input);
         assert_places(
@@ -9906,27 +9764,27 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn joined_places_preserve_both_readings() {
+    fn joined_places_share_each_rank() {
         for (input, expected) in [
             (
                 "mi klama je prami ta",
-                "mi:klama1 mi:prami1 ta:klama2? ta:prami2",
+                "mi:klama1 mi:prami1 ta:klama2 ta:prami2",
             ),
             (
                 "mi klama je tavla je cadzu do",
-                "mi:klama1 mi:tavla1 mi:cadzu1 do:klama2? do:tavla2? do:cadzu2",
+                "mi:klama1 mi:tavla1 mi:cadzu1 do:klama2 do:tavla2 do:cadzu2",
             ),
             (
                 "mi klama be ta be'o je cadzu ti",
-                "mi:klama1 mi:cadzu1 ta:klama2 ti:klama3? ti:cadzu2",
+                "mi:klama1 mi:cadzu1 ta:klama2 ti:klama3 ti:cadzu2",
             ),
             (
                 "mi klama be ta be'o je cadzu be do be'o ti",
-                "mi:klama1 mi:cadzu1 ta:klama2 do:cadzu2 ti:klama3? ti:cadzu3",
+                "mi:klama1 mi:cadzu1 ta:klama2 do:cadzu2 ti:klama3 ti:cadzu3",
             ),
             (
                 "mi se klama je prami ta",
-                "mi:klama2 mi:prami1 ta:klama1? ta:prami2",
+                "mi:klama2 mi:prami1 ta:klama1 ta:prami2",
             ),
             (
                 "mi klama be ta be'o je prami be do",
@@ -9952,55 +9810,55 @@ mod tests {
         for (input, expected) in [
             (
                 "mi do cu klama be fi ta be'o je bo cadzu ti",
-                "mi:klama1 mi:cadzu1 do:klama2? do:cadzu2 ta:klama3 ti:klama4? ti:cadzu3",
+                "mi:klama1 mi:cadzu1 do:klama2 do:cadzu2 ta:klama3 ti:klama4 ti:cadzu3",
             ),
             (
                 "mi do cu gu'e klama be ta be'o gi cadzu ti",
-                "mi:klama1 mi:cadzu1 do:klama3? do:cadzu2 ta:klama2 ti:klama4? ti:cadzu3",
+                "mi:klama1 mi:cadzu1 do:klama3 do:cadzu2 ta:klama2 ti:klama4 ti:cadzu3",
             ),
             (
                 "mi cu ke klama be ta be'o je tavla ke'e be ko'a be'o ko'e",
-                "mi:klama1 mi:tavla1 ta:klama2 ko'a:klama3? ko'a:tavla2 ko'e:klama4? ko'e:tavla3",
+                "mi:klama1 mi:tavla1 ta:klama2 ko'a:klama3 ko'a:tavla2 ko'e:klama4 ko'e:tavla3",
             ),
             (
                 "mi broda co klama be ta be'o je tavla ti",
-                "mi:broda1 ta:klama2 ti:klama3? ti:tavla2",
+                "mi:broda1 ta:klama2 ti:klama3 ti:tavla2",
             ),
             (
                 "mi do cu klama be ta be'o je tavla ti",
-                "mi:klama1 mi:tavla1 do:klama3? do:tavla2 ta:klama2 ti:klama4? ti:tavla3",
+                "mi:klama1 mi:tavla1 do:klama3 do:tavla2 ta:klama2 ti:klama4 ti:tavla3",
             ),
             (
                 "mi cu klama be fi ta be'o je tavla be tu be'o ko'a",
-                "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 ko'a:klama2? ko'a:tavla3",
+                "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 ko'a:klama2 ko'a:tavla3",
             ),
             (
                 "mi cu ke klama be fi ta be'o je tavla be tu be'o ke'e be ko'a be'o ko'e",
-                "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 ko'a:klama2? ko'a:tavla3 ko'e:klama4? ko'e:tavla4",
+                "mi:klama1 mi:tavla1 ta:klama3 tu:tavla2 ko'a:klama2 ko'a:tavla3 ko'e:klama4 ko'e:tavla4",
             ),
             (
                 "mi broda co klama be fi ta be'o je tavla be tu be'o ko'a",
-                "mi:broda1 ta:klama3 tu:tavla2 ko'a:klama2? ko'a:tavla3",
+                "mi:broda1 ta:klama3 tu:tavla2 ko'a:klama2 ko'a:tavla3",
             ),
             (
                 "mi do cu klama be ta be'o je bo cadzu ti",
-                "mi:klama1 mi:cadzu1 do:klama3? do:cadzu2 ta:klama2 ti:klama4? ti:cadzu3",
+                "mi:klama1 mi:cadzu1 do:klama3 do:cadzu2 ta:klama2 ti:klama4 ti:cadzu3",
             ),
             (
                 "mi klama be ta be'o je bo cadzu do",
-                "mi:klama1 mi:cadzu1 ta:klama2 do:klama3? do:cadzu2",
+                "mi:klama1 mi:cadzu1 ta:klama2 do:klama3 do:cadzu2",
             ),
             (
                 "mi gu'e klama be ta be'o gi cadzu do",
-                "mi:klama1 mi:cadzu1 ta:klama2 do:klama3? do:cadzu2",
+                "mi:klama1 mi:cadzu1 ta:klama2 do:klama3 do:cadzu2",
             ),
             (
                 "mi se ke klama je tavla ke'e ta",
-                "mi:klama2? mi:tavla2 ta:klama1 ta:tavla1",
+                "mi:klama2 mi:tavla2 ta:klama1 ta:tavla1",
             ),
             (
                 "mi klama je tavla je bo cadzu do",
-                "mi:klama1 mi:tavla1 mi:cadzu1 do:klama2? do:tavla2? do:cadzu2",
+                "mi:klama1 mi:tavla1 mi:cadzu1 do:klama2 do:tavla2 do:cadzu2",
             ),
         ] {
             assert_joined(input, expected);
@@ -10035,64 +9893,26 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn selection_keeps_distinct_sites_and_empty_tails() {
-        for (input, words, empty) in [
-            (
-                "mi klama ti gi'e tavla ta .i lo se go'i ku melbi",
-                &[("ti", 0), ("ta", 1)][..],
-                false,
-            ),
-            (
-                "mi klama ti gi'e tavla ti .i lo se go'i ku melbi",
-                &[("ti", 0), ("ti", 1)],
-                false,
-            ),
-            (
-                "mi klama ti gi'e tavla .i lo se go'i ku melbi",
-                &[("ti", 0)],
-                true,
-            ),
-            (
-                "mi klama ti gi'e tavla fe ku .i lo se go'i ku melbi",
-                &[("ti", 0)],
-                true,
-            ),
-            (
-                "mi klama ti gi'e tavla fe .i lo se go'i ku melbi",
-                &[("ti", 0)],
-                true,
-            ),
-            (
-                "mi klama ti gi'e tavla zi'o .i lo se go'i ku melbi",
-                &[("ti", 0)],
-                false,
-            ),
-            (
-                "mi klama je tavla ti .i lo se go'i ku melbi",
-                &[("ti", 0)],
-                false,
-            ),
+    fn selection_requires_the_same_site_on_all_tails() {
+        for input in [
+            "mi klama ti gi'e tavla ta .i lo se go'i ku melbi",
+            "mi klama ti gi'e tavla ti .i lo se go'i ku melbi",
+            "mi klama ti gi'e tavla .i lo se go'i ku melbi",
+            "mi klama ti gi'e tavla fe ku .i lo se go'i ku melbi",
+            "mi klama ti gi'e tavla fe .i lo se go'i ku melbi",
+            "mi klama ti gi'e tavla zi'o .i lo se go'i ku melbi",
+            "mi klama je tavla ti .i lo se go'i ku melbi",
         ] {
             let p = places_for(input);
-            let edges = p
+            let selected = p
                 .references
                 .iter()
-                .filter(|e| e.kind == ReferenceKind::PlaceSelection)
-                .collect::<Vec<_>>();
-            assert_eq!(edges.len(), 1, "{input}");
-            let nodes = words
-                .iter()
-                .map(|&(word, n)| nth_span_key(input, word, n))
-                .collect::<Vec<_>>();
-            assert_eq!(edges[0].includes_unspecified, empty, "{input}");
-            let expected = if nodes.len() == 1 && !empty {
-                FixtureReferenceTarget::ResolvedNode {
-                    node: nodes[0].clone(),
-                }
+                .find(|e| e.kind == ReferenceKind::PlaceSelection);
+            if input == "mi klama je tavla ti .i lo se go'i ku melbi" {
+                assert_resolved_node(&selected.unwrap().target, nth_span_key(input, "ti", 0));
             } else {
-                FixtureReferenceTarget::AmbiguousNodes { nodes }
-            };
-            assert_eq!(edges[0].target, expected, "{input}");
+                assert!(selected.is_none(), "{input}");
+            }
         }
     }
 
@@ -10202,18 +10022,24 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn logical_sides_after_joik_keep_their_places() {
+    fn all_selbri_connectives_share_arguments() {
         for input in [
             "mi klama joi tavla je cadzu ti",
             "mi ke klama joi tavla ke'e je cadzu ti",
+            "mi klama je tavla joi cadzu ti",
         ] {
-            assert_joined(input, "mi:cadzu1 ti:cadzu2");
+            assert_joined(
+                input,
+                "mi:klama1 mi:tavla1 mi:cadzu1 ti:klama2 ti:tavla2 ti:cadzu2",
+            );
         }
-        assert_joined("mi klama je tavla joi cadzu ti", "");
-        assert_joined(
-            "mi klama joi tavla je cadzu je prami ti",
-            "mi:cadzu1 mi:prami1 ti:cadzu2? ti:prami2",
-        );
+        for input in [
+            "mi klama joi cadzu ti",
+            "mi klama joi bo cadzu ti",
+            "mi klama bi'i cadzu ti",
+        ] {
+            assert_joined(input, "mi:klama1 mi:cadzu1 ti:klama2 ti:cadzu2");
+        }
     }
 
     #[test]
@@ -10245,11 +10071,8 @@ mod tests {
             .as_ref()
             .unwrap();
         assert_eq!(
-            routes
-                .iter()
-                .map(|r| (r.place.get(), r.reading.unwrap().shared_only))
-                .collect::<Vec<_>>(),
-            [(3, true), (2, false)]
+            routes.iter().map(|r| r.place.get()).collect::<Vec<_>>(),
+            [3, 2]
         );
     }
 
@@ -10295,22 +10118,22 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn joined_places_stop_at_joik_and_missing_dictionary_places() {
+    fn joined_places_stop_at_missing_dictionary_places() {
         use PlaceFrameKind::ConnectiveBranching;
         assert_joined(
             "mi klama je prami ta ti",
-            "mi:klama1 mi:prami1 ta:klama2? ta:prami2 ti:klama3",
+            "mi:klama1 mi:prami1 ta:klama2 ta:prami2 ti:klama3",
         );
         assert_joined(
             "mi prami je klama ta ti",
-            "mi:prami1 mi:klama1 ta:prami2? ta:klama2 ti:klama3",
+            "mi:prami1 mi:klama1 ta:prami2 ta:klama2 ti:klama3",
         );
         assert_joined(
             "mi klama je tavla je fasnu ta",
             "mi:klama1 mi:tavla1 mi:fasnu1 ta:klama2 ta:tavla2",
         );
         let input = "fo mi cu klama be ta be'o je tavla do";
-        assert_joined(input, "mi:klama5? mi:tavla4 ta:klama2");
+        assert_joined(input, "mi:klama5 mi:tavla4 ta:klama2");
         assert_places(
             input,
             &places_for(input),
@@ -10319,7 +10142,7 @@ mod tests {
             &[("mi", 4), ("do", 5)],
         );
         let input = "mi klama be ta be'o joi cadzu ti";
-        assert_joined(input, "ta:klama2");
+        assert_joined(input, "mi:klama1 mi:cadzu1 ta:klama2 ti:klama3 ti:cadzu2");
         assert_places(
             input,
             &places_for(input),
@@ -10348,27 +10171,10 @@ mod tests {
             let FixturePlaceSlot::Numbered { place } = a.slot else {
                 panic!("{input}")
             };
-            let marker = if a.reading.is_some_and(|r| r.shared_only) {
-                "?"
-            } else {
-                ""
-            };
-            if let Some(r) = a.reading {
-                assert!(p.assignments.iter().any(|b| b.frame == r.join.0
-                    && b.sumti == a.sumti
-                    && b.slot
-                        == FixturePlaceSlot::Numbered {
-                            place: r.rank.get()
-                        }));
-                assert!(p.assignments.iter().any(|b| b.sumti == a.sumti
-                    && b.reading.is_some_and(|s| s.join == r.join
-                        && s.rank == r.rank
-                        && s.shared_only != r.shared_only)));
-            }
             sites.push((
                 a.sumti.offset,
                 frame.node.offset,
-                format!("{}:{}{place}{marker}", text(&a.sumti), text(&frame.node)),
+                format!("{}:{}{place}", text(&a.sumti), text(&frame.node)),
             ));
         }
         sites.sort();
@@ -10381,9 +10187,6 @@ mod tests {
             expected,
             "{input}"
         );
-        if !expected.contains('?') {
-            assert!(!json.contains("reading"));
-        }
     }
 
     /// NUhI children and following BEI links share the existing linked-argument cursor.
