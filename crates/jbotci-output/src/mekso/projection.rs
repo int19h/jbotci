@@ -9964,6 +9964,9 @@ mod tests {
             "li sa'o tu'o boi ky.",
             "li xy. sa'o tu'o",
             "li tu'o sa'o ky.",
+            "li sa'o vei tu'o ve'o ky.",
+            "li xy. sa'o vei tu'o ve'o",
+            "li vei tu'o ve'o sa'o ky.",
             "li xy. sa'o re",
             "li xy. sa'o by cy",
         ] {
