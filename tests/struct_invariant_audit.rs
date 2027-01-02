@@ -2382,6 +2382,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "fixture assignment records are stable projections of typed reference analysis facts",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:AssignmentPaths",
+        "Joined assignments and conditional sites are independent sets of IDs in the same analysis.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:FramePlace",
+        "any place can be queried at any frame in the current analysis",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:GeneratedBridiTailAnalysis",
         "bridi-tail analysis whose frame, term, and optional branch-cursor lists legitimately differ in length by connective shape; the resulting place assignments are audited by the jbotci-semantics reference tests and the semantics-refs fixture facet",
     ),
@@ -2422,8 +2430,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "borrowed view of one sentence-level interval joint: any tag with any bridi tail of a parsed interval connection is valid",
     ),
     (
-        "crates/jbotci-semantics/src/references.rs:LinkedNormalTermAssigner",
-        "temporary pass borrows an independently valid builder and place cursor; either assigned flag is valid at any cursor state, and source order and monotonic assignment are enforced by walker method contracts and Full-link cursor tests",
+        "crates/jbotci-semantics/src/references.rs:NormalTermPlan",
+        "Both arms can hold any sequence of steps. The walker saves the first at GIK.",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:NodeMention",
@@ -2432,6 +2440,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-semantics/src/references.rs:PlaceAnalysis",
         "place-analysis map consistency is produced by PlaceAnalysisBuilder and exposed through typed lookup APIs",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:SavedRoutes",
+        "A join can leave zero or more routes. Each destination can have a replacement or inherit an empty place.",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlaceCursor",
@@ -2488,6 +2500,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-semantics/src/references.rs:TextNodeId",
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:UseProjection",
+        "NonZeroU8 ensures a positive rank. Only the place analysis can check the origin frame.",
     ),
     (
         "apps/jbotci/tests/excerpt_sweep.rs:SweepOutput",
