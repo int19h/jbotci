@@ -703,17 +703,14 @@ pub fn analyze_generated_references<'tree>(
         ));
         GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
     }
-    let link_masks = std::mem::take(&mut builder.link_masks);
-    let paths = std::mem::take(&mut builder.paths);
-    let place_analysis = builder.finish()?;
-    let discourse_references = DiscourseReferences::analyze_generated(
-        &syntax_index,
-        &place_analysis,
-        &link_masks,
-        &paths,
-        syntax,
-        cancellation,
-    )?;
+    let mut discourse = GeneratedDiscourseReferenceBuilder::new(builder);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "semantics.discourse",
+        ));
+        GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut discourse);
+    }
+    let (place_analysis, link_masks, discourse_references) = discourse.finish()?;
     Ok(GeneratedReferenceAnalysis {
         syntax_index,
         place_analysis,
@@ -722,7 +719,7 @@ pub fn analyze_generated_references<'tree>(
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[invariant(true)]
 pub struct PlaceAnalysis {
     frames: Vec<SelbriPlaceFrame>,
@@ -1239,30 +1236,6 @@ impl DiscourseReferences {
 
     #[requires(true)]
     #[ensures(true)]
-    fn analyze_generated<'tree>(
-        index: &GeneratedSyntaxIndex<'tree>,
-        places: &PlaceAnalysis,
-        link_masks: &LinkMasks,
-        paths: &AssignmentPaths,
-        syntax: &'tree GeneratedTextSyntax,
-        cancellation: &CancellationToken,
-    ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled_entry() {
-            return Err(ReferenceAnalysisError::Interrupted);
-        }
-        let mut builder =
-            GeneratedDiscourseReferenceBuilder::new(index, places, link_masks, paths, cancellation);
-        {
-            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-                "semantics.discourse",
-            ));
-            GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
-        }
-        builder.finish()
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
     pub fn edges(&self) -> &[ReferenceEdge] {
         &self.edges
     }
@@ -1279,14 +1252,9 @@ struct AssignmentPaths {
 #[invariant(true)]
 struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
-    frames: Vec<SelbriPlaceFrame>,
-    frame_ids_by_node: HashMap<RawSyntaxNodeId, Vec<SelbriPlaceFrameId>>,
-    assignments: Vec<SumtiPlaceAssignment>,
-    assignment_ids_by_sumti: HashMap<SumtiNodeId, Vec<SumtiPlaceAssignmentId>>,
-    assignment_ids_by_term: HashMap<TermNodeId, Vec<SumtiPlaceAssignmentId>>,
-    assignment_ids_by_frame: HashMap<SelbriPlaceFrameId, Vec<SumtiPlaceAssignmentId>>,
-    assignment_ids_by_frame_slot:
-        HashMap<(SelbriPlaceFrameId, PlaceSlot), Vec<SumtiPlaceAssignmentId>>,
+    places: PlaceAnalysis,
+    bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
+    plans: Vec<PlacementPlan>,
     paths: AssignmentPaths,
     link_masks: LinkMasks,
     // The generated walker returns (). Keep its first error for finish().
@@ -1296,17 +1264,13 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
 impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(true)]
-    #[ensures(ret.frames.is_empty())]
+    #[ensures(ret.places.frames.is_empty())]
     fn new(index: &'index GeneratedSyntaxIndex<'tree>, cancellation: &CancellationToken) -> Self {
         Self {
             index,
-            frames: Vec::new(),
-            frame_ids_by_node: HashMap::new(),
-            assignments: Vec::new(),
-            assignment_ids_by_sumti: HashMap::new(),
-            assignment_ids_by_term: HashMap::new(),
-            assignment_ids_by_frame: HashMap::new(),
-            assignment_ids_by_frame_slot: HashMap::new(),
+            bindings: HashMap::new(),
+            plans: Vec::new(),
+            places: PlaceAnalysis::default(),
             paths: AssignmentPaths::default(),
             link_masks: HashMap::new(),
             error: None,
@@ -1316,19 +1280,38 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn finish(self) -> Result<PlaceAnalysis, ReferenceAnalysisError> {
-        if let Some(error) = self.error {
-            return Err(error);
+    fn place_arguments(&mut self) -> Result<(), ReferenceAnalysisError> {
+        // Nested lists precede their enclosing list or predicate in the plan.
+        for plan in std::mem::take(&mut self.plans) {
+            if self.cancellation.is_cancelled_entry() {
+                return Err(ReferenceAnalysisError::Interrupted);
+            }
+            let (frame, start) = match plan.target {
+                PlacementTarget::Predicate(frame) => (frame, NextPlace::FIRST),
+                PlacementTarget::Links { inner, .. } => (inner, NextPlace::SECOND),
+            };
+            let mut exits = vec![PlaceCursor::new_at(frame, start)];
+            self.run_steps(
+                &plan.steps,
+                &mut exits,
+                matches!(plan.target, PlacementTarget::Links { .. }),
+            );
+            if let Some(error) = self.error.take() {
+                return Err(error);
+            }
+            if let PlacementTarget::Links { wrapper, .. } = plan.target {
+                let mut masks = SmallVec::new();
+                for exit in exits {
+                    if !masks.contains(&exit.position.filled) {
+                        masks.push(exit.position.filled);
+                    }
+                }
+                if masks.iter().any(|m| *m != [0; 4]) {
+                    self.link_masks.insert(wrapper, masks);
+                }
+            }
         }
-        Ok(PlaceAnalysis {
-            frames: self.frames,
-            frame_ids_by_node: self.frame_ids_by_node,
-            assignments: self.assignments,
-            assignment_ids_by_sumti: self.assignment_ids_by_sumti,
-            assignment_ids_by_term: self.assignment_ids_by_term,
-            assignment_ids_by_frame: self.assignment_ids_by_frame,
-            assignment_ids_by_frame_slot: self.assignment_ids_by_frame_slot,
-        })
+        Ok(())
     }
 
     #[requires(true)]
@@ -1336,15 +1319,17 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     fn analyze_predicate(&mut self, bridi: &'tree generated::BridiSyntax) -> SelbriPlaceFrameId {
         let mut steps = Vec::new();
         let frame = self.plan_predicate(bridi, &mut steps);
-        let mut cursors = vec![PlaceCursor::new_at(frame, NextPlace::FIRST)];
-        self.run_steps(&steps, &mut cursors, false);
+        self.plans.push(PlacementPlan {
+            target: PlacementTarget::Predicate(frame),
+            steps,
+        });
         frame
     }
 
     // Build frames in syntax order. Run the enclosing head before the local
     // heads, then each tail before the lists shared by its group (CLL §14.9).
     #[requires(true)]
-    #[ensures(ret.0 < self.frames.len())]
+    #[ensures(ret.0 < self.places.frames.len())]
     fn plan_predicate(
         &mut self,
         bridi: &'tree generated::BridiSyntax,
@@ -2059,7 +2044,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     }
 
     #[requires(true)]
-    #[ensures(self.frames[ret.0].kind == PlaceFrameKind::LinkedUnit)]
+    #[ensures(self.places.frames[ret.0].kind == PlaceFrameKind::LinkedUnit)]
     fn linked_unit(
         &mut self,
         node: RawSyntaxNodeId,
@@ -2068,21 +2053,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) -> SelbriPlaceFrameId {
         // The list uses the incoming row. Only arguments that cross the
         // new wrapper see its shorter row (CLL §5.7 and int19h/cll#658).
-        let mut masks: SmallVec<[[u64; 4]; 1]> = SmallVec::new();
+        let mut steps = Vec::new();
         if let Some(links) = links {
-            let mut steps = Vec::new();
             for term in std::iter::once(&links.first_link)
                 .chain(links.bei_links.iter().map(|link| &link.link))
             {
                 if let Some(link) = GeneratedLinkedSumtiRef::from_linked_term(term) {
                     self.assign_linked_sumti(&mut steps, link);
-                }
-            }
-            let mut exits = vec![PlaceCursor::new_at(inner, NextPlace::SECOND)];
-            self.run_steps(&steps, &mut exits, true);
-            for exit in exits {
-                if !masks.contains(&exit.position.filled) {
-                    masks.push(exit.position.filled);
                 }
             }
         }
@@ -2093,8 +2070,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             Some(TanruUnitNodeId(node)),
             propagation_forward(inner),
         );
-        if masks.iter().any(|m| *m != [0; 4]) {
-            self.link_masks.insert(frame, masks);
+        if !steps.is_empty() {
+            self.plans.push(PlacementPlan {
+                target: PlacementTarget::Links {
+                    inner,
+                    wrapper: frame,
+                },
+                steps,
+            });
         }
         frame
     }
@@ -2792,8 +2775,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         tanru_unit: Option<TanruUnitNodeId>,
         propagation: PlaceFramePropagation,
     ) -> SelbriPlaceFrameId {
-        let id = SelbriPlaceFrameId(self.frames.len());
-        self.frames.push(new!(SelbriPlaceFrame {
+        let id = SelbriPlaceFrameId(self.places.frames.len());
+        self.places.frames.push(new!(SelbriPlaceFrame {
             id: id,
             node: node,
             kind: kind,
@@ -2801,7 +2784,11 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             tanru_unit: tanru_unit,
             propagation: propagation,
         }));
-        self.frame_ids_by_node.entry(node).or_default().push(id);
+        self.places
+            .frame_ids_by_node
+            .entry(node)
+            .or_default()
+            .push(id);
         id
     }
 
@@ -2823,14 +2810,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         if joined {
             self.paths
                 .joined
-                .insert(SumtiPlaceAssignmentId(self.assignments.len()));
+                .insert(SumtiPlaceAssignmentId(self.places.assignments.len()));
         }
         self.record_assignment(frame, slot, sumti, term, source);
         self.propagate_assignment(frame, slot, sumti, term, source, joined, visited);
     }
 
-    #[requires(frame.0 < self.frames.len())]
-    #[ensures(self.assignments.len() == old(self.assignments.len()) + 1)]
+    #[requires(frame.0 < self.places.frames.len())]
+    #[ensures(self.places.assignments.len() == old(self.places.assignments.len()) + 1)]
     fn record_assignment(
         &mut self,
         frame: SelbriPlaceFrameId,
@@ -2839,8 +2826,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         term: Option<TermNodeId>,
         source: AssignmentSource,
     ) {
-        let id = SumtiPlaceAssignmentId(self.assignments.len());
-        self.assignments.push(new!(SumtiPlaceAssignment {
+        let id = SumtiPlaceAssignmentId(self.places.assignments.len());
+        self.places.assignments.push(new!(SumtiPlaceAssignment {
             id: id,
             frame: frame,
             slot: slot,
@@ -2848,21 +2835,25 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             term: term,
             source: source,
         }));
-        self.assignment_ids_by_sumti
+        self.places
+            .assignment_ids_by_sumti
             .entry(sumti)
             .or_default()
             .push(id);
         if let Some(term) = term {
-            self.assignment_ids_by_term
+            self.places
+                .assignment_ids_by_term
                 .entry(term)
                 .or_default()
                 .push(id);
         }
-        self.assignment_ids_by_frame
+        self.places
+            .assignment_ids_by_frame
             .entry(frame)
             .or_default()
             .push(id);
-        self.assignment_ids_by_frame_slot
+        self.places
+            .assignment_ids_by_frame_slot
             .entry((frame, slot))
             .or_default()
             .push(id);
@@ -2870,20 +2861,20 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     // Check the dictionary number after this side's own SE and links.
     // A nested join checks its own sides when it receives the argument.
-    #[requires(place.frame.0 < self.frames.len())]
+    #[requires(place.frame.0 < self.places.frames.len())]
     #[ensures(true)]
     fn accepts_join_place(&self, place: FramePlace) -> Result<bool, ReferenceAnalysisError> {
-        Ok(mapped_places(&self.frames, &self.link_masks, place)?
+        Ok(mapped_places(&self.places.frames, &self.link_masks, place)?
             .into_iter()
             .any(|p| match p.slot {
                 PlaceSlot::Numbered(rank) => {
-                    base_place_available(self.index, &self.frames[p.frame.0], rank)
+                    base_place_available(self.index, &self.places.frames[p.frame.0], rank)
                 }
                 _ => true,
             }))
     }
 
-    #[requires(frame.0 < self.frames.len())]
+    #[requires(frame.0 < self.places.frames.len())]
     #[ensures(true)]
     fn propagate_assignment(
         &mut self,
@@ -2897,9 +2888,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) {
         let source = propagated_assignment_source(source);
         if let PlaceFramePropagation::ConnectiveBranches { branches } =
-            &self.frames[frame.0].propagation
+            &self.places.frames[frame.0].propagation
         {
-            let selbri_join = self.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
+            let selbri_join =
+                self.places.frames[frame.0].kind == PlaceFrameKind::ConnectiveBranching;
             let branches = branches.to_vec();
             for branch in branches {
                 if selbri_join {
@@ -2927,7 +2919,11 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             }
             return;
         }
-        let next = match inner_places(&self.frames, &self.link_masks, FramePlace { frame, slot }) {
+        let next = match inner_places(
+            &self.places.frames,
+            &self.link_masks,
+            FramePlace { frame, slot },
+        ) {
             Ok(next) => next,
             Err(e) => {
                 self.error.get_or_insert(e);
@@ -3001,7 +2997,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         for step in steps {
             match step {
                 PlacementOp::Branches(arms) | PlacementOp::Termset(arms) => {
-                    let start = self.assignments.len();
+                    let start = self.places.assignments.len();
                     let mut exits = Vec::new();
                     for arm in arms {
                         let mut branch = cursors.clone();
@@ -3013,14 +3009,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     if !linked && matches!(step, PlacementOp::Termset(_)) {
                         self.paths
                             .conditional
-                            .extend(self.assignments[start..].iter().map(|a| a.sumti));
+                            .extend(self.places.assignments[start..].iter().map(|a| a.sumti));
                     }
                     *cursors = exits;
                 }
                 PlacementOp::Wrapper(frame) => {
                     for c in &mut *cursors {
                         if matches!(
-                            self.frames[c.frame.0].kind,
+                            self.places.frames[c.frame.0].kind,
                             PlaceFrameKind::Bridi | PlaceFrameKind::BridiTail
                         ) {
                             c.wrappers.push(*frame);
@@ -3088,7 +3084,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn co_seltau_term_frame(&self, frame: SelbriPlaceFrameId) -> Option<SelbriPlaceFrameId> {
-        let frame_data = self.frames.get(frame.0)?;
+        let frame_data = self.places.frames.get(frame.0)?;
         match &frame_data.propagation {
             PlaceFramePropagation::Co { trailing, .. } => Some(*trailing),
             PlaceFramePropagation::Forward { inner } => self.co_seltau_term_frame(*inner),
@@ -4067,6 +4063,24 @@ struct GeneratedBridiTailAnalysis<'tree> {
     steps: Vec<PlacementOp>,
 }
 
+#[invariant(true)]
+#[derive(Debug)]
+struct PlacementPlan {
+    target: PlacementTarget,
+    steps: Vec<PlacementOp>,
+}
+
+#[invariant(::Predicate(_) => true)]
+#[invariant(::Links => true)]
+#[derive(Debug, Clone, Copy)]
+enum PlacementTarget {
+    Predicate(SelbriPlaceFrameId),
+    Links {
+        inner: SelbriPlaceFrameId,
+        wrapper: SelbriPlaceFrameId,
+    },
+}
+
 #[invariant(::Argument => true)]
 #[invariant(::Branches(_) => true)]
 #[invariant(::Termset(_) => true)]
@@ -4853,6 +4867,33 @@ fn generated_prenex_binding_should_skip_node(node: GeneratedSyntaxNodeRef<'_>) -
     )
 }
 
+#[invariant(::Ready => true)]
+#[invariant(::Project => true)]
+#[invariant(::Selection => true)]
+#[invariant(::Reflexive => true)]
+#[derive(Debug)]
+enum PendingReference {
+    Ready {
+        kind: ReferenceKind,
+        source: RawSyntaxNodeId,
+        target: ReferenceTarget,
+        rule: ReferenceRule,
+    },
+    Project {
+        use_frame: SelbriPlaceFrameId,
+        row: SelbriPlaceFrameId,
+    },
+    Selection {
+        argument: SumtiNodeId,
+        node: RawSyntaxNodeId,
+    },
+    Reflexive {
+        source: RawSyntaxNodeId,
+        frame: Option<SelbriPlaceFrameId>,
+        slot: Option<PlaceSlot>,
+    },
+}
+
 // Boundary inventory for the prenex-binding flat scan.
 //
 // Prenex binding deliberately uses `TreeVisitor` instead of the recursive
@@ -4875,13 +4916,10 @@ fn generated_prenex_binding_should_skip_node(node: GeneratedSyntaxNodeRef<'_>) -
 #[invariant(true)]
 struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
-    places: &'index PlaceAnalysis,
-    link_masks: &'index LinkMasks,
-    paths: &'index AssignmentPaths,
-    bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
+    placement: GeneratedPlaceAnalysisBuilder<'index, 'tree>,
+    pending: Vec<PendingReference>,
     saved_routes: HashMap<(FramePlace, bool), SavedRoutes>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
-    edges: Vec<ReferenceEdge>,
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
     in_description: bool,
     cei_bindings: HashMap<CeiLabel, RawSyntaxNodeId>,
@@ -4913,23 +4951,15 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
 impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
-    #[ensures(ret.edges.is_empty())]
-    fn new(
-        index: &'index GeneratedSyntaxIndex<'tree>,
-        places: &'index PlaceAnalysis,
-        link_masks: &'index LinkMasks,
-        paths: &'index AssignmentPaths,
-        cancellation: &CancellationToken,
-    ) -> Self {
+    #[ensures(ret.pending.is_empty())]
+    fn new(placement: GeneratedPlaceAnalysisBuilder<'index, 'tree>) -> Self {
         Self {
-            index,
-            places,
-            link_masks,
-            paths,
-            bindings: HashMap::new(),
+            index: placement.index,
+            cancellation: placement.cancellation.clone(),
+            placement,
+            pending: Vec::new(),
             saved_routes: HashMap::new(),
             projections: HashMap::new(),
-            edges: Vec::new(),
             koha_bindings: HashMap::new(),
             in_description: false,
             cei_bindings: HashMap::new(),
@@ -4955,14 +4985,16 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             pending_next_utterance_sources: Vec::new(),
             current_bridi_frames: Vec::new(),
             relative_heads: Vec::new(),
-            cancellation: cancellation.clone(),
+
             stopped: false,
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn finish(mut self) -> Result<DiscourseReferences, ReferenceAnalysisError> {
+    fn finish(
+        mut self,
+    ) -> Result<(PlaceAnalysis, LinkMasks, DiscourseReferences), ReferenceAnalysisError> {
         // A cancelled walk must not flush partial utterance state into edges
         // that a caller could read as a finished analysis.
         if self.stopped || self.cancellation.is_cancelled_exit() {
@@ -4972,10 +5004,72 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         if self.cancellation.is_cancelled_exit() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
-        Ok(DiscourseReferences {
-            edges: self.edges,
-            projections: self.projections,
-        })
+        self.placement.place_arguments()?;
+        // Keep the original edge order even when a description has no target.
+        let mut edges = Vec::with_capacity(self.pending.len());
+        for request in std::mem::take(&mut self.pending) {
+            let (kind, source, target, rule) = match request {
+                PendingReference::Ready {
+                    kind,
+                    source,
+                    target,
+                    rule,
+                } => (kind, source, target, rule),
+                PendingReference::Project { use_frame, row } => {
+                    self.project_row(use_frame, row);
+                    continue;
+                }
+                PendingReference::Selection { argument, node } => {
+                    let Some(target) = self.select_place(node) else {
+                        continue;
+                    };
+                    (
+                        ReferenceKind::PlaceSelection,
+                        argument.0,
+                        target,
+                        ReferenceRule::SelectedBridiPlace,
+                    )
+                }
+                PendingReference::Reflexive {
+                    source,
+                    frame,
+                    slot,
+                } => {
+                    let target = frame
+                        .zip(slot)
+                        .and_then(|(frame, slot)| {
+                            self.placement.places.first_argument_for_place(frame, slot)
+                        })
+                        .map(|sumti| target_resolved_node(sumti.0))
+                        .unwrap_or_else(|| {
+                            target_unresolved(
+                                "vo'a-series place is not filled in the current bridi",
+                            )
+                        });
+                    (
+                        ReferenceKind::VohaSeries,
+                        source,
+                        target,
+                        ReferenceRule::VohaCurrentBridiPlace,
+                    )
+                }
+            };
+            edges.push(ReferenceEdge {
+                id: ReferenceEdgeId(edges.len()),
+                kind,
+                source,
+                target,
+                rule,
+            });
+        }
+        Ok((
+            self.placement.places,
+            self.placement.link_masks,
+            DiscourseReferences {
+                edges,
+                projections: self.projections,
+            },
+        ))
     }
 
     #[requires(true)]
@@ -5081,7 +5175,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn visit_predicate(&mut self, bridi: &'tree generated::BridiSyntax) {
         let predicate_id = BridiNodeId(self.raw_for_node(bridi));
-        let frames = self.places.frames_for_node(predicate_id.0).to_vec();
+        let frames = self
+            .placement
+            .places
+            .frames_for_node(predicate_id.0)
+            .to_vec();
         let previous_frames = std::mem::replace(&mut self.current_bridi_frames, frames);
         let outer_description = std::mem::take(&mut self.in_description);
         let previous_predicate = self.current_bridi.replace(predicate_id);
@@ -6121,26 +6219,33 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let outer = std::mem::replace(&mut self.in_description, true);
         let node = self.visit_relation(relation);
         self.in_description = outer;
-        let [frame] = self.places.frames_for_node(node) else {
-            return;
+        self.pending
+            .push(PendingReference::Selection { argument, node });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn select_place(&mut self, node: RawSyntaxNodeId) -> Option<ReferenceTarget> {
+        let [frame] = self.placement.places.frames_for_node(node) else {
+            return None;
         };
         let Ok(ends) = mapped_places(
-            &self.places.frames,
-            self.link_masks,
+            &self.placement.places.frames,
+            &self.placement.link_masks,
             FramePlace {
                 frame: *frame,
                 slot: numbered_slot(NonZeroU8::MIN),
             },
         ) else {
-            return;
+            return None;
         };
         let mut sites = Vec::new();
         let mut empty = false;
         let mut deleted = false;
         // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
         for place in ends {
-            let Some(&row) = self.bindings.get(&place.frame) else {
-                return;
+            let Some(&row) = self.placement.bindings.get(&place.frame) else {
+                return None;
             };
             self.visit_routes(
                 FramePlace {
@@ -6151,12 +6256,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 |pass, _, ids| {
                     empty |= ids.is_empty();
                     for id in ids {
-                        let assignment = &pass.places.assignments[id.0];
+                        let assignment = &pass.placement.places.assignments[id.0];
                         if assignment.term.is_none() {
                             continue;
                         }
                         let site = assignment.sumti;
-                        empty |= pass.paths.conditional.contains(&site);
+                        empty |= pass.placement.paths.conditional.contains(&site);
                         if matches!(
                             pass.index.node(site.0),
                             Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
@@ -6177,14 +6282,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             [one] if !empty && !deleted => target_resolved_node(*one),
             [] if empty || !deleted => target_unresolved("place value unspecified"),
             [] => target_unresolved("place deleted"),
-            _ => return,
+            _ => return None,
         };
-        self.add_edge(
-            ReferenceKind::PlaceSelection,
-            argument.0,
-            target,
-            ReferenceRule::SelectedBridiPlace,
-        );
+        Some(target)
     }
 
     #[requires(true)]
@@ -6699,25 +6799,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 None
             }
             Cmavo::Voha | Cmavo::Vohe | Cmavo::Vohi | Cmavo::Voho | Cmavo::Vohu => {
-                let slot = voha_slot(cmavo);
-                let target = slot
-                    .and_then(|slot| {
-                        self.current_bridi_frames
-                            .first()
-                            .copied()
-                            .map(|frame| (frame, slot))
-                    })
-                    .and_then(|(frame, slot)| self.places.first_argument_for_place(frame, slot))
-                    .map(|sumti| target_resolved_node(sumti.0))
-                    .unwrap_or_else(|| {
-                        target_unresolved("vo'a-series place is not filled in the current bridi")
-                    });
-                self.add_edge(
-                    ReferenceKind::VohaSeries,
-                    source.0,
-                    target,
-                    ReferenceRule::VohaCurrentBridiPlace,
-                );
+                self.pending.push(PendingReference::Reflexive {
+                    source: source.0,
+                    frame: self.current_bridi_frames.first().copied(),
+                    slot: voha_slot(cmavo),
+                });
                 None
             }
             Cmavo::Da | Cmavo::De | Cmavo::Di => {
@@ -6754,8 +6840,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn bind_row(&mut self, base: RawSyntaxNodeId, target: RawSyntaxNodeId) {
         let ([use_frame], [row]) = (
-            self.places.frames_for_node(base),
-            self.places.frames_for_node(target),
+            self.placement.places.frames_for_node(base),
+            self.placement.places.frames_for_node(target),
         ) else {
             return;
         };
@@ -6764,9 +6850,19 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         if self.predicate_stack.contains(&target) {
             return;
         }
-        self.bindings.insert(*use_frame, *row);
-        for id in self.places.assignments_for_frame(*use_frame) {
-            let a = &self.places.assignments[id.0];
+        self.placement.bindings.insert(*use_frame, *row);
+        self.pending.push(PendingReference::Project {
+            use_frame: *use_frame,
+            row: *row,
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn project_row(&mut self, use_frame: SelbriPlaceFrameId, row: SelbriPlaceFrameId) {
+        for i in 0..self.placement.places.assignments_for_frame(use_frame).len() {
+            let id = self.placement.places.assignments_for_frame(use_frame)[i];
+            let a = &self.placement.places.assignments[id.0];
             if !matches!(a.slot, PlaceSlot::Numbered(_) | PlaceSlot::Fai) {
                 continue;
             };
@@ -6774,15 +6870,17 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             let mut raised = false;
             let crossed_join = self.visit_routes(
                 FramePlace {
-                    frame: *row,
+                    frame: row,
                     slot: a.slot,
                 },
-                self.paths.joined.contains(id),
+                self.placement.paths.joined.contains(&id),
                 |pass, place, _| {
                     let PlaceSlot::Numbered(rank) = place.slot else {
                         return;
                     };
-                    let promoted_tag = match pass.index.node(pass.places.frames[place.frame.0].node)
+                    let promoted_tag = match pass
+                        .index
+                        .node(pass.placement.places.frames[place.frame.0].node)
                     {
                         Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_)) => {
                             None
@@ -6812,14 +6910,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 },
             );
             if raised || crossed_join || !routes.is_empty() {
-                self.projections.insert(*id, routes);
+                self.projections.insert(id, routes);
             }
         }
     }
 
     // Keep the closest replacement along each route. Delay the join's arity
     // check until all saved conversions and links have run (CLL 7.26, 7.41).
-    #[requires(start.frame.0 < self.places.frames.len())]
+    #[requires(start.frame.0 < self.placement.places.frames.len())]
     #[ensures(true)]
     fn visit_routes(
         &mut self,
@@ -6834,7 +6932,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             if self.saved_routes.contains_key(&key) {
                 continue;
             }
-            let frame = &self.places.frames[place.frame.0];
+            let frame = &self.placement.places.frames[place.frame.0];
             let selbri_join = frame.kind == PlaceFrameKind::ConnectiveBranching;
             let child_join = joined || selbri_join;
             let mut result = SavedRoutes {
@@ -6842,7 +6940,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 ..Default::default()
             };
             let children: SmallVec<[FramePlace; 1]> =
-                if let Some(&row) = self.bindings.get(&place.frame) {
+                if let Some(&row) = self.placement.bindings.get(&place.frame) {
                     smallvec![FramePlace {
                         frame: row,
                         ..place
@@ -6854,7 +6952,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                         .iter()
                         .map(|&frame| FramePlace { frame, ..place })
                         .collect()
-                } else if let Ok(next) = inner_places(&self.places.frames, self.link_masks, place) {
+                } else if let Ok(next) = inner_places(
+                    &self.placement.places.frames,
+                    &self.placement.link_masks,
+                    place,
+                ) {
                     next
                 } else {
                     self.saved_routes.insert(key, result);
@@ -6876,10 +6978,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 ))
             .then_some(place)
             .filter(|p| {
-                self.places
+                self.placement
+                    .places
                     .assignments_for_frame_slot(p.frame, p.slot)
                     .iter()
-                    .any(|id| self.places.assignments[id.0].term.is_some())
+                    .any(|id| self.placement.places.assignments[id.0].term.is_some())
             });
             if children.is_empty()
                 && (!joined
@@ -6905,7 +7008,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 self,
                 end,
                 site.map_or(&[][..], |s| {
-                    self.places.assignments_for_frame_slot(s.frame, s.slot)
+                    self.placement
+                        .places
+                        .assignments_for_frame_slot(s.frame, s.slot)
                 }),
             );
         }
@@ -7088,9 +7193,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         target: ReferenceTarget,
         rule: ReferenceRule,
     ) {
-        let id = ReferenceEdgeId(self.edges.len());
-        self.edges.push(ReferenceEdge {
-            id,
+        self.pending.push(PendingReference::Ready {
             kind,
             source,
             target,
@@ -10405,6 +10508,20 @@ mod tests {
         assert_eq!(
             routes.iter().map(|r| r.place.get()).collect::<Vec<_>>(),
             [3, 2]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn prenex_selection_waits_for_the_enclosing_predicate() {
+        let input = "mi klama be ta ti .i fi'o tavla cei broda fe'u mi zo'u lo se broda ku zo'u do go'i .i ko'a go'i ko'e";
+        let p = places_for(input);
+        assert!(
+            p.assignments
+                .iter()
+                .any(|a| a.sumti == nth_span_key(input, "ko'e", 0)
+                    && a.projection.is_some_and(|route| route.place.get() == 3))
         );
     }
 
