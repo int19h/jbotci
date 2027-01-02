@@ -76,27 +76,55 @@ const CONTROL_COMPUTE_REPLIES = () => {
       super(url, options);
       this.number = ++compute.workers;
       this.isCompute = String(url).includes("compute-worker");
+      this.waiting = new Map();
+      this.recordedEnd = false;
+      if (this.isCompute) {
+        this.addEventListener("error", event => this.recordEnd(`error: ${event.message || "worker error"}`, true));
+        this.addEventListener("messageerror", () => this.recordEnd("messageerror", true));
+      }
+    }
+
+    recordEnd(way, error = false) {
+      // An idle spare can be pruned safely; only lost work or a worker error is a failure.
+      if (!this.recordedEnd && (error || this.waiting.size > 0)) {
+        compute.ended.push({ worker: this.number, waiting: [...this.waiting.values()], way });
+        this.recordedEnd = true;
+      }
     }
 
     terminate() {
-      if (this.isCompute) compute.ended.push(this.number);
-      super.terminate();
+      if (this.isCompute) this.recordEnd("terminate");
+      return super.terminate();
     }
 
     postMessage(message, ...rest) {
       if (this.isCompute && message.requestJson) {
-        compute.posts.push({ id: message.id, worker: this.number, type: JSON.parse(message.requestJson).type });
+        const request = { id: message.id, type: JSON.parse(message.requestJson).type };
+        compute.posts.push({ ...request, worker: this.number });
+        this.waiting.set(message.id, request);
       }
-      super.postMessage(message, ...rest);
+      try {
+        return super.postMessage(message, ...rest);
+      } catch (error) {
+        if (this.isCompute) this.recordEnd(`postMessage error: ${error}`, true);
+        throw error;
+      }
     }
 
     set onmessage(handler) {
       super.onmessage = (event) => {
-        if (!this.isCompute || event.data?.kind === "ready") {
+        if (!this.isCompute) {
           handler(event);
           return;
         }
+        if (event.data?.kind === "ready") {
+          if (event.data.ok === false) this.recordEnd(`startup error: ${event.data.error}`, true);
+          handler(event);
+          return;
+        }
+        if (event.data?.fatal) this.recordEnd(`fatal: ${event.data.error}`, true);
         const settle = (lateError) => {
+          this.waiting.delete(event.data.id);
           compute.delivered += 1;
           const error = lateError ?? (compute.mode === "fail" ? compute.error : null);
           if (error) handler({ data: { id: event.data.id, ok: false, error } });
@@ -242,7 +270,8 @@ const START_RECORDER = ({ cardSelector, paneSelector }) => {
     const count = document.querySelectorAll(cardSelector).length;
     if (record.counts.at(-1) !== count) record.counts.push(count);
     if (record.counts.length > 2 || count < cards.length) record.violations.push("counts " + record.counts);
-    if (window.__compute.ended.length !== record.ended) record.violations.push("worker ended");
+    if (window.__compute.ended.length !== record.ended)
+      record.violations.push("worker ended: " + JSON.stringify(window.__compute.ended.slice(record.ended)));
     for (const [index, card] of cards.entries()) {
       if (!card.getClientRects().length || getComputedStyle(card).visibility !== "visible" ||
           Math.abs(top(card) - positions[index]) > 0.5)
@@ -335,8 +364,8 @@ async function answer(page) {
   });
 }
 
-async function endedWorkers(page) {
-  return page.evaluate(() => window.__compute.ended.length);
+async function endedWorkers(page, since) {
+  return page.evaluate((since) => window.__compute.ended.slice(since), since);
 }
 
 for (const action of ["drag", "focus"]) {
@@ -418,7 +447,6 @@ test(`${engine}: Load more keeps the dictionary cards on screen`, { skip: !appUr
     await page.locator(".dictionary-results .result-card").nth(19).waitFor(WAIT);
     assert.equal(await page.locator(".dictionary-results .result-card").count(), 20);
     assert.deepEqual(await recorderViolations(page), []);
-    assert.equal(await endedWorkers(page), 0);
     await context.close();
   } finally {
     await browser.close();
@@ -540,7 +568,6 @@ test(`${engine}: Load more keeps the rafsi and sound cards on screen`, { skip: !
       await page.locator(".dictionary-results .result-card").nth(19).waitFor(WAIT);
       assert.equal(await page.locator(".dictionary-results .result-card").count(), 20, path);
       assert.deepEqual(await recorderViolations(page), [], path);
-      assert.equal(await endedWorkers(page), 0, path);
       await context.close();
     }
   } finally {
@@ -584,7 +611,6 @@ test(`${engine}: a dictionary meaning Load more waits for its search, then sends
       assert.deepEqual(await recorderViolations(page), []);
       assert.equal(await searchCount(page), 2);
       assert.equal(await computeRequests(page, "vlacku-semantic-page"), pagesBefore + 1);
-      assert.equal(await endedWorkers(page), 0);
       await context.close();
     }
     // Slow page first: the search answers at once, the page waits.
@@ -607,7 +633,6 @@ test(`${engine}: a dictionary meaning Load more waits for its search, then sends
       await answer(page);
       await page.locator(".dictionary-results .result-card").nth(19).waitFor(WAIT);
       assert.deepEqual(await recorderViolations(page), []);
-      assert.equal(await endedWorkers(page), 0);
       await context.close();
     }
   } finally {
@@ -648,7 +673,6 @@ test(`${engine}: a book meaning Load more waits for its search, then sends one p
     assert.deepEqual(await recorderViolations(page), []);
     assert.equal(await searchCount(page), 2);
     assert.equal(await computeRequests(page, "cukta-semantic-page"), pagesBefore + 1);
-    assert.equal(await endedWorkers(page), 0);
     await context.close();
   } finally {
     await browser.close();
@@ -734,6 +758,7 @@ test(`${engine}: meaning Load more keeps its cards when the search or the page f
       await page.locator(".cll-search-results .cll-search-result-card").nth(9).waitFor(WAIT);
       await hold(page);
       await showButton(page);
+      const endsBefore = await page.evaluate(() => window.__compute.ended.length);
       await page.locator("button.load-more-link").click();
       await waitSearch(page, 1);
       await releaseSearch(page, 1, { value: { hits: hitList(21), message: null } });
@@ -752,7 +777,7 @@ test(`${engine}: meaning Load more keeps its cards when the search or the page f
       await releaseSearch(page, 2, { value: { hits: hitList(21), message: null } });
       await page.locator(".cll-search-results .cll-search-result-card").nth(19).waitFor(WAIT);
       assert.equal(await page.locator(".cll-search-results .cll-search-result-card").count(), 20);
-      assert.equal(await endedWorkers(page), 0);
+      assert.deepEqual(await endedWorkers(page, endsBefore), []);
       await context.close();
     }
   } finally {
@@ -1237,13 +1262,14 @@ for (const [path, selector] of meanings) {
   scenario("replace meaning with klama " + path, async browser => {
     const page = await initialMeaning(browser, path, selector);
     const before = await page.evaluate(() => window.__compute.requests.length);
+    const endsBefore = await page.evaluate(() => window.__compute.ended.length);
     await page.locator(selector === book ? 'input[aria-label="CLL search query"]' : "input.query-input").fill("klama");
     assert.equal((await waitSearch(page, 1)).query, "klama");
     await page.waitForTimeout(1100);
     assert.equal(await page.locator(selector).count(), 10);
     assert.equal(await page.locator(".load-more-link").count(), 0);
     assert.equal(await page.evaluate(() => window.__compute.requests.length), before);
-    assert.equal(await endedWorkers(page), 0);
+    assert.deepEqual(await endedWorkers(page, endsBefore), []);
     await releaseSearch(page, 1, { error: "offline" });
     await page.getByText(/offline/).first().waitFor();
     assert.equal(await page.locator(selector).count(), 0);
