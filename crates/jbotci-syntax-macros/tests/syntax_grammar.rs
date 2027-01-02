@@ -458,6 +458,18 @@ mod anchor_metadata {
             /// The source-ordered `bo` component retained by the `text_quote` syntax node.
             field bo <- opt(cmavo(Bo).wf()).elidable_terminator(Bo);
         }
+
+        /// A group that cannot end without its closing marker.
+        rule "closed group" closed_group(item) -> struct {
+            /// The opening marker.
+            field be <- cmavo(Be).wf();
+            /// The item between the markers.
+            field item <- opt(arc(item));
+            assert !selmaho(Fa);
+            /// The required closing marker.
+            #[required_terminator]
+            when feature(Cbm) field bo <- cmavo(Bo).wf();
+        }
     }
 
     #[bityzba::requires(!rule.is_empty())]
@@ -473,6 +485,48 @@ mod anchor_metadata {
         token: SyntaxGrammarAnchorToken,
     ) -> bool {
         tokens.contains(&token)
+    }
+
+    #[bityzba::requires(true)]
+    #[bityzba::ensures(true)]
+    #[test]
+    fn grammar_macro_derives_closing_sites() {
+        let sites = SYNTAX_GRAMMAR_RECOVERY_ANCHORS
+            .iter()
+            .flat_map(|metadata| metadata.closing_sites)
+            .map(|site| {
+                (
+                    site.rule,
+                    site.constructor,
+                    site.parser_step,
+                    site.field_name,
+                    site.cmavo,
+                    site.conditions,
+                )
+            })
+            .collect::<Vec<_>>();
+        // The assertion before the required marker takes a parser step, but it makes no field.
+        assert_eq!(
+            sites,
+            [
+                ("text_group", "TextGroupSyntax", 2, "bo", Cmavo::Bo, &[][..]),
+                ("text_quote", "TextQuoteSyntax", 2, "bo", Cmavo::Bo, &[]),
+                (
+                    "closed_group",
+                    "ClosedGroupSyntax",
+                    3,
+                    "bo",
+                    Cmavo::Bo,
+                    &[SyntaxGrammarCondition {
+                        feature: jbotci_dialect::DialectFeature::Cbm,
+                        negated: false
+                    }]
+                ),
+            ]
+        );
+        let site = syntax_grammar_closing_site("ClosedGroupSyntax", "bo").expect("a closing field");
+        assert_eq!(site.rule, "closed_group");
+        assert!(syntax_grammar_closing_site("ClosedGroupSyntax", "be").is_none());
     }
 
     #[bityzba::requires(true)]

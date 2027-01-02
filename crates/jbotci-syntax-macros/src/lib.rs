@@ -372,11 +372,24 @@ impl SyntaxGrammar {
                 pub anchors: &'static [SyntaxGrammarAnchorRun],
             }
 
+            /// A parser step that reads the word which ends its rule.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub(crate) struct SyntaxGrammarClosingSite {
+                pub rule: &'static str,
+                /// The `constructor_name` of the node that the rule makes.
+                pub constructor: &'static str,
+                pub parser_step: usize,
+                pub field_name: &'static str,
+                pub cmavo: Cmavo,
+                pub conditions: &'static [SyntaxGrammarCondition],
+            }
+
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub(crate) struct SyntaxGrammarRuleAnchorMetadata {
                 pub rule: &'static str,
                 pub first: &'static [SyntaxGrammarAnchorTokenSet],
                 pub fields: &'static [SyntaxGrammarFieldAnchors],
+                pub closing_sites: &'static [SyntaxGrammarClosingSite],
             }
 
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9672,7 +9685,10 @@ impl FieldItem {
             attrs: self
                 .attrs
                 .iter()
-                .filter(|attr| !path_is_ident(attr.path(), "recovery_boundary"))
+                .filter(|attr| {
+                    !path_is_ident(attr.path(), "recovery_boundary")
+                        && !path_is_ident(attr.path(), "required_terminator")
+                })
                 .cloned()
                 .collect(),
             name,
@@ -9681,35 +9697,76 @@ impl FieldItem {
     }
 
     #[requires(true)]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok())]
+    #[ensures(true)]
     fn recovery_boundary(&self) -> Result<bool> {
-        let attrs = self
+        Ok(self.parser_field_marker("recovery_boundary")?.is_some())
+    }
+
+    /// Find the attribute `name`, which takes no arguments and is valid only on a parser field.
+    #[requires(!name.is_empty())]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|attr| attr.is_none() || matches!(self.kind, FieldKind::Field)))]
+    fn parser_field_marker(&self, name: &str) -> Result<Option<&Attribute>> {
+        let mut attrs = self
             .attrs
             .iter()
-            .filter(|attr| path_is_ident(attr.path(), "recovery_boundary"))
-            .collect::<Vec<_>>();
-        if attrs.len() > 1 {
+            .filter(|attr| path_is_ident(attr.path(), name));
+        let Some(attr) = attrs.next() else {
+            return Ok(None);
+        };
+        if let Some(duplicate) = attrs.next() {
             return Err(syn::Error::new_spanned(
-                attrs[1],
-                "duplicate recovery_boundary annotation",
+                duplicate,
+                format!("duplicate {name} annotation"),
             ));
         }
-        let Some(attr) = attrs.first() else {
-            return Ok(false);
-        };
         if !matches!(self.kind, FieldKind::Field) {
             return Err(syn::Error::new_spanned(
                 attr,
-                "recovery_boundary is only valid on parser fields",
+                format!("{name} is only valid on parser fields"),
             ));
         }
         if !matches!(attr.meta, Meta::Path(_)) {
             return Err(syn::Error::new_spanned(
                 attr,
-                "recovery_boundary does not take arguments",
+                format!("{name} does not take arguments"),
             ));
         }
-        Ok(true)
+        Ok(Some(attr))
+    }
+
+    /// The cmavo that this field reads to end its rule, optional or required.
+    #[requires(true)]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|cmavo| cmavo.as_ref().is_none_or(|cmavo| !cmavo.is_empty())))]
+    fn terminator_cmavo(&self) -> Result<Option<String>> {
+        let elidable = self.elidable_terminator_cmavo()?;
+        let required = self.required_terminator_cmavo()?;
+        if elidable.is_some() && required.is_some() {
+            return Err(syn::Error::new_spanned(
+                self.parser.to_token_stream(),
+                "a terminator is either elidable or required",
+            ));
+        }
+        Ok(elidable.or(required))
+    }
+
+    /// An optional terminator states its role with `.elidable_terminator(..)`. A rule that cannot
+    /// end without its terminator marks the field with `#[required_terminator]` instead.
+    #[requires(true)]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|cmavo| cmavo.as_ref().is_none_or(|cmavo| !cmavo.is_empty())))]
+    fn required_terminator_cmavo(&self) -> Result<Option<String>> {
+        let Some(attr) = self.parser_field_marker("required_terminator")? else {
+            return Ok(None);
+        };
+        let cmavo = match &self.parser {
+            ParserExpr::Rust(expr) => elidable_terminator_terminal_cmavo(expr),
+            ParserExpr::Vector(_) | ParserExpr::Chain(_) | ParserExpr::Postfix { .. } => None,
+        };
+        cmavo.map(Some).ok_or_else(|| {
+            syn::Error::new_spanned(
+                attr,
+                "required_terminator must annotate a field that reads one cmavo",
+            )
+        })
     }
 
     #[requires(true)]
@@ -10713,6 +10770,41 @@ impl FieldAnchorSpec {
     }
 }
 
+#[invariant(!rule.is_empty() && !constructor.is_empty())]
+#[invariant(!field_name.is_empty() && !cmavo.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClosingSiteSpec {
+    rule: String,
+    constructor: String,
+    parser_step: usize,
+    field_name: String,
+    cmavo: String,
+    conditions: Vec<AnchorCondition>,
+}
+
+impl ClosingSiteSpec {
+    #[requires(true)]
+    #[ensures(true)]
+    fn expand(&self) -> Result<TokenStream2> {
+        let rule = &self.rule;
+        let constructor = &self.constructor;
+        let parser_step = self.parser_step;
+        let field_name = &self.field_name;
+        let cmavo = ident_from_name(&self.cmavo, proc_macro2::Span::call_site())?;
+        let conditions = expand_anchor_condition_slice(&self.conditions)?;
+        Ok(quote! {
+            SyntaxGrammarClosingSite {
+                rule: #rule,
+                constructor: #constructor,
+                parser_step: #parser_step,
+                field_name: #field_name,
+                cmavo: Cmavo::#cmavo,
+                conditions: #conditions,
+            }
+        })
+    }
+}
+
 #[invariant(!rule.is_empty())]
 #[invariant(opener_field < text_field && text_field < closer_field)]
 #[invariant(!opener_tokens.is_empty())]
@@ -10815,6 +10907,16 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             let name = unraw(rule.name()).to_string();
             quote!(#name => Some(&SYNTAX_GRAMMAR_RECOVERY_ANCHORS[#index]))
         });
+        let mut closing_site_arms = Vec::new();
+        for (rule_index, rule) in self.rules.iter().enumerate() {
+            for (site_index, site) in self.closing_site_specs(rule)?.iter().enumerate() {
+                let constructor = &site.constructor;
+                let field_name = &site.field_name;
+                closing_site_arms.push(quote!((#constructor, #field_name) => Some(
+                    &SYNTAX_GRAMMAR_RECOVERY_ANCHORS[#rule_index].closing_sites[#site_index]
+                )));
+            }
+        }
         let container_items = self
             .subtext_containers()?
             .iter()
@@ -10828,6 +10930,19 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             pub(crate) const SYNTAX_GRAMMAR_SUBTEXT_CONTAINERS: &[SyntaxGrammarSubtextContainer] = &[
                 #(#container_items),*
             ];
+
+            /// The closing step that fills `field_name` of the syntax node `constructor`.
+            #[bityzba::requires(!constructor.is_empty() && !field_name.is_empty())]
+            #[bityzba::ensures(ret.is_none_or(|site| site.constructor == constructor && site.field_name == field_name))]
+            pub(crate) fn syntax_grammar_closing_site(
+                constructor: &str,
+                field_name: &str,
+            ) -> Option<&'static SyntaxGrammarClosingSite> {
+                match (constructor, field_name) {
+                    #(#closing_site_arms,)*
+                    _ => None,
+                }
+            }
 
             #[bityzba::requires(!name.is_empty())]
             #[bityzba::ensures(ret.as_ref().is_none_or(|metadata| metadata.rule == name))]
@@ -10856,13 +10971,53 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             .iter()
             .map(FieldAnchorSpec::expand)
             .collect::<Result<Vec<_>>>()?;
+        let closing_site_items = self
+            .closing_site_specs(rule)?
+            .iter()
+            .map(ClosingSiteSpec::expand)
+            .collect::<Result<Vec<_>>>()?;
         Ok(quote! {
             SyntaxGrammarRuleAnchorMetadata {
                 rule: #name,
                 first: &[#(#first_items),*],
                 fields: &[#(#field_items),*],
+                closing_sites: &[#(#closing_site_items),*],
             }
         })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn closing_site_specs(&self, rule: &Rule) -> Result<Vec<ClosingSiteSpec>> {
+        let Rule::Struct(rule) = rule else {
+            return Ok(Vec::new());
+        };
+        let plan = rule.field_plan();
+        let mut specs = Vec::new();
+        for entry in &plan.entries {
+            let Some(cmavo) = entry.field.terminator_cmavo()? else {
+                continue;
+            };
+            let (Some(field_name), Some(output)) =
+                (&entry.field.name, simple_type_ident(&rule.output))
+            else {
+                return Err(syn::Error::new_spanned(
+                    entry.field.parser.to_token_stream(),
+                    "a terminator needs a named field in a rule with a named output type",
+                ));
+            };
+            specs.push(new!(ClosingSiteSpec {
+                rule: unraw(&rule.name).to_string(),
+                constructor: unraw(output).to_string(),
+                parser_step: entry
+                    .parser_step_index
+                    .expect("parsed field occupies a parser step"),
+                field_name: unraw(field_name).to_string(),
+                cmavo: cmavo,
+                conditions: anchor_conditions_from(&entry.field.conditions),
+            }));
+        }
+        Ok(specs)
     }
 
     #[requires(true)]
