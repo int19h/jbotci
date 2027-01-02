@@ -45,7 +45,7 @@ use jbotci_gentufa::{
     GentufaCompoundSpec, block_annotation_recipients, generated_model_blocks_layout_with_compounds,
     generated_model_blocks_layout_with_references as generated_syntax_blocks_layout_with_references,
     range_from_span as web_range_from_source_span, recovered_generated_model_blocks_layout,
-    recovered_generated_model_blocks_layout_with_compounds, reference_slot_label_from_output,
+    recovered_generated_model_blocks_layout_with_compounds, reference_label_from_output,
     reference_stem_spelling,
 };
 pub use jbotci_gentufa::{
@@ -78,11 +78,11 @@ use jbotci_morphology::{
 };
 use jbotci_output::{
     BracketRenderOptions, BracketSourceFragment, BracketSourceFragmentRole, BracketSourceRange,
-    DefinitionPlaceMap, GlyphStyle, OutputError, SourceSurface, TreeRenderOptions,
+    DefinitionPlaceMap, GlyphStyle, OutputError, ReferenceAnnotationSourceData,
+    ReferenceDisplayModel, SourceSurface, TreeRenderOptions,
     format_definition_line_with_indexed_places, generated_reference_display,
-    generated_reference_slot_name_for_place_slot, indexed_place_spans_for_definition_line,
-    indexed_place_spans_for_notes_line, ipa_morphology_text,
-    phoneme_render_options_for_orthography,
+    indexed_place_spans_for_definition_line, indexed_place_spans_for_notes_line,
+    ipa_morphology_text, phoneme_render_options_for_orthography,
     pretty_generated_model_source_fragment_pair_with_options,
     pretty_recovered_syntax_source_fragment_pair_with_options,
 };
@@ -99,8 +99,7 @@ use jbotci_search::vlacku::{
     vlacku_headword_has_morphology,
 };
 use jbotci_semantics::references::{
-    GeneratedReferenceAnalysis, PlaceSlot, RawSyntaxNodeId, SelbriPlaceFrameId,
-    SumtiPlaceAssignmentId,
+    GeneratedReferenceAnalysis, RawSyntaxNodeId, SelbriPlaceFrameId,
 };
 use jbotci_source::{IndexedSource, ScalarOffset, SourceId};
 use jbotci_syntax::{
@@ -1375,7 +1374,7 @@ pub fn generated_model_gentufa_blocks_projection(
                 layout,
                 &reference_display.analysis,
                 surface,
-                &options.blocks,
+                &reference_display.references,
                 "",
                 annotations,
             )
@@ -1661,7 +1660,7 @@ fn attach_generated_reference_tooltips_to_blocks_layout(
     layout: BareGentufaBlocksLayout,
     analysis: &GeneratedReferenceAnalysis<'_>,
     surface: &SourceSurface<'_>,
-    options: &GentufaBlockOptions,
+    references: &ReferenceDisplayModel,
     base_path: &str,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
 ) -> GentufaBlocksLayout {
@@ -1674,7 +1673,7 @@ fn attach_generated_reference_tooltips_to_blocks_layout(
             .zip(recipients)
             .map(|(block, annotation)| {
                 attach_generated_reference_tooltips_to_block(
-                    block, analysis, surface, options, base_path, annotation,
+                    block, analysis, surface, references, base_path, annotation,
                 )
             })
             .collect(),
@@ -1689,7 +1688,7 @@ fn attach_generated_reference_tooltips_to_block(
     block: BareGentufaBlock,
     analysis: &GeneratedReferenceAnalysis<'_>,
     surface: &SourceSurface<'_>,
-    options: &GentufaBlockOptions,
+    references: &ReferenceDisplayModel,
     base_path: &str,
     dictionary_annotation: Option<&GentufaBlockAnnotation<DictionaryTooltipCard>>,
 ) -> GentufaBlock {
@@ -1709,7 +1708,7 @@ fn attach_generated_reference_tooltips_to_block(
             block.ref_markers,
             analysis,
             surface,
-            options,
+            references,
             base_path,
         ),
         span: block.span,
@@ -1738,14 +1737,14 @@ fn attach_generated_reference_tooltips_to_markers(
     markers: Vec<BareReferenceMarker>,
     analysis: &GeneratedReferenceAnalysis<'_>,
     surface: &SourceSurface<'_>,
-    options: &GentufaBlockOptions,
+    references: &ReferenceDisplayModel,
     base_path: &str,
 ) -> Vec<ReferenceMarker> {
     markers
         .into_iter()
         .map(|marker| {
             let tooltip = generated_reference_tooltip_for_marker(
-                &marker, analysis, surface, options, base_path,
+                &marker, analysis, surface, references, base_path,
             );
             generated_reference_marker_with_tooltip(marker, tooltip)
         })
@@ -1782,10 +1781,10 @@ fn generated_reference_tooltip_for_marker(
     marker: &BareReferenceMarker,
     analysis: &GeneratedReferenceAnalysis<'_>,
     surface: &SourceSurface<'_>,
-    options: &GentufaBlockOptions,
+    references: &ReferenceDisplayModel,
     base_path: &str,
 ) -> Option<ReferenceTooltip> {
-    let source = surface.source();
+    let mut mixed = false;
     // All the records of a marker have one source node, so they have one word.
     let mut word = None;
     let mut slots = Vec::new();
@@ -1803,17 +1802,12 @@ fn generated_reference_tooltip_for_marker(
         match (marker.role, marker_source.as_data()) {
             (
                 ReferenceMarkerRole::Referent,
-                data!(ReferenceMarkerSource::PlaceAssignment {
-                    assignment,
-                    lookup_word,
-                    ..
-                }),
+                data!(ReferenceMarkerSource::PlaceAssignment { lookup_word, .. }),
             ) => {
-                let assignment = analysis
-                    .place_analysis
-                    .assignment(SumtiPlaceAssignmentId(*assignment))?;
                 word = Some(lookup_word);
-                slots.push(assignment.slot);
+                if let Some(ReferenceSlotLabel::Numbered(n)) = marker.label.slot {
+                    slots.push(usize::from(n));
+                }
             }
             (
                 ReferenceMarkerRole::Reference,
@@ -1832,17 +1826,25 @@ fn generated_reference_tooltip_for_marker(
                     else {
                         continue;
                     };
-                    slots.push(assignment.slot);
-                    let slot = generated_reference_slot_label_for_place_slot(
-                        assignment.slot,
-                        analysis,
-                        source,
-                        options,
-                    );
-                    push_row(
-                        reference_label_with_slot(&marker.label, slot),
-                        assignment.sumti.0,
-                    );
+                    for annotation in references.incoming(assignment.sumti.0) {
+                        let data!(ReferenceAnnotationSource::PlaceAssignment {
+                            assignment: id,
+                            lookup_word: origin,
+                            ..
+                        }) = annotation.source.as_data()
+                        else {
+                            continue;
+                        };
+                        if id != assignment_id {
+                            continue;
+                        }
+                        mixed |= origin != lookup_word;
+                        let label = reference_label_from_output(&annotation.name);
+                        if let Some(ReferenceSlotLabel::Numbered(n)) = label.slot {
+                            slots.push(usize::from(n));
+                        }
+                        push_row(label, assignment.sumti.0);
+                    }
                 }
             }
             (
@@ -1859,27 +1861,18 @@ fn generated_reference_tooltip_for_marker(
             _ => {}
         }
     }
+    if mixed && !rows.is_empty() {
+        return Some(new!(ReferenceTooltip {
+            card: None,
+            missing_word: None,
+            highlighted_places: Vec::new(),
+            definition: Vec::new(),
+            notes: Vec::new(),
+            rows
+        }));
+    }
     Some(reference_tooltip_for_lookup_word(
-        base_path,
-        word?,
-        numbered_slots_from_iter(slots),
-        rows,
-    ))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_reference_slot_label_for_place_slot(
-    slot: PlaceSlot,
-    analysis: &GeneratedReferenceAnalysis<'_>,
-    source: &str,
-    options: &GentufaBlockOptions,
-) -> ReferenceSlotLabel {
-    reference_slot_label_from_output(&generated_reference_slot_name_for_place_slot(
-        slot,
-        &analysis.syntax_index,
-        source,
-        tree_render_options(options.phonemes, options.show_elided),
+        base_path, word?, slots, rows,
     ))
 }
 
@@ -1913,23 +1906,6 @@ pub(crate) fn dialect_definition(
         Some(source) => parse_dialect_definition(source)
             .map_err(|error| GentufaWebError::Dialect(error.to_string())),
         None => Ok(DialectDefinition::default()),
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.show_refs)]
-fn tree_render_options(phonemes: PhonemeRenderOptions, show_elided: bool) -> TreeRenderOptions {
-    TreeRenderOptions {
-        color: false,
-        indent: jbotci_output::Indentation::default(),
-        phonemes,
-        glyphs: GlyphStyle::Unicode,
-        show_spans: false,
-        show_refs: true,
-        place_notation: jbotci_output::PlaceNotation::Display,
-        decompose_lujvo: false,
-        show_elided,
-        orthography: GentufaOrthography::Latin,
     }
 }
 
@@ -7429,30 +7405,11 @@ fn reference_tooltip_inline_from_vlacku_inline(inline: VlackuInline) -> Referenc
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn numbered_slots_from_iter(slots: impl IntoIterator<Item = PlaceSlot>) -> Vec<usize> {
-    let mut places = slots
-        .into_iter()
-        .filter_map(PlaceSlot::numbered_index)
-        .map(usize::from)
-        .collect::<Vec<_>>();
-    places.sort_unstable();
-    places.dedup();
-    places
-}
-
-#[requires(true)]
 #[ensures(ret.len() <= old(places.len()))]
 fn sorted_unique_places(mut places: Vec<usize>) -> Vec<usize> {
     places.sort_unstable();
     places.dedup();
     places
-}
-
-#[requires(true)]
-#[ensures(ret.slot.is_some())]
-fn reference_label_with_slot(label: &ReferenceLabel, slot: ReferenceSlotLabel) -> ReferenceLabel {
-    ReferenceLabel::new(&label.stem, label.stem_kind, label.occurrence, Some(slot))
 }
 
 #[invariant(*prefix_min_len > 0 && *byte_end > 0)]
@@ -11875,6 +11832,319 @@ mod tests {
         assert!(referents.contains("k<1>"));
         assert!(references.contains("k"));
         assert!(references.contains("b"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn selection_tooltip_names_the_inherited_site() {
+        let success = parse_success("mi klama be ta ti .i do go'i .i lo se go'i ku melbi");
+        assert!(
+            success
+                .blocks_layout
+                .blocks
+                .iter()
+                .flat_map(|b| &b.ref_markers)
+                .any(|m| m.role == ReferenceMarkerRole::Reference
+                    && m.sources.iter().any(|s| matches!(
+                        s.as_data(),
+                        data!(ReferenceMarkerSource::DiscourseEdge { .. })
+                    ))
+                    && m.tooltip
+                        .as_ref()
+                        .is_some_and(|t| t.rows.iter().any(|r| r.target_text == "ti")))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn saved_jai_marks_and_cards_agree() {
+        for (input, expected) in [
+            (
+                "mi jai se krinu ti .i do go'i ta fai ko'a",
+                &[("do", ""), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do se go'i ta",
+                &[("do", "1"), ("ta", "")][..],
+            ),
+            (
+                "mi jai se krinu cei broda ti .i do broda ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta .i lo se go'i ku .e lo go'i ku melbi",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai gau se krinu ti .i do go'i ta fai ko'a",
+                &[("do", "gau"), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai rinka ti .i do go'i ta",
+                &[("do", ""), ("ta", "2")][..],
+            ),
+            (
+                "mi jai se krinu cei bu'a ti .i do bu'a ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+        ] {
+            let success = parse_success(input);
+            let blocks = &success.blocks_layout.blocks;
+            let card = blocks
+                .iter()
+                .flat_map(|b| &b.ref_markers)
+                .filter(|m| {
+                    m.sources.iter().any(|source| {
+                        matches!(
+                            source.as_data(),
+                            data!(ReferenceMarkerSource::PlaceFrame { .. })
+                        )
+                    })
+                })
+                .filter_map(|m| m.tooltip.as_ref())
+                .find(|card| {
+                    card.rows
+                        .iter()
+                        .any(|r| matches!(r.target_text.as_str(), "ta" | "do"))
+                })
+                .unwrap_or_else(|| panic!("missing predicate card for {input}"));
+            let dictionary = if input.contains("rinka") {
+                "rinka"
+            } else {
+                "krinu"
+            };
+            if input.contains("gau") {
+                assert!(card.card.is_none());
+            } else {
+                assert_eq!(card.card.as_ref().unwrap().word, dictionary);
+            }
+            assert_eq!(
+                card.rows.len(),
+                expected.iter().filter(|(_, s)| !s.is_empty()).count(),
+                "{input}"
+            );
+            for &(target, slot) in expected {
+                let block = blocks
+                    .iter()
+                    .find(|b| b.raw_text == target || b.display_text == target)
+                    .unwrap();
+                let mut marks = block.ref_markers.iter().filter(|m| {
+                    m.sources.iter().any(|s| {
+                        matches!(
+                            s.as_data(),
+                            data!(ReferenceMarkerSource::PlaceAssignment { .. })
+                        )
+                    })
+                });
+                if slot.is_empty() {
+                    assert!(marks.next().is_none(), "{input} {target}");
+                    continue;
+                }
+                let mark = marks.next().unwrap();
+                assert!(marks.next().is_none());
+                assert!(
+                    mark.label.latin_text().ends_with(&format!("<{slot}>")),
+                    "{input}"
+                );
+                assert!(
+                    card.rows
+                        .iter()
+                        .any(|row| row.target_text == target && row.label == mark.label),
+                    "{input}"
+                );
+                let tip = mark.tooltip.as_ref().unwrap();
+                if slot == "gau" {
+                    assert!(tip.highlighted_places.is_empty());
+                } else {
+                    assert_eq!(tip.card.as_ref().unwrap().word, dictionary);
+                    assert_eq!(tip.highlighted_places, [slot.parse::<usize>().unwrap()]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reused_cards_keep_each_dictionary_row() {
+        for (input, expected) in [
+            (
+                "mi klama be ta be'o je prami do .i ti go'i tu ko'a",
+                vec![
+                    ("ti", "k<1>"),
+                    ("ti", "p<1>"),
+                    ("tu", "k<3>"),
+                    ("tu", "p<2>"),
+                    ("ko'a", "k<4>"),
+                ],
+            ),
+            (
+                "la .lojban. jai bau cusku ti fai mi .i la .gliban. go'i ta fai do",
+                vec![("la .gliban", "go'i1<bau>"), ("ta", "c<2>"), ("do", "c<1>")],
+            ),
+        ] {
+            let success = parse_success(input);
+            let card = outgoing_tooltip_for_block(&success, "go'i");
+            let rows = card
+                .rows
+                .iter()
+                .map(|r| (r.target_text.as_str(), r.label.latin_text()))
+                .collect::<Vec<_>>();
+            assert!(card.card.is_none(), "{rows:?}");
+            assert_eq!(rows.len(), expected.len(), "{rows:?}");
+            for (target, label) in expected {
+                assert!(
+                    rows.iter().any(|(w, l)| *w == target && l == label),
+                    "{rows:?}"
+                );
+                let mark=success.blocks_layout.blocks.iter().flat_map(|b| &b.ref_markers).find(|m|m.role==ReferenceMarkerRole::Referent && m.label.latin_text()==label && m.sources.iter().any(|s|matches!(s.as_data(),data!(ReferenceMarkerSource::PlaceAssignment{display_word,..}) if display_word=="go'i"))).unwrap();
+                let tip = mark.tooltip.as_ref().unwrap();
+                if target == "do" {
+                    assert_eq!(tip.highlighted_places, [1]);
+                }
+                if label.contains("bau") {
+                    assert!(tip.highlighted_places.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reused_join_keeps_one_assignment_and_both_lookups() {
+        let success = parse_success("mi klama be ta be'o je tavla ti .i do go'i tu");
+        let mut ids = Vec::new();
+        for (label, word, rank) in [("k<3>", "klama", 3), ("t<2>", "tavla", 2)] {
+            let marker = block_marker(&success, "tu", ReferenceMarkerRole::Referent, label);
+            let data!(ReferenceMarkerSource::PlaceAssignment {
+                assignment,
+                lookup_word,
+                ..
+            }) = marker.sources[0].as_data()
+            else {
+                panic!()
+            };
+            assert_eq!(lookup_word, word);
+            assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [rank]);
+            ids.push(*assignment);
+        }
+        assert_eq!(ids[0], ids[1]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reuse_blocks_keep_the_use_and_look_up_the_origin() {
+        let success = parse_success("mi klama be ta ti .i do go'i tu");
+        let marker = success.blocks_layout.blocks.iter()
+            .flat_map(|block| &block.ref_markers)
+            .find(|marker| {
+                marker.label.latin_text().ends_with("<3>") &&
+                marker.sources.iter().any(|source| {
+                    matches!(source.as_data(),
+                        data!(ReferenceMarkerSource::PlaceAssignment { display_word, lookup_word, .. })
+                            if display_word == "go'i" && lookup_word == "klama")
+                })
+            }).unwrap();
+        assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [3]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linked_blocks_and_tooltips_use_dictionary_assignments() {
+        let input = "mi klama be ta be'o fe ti";
+        let success = parse_success(input);
+        let words = jbotci_morphology::segment_words_with_modifiers(input).unwrap();
+        let syntax = jbotci_syntax::parse_syntax_tree_generated_model_with_source_and_options(
+            &words,
+            input,
+            &ParseOptions::default(),
+        )
+        .unwrap();
+        let analysis = GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap();
+        let outgoing = outgoing_tooltip_for_block(&success, "klama");
+        assert_eq!(outgoing.highlighted_places, [1, 2, 3]);
+        assert_eq!(outgoing.rows.len(), 3);
+        let base = analysis
+            .place_analysis
+            .frames()
+            .iter()
+            .find(|frame| frame.kind == jbotci_semantics::references::PlaceFrameKind::TanruUnit)
+            .unwrap();
+        for (word, place) in [("mi", 1), ("ta", 2), ("ti", 3)] {
+            let label = format!("k<{place}>");
+            let marker = block_marker(&success, word, ReferenceMarkerRole::Referent, &label);
+            assert_eq!(marker.tooltip.as_ref().unwrap().highlighted_places, [place]);
+            assert!(
+                outgoing
+                    .rows
+                    .iter()
+                    .any(|row| row.label.latin_text() == label && row.target_text == word)
+            );
+            assert_eq!(marker.sources.len(), 1);
+            let data!(ReferenceMarkerSource::PlaceAssignment {
+                frame,
+                assignment,
+                target_node,
+                lookup_word,
+                ..
+            }) = marker.sources[0].as_data()
+            else {
+                panic!("missing assignment for {word}")
+            };
+            assert_eq!(lookup_word, "klama");
+            assert_eq!(*frame, base.id.0);
+            let a = analysis
+                .place_analysis
+                .assignment(jbotci_semantics::references::SumtiPlaceAssignmentId(
+                    *assignment,
+                ))
+                .unwrap();
+            assert_eq!(a.frame, base.id);
+            assert_eq!(a.sumti.0, RawSyntaxNodeId(*target_node));
+            assert_eq!(a.slot.numbered_index().map(usize::from), Some(place));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn governed_termset_marks_and_hover_share_the_recorded_slots() {
+        let success = parse_success("mi klama zu'a nu'i do la'u li mu nu'u ti");
+        for (word, label) in [
+            ("mi", "k<1>"),
+            ("do", "k<zu'a>"),
+            ("li mu", "k<la'u>"),
+            ("ti", "k<2>"),
+        ] {
+            let marker = block_marker(&success, word, ReferenceMarkerRole::Referent, label);
+            if word == "do" {
+                assert!(
+                    marker
+                        .tooltip
+                        .as_ref()
+                        .unwrap()
+                        .highlighted_places
+                        .is_empty()
+                );
+            }
+        }
+        assert_eq!(
+            outgoing_tooltip_for_block(&success, "klama").highlighted_places,
+            [1, 2]
+        );
     }
 
     #[test]

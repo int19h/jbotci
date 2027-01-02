@@ -5100,7 +5100,230 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reused_join_shows_only_available_origins() {
+        let text = render_refs("mi klama be ta be'o je tavla ti .i do go'i tu", false);
+        assert!(text.contains("k⟨3⟩→ t⟨2⟩→ Cmavo \"tu\""), "{text}");
+        for input in [
+            "mi prami be do .i ti klama je go'i ta",
+            "mi prami be do .i ti go'i je klama ta",
+        ] {
+            let text = render_refs(input, false);
+            assert!(text.contains("k⟨2⟩→ Cmavo \"ta\""), "{text}");
+            assert!(!text.contains("⟨3⟩"), "{text}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn saved_joins_filter_the_final_dictionary_place() {
+        for (input, word, marks) in [
+            ("mi prami be do .i ti se go'i je klama ta", "ti", "k⟨1⟩→"),
+            ("mi prami be do .i ti klama je se go'i ta", "ti", "k⟨1⟩→"),
+            (
+                "mi prami cei broda do .i ti te broda je klama ta",
+                "ti",
+                "k⟨1⟩→",
+            ),
+            ("mi prami do .i ti go'i je prami ta tu", "tu", ""),
+            ("mi prami je prami do .i ti go'i ta tu", "tu", ""),
+            (
+                "mi klama be ta be'o je pu'u do cadzu kei ti .i do go'i tu",
+                "tu",
+                "⟨3⟩→",
+            ),
+            (
+                "mi klama je tavla ti .i do go'i je prami tu ko'a",
+                "ko'a",
+                "k⟨3⟩→ t⟨3⟩→",
+            ),
+        ] {
+            let text = render_refs(input, false);
+            let line = text
+                .lines()
+                .find(|l| l.contains(&format!("Cmavo {word:?}")))
+                .unwrap();
+            assert!(line.contains(marks), "{input}: {line}");
+            assert_eq!(
+                line.matches("⟨").count(),
+                marks.matches("⟨").count(),
+                "{input}: {line}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reuse_marks_only_the_dictionary_places_below_jai() {
+        for (input, expected) in [
+            (
+                "mi jai se krinu ti .i do go'i ta fai ko'a",
+                &[("do", ""), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do se go'i ta",
+                &[("do", "1"), ("ta", "")][..],
+            ),
+            (
+                "mi jai se krinu cei broda ti .i do broda ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta .i lo se go'i ku .e lo go'i ku melbi",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai gau se krinu ti .i do go'i ta fai ko'a",
+                &[("do", "gau"), ("ta", "1"), ("ko'a", "2")][..],
+            ),
+            (
+                "mi jai rinka ti .i do go'i ta",
+                &[("do", ""), ("ta", "2")][..],
+            ),
+            (
+                "mi jai se krinu cei bu'a ti .i do bu'a ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+            (
+                "mi jai se krinu ti .i do go'i ta",
+                &[("do", ""), ("ta", "1")][..],
+            ),
+        ] {
+            let text = render_refs(input, false);
+            for &(target, slot) in expected {
+                let line = text
+                    .lines()
+                    .find(|l| l.contains(&format!("Cmavo {target:?}")))
+                    .unwrap();
+                let slot = if slot == "gau" { "gaŭ" } else { slot };
+                assert_eq!(
+                    line.matches('⟨').count(),
+                    usize::from(!slot.is_empty()),
+                    "{input}: {line}"
+                );
+                assert!(
+                    slot.is_empty() || line.contains(&format!("⟨{slot}⟩")),
+                    "{input}: {line}"
+                );
+            }
+        }
+        for (input, mark) in [
+            ("mi klama ti .i do go'i ta fai ko'a", "⟨fai⟩"),
+            ("mi klama be fai ti .i do go'i ta", r#"⟨2⟩→ Cmavo "ta""#),
+            ("mi klama ti .i do go'i ta bau ko'a", "⟨baŭ⟩"),
+            (
+                "mi jai rinka je klama ti .i do go'i ta",
+                r#"k⟨1⟩→ Cmavo "do""#,
+            ),
+        ] {
+            assert!(render_refs(input, false).contains(mark), "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reused_marks_keep_dictionary_origins_and_promoted_modals() {
+        let text = render_refs("mi klama be ta be'o je prami do .i ti go'i tu ko'a", false);
+        for mark in [
+            r#"k⟨1⟩→ p⟨1⟩→ Cmavo "ti""#,
+            r#"k⟨3⟩→ p⟨2⟩→ Cmavo "tu""#,
+            r#"k⟨4⟩→ Cmavo "ko'a""#,
+        ] {
+            assert!(text.contains(mark), "{text}");
+        }
+        let text = render_refs(
+            "la .lojban. jai bau cusku ti fai mi .i la .gliban. go'i ta fai do",
+            false,
+        );
+        for mark in [
+            "⟨baŭ⟩→ NameSumti",
+            r#"c⟨1⟩→ Cmavo "do""#,
+            r#"c⟨2⟩→ Cmavo "ta""#,
+        ] {
+            assert!(text.contains(mark), "{text}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_marks_are_plain() {
+        for (input, marks) in [
+            (
+                "mi pe'e ja do ce'e lo zarci cu klama lo briju",
+                "k⟨2⟩→ k⟨3⟩→",
+            ),
+            (
+                "mi pe'e ja do ce'e ti cu klama je prami ta",
+                "k⟨2⟩→ k⟨3⟩→ p⟨2⟩→",
+            ),
+            (
+                "mi pe'e ja do ce'e ti cu klama je tavla ta",
+                "k⟨2⟩→ k⟨3⟩→ t⟨2⟩→ t⟨3⟩→",
+            ),
+            ("mi klama je cadzu ti", "c⟨2⟩→ k⟨2⟩→"),
+        ] {
+            let text = render_refs(input, false);
+            assert_eq!(text.matches(marks).count(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn linked_terms_render_dictionary_places() {
+        let output = render_refs("mi klama be ta be'o fe ti", false);
+        for (word, place) in [("mi", 1), ("ta", 2), ("ti", 3)] {
+            assert!(
+                output.contains(&format!("k⟨{place}⟩→ Cmavo {word:?}")),
+                "{output}"
+            );
+        }
+        assert_eq!(output.matches("⟨").count(), 3);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ka_renders_only_the_places_of_its_body() {
+        for (input, places) in [
+            ("ko'a ka mi djica ti", 2),
+            ("ti ka mi djica ce'u kei tu", 2),
+            ("mi djica lo ka ce'u klama kei be do", 3),
+            ("mi djica lo ka ce'u klama kei be fa do", 3),
+            ("mi djica lo ka ce'u klama be do be'o kei", 4),
+        ] {
+            let output = render_refs(input, false);
+            assert_eq!(output.matches("⟨").count(), places, "{output}");
+            assert!(output.contains("d⟨1⟩→ Cmavo \"mi\""), "{output}");
+            assert!(output.contains("d⟨2⟩→"), "{output}");
+            if input.contains("ce'u") {
+                assert!(output.contains("ce'u₁→ AbstractionTanruUnit"), "{output}");
+                assert!(output.contains("Cmavo \"ce'u\" →ce'u₁"), "{output}");
+            }
+            if input.contains("klama") {
+                assert!(output.contains("k⟨1⟩→ Cmavo \"ce'u\""), "{output}");
+                assert_eq!(output.contains("k⟨2⟩→ Cmavo \"do\""), places == 4);
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn renders_governed_termset_anchor_as_modal_reference() {
+        let text = render_refs("mi klama zu'a nu'i do la'u li mu nu'u ti", false);
+        for mark in [
+            r#"k⟨1⟩→ Cmavo "mi""#,
+            r#"k⟨zu'a⟩→ Cmavo "do""#,
+            "k⟨la'u⟩→",
+            r#"k⟨2⟩→ Cmavo "ti""#,
+        ] {
+            assert!(text.contains(mark), "{text}");
+        }
+        assert_eq!(text.matches("⟨").count(), 4);
         let output = render_refs(
             "la .frank. sanli zu'a nu'i la .djordj. la'u lo mitre be li mu",
             false,
