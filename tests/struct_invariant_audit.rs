@@ -2846,6 +2846,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "every private site-to-field threshold map is a valid existence-query index",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryFailureSearch",
+        "one failure with its index and trial results; the recovery loop starts a new value for each failure, and the method contracts tie each directive to the index",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryFrameRank",
         "any rule frame with any rank and candidate order is a valid recovery frame rank",
     ),
