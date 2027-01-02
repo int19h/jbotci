@@ -7080,8 +7080,9 @@ fn fetch_wiki_media_manifest(
     }
     files.sort_by(compare_wiki_media_files);
     let summary = summarize_wiki_media_files(&files);
+    let fetched_at = rfc3339_now()?;
     Ok(serde_json::json!({
-        "fetchedAt": rfc3339_now()?,
+        "fetchedAt": fetched_at,
         "note": "Upload binaries are not vendored here; this manifest preserves MediaWiki file metadata and canonical URLs.",
         "summary": summary,
         "files": files,
