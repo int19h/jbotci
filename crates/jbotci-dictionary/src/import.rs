@@ -404,7 +404,7 @@ impl<'de> Deserialize<'de> for LensiskuRowKind {
 /// jbotci does not derive, such as `brod` (the broda family is the CLL
 /// exception) or a short rafsi like `ba'u`, always survives.
 #[requires(true)]
-#[ensures(
+#[expensive_ensures(
     universal_gismu_rafsi_forms(word)
         .iter()
         .filter(|(_, source)| *source == RafsiSource::UniversalShort)
