@@ -2306,9 +2306,21 @@ fn a_text_without_a_repaired_error_has_no_last_pass() {
     let stream = record_recovery(source, false, None);
 
     assert_each_chain_runs_once(source, &stream);
-    assert!(stream.schedule.proposals.iter().all(|proposal| {
-        proposal.directives.len() == 1
-            && proposal.classification == Some(HistoryClassification::Rejected)
+    let proposals = &stream.schedule.proposals;
+    assert!(!proposals.is_empty());
+    // A longer chain needs a repaired error.
+    assert!(
+        proposals
+            .iter()
+            .all(|proposal| proposal.directives.len() == 1)
+    );
+    // Builds with expensive contracts also run the trials that the reachability filter leaves
+    // out. These trials only verify the filter, so the history holds no classification for them.
+    assert!(proposals.iter().all(|proposal| {
+        match &proposal.classification {
+            Some(classification) => *classification == HistoryClassification::Rejected,
+            None => cfg!(feature = "expensive_contracts"),
+        }
     }));
     let result = stream.schedule.final_result.expect("a recovered result");
     assert_eq!(result.errors.len(), 1);
