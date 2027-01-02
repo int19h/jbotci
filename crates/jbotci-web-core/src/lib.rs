@@ -11721,6 +11721,198 @@ mod tests {
         }
     }
 
+    // CLL §§7.6, 7.8 and 19.12. Check the target's actual source range
+    // and require the tree to show the very same edge as the block.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn discourse_scopes_in_both_readers() {
+        for (text, word, target) in [
+            (
+                "mi klama ta .i to do citka ti toi ko'a go'i",
+                "go'i",
+                "mi klama ta",
+            ),
+            (
+                "mi klama ta .i to do klama ti toi ko'a go'i fi vo'e",
+                "vo'e",
+                "ta",
+            ),
+            (
+                "mi cusku lu do cusku lu mi klama ta .i do go'i li'u li'u",
+                "go'i",
+                "mi klama ta",
+            ),
+            (
+                "mi cusku lu do tavla cei broda ti .i ko'a cusku lu do broda li'u li'u",
+                "broda",
+                "",
+            ),
+            (
+                "mi cusku lu do cusku lu mi klama ta .i do go'i fi vo'e li'u li'u",
+                "vo'e",
+                "ta",
+            ),
+            (
+                "mi cusku lu do klama ti .i ko'a cusku lu mi klama ta .i do go'i fi vo'e li'u li'u",
+                "vo'e",
+                "ta",
+            ),
+            (
+                "mi cusku lu do tavla cei broda ti .i ko'a cusku lu mi klama ta .i do broda fi vo'e li'u li'u",
+                "vo'e",
+                "",
+            ),
+            (
+                "mi cusku lu do tavla cei bu'a ti .i ko'a cusku lu mi klama ta .i do bu'a fi vo'e li'u li'u",
+                "vo'e",
+                "",
+            ),
+            (
+                "mi klama ta .i do citka ti .i to do klama tu toi ko'a go'e fi vo'e",
+                "vo'e",
+                "ta",
+            ),
+            (
+                "mi klama ta .i do citka ti .i to do klama tu toi ko'a go'i xi re fi vo'e",
+                "vo'e",
+                "ta",
+            ),
+            (
+                "la .djan. cusku lu mi klama lo zarci li'u .i la .alis. cusku lu mi go'i li'u",
+                "go'i",
+                "mi klama lo zarci",
+            ),
+        ] {
+            for dialect in [None, Some("(be-keeps-place-numbers)".to_owned())] {
+                let success = parse_success_with_options(
+                    text,
+                    GentufaWebOptions {
+                        dialect,
+                        ..Default::default()
+                    },
+                );
+                let source = text.rfind(word).unwrap();
+                let keys: Vec<_> = success
+                    .blocks_layout
+                    .blocks
+                    .iter()
+                    .filter(|b| b.span.as_ref().is_some_and(|s| s.byte_start == source))
+                    .flat_map(|b| &b.ref_markers)
+                    .filter(|m| {
+                        m.role == ReferenceMarkerRole::Reference
+                            && m.sources.iter().any(|s| {
+                                matches!(
+                                    s.as_data(),
+                                    data!(ReferenceMarkerSource::DiscourseEdge { .. })
+                                )
+                            })
+                    })
+                    .map(|m| m.key().unwrap())
+                    .collect();
+                assert_eq!(keys.len(), usize::from(!target.is_empty()), "{text} {word}");
+                for key in keys {
+                    let block = success
+                        .blocks_layout
+                        .blocks
+                        .iter()
+                        .find(|b| {
+                            b.ref_markers
+                                .iter()
+                                .any(|m| key.points_to(&m.key().unwrap()))
+                        })
+                        .unwrap();
+                    let span = block.span.as_ref().unwrap();
+                    assert_eq!(&text[span.byte_start..span.byte_end], target, "{text}");
+                    assert!(
+                        success
+                            .tree_rows
+                            .iter()
+                            .flat_map(|r| &r.ref_markers)
+                            .any(|m| key.points_to(&m.key().unwrap())),
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn soi_hosts_in_both_readers() {
+        for (text, targets) in [
+            ("mi tavla do vau soi vo'a vo'e", ["mi", "do"]),
+            ("mi tavla soi vo'a vo'e se'u do", ["mi", "do"]),
+            ("mi cu soi vo'a vo'e se'u tavla do", ["mi", "do"]),
+            ("mi prami do .ije soi vo'a vo'e do prami ti", ["do", "ti"]),
+            ("mi prami do .ibo soi vo'a vo'e do prami ti", ["do", "ti"]),
+            ("mi prami do .ijebo soi vo'a vo'e do prami ti", ["do", "ti"]),
+            ("mi cusku lu soi vo'a vo'e do prami ti li'u", ["do", "ti"]),
+            ("lu soi vo'a vo'e do prami ti li'u", ["do", "ti"]),
+            (
+                "mi klama ti .i tu'e soi vo'e vo'i do bajykla ta tu tu'u",
+                ["ta", "tu"],
+            ),
+            ("mi tavla do gi'e soi vo'a vo'e prami do", ["mi", ""]),
+            ("mi tavla to do prami ti soi vo'a vo'e toi ta", ["", ""]),
+            ("mi tavla sei do prami soi vo'a vo'e se'u ta", ["", ""]),
+        ] {
+            for dialect in [None, Some("(be-keeps-place-numbers)".to_owned())] {
+                let success = parse_success_with_options(
+                    text,
+                    GentufaWebOptions {
+                        dialect,
+                        ..Default::default()
+                    },
+                );
+                let mut pairs = Vec::new();
+                for block in &success.blocks_layout.blocks {
+                    for marker in &block.ref_markers {
+                        if marker.role != ReferenceMarkerRole::Referent {
+                            continue;
+                        }
+                        for source in &marker.sources {
+                            if let data!(ReferenceMarkerSource::DiscourseEdge { edge, .. }) =
+                                source.as_data()
+                            {
+                                let span = block.span.as_ref().unwrap();
+                                pairs.push((
+                                    *edge,
+                                    &text[span.byte_start..span.byte_end],
+                                    span.byte_start,
+                                ));
+                                assert!(
+                                    success
+                                        .tree_rows
+                                        .iter()
+                                        .flat_map(|row| &row.ref_markers)
+                                        .any(|m| m.key() == marker.key()),
+                                    "{text}"
+                                );
+                            }
+                        }
+                    }
+                }
+                pairs.sort();
+                assert_eq!(
+                    pairs.iter().map(|p| p.1).collect::<Vec<_>>(),
+                    targets
+                        .iter()
+                        .copied()
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>(),
+                    "{text}"
+                );
+                for (_, target, start) in pairs {
+                    if text.contains(".i") && target == "do" {
+                        assert_eq!(start, text.rfind("do prami").unwrap(), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
