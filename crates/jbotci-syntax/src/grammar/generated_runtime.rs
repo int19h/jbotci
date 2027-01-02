@@ -3325,9 +3325,8 @@ pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token>
 pub(crate) fn text_leading_cmevla_word<'tokens>() -> BoxedParser<'tokens, Token> {
     // The predicate and the expected token come from this one category. The
     // grammar macro records the same category for this helper.
-    let category = SyntaxWordCategory::Cmevla;
+    let parser = word_category(SyntaxWordCategory::Cmevla);
     custom::<_, _>(move |input| {
-        let checkpoint = input.save();
         if input
             .state()
             .syntax_grammar_env()
@@ -3335,24 +3334,9 @@ pub(crate) fn text_leading_cmevla_word<'tokens>() -> BoxedParser<'tokens, Token>
             .features
             .contains(DialectFeature::Cbm)
         {
-            input.rewind(checkpoint);
             return Err(expected_found_at_current(input, "non-CBM leading CMEVLA"));
         }
-
-        let is_continuation_sentinel = input.next_is_continuation_sentinel();
-        match input.next() {
-            Some(word)
-                if !is_continuation_sentinel && token_matches_word_category(&word, category) =>
-            {
-                Ok(word)
-            }
-            Some(_) | None => {
-                input.rewind(checkpoint);
-                Err(expected_found_tokens_at_current(input, || {
-                    new!(SyntaxExpectedToken::WordCategory(category))
-                }))
-            }
-        }
+        input.parse(&parser)
     })
     .boxed()
 }
