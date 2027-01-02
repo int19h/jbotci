@@ -596,6 +596,9 @@ fn rule_exit_success<'tokens, 'parse>(
         trace_rule_exit(input, construct, TraceEventKind::ConstructSuccess, span);
         input.state().pop_syntax_context();
     }
+    input
+        .state()
+        .complete_recovery_return(name, run.start_location);
     let warnings = input.state().warnings_since(run.warning_start);
     let accepted_construction_trace = input
         .state()
@@ -2548,7 +2551,12 @@ where
                     if recovery_boundary {
                         input
                             .state()
-                            .record_completed_recovery_boundary(start_location);
+                            .record_completed_recovery_boundary(new!(
+                                super::CompletedRecoveryBoundary {
+                                    start: start_location,
+                                    end: end_location,
+                                }
+                            ));
                     }
                     values.push(output);
                 }

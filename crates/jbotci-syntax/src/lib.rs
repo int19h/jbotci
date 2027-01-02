@@ -6268,12 +6268,13 @@ mod tests {
             );
         }
 
-        // The skipped region runs to the end, so `le`'s terminator is elided rather than taken
-        // back out of it, and nothing after it is parsed twice.
+        // Nothing is skipped: `ma` has no predicate, and `ku` still ends the description. The
+        // indicator `kau` belongs to `mo`, so it is not a token of its own.
         let probe = recovered_syntax_probe("lenumakumokau");
         assert_eq!(probe.error_byte_starts, [6]);
-        assert_eq!(probe.valid_tokens, ["le", "nu", "ma"]);
-        assert_eq!(probe.recovery_spans, [(6, 8), (8, 10), (10, 13)]);
+        assert_eq!(probe.valid_tokens, ["le", "nu", "ma", "ku", "mo"]);
+        assert_eq!(probe.recovery_spans, [(6, 6)]);
+        assert_eq!(probe.missing_count, 1);
     }
 
     #[test]

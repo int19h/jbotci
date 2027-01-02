@@ -44,6 +44,7 @@ mod baseline_quantifier;
 mod baseline_relative;
 mod baseline_tag;
 mod baseline_termset;
+mod closing_words;
 mod description_leading;
 mod diagnostic_payload;
 mod failure;
@@ -1466,7 +1467,7 @@ pub(super) struct ParserStateFinish {
     pub unconsumed_recovery_directives: usize,
     pub recovery_directives: Vec<RecoveryDirective>,
     pub effective_fail_token_indices: Vec<TokenLocation>,
-    pub completed_recovery_boundary_location: Option<TokenLocation>,
+    pub completed_recovery_boundaries: Vec<CompletedRecoveryBoundary>,
     pub recovery_checkpoints: RecoveryCheckpointStorage,
 }
 
@@ -1555,13 +1556,21 @@ pub(crate) struct ParserCheckpoint {
     trace_save: bool,
 }
 
+/// The tokens of one complete item of a `#[recovery_boundary]` repetition.
+#[invariant(start <= end)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CompletedRecoveryBoundary {
+    pub(super) start: TokenLocation,
+    pub(super) end: TokenLocation,
+}
+
 #[invariant(active_recovery_directive.as_ref().is_none_or(|active| active.directive.fail_token_index <= active.directive.resume_token_index))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParserRecoveryCheckpoint {
     consumed_recovery_directives: usize,
     active_recovery_directive: Option<ActiveRecoveryDirective>,
     abandoned_range_count: usize,
-    completed_recovery_boundary_location: Option<TokenLocation>,
+    completed_boundary_count: usize,
 }
 
 #[invariant(!construct.is_empty())]
@@ -1640,6 +1649,44 @@ impl SyntaxRuleFrame {
     }
 }
 
+/// Where a rule continues after a recovery directive moves over its tokens.
+///
+/// A return sorts after each field: at one token, recovery tries the sites that can still read
+/// the token before the sites that only leave the rule.
+#[invariant(::Field => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum ResumeTarget {
+    /// Parse the field at this parser step, and leave out the fields before it.
+    Field { step: usize },
+    /// Leave out all the remaining fields, and return to the enclosing rule.
+    Return,
+}
+
+impl ResumeTarget {
+    /// True when the rule still parses or passes the field at `step` under this directive.
+    #[requires(true)]
+    #[ensures(self == Self::Return -> ret)]
+    fn reaches(self, step: usize) -> bool {
+        match self {
+            Self::Field { step: target } => step <= target,
+            Self::Return => true,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret -> self.reaches(step))]
+    fn resumes_at(self, step: usize) -> bool {
+        self == Self::Field { step }
+    }
+
+    /// True when the directive leaves out the field at `step`.
+    #[requires(true)]
+    #[ensures(ret == (self.reaches(step) && !self.resumes_at(step)))]
+    fn passes(self, step: usize) -> bool {
+        self.reaches(step) && !self.resumes_at(step)
+    }
+}
+
 #[invariant(!instance.rule.is_empty())]
 #[invariant(fail_token_index <= resume_token_index)]
 #[invariant(match (kind, boundary_unwind_start_token_index) {
@@ -1655,7 +1702,7 @@ pub(super) struct RecoveryDirective {
     fail_token_index: TokenLocation,
     natural_stop_enabled: bool,
     resume_token_index: TokenLocation,
-    resume_field: usize,
+    resume_target: ResumeTarget,
     error_index: usize,
     error: Rc<SyntaxError>,
 }
@@ -1765,13 +1812,13 @@ impl RecoveryCheckpointIndex {
     #[requires(true)]
     #[ensures(true)]
     #[cfg_attr(feature = "expensive_contracts", expensive_ensures(
-        ret == self.contains_witness(instance, token_index, resume_field)
+        ret == self.contains_witness(instance, token_index, resume_target)
     ))]
     fn contains_local_exact_site(
         &self,
         instance: RuleInstance,
         token_index: TokenLocation,
-        resume_field: usize,
+        resume_target: ResumeTarget,
     ) -> bool {
         let site = new!(RecoveryCheckpointSite {
             instance,
@@ -1780,11 +1827,11 @@ impl RecoveryCheckpointIndex {
         let found = self
             .minimum_field_indices
             .get(&site)
-            .is_some_and(|minimum| *minimum <= resume_field);
+            .is_some_and(|minimum| resume_target.reaches(*minimum));
         #[cfg(all(test, not(feature = "expensive_contracts")))]
         assert_eq!(
             found,
-            self.contains_witness(instance, token_index, resume_field)
+            self.contains_witness(instance, token_index, resume_target)
         );
         found
     }
@@ -1796,12 +1843,12 @@ impl RecoveryCheckpointIndex {
         &self,
         instance: RuleInstance,
         token_index: TokenLocation,
-        resume_field: usize,
+        resume_target: ResumeTarget,
     ) -> bool {
         self.checkpoints.iter().any(|checkpoint| {
             checkpoint.instance == instance
                 && checkpoint.token_index == token_index
-                && checkpoint.field_index <= resume_field
+                && resume_target.reaches(checkpoint.field_index)
         })
     }
 
@@ -1929,7 +1976,7 @@ impl RecoveryDirective {
         instance: RuleInstance,
         fail_token_index: TokenLocation,
         resume_token_index: TokenLocation,
-        resume_field: usize,
+        resume_target: ResumeTarget,
         error_index: usize,
         error: SyntaxError,
     ) -> Self {
@@ -1937,7 +1984,7 @@ impl RecoveryDirective {
             instance,
             fail_token_index,
             resume_token_index,
-            resume_field,
+            resume_target,
             error_index,
             Rc::new(error),
         )
@@ -1951,7 +1998,7 @@ impl RecoveryDirective {
         instance: RuleInstance,
         fail_token_index: TokenLocation,
         resume_token_index: TokenLocation,
-        resume_field: usize,
+        resume_target: ResumeTarget,
         error_index: usize,
         error: Rc<SyntaxError>,
     ) -> Self {
@@ -1962,7 +2009,7 @@ impl RecoveryDirective {
             fail_token_index,
             natural_stop_enabled: false,
             resume_token_index,
-            resume_field,
+            resume_target,
             error_index,
             error,
         })
@@ -1988,7 +2035,7 @@ impl RecoveryDirective {
             instance: self.instance,
             fail_token_index: self.fail_token_index,
             resume_token_index: self.resume_token_index,
-            resume_field: self.resume_field,
+            resume_target: self.resume_target,
         })
     }
 
@@ -3568,7 +3615,7 @@ struct RecoveryTrialState<'tokens> {
     effective_fail_token_indices: Vec<TokenLocation>,
     active_directive: Option<ActiveRecoveryDirective>,
     abandoned_ranges: Vec<BoundaryAbandonedRange>,
-    completed_boundary_location: Option<TokenLocation>,
+    completed_boundaries: Vec<CompletedRecoveryBoundary>,
     tokens: Rc<[Token]>,
     source: Option<IndexedSource<'tokens>>,
 }
@@ -3894,7 +3941,7 @@ impl<'tokens> ParserState<'tokens> {
             effective_fail_token_indices: Vec::new(),
             active_directive: None,
             abandoned_ranges: Vec::new(),
-            completed_boundary_location: None,
+            completed_boundaries: Vec::new(),
             tokens: words,
             source,
         });
@@ -4386,19 +4433,18 @@ impl<'tokens> ParserState<'tokens> {
             .push(range);
     }
 
-    #[requires(location < TokenLocation::eof(self.anchor_token_identities.len()))]
+    #[requires(boundary.start < TokenLocation::eof(self.anchor_token_identities.len()))]
     #[requires(self.recovery_trial.is_some())]
-    #[ensures(self.recovery_trial.as_ref().is_some_and(|trial| trial.completed_boundary_location.is_some_and(|completed| completed >= location)))]
-    pub(super) fn record_completed_recovery_boundary(&mut self, location: TokenLocation) {
-        let trial = self
-            .recovery_trial
+    #[ensures(self.recovery_trial.as_ref().is_some_and(|trial| trial.completed_boundaries.last() == Some(&boundary)))]
+    pub(super) fn record_completed_recovery_boundary(
+        &mut self,
+        boundary: CompletedRecoveryBoundary,
+    ) {
+        self.recovery_trial
             .as_mut()
-            .expect("recovery boundaries complete only in a recovery trial");
-        trial.completed_boundary_location = Some(
-            trial
-                .completed_boundary_location
-                .map_or(location, |completed| completed.max(location)),
-        );
+            .expect("recovery boundaries complete only in a recovery trial")
+            .completed_boundaries
+            .push(boundary);
     }
 
     #[requires(true)]
@@ -5765,7 +5811,7 @@ impl<'tokens> ParserState<'tokens> {
             .is_some_and(|directive| {
                 directive.kind == RecoveryDirectiveKind::BoundaryResync
                     && directive.instance == instance
-                    && field_index <= directive.resume_field
+                    && directive.resume_target.reaches(field_index)
                     && directive
                         .boundary_unwind_start_token_index
                         .is_some_and(|unwind_start| unwind_start <= field_start_location)
@@ -5812,7 +5858,7 @@ impl<'tokens> ParserState<'tokens> {
             directive.resume_token_index,
         ));
         let item = self.recovery_item_for_directive(&directive, field_start_location);
-        if field_index < directive.resume_field {
+        if directive.resume_target.passes(field_index) {
             RecoveryFieldAction::boundary_resync(item, directive.resume_token_index)
         } else {
             self.recovery_trial
@@ -5857,10 +5903,10 @@ impl<'tokens> ParserState<'tokens> {
                 }
                 || if allow_earlier_natural_stop {
                     input_location <= directive.instance.start
-                        || (directive.resume_field != usize::MAX
-                            && field_index != directive.resume_field)
+                        || (directive.resume_target != ResumeTarget::Return
+                            && !directive.resume_target.resumes_at(field_index))
                 } else {
-                    field_index > directive.resume_field
+                    !directive.resume_target.reaches(field_index)
                 }
             {
                 return None;
@@ -5885,7 +5931,7 @@ impl<'tokens> ParserState<'tokens> {
         if active.directive.instance != instance {
             return None;
         }
-        if active.directive.resume_field == usize::MAX
+        if active.directive.resume_target == ResumeTarget::Return
             && active.effective_fail_token_index < active.directive.fail_token_index
         {
             let active = self
@@ -5902,7 +5948,7 @@ impl<'tokens> ParserState<'tokens> {
                 active.directive.resume_token_index,
             ));
         }
-        if field_index < active.directive.resume_field {
+        if active.directive.resume_target.passes(field_index) {
             if field_can_be_absent {
                 return Some(RecoveryFieldAction::abandon(None));
             }
@@ -5922,16 +5968,15 @@ impl<'tokens> ParserState<'tokens> {
                 return Some(RecoveryFieldAction::abandon(Some(item)));
             }
             // The first required field this directive abandons carries its skipped region, and
-            // the input must move over that region here: a resume-at-end directive
-            // (`resume_field == usize::MAX`) has no later resume field to advance at, so a
-            // skipped item emitted without advancing would claim tokens its enclosing frames are
-            // then free to parse again. The caller advances from the directive's effective
+            // the input must move over that region here: a directive that returns has no later
+            // resume field to advance at, so a skipped item emitted without advancing would
+            // claim tokens its enclosing frames are then free to parse again. The caller advances from the directive's effective
             // failure location and builds the item from the range actually covered.
             return Some(RecoveryFieldAction::skip_through(
                 directive.resume_token_index,
             ));
         }
-        if field_index == active.directive.resume_field {
+        if active.directive.resume_target.resumes_at(field_index) {
             let directive = active.directive.clone();
             let effective_fail_token_index = active.effective_fail_token_index;
             let skipped_item_emitted = active.skipped_item_emitted;
@@ -5947,6 +5992,22 @@ impl<'tokens> ParserState<'tokens> {
             ));
         }
         None
+    }
+
+    /// A directive that returns is complete when its own rule ends. Each later directive, and each
+    /// memo entry of the rule, then starts from the same state as after any other directive.
+    #[requires(!rule.is_empty())]
+    #[ensures(true)]
+    pub(super) fn complete_recovery_return(&mut self, rule: &'static str, start: TokenLocation) {
+        let Some(trial) = self.recovery_trial.as_mut() else {
+            return;
+        };
+        if trial.active_directive.as_ref().is_some_and(|active| {
+            active.directive.resume_target == ResumeTarget::Return
+                && active.directive.instance == new!(RuleInstance { rule, start })
+        }) {
+            trial.active_directive = None;
+        }
     }
 
     #[requires(true)]
@@ -5971,7 +6032,7 @@ impl<'tokens> ParserState<'tokens> {
             .clone();
         if directive.instance != instance
             || directive.fail_token_index != input_location
-            || field_index > directive.resume_field
+            || !directive.resume_target.reaches(field_index)
         {
             return None;
         }
@@ -5987,7 +6048,7 @@ impl<'tokens> ParserState<'tokens> {
             .expect("a recovery directive exists only in a recovery trial");
         trial.effective_fail_token_indices.push(input_location);
         trial.consumed_directives += 1;
-        if field_index < directive.resume_field {
+        if directive.resume_target.passes(field_index) {
             trial.active_directive = Some(new!(ActiveRecoveryDirective {
                 directive: directive.clone(),
                 effective_fail_token_index: input_location,
@@ -6157,15 +6218,15 @@ impl<'tokens> ParserState<'tokens> {
             unconsumed_recovery_directives,
             effective_fail_token_indices,
             recovery_directives,
-            completed_recovery_boundary_location,
+            completed_recovery_boundaries,
         ) = match recovery_trial {
             Some(trial) => (
                 trial.directives.len() - trial.consumed_directives,
                 trial.effective_fail_token_indices,
                 trial.directives.into_vec(),
-                trial.completed_boundary_location,
+                trial.completed_boundaries,
             ),
-            None => (0, Vec::new(), Vec::new(), None),
+            None => (0, Vec::new(), Vec::new(), Vec::new()),
         };
         let trace = std::mem::take(&mut self.trace).finish();
         let mut deduped = Vec::new();
@@ -6185,7 +6246,7 @@ impl<'tokens> ParserState<'tokens> {
             unconsumed_recovery_directives,
             recovery_directives,
             effective_fail_token_indices,
-            completed_recovery_boundary_location,
+            completed_recovery_boundaries,
             recovery_checkpoints,
         }
     }
@@ -6534,7 +6595,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
                     consumed_recovery_directives: trial.consumed_directives,
                     active_recovery_directive: trial.active_directive.clone(),
                     abandoned_range_count: trial.abandoned_ranges.len(),
-                    completed_recovery_boundary_location: trial.completed_boundary_location,
+                    completed_boundary_count: trial.completed_boundaries.len(),
                 })
             }),
             trace_save: self
@@ -6586,7 +6647,9 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
             trial
                 .abandoned_ranges
                 .truncate(recovery.abandoned_range_count);
-            trial.completed_boundary_location = recovery.completed_recovery_boundary_location;
+            trial
+                .completed_boundaries
+                .truncate(recovery.completed_boundary_count);
         }
     }
 }
@@ -7079,7 +7142,17 @@ fn recover_after_strict_failure(
             entry,
             continuation_time_limit,
         );
+    let run = new!(RecoveryRun {
+        entry,
+        tokens: &tokens,
+        parser_tokens: &parser_tokens,
+        source,
+        options,
+        continuation_cut,
+        continuation_time_limit,
+    });
     let mut errors = vec![failure.public_error.clone()];
+    let mut committed = Vec::new();
     let mut current = RecoveryFailureSearch::new(failure, 0);
     let mut directives = Vec::new();
     let mut continuation_expectations = Vec::new();
@@ -7299,68 +7372,32 @@ fn recover_after_strict_failure(
                                     1,
                                 );
                             }
-                            let data!(RecoverySuccessTrial {
-                                parsed,
-                                trace: attempt_trace,
-                                directives: applied_directives,
-                                effective_fail_token_indices: applied_effective_fail_token_indices,
-                            }) = trial.into_data();
                             if !natural_stop_enabled || fired_left_of_declared_failure {
-                                let winning_expectations = if let Some(cut) = continuation_cut {
-                                    let expectations =
-                                        replay_winning_continuation_success_expectations(
-                                            entry,
-                                            &tokens,
-                                            &parser_tokens,
-                                            source,
-                                            options,
-                                            &applied_directives,
-                                            0,
-                                            &applied_effective_fail_token_indices,
-                                            cut,
-                                            continuation_time_limit,
-                                        )
-                                        .unwrap_or_default();
-                                    if observe_parse_stop(
-                                        &options.cancellation,
-                                        continuation_time_limit,
-                                        &mut continuation_time_limit_exhausted,
-                                        &mut cancelled,
-                                    ) {
-                                        break 'recovery_errors;
-                                    }
-                                    expectations
-                                } else {
-                                    continuation_expectations
-                                };
-                                recovery_session.clear_memo();
                                 #[cfg(test)]
                                 recovery_history_tests::record_chosen_current_success();
-                                #[cfg(test)]
-                                dialect_recovery_tests::record_selected_recovery(
-                                    &applied_directives,
-                                    &applied_effective_fail_token_indices,
-                                );
-                                // This selected success supplies the report for the returned tree.
-                                return recovered_success(
-                                    parsed,
+                                if let Some(outcome) = finish_recovered_success(
+                                    &run,
+                                    &committed,
+                                    &current,
                                     &errors,
-                                    attempt_trace,
-                                    winning_expectations,
-                                    continuation_cut.is_some(),
+                                    trial,
+                                    &mut recovery_session,
+                                ) {
+                                    return outcome;
+                                }
+                                let _ = observe_parse_stop(
+                                    &options.cancellation,
+                                    continuation_time_limit,
+                                    &mut continuation_time_limit_exhausted,
+                                    &mut cancelled,
                                 );
+                                break 'recovery_errors;
                             }
                             // Keep the report with its saved success, even while later trials run.
                             if exact_position_success.is_none() {
                                 #[cfg(test)]
                                 recovery_history_tests::record_saved_success();
-                                exact_position_success = Some(new!(RecoverySuccessTrial {
-                                    parsed,
-                                    trace: attempt_trace,
-                                    directives: applied_directives,
-                                    effective_fail_token_indices:
-                                        applied_effective_fail_token_indices,
-                                }));
+                                exact_position_success = Some(trial);
                             }
                         }
                         RecoveryTrialClassification::AcceptedProgress { trial } => {
@@ -7437,54 +7474,26 @@ fn recover_after_strict_failure(
         // error (or withheld by an exhausted local cap), whether the
         // first-phase list was empty or every trial from it failed.
         if let Some(success) = exact_position_success {
-            let data!(RecoverySuccessTrial {
-                parsed,
-                trace: attempt_trace,
-                directives: success_directives,
-                effective_fail_token_indices,
-            }) = success.into_data();
-            let winning_expectations = if let Some(cut) = continuation_cut {
-                let expectations = replay_winning_continuation_success_expectations(
-                    entry,
-                    &tokens,
-                    &parser_tokens,
-                    source,
-                    options,
-                    &success_directives,
-                    0,
-                    &effective_fail_token_indices,
-                    cut,
-                    continuation_time_limit,
-                )
-                .unwrap_or_default();
-                if observe_parse_stop(
-                    &options.cancellation,
-                    continuation_time_limit,
-                    &mut continuation_time_limit_exhausted,
-                    &mut cancelled,
-                ) {
-                    break 'recovery_errors;
-                }
-                expectations
-            } else {
-                continuation_expectations
-            };
-            recovery_session.clear_memo();
             #[cfg(test)]
             recovery_history_tests::record_chosen_saved_success();
-            #[cfg(test)]
-            dialect_recovery_tests::record_selected_recovery(
-                &success_directives,
-                &effective_fail_token_indices,
-            );
             // The saved success wins, so its report replaces later rejected reports.
-            return recovered_success(
-                parsed,
+            if let Some(outcome) = finish_recovered_success(
+                &run,
+                &committed,
+                &current,
                 &errors,
-                attempt_trace,
-                winning_expectations,
-                continuation_cut.is_some(),
+                success,
+                &mut recovery_session,
+            ) {
+                return outcome;
+            }
+            let _ = observe_parse_stop(
+                &options.cancellation,
+                continuation_time_limit,
+                &mut continuation_time_limit_exhausted,
+                &mut cancelled,
             );
+            break 'recovery_errors;
         }
 
         let Some(progress) = accepted_progress else {
@@ -7495,7 +7504,7 @@ fn recover_after_strict_failure(
             failure: next_failure,
             trace: progress_trace,
             effective_fail_token_indices,
-            completed_recovery_boundary_location,
+            completed_recovery_boundaries,
         }) = progress.into_data();
         let trial_reached_continuation_cut =
             continuation_cut.is_some_and(|cut| cut.contains(next_failure.reported_location));
@@ -7527,8 +7536,9 @@ fn recover_after_strict_failure(
         directives = trial_directives;
         errors.push(next_failure.public_error.clone());
         let previous_failure_token_index = current.failure.reported_location;
-        let crossed_completed_boundary = completed_recovery_boundary_location
-            .is_some_and(|location| location >= previous_failure_token_index);
+        let crossed_completed_boundary = completed_recovery_boundaries
+            .iter()
+            .any(|boundary| boundary.start >= previous_failure_token_index);
         if crossed_completed_boundary
             || directives
                 .last()
@@ -7540,7 +7550,8 @@ fn recover_after_strict_failure(
                 .checked_add(1)
                 .expect("the per-statement recovery error count does not overflow");
         }
-        current = RecoveryFailureSearch::new(next_failure, errors.len() - 1);
+        let next = RecoveryFailureSearch::new(next_failure, errors.len() - 1);
+        committed.push(std::mem::replace(&mut current, next).commit());
         // This trial supplies the report when recovery moves to the next error.
         trace = progress_trace;
         if trial_reached_continuation_cut {
@@ -7555,17 +7566,12 @@ fn recover_after_strict_failure(
         && errors_in_statement < per_statement_cap
     {
         if let Some(recovered) = try_final_recovery_from_current_failure(
-            entry,
-            &tokens,
-            source,
-            options,
+            &run,
+            &committed,
             &current,
             &directives,
             &errors,
-            &parser_tokens,
             &mut recovery_session,
-            continuation_cut,
-            continuation_time_limit,
         ) {
             return recovered;
         }
@@ -8263,7 +8269,7 @@ fn run_recovery_trial<'tokens>(
         unconsumed_directives,
         recovery_directives,
         effective_fail_token_indices,
-        completed_recovery_boundary_location: _,
+        completed_recovery_boundaries,
     }) = attempt.into_data();
     #[cfg(test)]
     if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
@@ -8291,6 +8297,7 @@ fn run_recovery_trial<'tokens>(
                     trace,
                     directives: recovery_directives,
                     effective_fail_token_indices,
+                    completed_recovery_boundaries,
                 }),
                 fired_left_of_declared_failure,
             }
@@ -8388,7 +8395,7 @@ fn run_success_only_recovery_trial<'tokens>(
         unconsumed_directives,
         recovery_directives,
         effective_fail_token_indices,
-        completed_recovery_boundary_location: _,
+        completed_recovery_boundaries,
     }) = attempt.into_data();
     match result {
         Ok(parsed) if unconsumed_directives == 0 => {
@@ -8402,6 +8409,7 @@ fn run_success_only_recovery_trial<'tokens>(
                     trace,
                     directives: recovery_directives,
                     effective_fail_token_indices,
+                    completed_recovery_boundaries,
                 }),
                 fired_left_of_declared_failure,
             }
@@ -8425,7 +8433,7 @@ fn classify_recovery_trial(
         unconsumed_directives,
         recovery_directives,
         effective_fail_token_indices,
-        completed_recovery_boundary_location,
+        completed_recovery_boundaries,
         continuation_expectations: _,
     }) = attempt.into_data();
     let fired_left_of_declared_failure = recovery_directives
@@ -8441,6 +8449,7 @@ fn classify_recovery_trial(
                 trace,
                 directives: recovery_directives,
                 effective_fail_token_indices,
+                completed_recovery_boundaries,
             }),
             fired_left_of_declared_failure,
         },
@@ -8458,7 +8467,7 @@ fn classify_recovery_trial(
                         failure,
                         trace,
                         effective_fail_token_indices,
-                        completed_recovery_boundary_location,
+                        completed_recovery_boundaries,
                     }),
                 }
             } else {
@@ -8480,65 +8489,28 @@ fn classify_recovery_trial(
     )
 }))]
 fn try_final_recovery_from_current_failure<'tokens>(
-    entry: SyntaxParseEntry,
-    tokens: &[Token],
-    source: Option<&IndexedSource<'tokens>>,
-    options: &ParseOptions,
+    run: &RecoveryRun<'_, 'tokens>,
+    committed: &[CommittedRecoveryError],
     current: &RecoveryFailureSearch,
     directives: &[RecoveryDirective],
     errors: &[SyntaxError],
-    parser_tokens: &'tokens [SpannedToken],
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
-    continuation_cut: Option<CompletionCut>,
-    continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<RecoveryParseOutcome> {
-    for directive in current.final_directives(tokens).iter() {
+    for directive in current.final_directives(run.tokens).iter() {
         // The trials for this error already showed that this chain does not recover the text. A
         // site that the reachability filter left out did not run, so it runs here.
         if current.exact_verdict(directive) == Some(ExactTrialVerdict::Rejected) {
             continue;
         }
-        if !matches!(
-            parse_stop(&options.cancellation, continuation_time_limit),
-            ParseStop::Continue
-        ) {
+        if run.stopped() {
             return None;
         }
         let mut trial_directives = directives.to_vec();
         trial_directives.push(directive.clone());
-        let exact_detail = options.trace.includes(TracePhase::Syntax)
-            || continuation_cut.is_some()
-            || continuation_time_limit.is_some();
-        let classification = if exact_detail {
-            run_recovery_trial(
-                tokens,
-                parser_tokens,
-                source,
-                options,
-                &trial_directives,
-                directive,
-                recovery_session,
-                errors.len(),
-                options.recovery_error_policy.global_hard_cap().get(),
-                current.failure.reported_location,
-                true,
-            )
-        } else {
-            run_success_only_recovery_trial(
-                tokens,
-                parser_tokens,
-                source,
-                options,
-                &trial_directives,
-                recovery_session,
-            )
-        };
+        let classification = run.run_success_trial(current, &trial_directives, recovery_session);
         #[cfg(test)]
         recovery_history_tests::record_classification(&classification);
-        if !matches!(
-            parse_stop(&options.cancellation, continuation_time_limit),
-            ParseStop::Continue
-        ) {
+        if run.stopped() {
             return None;
         }
         let RecoveryTrialClassification::AcceptedSuccess { trial, .. } = classification else {
@@ -8546,55 +8518,136 @@ fn try_final_recovery_from_current_failure<'tokens>(
             continue;
         };
         if trial.directives == trial_directives {
-            let data!(RecoverySuccessTrial {
-                parsed,
-                trace,
-                directives: recovery_directives,
-                effective_fail_token_indices,
-            }) = trial.into_data();
-            let continuation_expectations = if let Some(cut) = continuation_cut {
-                let expectations = replay_winning_continuation_success_expectations(
-                    entry,
-                    tokens,
-                    parser_tokens,
-                    source,
-                    options,
-                    &recovery_directives,
-                    0,
-                    &effective_fail_token_indices,
-                    cut,
-                    continuation_time_limit,
-                )
-                .unwrap_or_default();
-                if !matches!(
-                    parse_stop(&options.cancellation, continuation_time_limit),
-                    ParseStop::Continue
-                ) {
-                    return None;
-                }
-                expectations
-            } else {
-                Vec::new()
-            };
-            recovery_session.clear_memo();
             #[cfg(test)]
             recovery_history_tests::record_chosen_current_success();
-            #[cfg(test)]
-            dialect_recovery_tests::record_selected_recovery(
-                &recovery_directives,
-                &effective_fail_token_indices,
-            );
             // This last pass supplies the selected report and tree together.
-            return Some(recovered_success(
-                parsed,
+            return finish_recovered_success(
+                run,
+                committed,
+                current,
                 errors,
-                trace,
-                continuation_expectations,
-                continuation_cut.is_some(),
-            ));
+                trial,
+                recovery_session,
+            );
         }
     }
     None
+}
+
+/// What each step of one recovery reads.
+#[invariant(continuation_cut.is_none_or(|cut| cut.eof() == TokenLocation::eof(tokens.len())))]
+struct RecoveryRun<'run, 'tokens> {
+    entry: SyntaxParseEntry,
+    tokens: &'run [Token],
+    parser_tokens: &'tokens [SpannedToken],
+    source: Option<&'run IndexedSource<'tokens>>,
+    options: &'run ParseOptions,
+    continuation_cut: Option<CompletionCut>,
+    continuation_time_limit: Option<ContinuationTimeLimit>,
+}
+
+impl<'tokens> RecoveryRun<'_, 'tokens> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn stopped(&self) -> bool {
+        !matches!(
+            parse_stop(&self.options.cancellation, self.continuation_time_limit),
+            ParseStop::Continue
+        )
+    }
+
+    /// Run a chain that is useful only if it recovers the whole text.
+    #[requires(!directives.is_empty())]
+    #[ensures(true)]
+    fn run_success_trial(
+        &self,
+        current: &RecoveryFailureSearch,
+        directives: &[RecoveryDirective],
+        recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
+    ) -> RecoveryTrialClassification {
+        let detail = self.options.trace.includes(TracePhase::Syntax)
+            || self.continuation_cut.is_some()
+            || self.continuation_time_limit.is_some();
+        if detail {
+            run_recovery_trial(
+                self.tokens,
+                self.parser_tokens,
+                self.source,
+                self.options,
+                directives,
+                directives.last().expect("a recovery trial has a directive"),
+                recovery_session,
+                current.error_index + 1,
+                self.options.recovery_error_policy.global_hard_cap().get(),
+                current.failure.reported_location,
+                true,
+            )
+        } else {
+            run_success_only_recovery_trial(
+                self.tokens,
+                self.parser_tokens,
+                self.source,
+                self.options,
+                directives,
+                recovery_session,
+            )
+        }
+    }
+}
+
+/// Finish the recovery that the search selected. Each complete recovery passes through here, so
+/// the closing words, the continuation expectations, the trace, and the tree all come from one
+/// chain. No result means that the parse must stop.
+#[requires(winner.directives.len() == errors.len() && committed.len() + 1 == errors.len())]
+#[ensures(ret.as_ref().is_none_or(|outcome| matches!(outcome.as_data(), data!(RecoveryParseOutcome::Recovered { .. }))))]
+fn finish_recovered_success<'tokens>(
+    run: &RecoveryRun<'_, 'tokens>,
+    committed: &[CommittedRecoveryError],
+    current: &RecoveryFailureSearch,
+    errors: &[SyntaxError],
+    winner: RecoverySuccessTrial,
+    recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
+) -> Option<RecoveryParseOutcome> {
+    let data!(RecoverySuccessTrial {
+        parsed,
+        trace,
+        directives,
+        effective_fail_token_indices,
+        completed_recovery_boundaries: _,
+    }) = closing_words::keep_closing_words(run, committed, current, winner, recovery_session)?
+        .into_data();
+    let continuation_expectations = match run.continuation_cut {
+        Some(cut) => {
+            let expectations = replay_winning_continuation_success_expectations(
+                run.entry,
+                run.tokens,
+                run.parser_tokens,
+                run.source,
+                run.options,
+                &directives,
+                0,
+                &effective_fail_token_indices,
+                cut,
+                run.continuation_time_limit,
+            )
+            .unwrap_or_default();
+            if run.stopped() {
+                return None;
+            }
+            expectations
+        }
+        None => Vec::new(),
+    };
+    recovery_session.clear_memo();
+    #[cfg(test)]
+    dialect_recovery_tests::record_selected_recovery(&directives, &effective_fail_token_indices);
+    Some(recovered_success(
+        parsed,
+        errors,
+        trace,
+        continuation_expectations,
+        run.continuation_cut.is_some(),
+    ))
 }
 
 #[requires(true)]
@@ -8611,7 +8664,7 @@ fn same_boundary_resync_group(left: &RecoveryDirective, right: &RecoveryDirectiv
         && right.kind == RecoveryDirectiveKind::BoundaryResync
         && left.instance == right.instance
         && left.resume_token_index == right.resume_token_index
-        && left.resume_field == right.resume_field
+        && left.resume_target == right.resume_target
 }
 
 #[requires(true)]
@@ -8642,7 +8695,7 @@ fn exact_trial_reachable(
         || failure.checkpoints.contains_local_exact_site(
             directive.instance,
             directive.fail_token_index,
-            directive.resume_field,
+            directive.resume_target,
         )
 }
 
@@ -8659,7 +8712,7 @@ struct RecoveryClaim {
     boundary_unwind_start_token_index: Option<TokenLocation>,
     instance: RuleInstance,
     resume_token_index: TokenLocation,
-    resume_field: usize,
+    resume_target: ResumeTarget,
 }
 
 #[invariant(!instance.rule.is_empty())]
@@ -8670,7 +8723,7 @@ struct RecoverySiteKey {
     instance: RuleInstance,
     fail_token_index: TokenLocation,
     resume_token_index: TokenLocation,
-    resume_field: usize,
+    resume_target: ResumeTarget,
 }
 
 #[requires(fail_token_index <= claim.resume_token_index)]
@@ -8682,7 +8735,7 @@ fn recovery_claim_site(claim: &RecoveryClaim, fail_token_index: TokenLocation) -
         instance: claim.instance,
         fail_token_index,
         resume_token_index: claim.resume_token_index,
-        resume_field: claim.resume_field,
+        resume_target: claim.resume_target,
     })
 }
 
@@ -8694,6 +8747,13 @@ enum ExactTrialVerdict {
     Unreachable,
     /// The trial ran to its end and did not recover the text.
     Rejected,
+}
+
+/// What recovery keeps of a failure after it commits a directive for it.
+#[invariant(true)]
+struct CommittedRecoveryError {
+    frame_ranks: Vec<RecoveryFrameRank>,
+    reported_location: TokenLocation,
 }
 
 /// The failure that recovery works on, with the results of its exact trials.
@@ -8717,6 +8777,16 @@ impl RecoveryFailureSearch {
             error_index,
             final_directives: OnceCell::new(),
             exact_verdicts: FxHashMap::default(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.reported_location == old(self.failure.reported_location))]
+    fn commit(self) -> CommittedRecoveryError {
+        let failure = self.failure.into_data();
+        CommittedRecoveryError {
+            frame_ranks: failure.frame_ranks,
+            reported_location: failure.reported_location,
         }
     }
 
@@ -8752,7 +8822,7 @@ struct RecoveryProgressTrial {
     failure: generated::generated_model::GeneratedParseFailure,
     trace: Option<TraceReport>,
     effective_fail_token_indices: Vec<TokenLocation>,
-    completed_recovery_boundary_location: Option<TokenLocation>,
+    completed_recovery_boundaries: Vec<CompletedRecoveryBoundary>,
 }
 
 #[invariant(!directives.is_empty())]
@@ -8762,6 +8832,7 @@ struct RecoverySuccessTrial {
     trace: Option<TraceReport>,
     directives: Vec<RecoveryDirective>,
     effective_fail_token_indices: Vec<TokenLocation>,
+    completed_recovery_boundaries: Vec<CompletedRecoveryBoundary>,
 }
 
 #[invariant(::AcceptedSuccess => true)]
@@ -8909,7 +8980,9 @@ fn select_recovery_directives(
                             .then_some(frame_token_index),
                         instance: frame.instance,
                         resume_token_index,
-                        resume_field: anchor.resume_field,
+                        resume_target: ResumeTarget::Field {
+                            step: anchor.resume_field,
+                        },
                     });
                     claims.push(claim);
                 }
@@ -8917,32 +8990,94 @@ fn select_recovery_directives(
         }
     }
 
+    order_recovery_claims(
+        claims,
+        fail_token_index,
+        error_index,
+        &failure.directive_error,
+    )
+}
+
+/// The directives of `claims` for one error, each site once, in the order of their trials.
+#[requires(claims.iter().all(|claim| fail_token_index <= claim.resume_token_index))]
+#[ensures(ret.iter().all(|directive| directive.fail_token_index == fail_token_index && directive.error_index == error_index))]
+fn order_recovery_claims(
+    mut claims: Vec<RecoveryClaim>,
+    fail_token_index: TokenLocation,
+    error_index: usize,
+    error: &Rc<SyntaxError>,
+) -> Vec<RecoveryDirective> {
     claims.sort_by_key(recovery_claim_sort_key);
     let mut directives = Vec::new();
     let mut sites = FxHashSet::default();
-    for selected in claims {
-        if !sites.insert(recovery_claim_site(&selected, fail_token_index)) {
+    for claim in claims {
+        if !sites.insert(recovery_claim_site(&claim, fail_token_index)) {
             continue;
         }
         let directive = RecoveryDirective::new_shared(
-            selected.instance,
+            claim.instance,
             fail_token_index,
-            selected.resume_token_index,
-            selected.resume_field,
+            claim.resume_token_index,
+            claim.resume_target,
             error_index,
-            Rc::clone(&failure.directive_error),
+            Rc::clone(error),
         );
-        let directive = match selected.kind {
+        directives.push(match claim.kind {
             RecoveryDirectiveKind::Local => directive,
             RecoveryDirectiveKind::BoundaryResync => directive.into_boundary_resync(
-                selected
+                claim
                     .boundary_unwind_start_token_index
                     .expect("boundary claims carry their owning rule start"),
             ),
-        };
-        directives.push(directive);
+        });
     }
     directives
+}
+
+/// The sites where a rule that started before `fail_token_index` reads the word at
+/// `word_token_index` as its terminator.
+#[requires(fail_token_index <= word_token_index && word_token_index < TokenLocation::eof(tokens.len()))]
+#[ensures(ret.iter().all(|directive| directive.kind == RecoveryDirectiveKind::Local && directive.resume_token_index == word_token_index))]
+fn select_closing_directives(
+    tokens: &[Token],
+    frame_ranks: &[RecoveryFrameRank],
+    env: generated_runtime::SyntaxGrammarEnv,
+    fail_token_index: TokenLocation,
+    word_token_index: TokenLocation,
+    error_index: usize,
+    error: &Rc<SyntaxError>,
+) -> Vec<RecoveryDirective> {
+    let Some(word) = tokens[word_token_index.as_index()].cmavo() else {
+        return Vec::new();
+    };
+    let mut claims = Vec::new();
+    for frame_rank in frame_ranks {
+        let instance = frame_rank.frame.instance;
+        if instance.start >= fail_token_index {
+            continue;
+        }
+        let Some(metadata) =
+            generated::generated_model::syntax_grammar_anchor_metadata_by_rule_name(instance.rule)
+        else {
+            continue;
+        };
+        for site in metadata.closing_sites {
+            if site.cmavo != word || !recovery_conditions_match(site.conditions, env) {
+                continue;
+            }
+            claims.push(new!(RecoveryClaim {
+                inner_rank: frame_rank.rank,
+                kind: RecoveryDirectiveKind::Local,
+                boundary_unwind_start_token_index: None,
+                instance,
+                resume_token_index: word_token_index,
+                resume_target: ResumeTarget::Field {
+                    step: site.parser_step,
+                },
+            }));
+        }
+    }
+    order_recovery_claims(claims, fail_token_index, error_index, error)
 }
 
 #[requires(true)]
@@ -8980,27 +9115,16 @@ fn select_final_recovery_directives(
                 boundary_unwind_start_token_index: None,
                 instance: frame.instance,
                 resume_token_index: TokenLocation::eof(tokens.len()),
-                resume_field: usize::MAX,
+                resume_target: ResumeTarget::Return,
             }));
         }
     }
-    claims.sort_by_key(recovery_claim_sort_key);
-    let mut directives = Vec::new();
-    let mut sites = FxHashSet::default();
-    for claim in claims {
-        if !sites.insert(recovery_claim_site(&claim, fail_token_index)) {
-            continue;
-        }
-        let directive = RecoveryDirective::new_shared(
-            claim.instance,
-            fail_token_index,
-            TokenLocation::eof(tokens.len()),
-            claim.resume_field,
-            error_index,
-            Rc::clone(&failure.directive_error),
-        );
-        directives.push(directive);
-    }
+    let directives = order_recovery_claims(
+        claims,
+        fail_token_index,
+        error_index,
+        &failure.directive_error,
+    );
     #[cfg(test)]
     if std::env::var_os("JBOTCI_DEBUG_RECOVERY").is_some() {
         eprintln!("final directives: {directives:?}");
@@ -9019,7 +9143,7 @@ fn recovery_claim_sort_key(
     usize,
     TokenLocation,
     &'static str,
-    usize,
+    ResumeTarget,
 ) {
     // A boundary at an enclosing text layer must not preempt a more precise
     // claim from the grammar construct that actually owns the same token
@@ -9038,7 +9162,7 @@ fn recovery_claim_sort_key(
         claim.inner_rank.order,
         claim.instance.start,
         claim.instance.rule,
-        claim.resume_field,
+        claim.resume_target,
     )
 }
 
@@ -9306,7 +9430,7 @@ fn fallback_recovery_item(
         RuleInstance::new("text", TokenLocation::eof(0)),
         fail_token_index,
         fail_token_index,
-        usize::MAX,
+        ResumeTarget::Return,
         error_index,
         error.clone(),
     );
@@ -10698,7 +10822,7 @@ mod tests {
             .expect("the strict attempt records the description checkpoint");
         assert_eq!(directive.instance.start, descriptor_start);
         assert_eq!(directive.fail_token_index, bar);
-        assert_eq!(directive.resume_field, usize::MAX);
+        assert_eq!(directive.resume_target, ResumeTarget::Return);
         assert_eq!(directive.resume_token_index, cut.eof());
 
         let directives = [directive];
@@ -10779,7 +10903,7 @@ mod tests {
             RuleInstance::new("owner", synthetic_location(0)),
             synthetic_location(3),
             synthetic_location(3),
-            2,
+            ResumeTarget::Field { step: 2 },
             0,
             SyntaxError::NotImplemented,
         )
@@ -10937,7 +11061,7 @@ mod tests {
                 RuleInstance::new(rule, synthetic_location(index)),
                 synthetic_location(index),
                 synthetic_location(index),
-                0,
+                ResumeTarget::Field { step: 0 },
                 0,
                 SyntaxError::NotImplemented,
             )
@@ -11734,8 +11858,16 @@ mod tests {
         let index = RecoveryCheckpointIndex::from_checkpoints(
             collection.checkpoints_for_positions(synthetic_location(1), synthetic_location(2)),
         );
-        assert!(index.contains_local_exact_site(first.instance, synthetic_location(1), 1));
-        assert!(!index.contains_local_exact_site(third.instance, synthetic_location(3), 3));
+        assert!(index.contains_local_exact_site(
+            first.instance,
+            synthetic_location(1),
+            ResumeTarget::Field { step: 1 }
+        ));
+        assert!(!index.contains_local_exact_site(
+            third.instance,
+            synthetic_location(3),
+            ResumeTarget::Field { step: 3 }
+        ));
         let complete = collection.into_checkpoints();
         for checkpoint in [first, second, third] {
             assert!(complete.contains(&checkpoint));
@@ -13268,7 +13400,7 @@ mod tests {
             RuleInstance::new("owner", synthetic_location(0)),
             TokenLocation::eof(0),
             TokenLocation::eof(0),
-            0,
+            ResumeTarget::Field { step: 0 },
             0,
             SyntaxError::NotImplemented,
         );
@@ -13466,14 +13598,18 @@ mod tests {
         assert_eq!(index.checkpoints.len(), 2);
         assert_eq!(index.checkpoints[0].field_index, 5);
         assert_eq!(index.checkpoints[1].field_index, 2);
-        assert!(!index.contains_local_exact_site(instance, token, 1));
-        assert!(index.contains_local_exact_site(instance, token, 2));
+        assert!(!index.contains_local_exact_site(instance, token, ResumeTarget::Field { step: 1 }));
+        assert!(index.contains_local_exact_site(instance, token, ResumeTarget::Field { step: 2 }));
         assert!(!index.contains_local_exact_site(
             RuleInstance::new("observed", synthetic_location(8)),
             token,
-            5
+            ResumeTarget::Field { step: 5 }
         ));
-        assert!(!index.contains_local_exact_site(instance, synthetic_location(12), 5));
+        assert!(!index.contains_local_exact_site(
+            instance,
+            synthetic_location(12),
+            ResumeTarget::Field { step: 5 }
+        ));
     }
 
     #[test]
@@ -13521,14 +13657,26 @@ mod tests {
             .expect("the synthetic alternatives complete");
         let mut finish = state.finish();
         let index = finish.tracked_recovery_checkpoints();
-        assert!(!index.contains_local_exact_site(instance, location, 1));
-        assert!(index.contains_local_exact_site(instance, location, 2));
+        assert!(!index.contains_local_exact_site(
+            instance,
+            location,
+            ResumeTarget::Field { step: 1 }
+        ));
+        assert!(index.contains_local_exact_site(
+            instance,
+            location,
+            ResumeTarget::Field { step: 2 }
+        ));
         assert!(!index.contains_local_exact_site(
             RuleInstance::new("other", location),
             location,
-            5
+            ResumeTarget::Field { step: 5 }
         ));
-        assert!(!index.contains_local_exact_site(instance, synthetic_location(1), 5));
+        assert!(!index.contains_local_exact_site(
+            instance,
+            synthetic_location(1),
+            ResumeTarget::Field { step: 5 }
+        ));
     }
 
     #[test]
@@ -13554,32 +13702,32 @@ mod tests {
         assert!(!index.contains_local_exact_site(
             RuleInstance::new("observed", synthetic_location(7)),
             synthetic_location(11),
-            0
+            ResumeTarget::Field { step: 0 }
         ));
         assert!(index.contains_local_exact_site(
             RuleInstance::new("observed", synthetic_location(7)),
             synthetic_location(11),
-            1
+            ResumeTarget::Field { step: 1 }
         ));
         assert!(index.contains_local_exact_site(
             RuleInstance::new("observed", synthetic_location(7)),
             synthetic_location(11),
-            4
+            ResumeTarget::Field { step: 4 }
         ));
         assert!(!index.contains_local_exact_site(
             RuleInstance::new("other", synthetic_location(7)),
             synthetic_location(11),
-            4
+            ResumeTarget::Field { step: 4 }
         ));
         assert!(!index.contains_local_exact_site(
             RuleInstance::new("observed", synthetic_location(8)),
             synthetic_location(11),
-            4
+            ResumeTarget::Field { step: 4 }
         ));
         assert!(!index.contains_local_exact_site(
             RuleInstance::new("observed", synthetic_location(7)),
             synthetic_location(12),
-            4
+            ResumeTarget::Field { step: 4 }
         ));
     }
 
@@ -13828,7 +13976,7 @@ mod tests {
                 RuleInstance::new("a", synthetic_location(0)),
                 TokenLocation::eof(0),
                 synthetic_location(1),
-                0,
+                ResumeTarget::Field { step: 0 },
                 0,
                 SyntaxError::NotImplemented,
             ),
@@ -13836,7 +13984,7 @@ mod tests {
                 RuleInstance::new("b", synthetic_location(0)),
                 TokenLocation::eof(0),
                 synthetic_location(1),
-                0,
+                ResumeTarget::Field { step: 0 },
                 1,
                 SyntaxError::NotImplemented,
             ),
@@ -13844,7 +13992,7 @@ mod tests {
                 RuleInstance::new("a", synthetic_location(0)),
                 TokenLocation::eof(0),
                 synthetic_location(1),
-                0,
+                ResumeTarget::Field { step: 0 },
                 2,
                 SyntaxError::NotImplemented,
             ),
@@ -14459,6 +14607,18 @@ mod tests {
                     .expect("writing to string cannot fail");
                 }
             }
+            for site in metadata.closing_sites {
+                writeln!(
+                    &mut snapshot,
+                    "  close {} {} {:?} node {} conditions {}",
+                    site.parser_step,
+                    site.field_name,
+                    site.cmavo,
+                    site.constructor,
+                    format_anchor_conditions(site.conditions),
+                )
+                .expect("writing to string cannot fail");
+            }
         }
         writeln!(&mut snapshot, "subtext-containers").expect("writing to string cannot fail");
         for container in generated::generated_model::SYNTAX_GRAMMAR_SUBTEXT_CONTAINERS {
@@ -14910,6 +15070,56 @@ mod tests {
         }
         let expected = fs::read_to_string(path).expect("checked-in recovery anchor snapshot");
         assert_eq!(snapshot, expected);
+    }
+
+    /// The closing sites come from the annotations of the grammar. The anchors come from the field
+    /// parsers, so each closing step must also have an anchor that can start with its word.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn closing_sites_match_the_field_parsers() {
+        use std::collections::BTreeSet;
+
+        use generated::generated_model::{
+            GENERATED_MODEL_ELIDABLE_TERMINATORS, SYNTAX_GRAMMAR_RECOVERY_ANCHORS,
+            SyntaxGrammarAnchorToken, syntax_grammar_closing_site,
+        };
+
+        let mut words = BTreeSet::new();
+        let mut count = 0;
+        for metadata in SYNTAX_GRAMMAR_RECOVERY_ANCHORS {
+            for site in metadata.closing_sites {
+                count += 1;
+                words.insert(format!("{:?}", site.cmavo));
+                assert_eq!(site.rule, metadata.rule);
+                assert!(
+                    metadata.fields.iter().any(|field| {
+                        field.field_name == site.field_name
+                            && field.anchors.iter().any(|anchor| {
+                                anchor.resume_field == site.parser_step
+                                    && anchor
+                                        .start_tokens
+                                        .contains(&SyntaxGrammarAnchorToken::Cmavo(site.cmavo))
+                            })
+                    }),
+                    "{site:?}"
+                );
+                assert_eq!(
+                    syntax_grammar_closing_site(site.constructor, site.field_name)
+                        .map(|found| found.cmavo),
+                    Some(site.cmavo),
+                    "{site:?}"
+                );
+            }
+        }
+        let mut expected = GENERATED_MODEL_ELIDABLE_TERMINATORS
+            .iter()
+            .map(|terminator| format!("{:?}", terminator.cmavo))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(expected.len(), 23);
+        expected.extend([format!("{:?}", Cmavo::Fihau), format!("{:?}", Cmavo::Foi)]);
+        assert_eq!(words, expected);
+        assert_eq!(count, 78);
     }
 
     #[test]
@@ -16661,7 +16871,7 @@ mod tests {
             RuleInstance::new("unrelated_rule", synthetic_location(0)),
             TokenLocation::eof(0),
             TokenLocation::eof(0),
-            0,
+            ResumeTarget::Field { step: 0 },
             0,
             strict_error,
         )];
@@ -16683,9 +16893,12 @@ mod tests {
                 let call = calls.get();
                 calls.set(call + 1);
                 if call == 0 {
-                    input
-                        .state()
-                        .record_completed_recovery_boundary(TokenLocation::eof(0));
+                    input.state().record_completed_recovery_boundary(new!(
+                        CompletedRecoveryBoundary {
+                            start: TokenLocation::eof(0),
+                            end: TokenLocation::eof(0),
+                        }
+                    ));
                     Ok(jbotci_tree::Recovered::valid(42))
                 } else {
                     Err(new!(Failure::Report(
@@ -16742,7 +16955,7 @@ mod tests {
             RuleInstance::new("unrelated_rule", synthetic_location(0)),
             TokenLocation::eof(0),
             TokenLocation::eof(0),
-            0,
+            ResumeTarget::Field { step: 0 },
             0,
             strict_error,
         )];
@@ -16807,7 +17020,10 @@ mod tests {
             if call == 0 {
                 input
                     .state()
-                    .record_completed_recovery_boundary(TokenLocation::eof(0));
+                    .record_completed_recovery_boundary(new!(CompletedRecoveryBoundary {
+                        start: TokenLocation::eof(0),
+                        end: TokenLocation::eof(0),
+                    }));
                 Ok(1)
             } else {
                 Err(new!(Failure::Report(
@@ -16885,7 +17101,7 @@ mod tests {
             RuleInstance::new("unrelated_rule", synthetic_location(0)),
             TokenLocation::eof(0),
             TokenLocation::eof(0),
-            0,
+            ResumeTarget::Field { step: 0 },
             0,
             strict_error,
         )];
@@ -17216,7 +17432,7 @@ mod recovery_lifetime_tests {
             RuleInstance::new("owner", TokenLocation::eof(0)),
             TokenLocation::eof(0),
             TokenLocation::eof(2),
-            0,
+            ResumeTarget::Field { step: 0 },
             0,
             SyntaxError::NotImplemented,
         )
@@ -17287,8 +17503,16 @@ mod recovery_lifetime_tests {
         let index = RecoveryCheckpointIndex::from_checkpoints(
             finish.recovery_checkpoints_for_positions(location, location),
         );
-        assert!(index.contains_local_exact_site(instance, location, 2));
-        assert!(!index.contains_local_exact_site(instance, location, 1));
+        assert!(index.contains_local_exact_site(
+            instance,
+            location,
+            ResumeTarget::Field { step: 2 }
+        ));
+        assert!(!index.contains_local_exact_site(
+            instance,
+            location,
+            ResumeTarget::Field { step: 1 }
+        ));
     }
 
     #[test]
@@ -17354,7 +17578,7 @@ mod recovery_lifetime_tests {
             RuleInstance::new("owner", TokenLocation::eof(0)),
             TokenLocation::eof(0),
             TokenLocation::eof(0),
-            0,
+            ResumeTarget::Field { step: 0 },
             0,
             SyntaxError::NotImplemented,
         );
@@ -17406,7 +17630,7 @@ mod recovery_lifetime_tests {
             RuleInstance::new("owner", TokenLocation::at_index(0, tokens.len())),
             TokenLocation::at_index(3, tokens.len()),
             TokenLocation::at_index(3, tokens.len()),
-            2,
+            ResumeTarget::Field { step: 2 },
             0,
             SyntaxError::NotImplemented,
         )
