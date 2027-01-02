@@ -3438,6 +3438,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "place-question slots are unit markers; numbered and modal variants carry the constrained payloads",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Argument",
+        "The syntax index owns the argument and term IDs. PlaceSlot encodes valid explicit slots.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Branches",
+        "The union of any number of paths is defined. An empty union leaves no exits.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Destination",
+        "The frame index owns the destination ID.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Modifier",
+        "The frame index owns the CO modifier ID.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Termset",
+        "Each arm contains a sequence of operations. An empty sequence keeps the incoming position.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PlacementOp::Wrapper",
+        "The frame index owns the shared wrapper ID.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:ReferenceTarget::AmbiguousNodes",
         "an empty ambiguity set is valid while callers preserve an explicit unresolved state separately",
     ),
