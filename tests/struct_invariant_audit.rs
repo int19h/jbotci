@@ -2350,6 +2350,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "borrowed tag-term view delegates validity to the invariant-bearing guarded or unguarded tag term it was built from",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:DiscourseScope",
+        "Names, enclosing sentences and preceding mentions can each be absent. Their IDs belong to the surrounding syntax index.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:BridiNodeId",
         "syntax node ids are opaque index keys whose validity is checked by SyntaxIndex typed lookup APIs",
     ),
@@ -2451,7 +2455,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlaceSites",
-        "Different paths can supply written sites, leave the place empty or delete it. These outcomes can occur together.",
+        "A set enforces distinct sites. Separate paths can also leave the place empty or delete it.",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlacementPlan",

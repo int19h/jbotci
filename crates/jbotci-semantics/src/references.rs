@@ -4439,7 +4439,7 @@ struct FramePlace {
 #[derive(Debug, Default)]
 #[invariant(true)]
 struct PlaceSites {
-    nodes: Vec<RawSyntaxNodeId>,
+    nodes: HashSet<RawSyntaxNodeId>,
     empty: bool,
     deleted: bool,
 }
@@ -4448,10 +4448,12 @@ impl PlaceSites {
     #[requires(true)]
     #[ensures(true)]
     fn target(&self) -> Option<ReferenceTarget> {
-        match self.nodes.as_slice() {
-            [one] if !self.empty && !self.deleted => Some(target_resolved_node(*one)),
-            [] if self.empty || !self.deleted => Some(target_unresolved("place value unspecified")),
-            [] => Some(target_unresolved("place deleted")),
+        match self.nodes.len() {
+            1 if !self.empty && !self.deleted => {
+                self.nodes.iter().next().copied().map(target_resolved_node)
+            }
+            0 if self.empty || !self.deleted => Some(target_unresolved("place value unspecified")),
+            0 => Some(target_unresolved("place deleted")),
             _ => None,
         }
     }
@@ -4850,7 +4852,7 @@ impl<'tree> TreeVisitor<'tree> for GeneratedSyntaxIndexBuilder<'tree> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[invariant(true)]
 struct SumtiMention {
     source: SumtiNodeId,
@@ -5231,14 +5233,9 @@ enum ReflexiveScope {
 //   wrapper or token-only leaves for these semantic reference families.
 // - Free modifiers are handled only through explicit nested entry points so
 //   quote/utterance and prenex scopes remain under caller control.
-#[derive(Debug)]
 #[invariant(true)]
-struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
-    index: &'index GeneratedSyntaxIndex<'tree>,
-    placement: GeneratedPlaceAnalysisBuilder<'index, 'tree>,
-    pending: Vec<PendingReference>,
-    saved_routes: HashMap<(FramePlace, bool, Mask), SavedRoutes>,
-    projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
+#[derive(Debug, Default, Clone)]
+struct DiscourseScope {
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
     in_description: bool,
     cei_bindings: HashMap<CeiLabel, RawSyntaxNodeId>,
@@ -5247,14 +5244,6 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     sumti_mentions: Vec<SumtiMention>,
     letter_sumti_mentions: HashMap<String, Vec<SumtiMention>>,
     predicate_mentions: Vec<NodeMention>,
-    quote_sumti_mentions: Vec<SumtiMention>,
-    quote_letter_sumti_mentions: HashMap<String, Vec<SumtiMention>>,
-    quote_predicate_mentions: Vec<NodeMention>,
-    quote_utterance_history: Vec<RawSyntaxNodeId>,
-    quote_current_utterance: Option<RawSyntaxNodeId>,
-    quote_pending_next_utterance_sources: Vec<RawSyntaxNodeId>,
-    quote_depth: usize,
-    last_bridi: Option<BridiNodeId>,
     current_bridi: Option<BridiNodeId>,
     predicate_stack: Vec<RawSyntaxNodeId>,
     discourse_predicate_stack: Vec<RawSyntaxNodeId>,
@@ -5264,6 +5253,18 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     pending_next_utterance_sources: Vec<RawSyntaxNodeId>,
     reflexive_scope: ReflexiveScope,
     relative_heads: Vec<SumtiNodeId>,
+    dialogue: Option<Box<DiscourseScope>>,
+}
+
+#[derive(Debug)]
+#[invariant(true)]
+struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
+    index: &'index GeneratedSyntaxIndex<'tree>,
+    placement: GeneratedPlaceAnalysisBuilder<'index, 'tree>,
+    pending: Vec<PendingReference>,
+    saved_routes: HashMap<(FramePlace, bool, Mask), SavedRoutes>,
+    projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
+    scope: DiscourseScope,
     cancellation: CancellationToken,
     stopped: bool,
 }
@@ -5279,32 +5280,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             pending: Vec::new(),
             saved_routes: HashMap::new(),
             projections: HashMap::new(),
-            koha_bindings: HashMap::new(),
-            in_description: false,
-            cei_bindings: HashMap::new(),
-            selbri_variable_bindings: HashMap::new(),
-            da_bindings: HashMap::new(),
-            sumti_mentions: Vec::new(),
-            letter_sumti_mentions: HashMap::new(),
-            predicate_mentions: Vec::new(),
-            quote_sumti_mentions: Vec::new(),
-            quote_letter_sumti_mentions: HashMap::new(),
-            quote_predicate_mentions: Vec::new(),
-            quote_utterance_history: Vec::new(),
-            quote_current_utterance: None,
-            quote_pending_next_utterance_sources: Vec::new(),
-            quote_depth: 0,
-            last_bridi: None,
-            current_bridi: None,
-            predicate_stack: Vec::new(),
-            discourse_predicate_stack: Vec::new(),
-            abstraction_stack: Vec::new(),
-            utterance_history: Vec::new(),
-            current_utterance: None,
-            pending_next_utterance_sources: Vec::new(),
-            reflexive_scope: ReflexiveScope::Fragment,
-            relative_heads: Vec::new(),
-
+            scope: DiscourseScope::default(),
             stopped: false,
         }
     }
@@ -5367,7 +5343,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                             if indexed_koha(self.index, SumtiNodeId(source)).and_then(voha_slot)
                                 == Some(slot)
                             {
-                                sites.nodes.retain(|&node| node != source);
+                                sites.nodes.remove(&source);
                             }
                             if !sites.nodes.is_empty() {
                                 sites.deleted = false;
@@ -5410,9 +5386,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     }
 
     #[requires(true)]
-    #[ensures(self.pending_next_utterance_sources.is_empty())]
+    #[ensures(self.scope.pending_next_utterance_sources.is_empty())]
     fn flush_unresolved_pending_next_utterance_sources(&mut self) {
-        for source in std::mem::take(&mut self.pending_next_utterance_sources) {
+        for source in std::mem::take(&mut self.scope.pending_next_utterance_sources) {
             self.add_edge(
                 ReferenceKind::Utterance,
                 source,
@@ -5426,7 +5402,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn visit_statement(&mut self, statement: &'tree generated::StatementSyntax) {
         let statement_id = StatementNodeId(self.raw_for_node(statement));
-        for source in std::mem::take(&mut self.pending_next_utterance_sources) {
+        for source in std::mem::take(&mut self.scope.pending_next_utterance_sources) {
             self.add_edge(
                 ReferenceKind::Utterance,
                 source,
@@ -5434,7 +5410,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 ReferenceRule::DiheFollowing,
             );
         }
-        let previous_utterance = self.current_utterance.replace(statement_id.0);
+        let previous_utterance = self.scope.current_utterance.replace(statement_id.0);
         match statement {
             generated::StatementSyntax::StatementBase(statement) => {
                 self.visit_statement_base(statement);
@@ -5449,24 +5425,24 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 self.walk_node(connection);
             }
         }
-        self.current_utterance = previous_utterance;
-        self.utterance_history.push(statement_id.0);
+        self.scope.current_utterance = previous_utterance;
+        self.scope.utterance_history.push(statement_id.0);
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn begin_sentence(&mut self) {
-        if self.reflexive_scope != ReflexiveScope::Parenthetical {
-            self.reflexive_scope = ReflexiveScope::Leading(self.pending.len());
+        if self.scope.reflexive_scope != ReflexiveScope::Parenthetical {
+            self.scope.reflexive_scope = ReflexiveScope::Leading(self.pending.len());
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn enter_sentence(&mut self, bridi: BridiNodeId) -> ReflexiveScope {
-        let previous = self.reflexive_scope;
+        let previous = self.scope.reflexive_scope;
         if previous != ReflexiveScope::Parenthetical {
-            self.reflexive_scope = self
+            self.scope.reflexive_scope = self
                 .placement
                 .places
                 .frames_for_node(bridi.0)
@@ -5481,7 +5457,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 if let PendingReference::Reflexive { scope, .. } = request
                     && *scope == previous
                 {
-                    *scope = self.reflexive_scope;
+                    *scope = self.scope.reflexive_scope;
                 }
             }
             return ReflexiveScope::Fragment;
@@ -5497,12 +5473,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 let outer = self
                     .statement_main_predicate_id(&statement.inner_statement)
                     .map(|id| self.enter_sentence(id));
-                let previous_da_bindings = self.da_bindings.clone();
-                let previous_cei_bindings = self.cei_bindings.clone();
+                let previous_da_bindings = self.scope.da_bindings.clone();
+                let previous_cei_bindings = self.scope.cei_bindings.clone();
                 for term in &statement.prenex_terms {
                     self.walk_node(term);
                 }
-                let previous_selbri_variable_bindings = self.selbri_variable_bindings.clone();
+                let previous_selbri_variable_bindings = self.scope.selbri_variable_bindings.clone();
                 self.bind_prenex_relation_variables(&statement.prenex_terms);
                 self.bind_prenex_cei_predicate_targets_for_statement(
                     &statement.prenex_terms,
@@ -5510,11 +5486,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 );
                 self.visit_statement(&statement.inner_statement);
                 if let Some(previous) = outer {
-                    self.reflexive_scope = previous;
+                    self.scope.reflexive_scope = previous;
                 }
-                self.cei_bindings = previous_cei_bindings;
-                self.selbri_variable_bindings = previous_selbri_variable_bindings;
-                self.da_bindings = previous_da_bindings;
+                self.scope.cei_bindings = previous_cei_bindings;
+                self.scope.selbri_variable_bindings = previous_selbri_variable_bindings;
+                self.scope.da_bindings = previous_da_bindings;
             }
             generated::StatementBaseSyntax::BridiStatement(statement) => {
                 self.walk_node(statement);
@@ -5531,21 +5507,21 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         match subbridi {
             generated::SubbridiSyntax::BridiSubbridi(subbridi) => self.visit_predicate(&subbridi.0),
             generated::SubbridiSyntax::PrenexSubbridi(subbridi) => {
-                let previous_da_bindings = self.da_bindings.clone();
-                let previous_cei_bindings = self.cei_bindings.clone();
+                let previous_da_bindings = self.scope.da_bindings.clone();
+                let previous_cei_bindings = self.scope.cei_bindings.clone();
                 for term in &subbridi.prenex_terms {
                     self.walk_node(term);
                 }
-                let previous_selbri_variable_bindings = self.selbri_variable_bindings.clone();
+                let previous_selbri_variable_bindings = self.scope.selbri_variable_bindings.clone();
                 self.bind_prenex_relation_variables(&subbridi.prenex_terms);
                 self.bind_prenex_cei_predicate_targets_for_subbridi(
                     &subbridi.prenex_terms,
                     &subbridi.inner_subbridi,
                 );
                 self.visit_subbridi(&subbridi.inner_subbridi);
-                self.cei_bindings = previous_cei_bindings;
-                self.selbri_variable_bindings = previous_selbri_variable_bindings;
-                self.da_bindings = previous_da_bindings;
+                self.scope.cei_bindings = previous_cei_bindings;
+                self.scope.selbri_variable_bindings = previous_selbri_variable_bindings;
+                self.scope.da_bindings = previous_da_bindings;
             }
         }
     }
@@ -5554,25 +5530,24 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn visit_predicate(&mut self, bridi: &'tree generated::BridiSyntax) {
         let predicate_id = BridiNodeId(self.raw_for_node(bridi));
-        let outer_description = std::mem::take(&mut self.in_description);
-        let previous_predicate = self.current_bridi.replace(predicate_id);
-        let was_top_predicate = self.predicate_stack.is_empty();
-        let is_in_abstraction = !self.abstraction_stack.is_empty();
-        self.predicate_stack.push(predicate_id.0);
+        let outer_description = std::mem::take(&mut self.scope.in_description);
+        let previous_predicate = self.scope.current_bridi.replace(predicate_id);
+        let was_top_predicate = self.scope.predicate_stack.is_empty();
+        let is_in_abstraction = !self.scope.abstraction_stack.is_empty();
+        self.scope.predicate_stack.push(predicate_id.0);
         if !is_in_abstraction {
-            self.discourse_predicate_stack.push(predicate_id.0);
+            self.scope.discourse_predicate_stack.push(predicate_id.0);
         }
         for term in generated_bridi_leading_terms(bridi) {
             self.walk_node(term);
         }
         self.visit_sentence_bridi_tail(generated_bridi_tail(bridi));
         if !is_in_abstraction {
-            self.discourse_predicate_stack.pop();
+            self.scope.discourse_predicate_stack.pop();
         }
-        self.predicate_stack.pop();
-        self.current_bridi = previous_predicate;
-        self.in_description = outer_description;
-        self.last_bridi = Some(predicate_id);
+        self.scope.predicate_stack.pop();
+        self.scope.current_bridi = previous_predicate;
+        self.scope.in_description = outer_description;
         if was_top_predicate {
             self.note_predicate_mention(predicate_id.0);
         }
@@ -5834,7 +5809,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             term.visit_in_order(&mut collector);
         }
         for (cmavo, target) in collector.into_bindings() {
-            self.selbri_variable_bindings.insert(cmavo, target);
+            self.scope.selbri_variable_bindings.insert(cmavo, target);
         }
     }
 
@@ -5870,7 +5845,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         bridi: BridiNodeId,
     ) {
         for source in self.prenex_cei_assignment_sources(terms) {
-            self.cei_bindings.insert(source.label, bridi.0);
+            self.scope.cei_bindings.insert(source.label, bridi.0);
             self.add_edge(
                 ReferenceKind::ProBridiAssignment,
                 source.node,
@@ -6310,79 +6285,16 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_text_with_quote_anaphora_context(&mut self, text: &'tree GeneratedTextSyntax) {
-        let outer = std::mem::take(&mut self.reflexive_scope);
-        self.visit_quoted_text(text);
-        self.reflexive_scope = outer;
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn visit_quoted_text(&mut self, text: &'tree GeneratedTextSyntax) {
-        if self.quote_depth > 0 {
-            self.quote_depth += 1;
-            self.walk_node(text);
-            self.quote_depth -= 1;
-            return;
+        // Sibling quotes share a conversation (CLL 7.48). Each level
+        // has its own conversation, separate from the enclosing speaker.
+        let mut outer = std::mem::take(&mut self.scope);
+        if let Some(dialogue) = outer.dialogue.take() {
+            self.scope = *dialogue;
         }
-
-        self.quote_depth = 1;
-        // CLL 7.4 defines the di'u-series as discourse-relative, and Example
-        // 7.16 uses outer di'e to refer to a following quotation. Quoted text
-        // therefore gets its own utterance history while outer pending di'e
-        // references remain outside the quote context.
-        std::mem::swap(&mut self.sumti_mentions, &mut self.quote_sumti_mentions);
-        std::mem::swap(
-            &mut self.letter_sumti_mentions,
-            &mut self.quote_letter_sumti_mentions,
-        );
-        std::mem::swap(
-            &mut self.predicate_mentions,
-            &mut self.quote_predicate_mentions,
-        );
-        std::mem::swap(
-            &mut self.utterance_history,
-            &mut self.quote_utterance_history,
-        );
-        std::mem::swap(
-            &mut self.current_utterance,
-            &mut self.quote_current_utterance,
-        );
-        std::mem::swap(
-            &mut self.pending_next_utterance_sources,
-            &mut self.quote_pending_next_utterance_sources,
-        );
-        let outer_predicate_stack = std::mem::take(&mut self.predicate_stack);
-        let outer_discourse_predicate_stack = std::mem::take(&mut self.discourse_predicate_stack);
-        let outer_current_bridi = self.current_bridi.take();
-        let outer_cei_bindings = std::mem::take(&mut self.cei_bindings);
         self.walk_node(text);
         self.flush_unresolved_pending_next_utterance_sources();
-        self.cei_bindings = outer_cei_bindings;
-        self.current_bridi = outer_current_bridi;
-        self.discourse_predicate_stack = outer_discourse_predicate_stack;
-        self.predicate_stack = outer_predicate_stack;
-        std::mem::swap(
-            &mut self.pending_next_utterance_sources,
-            &mut self.quote_pending_next_utterance_sources,
-        );
-        std::mem::swap(
-            &mut self.current_utterance,
-            &mut self.quote_current_utterance,
-        );
-        std::mem::swap(
-            &mut self.utterance_history,
-            &mut self.quote_utterance_history,
-        );
-        std::mem::swap(
-            &mut self.predicate_mentions,
-            &mut self.quote_predicate_mentions,
-        );
-        std::mem::swap(
-            &mut self.letter_sumti_mentions,
-            &mut self.quote_letter_sumti_mentions,
-        );
-        std::mem::swap(&mut self.sumti_mentions, &mut self.quote_sumti_mentions);
-        self.quote_depth = 0;
+        outer.dialogue = Some(Box::new(std::mem::take(&mut self.scope)));
+        self.scope = outer;
     }
 
     #[requires(true)]
@@ -6468,14 +6380,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 .as_ref()
             {
                 generated::BridiRelativeClauseSyntax::RestrictiveBridiRelativeClause(clause) => {
-                    self.relative_heads.push(reference_head_id);
+                    self.scope.relative_heads.push(reference_head_id);
                     self.visit_subbridi(&clause.subbridi);
-                    self.relative_heads.pop();
+                    self.scope.relative_heads.pop();
                 }
                 generated::BridiRelativeClauseSyntax::IncidentalBridiRelativeClause(clause) => {
-                    self.relative_heads.push(reference_head_id);
+                    self.scope.relative_heads.push(reference_head_id);
                     self.visit_subbridi(&clause.subbridi);
-                    self.relative_heads.pop();
+                    self.scope.relative_heads.pop();
                 }
             },
         }
@@ -6507,9 +6419,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             ReferenceRule::GoiEquatesHead,
         );
         if let Some(cmavo) = generated_koha_assignable_cmavo_from_relative_sumti(&clause.sumti) {
-            self.koha_bindings.insert(cmavo, base_id);
+            self.scope.koha_bindings.insert(cmavo, base_id);
         } else if let Some(cmavo) = generated_argument_koha_cmavo_from_index(self.index, base_id) {
-            self.koha_bindings.insert(cmavo, goi_argument_id);
+            self.scope.koha_bindings.insert(cmavo, goi_argument_id);
             self.add_edge(
                 ReferenceKind::SumtiAssociation,
                 base_id.0,
@@ -6596,9 +6508,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         argument: SumtiNodeId,
         relation: &'tree generated::SelbriSyntax,
     ) {
-        let outer = std::mem::replace(&mut self.in_description, true);
+        let outer = std::mem::replace(&mut self.scope.in_description, true);
         let node = self.visit_relation(relation);
-        self.in_description = outer;
+        self.scope.in_description = outer;
         self.pending
             .push(PendingReference::Selection { argument, node });
     }
@@ -6658,8 +6570,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     sites.empty = true;
                 } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
                     sites.deleted = true;
-                } else if !sites.nodes.contains(&site.0) {
-                    sites.nodes.push(site.0);
+                } else {
+                    sites.nodes.insert(site.0);
                 }
             }
         });
@@ -6747,18 +6659,18 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         self.visit_linked_tanru_unit(&unit.base);
         for assignment in &unit.assignments {
             self.visit_linked_tanru_unit(&assignment.tanru_unit);
-            let (target, rule) = if self.in_description {
+            let (target, rule) = if self.scope.in_description {
                 (
                     self.raw_for_node(unit.base.as_ref()),
                     ReferenceRule::CeiAssignsDescriptionRelation,
                 )
-            } else if let Some(bridi) = self.current_bridi {
+            } else if let Some(bridi) = self.scope.current_bridi {
                 (bridi.0, ReferenceRule::CeiAssignsEnclosingBridi)
             } else {
                 continue;
             };
             if let Some(label) = generated_relation_unit_assignment_label(&assignment.tanru_unit) {
-                self.cei_bindings.insert(label, target);
+                self.scope.cei_bindings.insert(label, target);
             }
             self.add_edge(
                 ReferenceKind::ProBridiAssignment,
@@ -6889,13 +6801,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn visit_abstraction(&mut self, abstraction: &'tree generated::AbstractionTanruUnitSyntax) {
         let abstraction_id = self.raw_for_node(abstraction);
-        self.abstraction_stack.push(abstraction_id);
+        self.scope.abstraction_stack.push(abstraction_id);
         self.visit_subbridi(&abstraction.subbridi);
-        self.abstraction_stack.pop();
+        self.scope.abstraction_stack.pop();
     }
 
     #[requires(true)]
-    #[ensures(self.predicate_mentions.len() == old(self.predicate_mentions.len()) + 1)]
+    #[ensures(self.scope.predicate_mentions.len() == old(self.scope.predicate_mentions.len()) + 1)]
     fn note_predicate_mention(&mut self, source: RawSyntaxNodeId) {
         let position = self
             .index
@@ -6909,7 +6821,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             })
             .unwrap_or(source.0);
         insert_node_mention_sorted(
-            &mut self.predicate_mentions,
+            &mut self.scope.predicate_mentions,
             NodeMention {
                 source,
                 target: source,
@@ -6919,7 +6831,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     }
 
     #[requires(true)]
-    #[ensures(self.sumti_mentions.len() == old(self.sumti_mentions.len()) + 1)]
+    #[ensures(self.scope.sumti_mentions.len() == old(self.scope.sumti_mentions.len()) + 1)]
     fn note_self_sumti_mention_with_availability(
         &mut self,
         source: SumtiNodeId,
@@ -6929,7 +6841,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     }
 
     #[requires(true)]
-    #[ensures(self.sumti_mentions.len() == old(self.sumti_mentions.len()) + 1)]
+    #[ensures(self.scope.sumti_mentions.len() == old(self.scope.sumti_mentions.len()) + 1)]
     fn note_sumti_mention_with_availability(
         &mut self,
         source: SumtiNodeId,
@@ -6938,7 +6850,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     ) {
         let position = self.sumti_mention_position(source);
         insert_sumti_mention_sorted(
-            &mut self.sumti_mentions,
+            &mut self.scope.sumti_mentions,
             SumtiMention {
                 source,
                 target,
@@ -6958,7 +6870,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         let keys = generated_argument_letter_keys(sumti);
         let position = self.sumti_mention_position(source);
         for key in keys {
-            self.letter_sumti_mentions
+            self.scope
+                .letter_sumti_mentions
                 .entry(key)
                 .or_default()
                 .push(SumtiMention {
@@ -6973,7 +6886,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(!base_letter.is_empty())]
     #[ensures(true)]
     fn resolve_letter_target(&self, base_letter: &str) -> Option<SumtiNodeId> {
-        self.letter_sumti_mentions
+        self.scope
+            .letter_sumti_mentions
             .get(base_letter)
             .and_then(|mentions| mentions.last())
             .map(|mention| mention.target)
@@ -7019,7 +6933,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 if let Some(target) = subscript
                     .unwrap_or(1)
                     .checked_sub(1)
-                    .and_then(|index| self.relative_heads.iter().rev().nth(index).copied())
+                    .and_then(|index| self.scope.relative_heads.iter().rev().nth(index).copied())
                 {
                     self.add_edge(
                         ReferenceKind::Keha,
@@ -7036,7 +6950,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(recency_index > 0)]
     #[ensures(true)]
     fn predicate_mention_target_by_recency(&self, recency_index: usize) -> Option<RawSyntaxNodeId> {
-        self.predicate_mentions
+        self.scope
+            .predicate_mentions
             .iter()
             .rev()
             .nth(recency_index - 1)
@@ -7073,7 +6988,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             return None;
         }
         let source_position = self.sumti_mention_position(source);
-        self.sumti_mentions
+        self.scope
+            .sumti_mentions
             .iter()
             .filter(|mention| mention.available_to_ri && mention.position < source_position)
             .rev()
@@ -7111,7 +7027,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 let target = subscript
                     .unwrap_or(1)
                     .checked_sub(1)
-                    .and_then(|index| self.abstraction_stack.iter().rev().nth(index).copied())
+                    .and_then(|index| {
+                        self.scope
+                            .abstraction_stack
+                            .iter()
+                            .rev()
+                            .nth(index)
+                            .copied()
+                    })
                     .map(target_resolved_node)
                     .unwrap_or_else(|| target_unresolved("ce'u is outside an abstraction"));
                 self.add_edge(
@@ -7144,7 +7067,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 let target = subscript
                     .unwrap_or(1)
                     .checked_sub(1)
-                    .and_then(|index| self.relative_heads.iter().rev().nth(index).copied())
+                    .and_then(|index| self.scope.relative_heads.iter().rev().nth(index).copied())
                     .map(|sumti| target_resolved_node(sumti.0))
                     .unwrap_or_else(|| target_unresolved("ke'a is outside a relative clause"));
                 self.add_edge(
@@ -7156,13 +7079,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 None
             }
             Cmavo::Dihe => {
-                self.pending_next_utterance_sources.push(source.0);
+                self.scope.pending_next_utterance_sources.push(source.0);
                 None
             }
             Cmavo::Dei | Cmavo::Dihu => {
                 let target_node = match cmavo {
-                    Cmavo::Dei => self.current_utterance,
-                    Cmavo::Dihu => self.utterance_history.last().copied(),
+                    Cmavo::Dei => self.scope.current_utterance,
+                    Cmavo::Dihu => self.scope.utterance_history.last().copied(),
                     _ => unreachable!("utterance arm only handles dei and di'u"),
                 };
                 let target = target_node.map(target_resolved_node).unwrap_or_else(|| {
@@ -7179,13 +7102,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             Cmavo::Voha | Cmavo::Vohe | Cmavo::Vohi | Cmavo::Voho | Cmavo::Vohu => {
                 self.pending.push(PendingReference::Reflexive {
                     source: source.0,
-                    scope: self.reflexive_scope,
+                    scope: self.scope.reflexive_scope,
                     slot: voha_slot(cmavo),
                 });
                 None
             }
             Cmavo::Da | Cmavo::De | Cmavo::Di => {
-                if let Some(target) = self.da_bindings.get(&cmavo).copied() {
+                if let Some(target) = self.scope.da_bindings.get(&cmavo).copied() {
                     self.add_edge(
                         ReferenceKind::DaSeries,
                         source.0,
@@ -7194,12 +7117,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     );
                     Some(target)
                 } else {
-                    self.da_bindings.insert(cmavo, source);
+                    self.scope.da_bindings.insert(cmavo, source);
                     None
                 }
             }
             _ => {
-                if let Some(target) = self.koha_bindings.get(&cmavo).copied() {
+                if let Some(target) = self.scope.koha_bindings.get(&cmavo).copied() {
                     self.add_edge(
                         ReferenceKind::Koha,
                         source.0,
@@ -7225,7 +7148,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         };
         // An enclosing bridi can already have a CEI name. It is still
         // being defined and cannot supply a completed row to itself.
-        if self.predicate_stack.contains(&target) {
+        if self.scope.predicate_stack.contains(&target) {
             return;
         }
         self.placement.bindings.insert(*use_frame, *row);
@@ -7517,6 +7440,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             }
             Cmavo::Nei => {
                 let target = self
+                    .scope
                     .discourse_predicate_stack
                     .last()
                     .copied()
@@ -7531,6 +7455,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             }
             Cmavo::Noha => {
                 let target = self
+                    .scope
                     .predicate_stack
                     .iter()
                     .rev()
@@ -7548,7 +7473,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 );
             }
             Cmavo::Buha | Cmavo::Buhe | Cmavo::Buhi => {
-                if let Some(target) = self.selbri_variable_bindings.get(&cmavo).copied() {
+                if let Some(target) = self.scope.selbri_variable_bindings.get(&cmavo).copied() {
                     self.add_edge(
                         ReferenceKind::BrodaSeries,
                         source,
@@ -7557,7 +7482,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     );
                 }
                 if let Some(label) = CeiLabel::from_buha_cmavo(cmavo)
-                    && let Some(target) = self.cei_bindings.get(&label).copied()
+                    && let Some(target) = self.scope.cei_bindings.get(&label).copied()
                 {
                     self.bind_row(base, target);
                     self.add_edge(
@@ -7580,7 +7505,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         source: RawSyntaxNodeId,
         label: CeiLabel,
     ) {
-        if let Some(target) = self.cei_bindings.get(&label).copied() {
+        if let Some(target) = self.scope.cei_bindings.get(&label).copied() {
             self.bind_row(base, target);
             self.add_edge(
                 ReferenceKind::BrodaSeries,
@@ -7689,7 +7614,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_text(&mut self, node: &'tree GeneratedTextSyntax) {
-        let outer = self.reflexive_scope;
+        let outer = self.scope.reflexive_scope;
         self.begin_sentence();
         for free_modifier in &node.leading_free_modifiers {
             self.walk_node(free_modifier);
@@ -7703,13 +7628,13 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
-        self.reflexive_scope = outer;
+        self.scope.reflexive_scope = outer;
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn walk_text_body(&mut self, node: &'tree generated::TextBodySyntax) {
-        let outer = self.reflexive_scope;
+        let outer = self.scope.reflexive_scope;
         for statement in &node.leading_i_statements {
             self.begin_sentence();
             for free_modifier in &statement.free_modifiers {
@@ -7719,7 +7644,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
-        self.reflexive_scope = outer;
+        self.scope.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -7793,8 +7718,8 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
                 self.visit_statement(&statement.0);
             }
             generated::StatementOrFragmentSyntax::FragmentStatement(fragment) => {
-                if matches!(self.reflexive_scope, ReflexiveScope::Leading(_)) {
-                    self.reflexive_scope = ReflexiveScope::Fragment;
+                if matches!(self.scope.reflexive_scope, ReflexiveScope::Leading(_)) {
+                    self.scope.reflexive_scope = ReflexiveScope::Fragment;
                 }
                 self.walk_node(fragment);
             }
@@ -7863,7 +7788,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     fn walk_bridi_statement(&mut self, node: &'tree generated::BridiStatementSyntax) {
         let outer = self.enter_sentence(BridiNodeId(self.raw_for_node(&node.0)));
         self.visit_predicate(&node.0);
-        self.reflexive_scope = outer;
+        self.scope.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -8083,14 +8008,19 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
-        let outer = self.reflexive_scope;
-        if matches!(
+        // A remark can refer out, but cannot publish names or advance
+        // the surrounding conversation (CLL §19.12).
+        let outside = matches!(
             node,
             generated::FreeModifierSyntax::SeiFreeModifier(_)
                 | generated::FreeModifierSyntax::ParentheticalText(_)
-        ) {
-            self.reflexive_scope = ReflexiveScope::Parenthetical;
-        }
+        )
+        .then(|| {
+            let outer = self.scope.clone();
+            self.scope.pending_next_utterance_sources.clear();
+            self.scope.reflexive_scope = ReflexiveScope::Parenthetical;
+            outer
+        });
         match node {
             generated::FreeModifierSyntax::SeiFreeModifier(free_modifier) => {
                 for term in &free_modifier.terms {
@@ -8130,7 +8060,10 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
             generated::FreeModifierSyntax::TextReplacementFreeModifier(_)
             | generated::FreeModifierSyntax::MaiFreeModifier(_) => {}
         }
-        self.reflexive_scope = outer;
+        if let Some(outer) = outside {
+            self.flush_unresolved_pending_next_utterance_sources();
+            self.scope = outer;
+        }
     }
 
     #[requires(true)]
@@ -9505,6 +9438,62 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn remarks_and_quotes_keep_their_own_names_and_mentions() {
+        for (input, word, expected) in [
+            (
+                "lo gerku cu klama .i to lo mlatu cu klama toi ri tavla",
+                "ri",
+                "lo gerku",
+            ),
+            (
+                "lo gerku cu klama .i sei lo mlatu cu klama se'u ri tavla",
+                "ri",
+                "lo gerku",
+            ),
+            (
+                "ko'a goi le gerku cu klama .i to ko'a goi le mlatu cu klama toi ko'a tavla",
+                "ko'a",
+                "le gerku",
+            ),
+            (
+                "ko'a goi le gerku cu klama .i to ko'a tavla toi mi cadzu",
+                "ko'a",
+                "le gerku",
+            ),
+            (
+                "ko'a goi le gerku cu klama .i mi cusku lu ko'a tavla li'u",
+                "ko'a",
+                "",
+            ),
+            (
+                "mi cusku lu lo gerku cu klama .i mi cusku lu ri tavla li'u li'u",
+                "ri",
+                "",
+            ),
+            (
+                "mi cusku lu lo gerku cu klama li'u .i do cusku lu ri tavla li'u",
+                "ri",
+                "lo gerku",
+            ),
+        ] {
+            let p = places_for(input);
+            let source = input.rfind(word).unwrap();
+            let target = p.references.iter().find_map(|edge| match &edge.target {
+                FixtureReferenceTarget::ResolvedNode { node }
+                    if edge.source.offset == source
+                        && matches!(edge.kind, ReferenceKind::Koha | ReferenceKind::Ri) =>
+                {
+                    Some(&input[node.offset..node.offset + node.length])
+                }
+                _ => None,
+            });
+            assert_eq!(target.unwrap_or(""), expected, "{input}");
+        }
     }
 
     #[test]
