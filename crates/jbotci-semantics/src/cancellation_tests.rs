@@ -23,6 +23,7 @@ fn cancellation_drops_reference_analysis_instead_of_returning_it() {
     let parse = parse_syntax_tree(&words).expect("the repeated sentence is valid syntax");
     let analysis = analyze_generated_references(
         parse.parse_tree.as_ref(),
+        Default::default(),
         &jbotci_interrupt::CancellationToken::never(),
     )
     .expect("clear flag analyzes");
@@ -30,8 +31,12 @@ fn cancellation_drops_reference_analysis_instead_of_returning_it() {
 
     let source = CancellationSource::new();
     source.cancel();
-    let error = analyze_generated_references(parse.parse_tree.as_ref(), &source.token())
-        .expect_err("a set flag must not return an analysis");
+    let error = analyze_generated_references(
+        parse.parse_tree.as_ref(),
+        Default::default(),
+        &source.token(),
+    )
+    .expect_err("a set flag must not return an analysis");
     assert!(matches!(error, ReferenceAnalysisError::Interrupted));
 }
 
@@ -44,7 +49,7 @@ fn a_late_trip_stops_inside_reference_analysis() {
     let parse = parse_syntax_tree(&words).expect("syntax");
     let tree = parse.parse_tree.as_ref();
     let analysis = assert_exit_check(
-        |token| analyze_generated_references(tree, token),
+        |token| analyze_generated_references(tree, Default::default(), token),
         |error| matches!(error, ReferenceAnalysisError::Interrupted),
     );
     assert!(analysis.syntax_index.node_count() > 0);
@@ -83,7 +88,7 @@ fn a_stage_trigger_stops_inside_each_reference_builder() {
         } else {
             observer.arm_at_first_work(&source, stage);
         }
-        let stopped = analyze_generated_references(tree, &token);
+        let stopped = analyze_generated_references(tree, Default::default(), &token);
         assert!(observer.trigger_fired(), "{stage:?} trigger must fire");
         assert!(
             observer.work_saw(stage, &token),

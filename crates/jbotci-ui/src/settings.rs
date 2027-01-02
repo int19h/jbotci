@@ -668,6 +668,15 @@ pub(super) fn builtin_dialect_editor_view(
                     }
                 }),
             ),
+            jbotci_dialect::DialectFeature::all()
+                .iter()
+                .find(|feature| feature.name() == name)
+                .map_or_else(page_find_empty, |feature| {
+                    page_find_wrap(
+                        page_find_text(feature.description()),
+                        |children| rsx! {p { {children} }},
+                    )
+                }),
             settings_dialect_validation_view(None),
         ]),
         |children| {

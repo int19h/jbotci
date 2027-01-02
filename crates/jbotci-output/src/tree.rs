@@ -273,7 +273,11 @@ pub fn pretty_generated_model_tree_with_limit(
         )?;
     }
     let reference_analysis = if options.show_refs {
-        Some(reference_analysis_for_tree(tree, cancellation)?)
+        Some(reference_analysis_for_tree(
+            tree,
+            options.features,
+            cancellation,
+        )?)
     } else {
         None
     };
@@ -345,7 +349,8 @@ pub fn generated_reference_display<'tree>(
     stem_spelling: &ReferenceStemSpelling<'_>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GeneratedReferenceDisplay<'tree>, OutputError> {
-    let reference_analysis = reference_analysis_for_tree(generated_tree, cancellation)?;
+    let reference_analysis =
+        reference_analysis_for_tree(generated_tree, options.features, cancellation)?;
     let generated_value = projected_generated_syntax_tree_value_with_index(
         generated_tree,
         source,
@@ -373,9 +378,10 @@ pub fn generated_reference_display<'tree>(
 #[ensures(ret.as_ref().is_ok_and(|analysis| analysis.syntax_index.node_count() > 0) || ret.is_err())]
 fn reference_analysis_for_tree<'tree>(
     tree: &'tree GeneratedTextSyntax,
+    features: jbotci_dialect::DialectFeatureSet,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GeneratedReferenceAnalysis<'tree>, OutputError> {
-    GeneratedReferenceAnalysis::analyze(tree, cancellation).map_err(|error| {
+    GeneratedReferenceAnalysis::analyze(tree, features, cancellation).map_err(|error| {
         if matches!(
             error,
             jbotci_semantics::references::ReferenceAnalysisError::Interrupted

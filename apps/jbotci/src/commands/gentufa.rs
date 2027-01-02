@@ -260,13 +260,13 @@ fn render_gentufa(
     // but the warnings must still reach stderr just like on the recovered path.
     // Both arms fold their syntax diagnostics into the same accumulator, seeded
     // with the morphology diagnostics.
-    let generated_model = match parse.into_data() {
+    let (generated_model, features) = match parse.into_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
             let parsed = parse.into_data();
             diagnostics.extend(parsed.warnings.iter().map(|warning| {
                 warning.to_indexed_diagnostic(Some(SourceId(source_label.clone())), &source)
             }));
-            parsed.parse_tree
+            (parsed.parse_tree, parsed.features)
         }
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
             let output = render_recovered_gentufa_output(
@@ -370,6 +370,7 @@ fn render_gentufa(
             .map_err(|_| interruptible_output_error(jbotci_output::OutputError::Interrupted))?;
             let layout = generated_model_gentufa_blocks_projection(
                 &generated_model,
+                features,
                 &surface,
                 words.as_slice(),
                 &options,
@@ -429,6 +430,7 @@ fn render_gentufa(
         }
         GentufaFormat::Tree => {
             let tree_options = TreeRenderOptions {
+                features,
                 color: color_policy.stdout,
                 indent: input.indent.unwrap_or_default(),
                 phonemes: phoneme_options,
@@ -569,6 +571,7 @@ fn render_recovered_gentufa_output(
                 recovered,
                 source,
                 TreeRenderOptions {
+                    features: Default::default(),
                     color,
                     indent: input.indent.unwrap_or_default(),
                     phonemes,
@@ -749,6 +752,7 @@ mod tests {
                 .expect("an uncancelled surface");
                 generated_model_gentufa_blocks_projection(
                     &parse.parse_tree,
+                    parse.features,
                     &surface,
                     &words,
                     &options,

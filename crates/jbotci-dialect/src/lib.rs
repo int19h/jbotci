@@ -78,6 +78,8 @@ macro_rules! define_dialect_features {
 }
 
 define_dialect_features! {
+    BeKeepsPlaceNumbers => "be-keeps-place-numbers",
+        "Keep the place numbers after be or bei. In klama be ta be'o fe ti, fe gives a second destination. Without fe, ti skips the destination and gives the starting point.",
     Cbm => "cbm",
         "With cbm, a cmevla (name word) can serve as a relation word.",
     CaseInsensitive => "case-insensitive",
@@ -1103,6 +1105,7 @@ static BUILTIN_DIALECT_BY_NAME: ProcessTable<BTreeMap<&'static str, &'static Bui
 fn builtin_dialect_sources() -> Vec<(&'static str, &'static str)> {
     vec![
         ("cbm", "(+CBM)"),
+        ("be-keeps-place-numbers", "(+BE-KEEPS-PLACE-NUMBERS)"),
         ("case-insensitive", "(+CASE-INSENSITIVE)"),
         ("jboponei", "((po ↦ lo su'u) (nei ↦ kei))"),
         (

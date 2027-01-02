@@ -6709,6 +6709,7 @@ pub(crate) fn parse_generated_model_syntax_entry_attempt(
             &mut warnings,
         );
         new!(SyntaxParse {
+            features: jbotci_dialect::DialectFeatureSet::from_features(&options.dialect.features),
             parse_tree: Box::new(parsed.text),
             warnings,
         })
@@ -7030,6 +7031,9 @@ fn valid_syntax_recovery_attempt(
     SyntaxRecoveryParseAttempt {
         result: new!(SyntaxRecoveryParse::Valid {
             parse: new!(SyntaxParse {
+                features: jbotci_dialect::DialectFeatureSet::from_features(
+                    &options.dialect.features
+                ),
                 parse_tree: Box::new(parsed.text),
                 warnings,
             }),

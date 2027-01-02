@@ -3402,6 +3402,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "fixture reference targets are serialization projections of ReferenceTarget values",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:PendingReference::Project",
+        "The frame ID identifies a use. Only the completed binding table can tell whether it has a saved row.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PendingReference::Ready",
+        "The builder queues the typed edge unchanged until it can assign an ID in source order.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PendingReference::Reflexive",
+        "voha_slot maps the five reflexive forms to places 1 to 5. A fragment can lack a frame.",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:PendingReference::Selection",
+        "The syntax index relates the description to its selbri. The two node IDs alone cannot establish that relation.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:PlaceFramePropagation::Co",
         "frame ids are validated through PlaceAnalysis lookup APIs",
     ),
