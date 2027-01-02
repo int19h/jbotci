@@ -6710,7 +6710,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         };
         // An enclosing bridi can already have a CEI name. It is still
         // being defined and cannot supply a completed row to itself.
-        if row >= use_frame {
+        if self.predicate_stack.contains(&target) {
             return;
         }
         self.bindings.insert(*use_frame, *row);
@@ -10236,6 +10236,38 @@ mod tests {
             routes.iter().map(|r| r.place.get()).collect::<Vec<_>>(),
             [3, 2]
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn leading_descriptions_finish_before_the_first_cei_use() {
+        for (input, expected) in [
+            (
+                "lo se dunda be mi be'o cei broda ku cu broda do .i ti broda ko'a",
+                vec![2, 3, 2, 3],
+            ),
+            (
+                "lo se dunda be mi be'o cei broda ku cu melbi gi'e broda do",
+                vec![2, 3],
+            ),
+            ("lo klama be ta be'o cei broda ku cu broda ti", vec![1, 3]),
+            ("lo klama be ta be'o cei bu'a ku cu bu'a ti", vec![1, 3]),
+            ("mi klama cei broda gi'e broda do", vec![]),
+        ] {
+            let p = places_for(input);
+            let mut actual = p
+                .assignments
+                .iter()
+                .filter_map(|a| Some((a.sumti.offset, a.projection?.place.get())))
+                .collect::<Vec<_>>();
+            actual.sort();
+            assert_eq!(
+                actual.into_iter().map(|a| a.1).collect::<Vec<_>>(),
+                expected,
+                "{input}"
+            );
+        }
     }
 
     #[test]
