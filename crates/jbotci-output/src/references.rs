@@ -245,8 +245,8 @@ impl ReferenceDisplayModel {
     where
         A: ReferenceAnalysisView<'tree>,
     {
-        let visible_words = visible_word_texts(tree);
-        let words = syntax_words(tree);
+        let mut visible_words = HashSet::new();
+        let words = syntax_words(tree, &mut visible_words);
         let sources = reference_sources(analysis, &words);
         let source_names = source_names(&sources, &visible_words, stem_spelling);
         let mut model = Self {
@@ -364,7 +364,7 @@ impl ReferenceDisplayModel {
     fn add_discourse_annotations<'tree, A>(
         &mut self,
         analysis: &A,
-        words: &HashMap<RawSyntaxNodeId, Option<ReferenceLabelWord>>,
+        words: &HashMap<RawSyntaxNodeId, Option<&TreeValue>>,
         source_names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
     ) where
         A: ReferenceAnalysisView<'tree>,
@@ -585,7 +585,7 @@ fn extend_unique_rich_annotations(
 #[ensures(ret.windows(2).all(|pair| pair[0].preorder < pair[1].preorder))]
 fn reference_sources<'tree, A>(
     analysis: &A,
-    words: &HashMap<RawSyntaxNodeId, Option<ReferenceLabelWord>>,
+    words: &HashMap<RawSyntaxNodeId, Option<&TreeValue>>,
 ) -> Vec<ReferenceSource>
 where
     A: ReferenceAnalysisView<'tree>,
@@ -611,8 +611,16 @@ where
         let is_pro_cmavo = edge.kind != ReferenceKind::BrodaSeries
             && words
                 .get(&edge.source)
-                .and_then(Option::as_ref)
-                .is_some_and(|word| word.kind == WordKind::Cmavo);
+                .and_then(|word| *word)
+                .is_some_and(|word| {
+                    matches!(
+                        word,
+                        TreeValue::Word {
+                            constructor: "Cmavo",
+                            ..
+                        }
+                    )
+                });
         nodes
             .entry(edge.source)
             .and_modify(|pro_cmavo| *pro_cmavo |= is_pro_cmavo)
@@ -621,7 +629,7 @@ where
     let mut sources = nodes
         .into_iter()
         .filter_map(|(node, pro_cmavo)| {
-            let word = words.get(&node)?.clone()?;
+            let word = tree_word_label(words.get(&node)?.as_ref()?)?;
             let preorder = analysis
                 .syntax_index()
                 .metadata(node)
@@ -928,7 +936,7 @@ fn displayed_place_frame_source_from_names(
 #[ensures(true)]
 fn displayed_place_frame_source_in_tree(
     frame: &SelbriPlaceFrame,
-    words: &HashMap<RawSyntaxNodeId, Option<ReferenceLabelWord>>,
+    words: &HashMap<RawSyntaxNodeId, Option<&TreeValue>>,
 ) -> Option<RawSyntaxNodeId> {
     displayed_place_frame_candidates(frame)
         .find(|node| words.get(node).is_some_and(Option::is_some))
@@ -1351,98 +1359,63 @@ fn word_label_for_word(word: &Word, options: TreeRenderOptions) -> ReferenceLabe
     })
 }
 
+// Visit in reverse parent-first order. A word replaces a later occurrence;
+// an occurrence without a word only records that the ID exists.
 #[requires(true)]
 #[ensures(true)]
-fn visible_word_texts(tree: &TreeValue) -> HashSet<String> {
-    let mut words = HashSet::new();
-    collect_visible_word_texts(tree, &mut words);
-    words
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn collect_visible_word_texts(tree: &TreeValue, words: &mut HashSet<String>) {
-    match tree {
-        TreeValue::Node(node) => {
-            for entry in &node.entries {
-                collect_visible_word_texts(&entry.value, words);
-            }
-        }
-        TreeValue::Collection(items) => {
-            for item in items {
-                collect_visible_word_texts(item, words);
-            }
-        }
-        TreeValue::Syntax { value, .. } => collect_visible_word_texts(value, words),
-        TreeValue::Word { phonemes, .. } => {
-            words.insert(phonemes.clone());
-        }
-        TreeValue::Verbatim { .. }
-        | TreeValue::Error { .. }
-        | TreeValue::Text(_)
-        | TreeValue::Phonemes(_)
-        | TreeValue::Span { .. } => {}
-    }
-}
-
-// The first occurrence with a word wins in parent-first tree order. An
-// occurrence without a word does not hide a later occurrence with a word.
-#[requires(true)]
-#[ensures(true)]
-fn syntax_words(tree: &TreeValue) -> HashMap<RawSyntaxNodeId, Option<ReferenceLabelWord>> {
+fn syntax_words<'a>(
+    tree: &'a TreeValue,
+    visible: &mut HashSet<String>,
+) -> HashMap<RawSyntaxNodeId, Option<&'a TreeValue>> {
     let mut entries = HashMap::new();
-    let mut order = 0;
-    collect_syntax_words(tree, &mut entries, &mut order);
+    collect_syntax_words(tree, &mut entries, visible);
     entries
-        .into_iter()
-        .map(|(id, (_, word))| (id, word.and_then(tree_word_label)))
-        .collect()
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn collect_syntax_words<'a>(
     tree: &'a TreeValue,
-    entries: &mut HashMap<RawSyntaxNodeId, (usize, Option<&'a TreeValue>)>,
-    order: &mut usize,
+    entries: &mut HashMap<RawSyntaxNodeId, Option<&'a TreeValue>>,
+    visible: &mut HashSet<String>,
 ) -> Option<&'a TreeValue> {
     jbotci_tree::with_tree_stack(|| match tree {
         TreeValue::Syntax { syntax_ids, value } => {
-            let current = *order;
-            *order += 1;
-            let word = collect_syntax_words(value, entries, order);
+            let word = collect_syntax_words(value, entries, visible);
             for id in syntax_ids {
-                let entry = entries.entry(*id).or_insert((current, None));
-                if word.is_some() && (entry.1.is_none() || current < entry.0) {
-                    *entry = (current, word);
+                if word.is_some() {
+                    entries.insert(*id, word);
+                } else {
+                    entries.entry(*id).or_insert(None);
                 }
             }
             word
         }
         TreeValue::Node(node) => {
             let mut first = None;
-            for entry in &node.entries {
-                let word = collect_syntax_words(&entry.value, entries, order);
-                if first.is_none() {
-                    first = word;
+            for entry in node.entries.iter().rev() {
+                if let Some(word) = collect_syntax_words(&entry.value, entries, visible) {
+                    first = Some(word);
                 }
             }
             first
         }
         TreeValue::Collection(items) => {
             let mut first = None;
-            for item in items {
-                let word = collect_syntax_words(item, entries, order);
-                if first.is_none() {
-                    first = word;
+            for item in items.iter().rev() {
+                if let Some(word) = collect_syntax_words(item, entries, visible) {
+                    first = Some(word);
                 }
             }
             first
         }
-        TreeValue::Word { constructor, .. }
-            if word_kind_from_constructor(constructor).is_some() =>
-        {
-            Some(tree)
+        TreeValue::Word {
+            constructor,
+            phonemes,
+            ..
+        } => {
+            visible.insert(phonemes.clone());
+            word_kind_from_constructor(constructor).map(|_| tree)
         }
         _ => None,
     })
@@ -1522,10 +1495,13 @@ mod tests {
                 TreeValue::Collection(vec![word("blanu"), syntax(3, word("mlatu"))]),
             ),
         ]);
-        let index = syntax_words(&tree);
+        let index = syntax_words(&tree, &mut HashSet::new());
         for id in 1..=4 {
             let id = RawSyntaxNodeId(id);
-            assert_eq!(index.get(&id).cloned().flatten(), old_word(&tree, id));
+            assert_eq!(
+                index.get(&id).copied().flatten().and_then(tree_word_label),
+                old_word(&tree, id)
+            );
             assert_eq!(index.contains_key(&id), id.0 <= 3);
         }
     }
