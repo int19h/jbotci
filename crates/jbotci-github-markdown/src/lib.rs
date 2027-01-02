@@ -508,6 +508,7 @@ fn write_github_inline(output: &mut impl fmt::Write, text: &str) -> fmt::Result 
             match character {
                 '&' => output.write_str("&amp;")?,
                 '>' => output.write_str("&gt;")?,
+                '|' => output.write_str("&#124;")?,
                 _ => output.write_char(character)?,
             }
         }
@@ -579,6 +580,9 @@ fn next_http_address(text: &str) -> Option<(usize, usize)> {
         let (opening, mut closing) = url[..end].bytes().fold((0, 0), |(a, b), c| {
             (a + usize::from(c == b'('), b + usize::from(c == b')'))
         });
+        if start > 0 && bytes[start - 1] == b'"' && url[..end].ends_with("\">") {
+            end -= 1;
+        }
         while end > prefix {
             match url.as_bytes()[end - 1] {
                 b')' if closing > opening => {
@@ -895,6 +899,11 @@ mod tests {
             (
                 "window.location.replace('https://mw.lojban.org');",
                 "window.location.replace\\('<https://mw.lojban.org>'\\);",
+            ),
+            ("https://foo.com/a|b", "<https://foo.com/a&#124;b>"),
+            (
+                "roi<a href=\"https://example.invalid\">",
+                "roi\\<a href=\"<https://example.invalid>\"\\>",
             ),
             ("https://foo.com.", "<https://foo.com>."),
             ("https://例え.テスト/a_b", "<https://例え.テスト/a_b>"),
