@@ -1630,7 +1630,8 @@ fn full_history_matches_the_forced_full_reference_schedule() {
 
     actual.compare(&expected).expect("the full histories match");
     // da'o, fu'e, and fu'o are leading indicator terminals, so this input records six more events.
-    assert_eq!(actual.full_events.len(), 19_924);
+    // Leading CMEVLA attempts add fourteen terminal events across the recovery schedule.
+    assert_eq!(actual.full_events.len(), 19_938);
     assert!(!actual.errors.is_empty());
 
     assert_history_hit(&actual, 6, HistoryOutcome::Failure, "free_modifier", 4, 1);
@@ -1673,7 +1674,7 @@ fn full_history_matches_the_forced_full_reference_schedule() {
     dropped.full_events.pop();
     assert_eq!(
         dropped.compare(&expected).unwrap_err(),
-        "full event lengths differ: expected 19924, got 19923"
+        "full event lengths differ: expected 19938, got 19937"
     );
 
     let mut changed_directive = actual.clone();
