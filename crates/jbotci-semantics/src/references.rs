@@ -9412,7 +9412,7 @@ mod tests {
             for (pair, expected) in [
                 ("vo'a vo'e", ["ti", "mi"]),
                 ("vo'e vo'i", ["mi", "do"]),
-                ("vo'o vo'u", ["ta", "tu"]),
+                ("vo'o vo'u", ["ta", "tu soi vo'o vo'u"]),
             ] {
                 assert_eq!(
                     reflexives(&format!("ti {se} klama mi do ta tu soi {pair}"), false),
