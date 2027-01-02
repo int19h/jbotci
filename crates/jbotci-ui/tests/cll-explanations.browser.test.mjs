@@ -1,4 +1,4 @@
-// Serve the web build and set JBOTCI_TEST_URL. For the marked-book sample,
+// Serve the web build and set JBOTCI_TEST_URL. For the marked book,
 // also set JBOTCI_TEST_EXPECT_CLL_MARKS=1 and JBOTCI_TEST_SCREENSHOTS.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -28,6 +28,9 @@ async function checkLinks(card) {
     assert.match(await link.innerText(), /^CLL [0-9]+\.[0-9]+/);
     assert.match(await link.getAttribute("href"), /\/cukta\/section\//);
     assert.equal(await link.locator("a").count(), 0, "a title must not contain a link");
+    if (await link.evaluate(() => matchMedia("(pointer: coarse)").matches)) {
+      assert.ok((await link.boundingBox()).height >= 24, "touch target is at least 24 pixels high");
+    }
   }
   assert.equal(await card.locator(":scope > .dictionary-cll-links").count(), (await links.count()) ? 1 : 0);
   return links;
@@ -41,7 +44,7 @@ test("dictionary section links fit and navigate", { skip: !baseUrl }, async (t) 
     const context = await instance.newContext({ viewport: { width, height: 844 }, colorScheme, hasTouch: width === 390 });
     try {
       const page = await context.newPage();
-      for (const [word, expected] of [["broda", 1], ["ko'a", 3], ["jai", 8]]) {
+      for (const [word, expected] of [["broda", 1], ["jai", 3], ["lo", 6], ["nai", 8], ["zo'e", 2], ["semau", 2], ["denpa bu", 1]]) {
         await page.goto(new URL(`${basePath}/vlacku/${encodeURIComponent(word)}`, baseUrl).href);
         const card = page.locator(".dictionary-results .result-card").first();
         await card.waitFor(WAIT);
@@ -75,12 +78,12 @@ test("dotted and spaced headwords keep their own links", { skip: !baseUrl }, asy
   const context = await instance.newContext({ viewport: { width: 390, height: 844 } });
   try {
     const page = await context.newPage();
-    for (const word of [".abu", ".ije", "denpa bu", "zo'e", "co'e"]) {
+    for (const [word, count] of [[".abu", 4], [".ije", 3], ["denpa bu", 1], ["zo'e", 2], ["co'e", 2]]) {
       await page.goto(new URL(`${basePath}/vlacku/${encodeURIComponent(word)}`, baseUrl).href);
       const card = page.locator(".dictionary-results .result-card").first();
       await card.waitFor(WAIT);
       const links = await checkLinks(card);
-      if (marked) assert.equal(await links.count(), 1, word);
+      if (marked) assert.equal(await links.count(), count, word);
       if (unmarked) assert.equal(await links.count(), 0, word);
       if (marked && ["zo'e", "co'e"].includes(word)) {
         assert.match(await links.first().innerText(), /^CLL 7\.7: Indefinite pro-sumti and pro-bridi:/);
@@ -95,15 +98,15 @@ test("word cards show the same section links", { skip: !baseUrl }, async (t) => 
   t.after(() => instance.close());
   if (screenshots) await mkdir(screenshots, { recursive: true });
   for (const width of [390, 1200]) for (const colorScheme of ["light", "dark"]) {
-    const context = await instance.newContext({ viewport: { width, height: 844 }, colorScheme });
+    const context = await instance.newContext({ viewport: { width, height: 844 }, colorScheme, hasTouch: width === 390 });
     try {
       const page = await context.newPage();
       const url = new URL(`${basePath}/gentufa`, baseUrl);
-      url.search = new URLSearchParams({ text: "ko'a jai broda", dialect: "()", output: "plain" });
+      url.search = new URLSearchParams({ text: "broda jai lo nai zo'e semau", dialect: "()", output: "plain" });
       await page.goto(url.href);
       await page.locator("#gentufa-text-output").waitFor(WAIT);
       await page.evaluate(() => document.fonts.ready);
-      for (const [word, expected] of [["broda", 1], ["ko'a", 3], ["jai", 8]]) {
+      for (const [word, expected] of [["broda", 1], ["jai", 3], ["lo", 6], ["nai", 8], ["zo'e", 2], ["semau", 2]]) {
         const destination = encodeURIComponent(word).replaceAll("'", "%27");
         const trigger = page.locator(`#gentufa-text-output .bracket-word-link[href$="/vlacku/${destination}"]`).first();
         await trigger.hover();
@@ -117,12 +120,18 @@ test("word cards show the same section links", { skip: !baseUrl }, async (t) => 
         if (screenshots) await page.screenshot({ path: join(screenshots, `word-card-${word.replace("'", "h")}-${width}-${colorScheme}.png`) });
         const rect = await card.boundingBox();
         assert.ok(rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= 844, word);
+        if (width === 390 && ["lo", "nai"].includes(word)) {
+          const definition = card.locator(":scope > .tooltip-copy").first();
+          assert.ok(await definition.isVisible(), `${word} definition is visible`);
+          const bounds = await definition.boundingBox();
+          assert.ok(bounds.y >= rect.y && bounds.y + bounds.height <= rect.y + rect.height, `${word} definition remains in the card`);
+        }
         if (await links.count()) {
           await links.last().scrollIntoViewIfNeeded();
           const last = await links.last().boundingBox();
           const frame = await card.boundingBox();
           assert.ok(last.y >= frame.y - 1 && last.y + last.height <= frame.y + frame.height + 1, `last link in ${word}`);
-          if (screenshots && expected === 8) await page.screenshot({ path: join(screenshots, `word-card-jai-${width}-${colorScheme}-last.png`) });
+          if (screenshots && expected === 8) await page.screenshot({ path: join(screenshots, `word-card-nai-${width}-${colorScheme}-last.png`) });
         }
       }
     } finally { await context.close(); }
@@ -175,8 +184,7 @@ test("a component card shows its own section links", { skip: !baseUrl }, async (
     await card.waitFor(WAIT);
     await page.waitForFunction(() => document.getElementById("reference-tooltip-overlay")?.hasAttribute("data-jbotci-position-ready"), null, WAIT);
     const links = await checkLinks(card);
-    if (marked) assert.equal(await links.count(), 1);
-    if (unmarked) assert.equal(await links.count(), 0);
+    if (marked || unmarked) assert.equal(await links.count(), 0);
     if (screenshots) await page.screenshot({ path: join(screenshots, "reference-component-touch.png") });
     if (await links.count()) {
       const href = await links.first().getAttribute("href");
