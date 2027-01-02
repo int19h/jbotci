@@ -1381,13 +1381,29 @@ fn record_recovery(
     force_full: bool,
     full_attempt_limit: Option<usize>,
 ) -> HistoryStream {
+    record_recovery_with_options(
+        source,
+        &ParseOptions::default().with_error_context_depth(8),
+        force_full,
+        full_attempt_limit,
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn record_recovery_with_options(
+    source: &str,
+    options: &ParseOptions,
+    force_full: bool,
+    full_attempt_limit: Option<usize>,
+) -> HistoryStream {
     let scope = HistoryRunScope::new(force_full, full_attempt_limit);
     let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
     let attempt = crate::parse_syntax_entry_with_recovery_indexed(
         crate::SyntaxParseEntry::Text,
         &words,
         &jbotci_source::IndexedSource::borrowed(source),
-        &ParseOptions::default().with_error_context_depth(8),
+        options,
     );
     HISTORY.with_borrow_mut(|state| {
         state
@@ -2172,5 +2188,155 @@ fn every_design_rule_has_a_failing_control() {
             .compare(&expected)
             .unwrap_err()
             .contains("error snapshot")
+    );
+}
+
+/// The directive chains that recovery tried for the error with this number, counted from one. The
+/// order is fixed, for comparison of two schedules.
+#[requires(error_number > 0)]
+#[ensures(ret.is_sorted())]
+fn sorted_chains(stream: &HistoryStream, error_number: usize) -> Vec<String> {
+    let mut chains = stream
+        .schedule
+        .proposals
+        .iter()
+        .filter(|proposal| proposal.directives.len() == error_number)
+        .map(|proposal| {
+            let sites = proposal
+                .directives
+                .iter()
+                .map(|directive| (directive.site(), directive.natural_stop_enabled))
+                .collect::<Vec<_>>();
+            format!("{sites:?}")
+        })
+        .collect::<Vec<_>>();
+    chains.sort();
+    chains
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_each_chain_runs_once(source: &str, stream: &HistoryStream) {
+    let result = stream.schedule.final_result.as_ref();
+    let errors = result.expect("a recovered result").errors.len();
+    for error_number in 1..=errors {
+        for pair in sorted_chains(stream, error_number).windows(2) {
+            assert_ne!(pair[0], pair[1], "{source:?} runs a chain twice");
+        }
+    }
+}
+
+// Each of these texts has two errors or more, and recovery tries every final candidate for the
+// last one. Before #928, the last pass ran some rejected exact trials again. Builds with expensive
+// contracts also run the trials that the reachability filter leaves out.
+#[cfg(not(feature = "expensive_contracts"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_rejected_exact_trial_runs_once() {
+    // No attempt has the ordinal zero, so the history holds the schedule without parser events.
+    const SCHEDULE_ONLY: Option<usize> = Some(0);
+    let default = || ParseOptions::default().with_error_context_depth(8);
+    for source in [
+        "a game",
+        "so go figure",
+        "kansa djica is nice",
+        "te'o te'a vei ka'o pi'i pai",
+    ] {
+        let stream = record_recovery_with_options(source, &default(), false, SCHEDULE_ONLY);
+        assert_each_chain_runs_once(source, &stream);
+        let result = stream.schedule.final_result.as_ref();
+        let errors = result.expect("a recovered result").errors.len();
+        assert!(errors > 1, "{source:?}");
+
+        // A complete diagnostic history for each trial gives the same schedule and the same result.
+        let full = record_recovery_with_options(source, &default(), true, SCHEDULE_ONLY);
+        for error_number in 1..=errors {
+            assert_eq!(
+                sorted_chains(&full, error_number),
+                sorted_chains(&stream, error_number),
+                "{source:?}"
+            );
+        }
+        assert_eq!(full.schedule.final_result.as_ref(), result, "{source:?}");
+
+        // A trace turns the reachability filter off. The sites that the filter leaves out for the
+        // last error run in the last pass, so both schedules hold the same chains for that error.
+        let traced = default().with_trace_options(crate::TraceOptions::enabled(
+            crate::TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let traced = record_recovery_with_options(source, &traced, false, SCHEDULE_ONLY);
+        assert_each_chain_runs_once(source, &traced);
+        assert_eq!(
+            sorted_chains(&traced, errors),
+            sorted_chains(&stream, errors),
+            "{source:?}"
+        );
+        let traced = traced.schedule.final_result.expect("a recovered result");
+        assert!(
+            result.is_some_and(|result| result.tree == traced.tree),
+            "{source:?}"
+        );
+
+        for policy in [
+            crate::SyntaxRecoveryErrorPolicy::default().with_per_statement_limit(1),
+            crate::SyntaxRecoveryErrorPolicy::default().with_per_statement_limit(2),
+            crate::SyntaxRecoveryErrorPolicy::default().with_global_hard_cap(2),
+        ] {
+            let capped = ParseOptions {
+                recovery_error_policy: policy,
+                ..default()
+            };
+            let capped = record_recovery_with_options(source, &capped, false, SCHEDULE_ONLY);
+            assert_each_chain_runs_once(source, &capped);
+        }
+    }
+}
+
+// This text has one error, and no trial makes progress. The last pass needs a repaired error, so
+// it does not start, and the text still collapses (CAMXES fixture 3409).
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_text_without_a_repaired_error_has_no_last_pass() {
+    let source = "ganai la linuks cu pilno la xybylyty poi cfila gi la linuks cu fliba";
+    let stream = record_recovery(source, false, None);
+
+    assert_each_chain_runs_once(source, &stream);
+    assert!(stream.schedule.proposals.iter().all(|proposal| {
+        proposal.directives.len() == 1
+            && proposal.classification == Some(HistoryClassification::Rejected)
+    }));
+    let result = stream.schedule.final_result.expect("a recovered result");
+    assert_eq!(result.errors.len(), 1);
+}
+
+// The first candidates of `broda nai` contain a trial that succeeds only at the declared position.
+// Recovery holds this success while the other trials run. It must not ask the final selector for
+// more candidates, because one of them also succeeds and keeps less of the text. The first phase
+// also has trials that fail, so the list is not empty (review of #927).
+#[cfg(not(feature = "expensive_contracts"))]
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_held_success_wins_before_the_final_candidates() {
+    let stream = record_recovery("broda nai", false, None);
+    let schedule = &stream.schedule;
+
+    let held = schedule.saved_success.expect("a held success");
+    assert_eq!(schedule.chosen_success, Some(held));
+    assert!(
+        schedule.proposals[..held - 1]
+            .iter()
+            .any(|proposal| proposal.classification == Some(HistoryClassification::Rejected))
+    );
+    assert!(schedule.proposals[held - 1].directives[0].natural_stop_enabled);
+    let last = schedule.proposals.last().expect("a trial");
+    assert!(
+        last.directives[0].natural_stop_enabled,
+        "the exact trials of the final candidates did not start"
     );
 }
