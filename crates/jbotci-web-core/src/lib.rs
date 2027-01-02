@@ -11678,6 +11678,25 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reflexive_targets_match_in_blocks_and_tree() {
+        for (text, word, target) in [("mi klama be ta ti vo'e", "vo'e1", "ti")] {
+            let success = parse_success(text);
+            let marker = block_marker(&success, target, ReferenceMarkerRole::Referent, word);
+            let key = marker.key().unwrap();
+            assert!(
+                success
+                    .tree_rows
+                    .iter()
+                    .flat_map(|row| &row.ref_markers)
+                    .any(|other| other.key().as_ref() == Some(&key)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reference_labels_match_cli_tree_model_for_anaphora() {
         let success = parse_success("mi klama le zarci i do klama ri");
         let referents = tree_reference_keys(&success, ReferenceMarkerRole::Referent);

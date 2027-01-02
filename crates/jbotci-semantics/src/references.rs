@@ -4363,6 +4363,27 @@ struct FramePlace {
     slot: PlaceSlot,
 }
 
+#[derive(Debug, Default)]
+#[invariant(true)]
+struct PlaceSites {
+    nodes: Vec<RawSyntaxNodeId>,
+    empty: bool,
+    deleted: bool,
+}
+
+impl PlaceSites {
+    #[requires(true)]
+    #[ensures(true)]
+    fn target(&self) -> Option<ReferenceTarget> {
+        match self.nodes.as_slice() {
+            [one] if !self.empty && !self.deleted => Some(target_resolved_node(*one)),
+            [] if self.empty || !self.deleted => Some(target_unresolved("place value unspecified")),
+            [] => Some(target_unresolved("place deleted")),
+            _ => None,
+        }
+    }
+}
+
 #[invariant(true)]
 #[derive(Debug, Default)]
 struct SavedRoutes {
@@ -5250,17 +5271,18 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     frame,
                     slot,
                 } => {
-                    let target = frame
-                        .zip(slot)
-                        .and_then(|(frame, slot)| {
-                            self.placement.places.first_argument_for_place(frame, slot)
-                        })
-                        .map(|sumti| target_resolved_node(sumti.0))
-                        .unwrap_or_else(|| {
-                            target_unresolved(
-                                "vo'a-series place is not filled in the current bridi",
-                            )
-                        });
+                    // Read the exposed rank before conversion or linking maps it to
+                    // the dictionary (CLL §7.8 and int19h/cll#658).
+                    let target = if let Some((frame, slot)) = frame.zip(slot) {
+                        let mut sites = PlaceSites::default();
+                        self.collect_sites(FramePlace { frame, slot }, &mut sites);
+                        let Some(target) = sites.target() else {
+                            continue;
+                        };
+                        target
+                    } else {
+                        target_unresolved("vo'a-series place is not filled in the current bridi")
+                    };
                     (
                         ReferenceKind::VohaSeries,
                         source,
@@ -6454,54 +6476,41 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         ) else {
             return None;
         };
-        let mut sites = Vec::new();
-        let mut empty = false;
-        let mut deleted = false;
-        // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
+        let mut sites = PlaceSites::default();
         for place in ends {
-            let Some(&row) = self.placement.bindings.get(&place.frame) else {
-                return None;
-            };
-            self.visit_routes(
-                FramePlace {
-                    frame: row,
-                    slot: place.slot,
-                },
-                false,
-                None,
-                |pass, _, ids| {
-                    empty |= ids.is_empty();
-                    for id in ids {
-                        let assignment = &pass.placement.places.assignments[id.0];
-                        if assignment.term.is_none() && !pass.placement.reserved_links.contains(id)
-                        {
-                            continue;
-                        }
-                        let site = assignment.sumti;
-                        empty |= pass.placement.paths.conditional.contains(&site);
-                        if matches!(
-                            pass.index.node(site.0),
-                            Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
-                        ) {
-                            empty = true;
-                        } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
-                            deleted = true;
-                        } else {
-                            sites.push(site.0);
-                        }
-                    }
-                },
-            );
+            let &frame = self.placement.bindings.get(&place.frame)?;
+            self.collect_sites(FramePlace { frame, ..place }, &mut sites);
         }
-        sites.sort_by_key(|&node| self.index.metadata(node).map(|m| m.preorder));
-        sites.dedup();
-        let target = match sites.as_slice() {
-            [one] if !empty && !deleted => target_resolved_node(*one),
-            [] if empty || !deleted => target_unresolved("place value unspecified"),
-            [] => target_unresolved("place deleted"),
-            _ => return None,
-        };
-        Some(target)
+        sites.target()
+    }
+
+    // Replacements are local to each tail (CLL 7.26, 7.41 and int19h/cll#658).
+    #[requires(place.frame.0 < self.placement.places.frames.len())]
+    #[ensures(true)]
+    fn collect_sites(&mut self, place: FramePlace, sites: &mut PlaceSites) {
+        self.visit_routes(place, false, None, |pass, _, ids| {
+            sites.empty |= ids.is_empty();
+            for id in ids {
+                let assignment = &pass.placement.places.assignments[id.0];
+                if assignment.term.is_none() && !pass.placement.reserved_links.contains(id) {
+                    continue;
+                }
+                let site = assignment.sumti;
+                sites.empty |= pass.placement.paths.conditional.contains(&site);
+                if matches!(
+                    pass.index.node(site.0),
+                    Some(GeneratedSyntaxNodeRef::TaggedElidedSumtiSyntax(_))
+                ) {
+                    sites.empty = true;
+                } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
+                    sites.deleted = true;
+                } else {
+                    if !sites.nodes.contains(&site.0) {
+                        sites.nodes.push(site.0);
+                    }
+                }
+            }
+        });
     }
 
     #[requires(true)]
@@ -7333,8 +7342,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 );
             }
             Cmavo::Gohe => {
-                let target = self
-                    .predicate_mention_target_by_recency(2)
+                let prior = self.predicate_mention_target_by_recency(2);
+                if let Some(node) = prior {
+                    self.bind_row(base, node);
+                }
+                let target = prior
                     .map(target_resolved_node)
                     .unwrap_or_else(|| target_unresolved("go'e has no second-prior bridi"));
                 self.add_edge(
@@ -9292,6 +9304,86 @@ mod tests {
                     && matches!(assignment.slot, FixturePlaceSlot::Numbered { place: 2 })
             }));
         });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives(input: &str, reserved: bool) -> Vec<String> {
+        let syntax = parse_generated_syntax(input);
+        let features = if reserved {
+            jbotci_dialect::DialectFeatureSet::from_features(
+                &jbotci_dialect::parse_dialect_definition("(be-keeps-place-numbers)")
+                    .unwrap()
+                    .features,
+            )
+        } else {
+            Default::default()
+        };
+        let p = GeneratedReferenceAnalysis::analyze(&syntax, features, &CancellationToken::never())
+            .unwrap()
+            .fixture_projection();
+        p.references
+            .iter()
+            .filter(|e| e.kind == ReferenceKind::VohaSeries)
+            .map(|e| match &e.target {
+                FixtureReferenceTarget::ResolvedNode { node } => {
+                    input[node.offset..node.offset + node.length].to_owned()
+                }
+                FixtureReferenceTarget::Unresolved { reason } => reason.clone(),
+                other => panic!("{input}: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_use_exposed_ranks() {
+        for (input, expected) in [
+            ("mi klama ti vo'e", "ti"),
+            ("ti se prami mi vo'a", "ti"),
+            ("mi se ke klama be ta ke'e ti vo'e", "ti"),
+            ("mi klama be vo'e ti", "ti"),
+            ("mi klama be ta be'o je cadzu ti vo'e", "ti"),
+            ("mi klama zu'a nu'i do nu'u ti vo'e", "ti"),
+            ("mi klama be ta ti .i do go'i fi vo'e", "ti"),
+        ] {
+            assert_eq!(reflexives(input, false), [expected], "{input}");
+        }
+        for se in ["se", "te", "ve", "xe"] {
+            assert_eq!(reflexives(&format!("mi {se} klama do vo'a"), false), ["mi"]);
+            for (pair, expected) in [
+                ("vo'a vo'e", ["ti", "mi"]),
+                ("vo'e vo'i", ["mi", "do"]),
+                ("vo'o vo'u", ["ta", "tu"]),
+            ] {
+                assert_eq!(
+                    reflexives(&format!("ti {se} klama mi do ta tu soi {pair}"), false),
+                    expected
+                );
+            }
+        }
+        for reserved in [false, true] {
+            assert_eq!(
+                reflexives("mi klama be ta ti vo'e", reserved),
+                [if reserved { "ta" } else { "ti" }]
+            );
+            assert_eq!(
+                reflexives("mi se ke klama be ta ke'e ti vo'e", reserved),
+                [if reserved { "mi" } else { "ti" }]
+            );
+        }
+        for pro in ["go'e", "go'i xi re"] {
+            let input = format!("mi klama be ta ti .i do go'i .i tu {pro} ko'a");
+            assert!(
+                places_for(&input)
+                    .assignments
+                    .iter()
+                    .any(|a| a.sumti == nth_span_key(&input, "ko'a", 0)
+                        && a.projection.is_some_and(|r| r.place.get() == 3)),
+                "{input}"
+            );
+        }
     }
 
     #[requires(true)]
