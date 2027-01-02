@@ -2851,7 +2851,7 @@ fn gentufa_mekso_matches_across_cli_and_mcp() {
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_mekso_writes_exact_markdown_on_every_cli_path() {
-    let expected = b"li $`(3+4) \\times 5`$ du li $`35`$\n";
+    let expected = b"li $`(3+4) \\times 5`$ $`=`$ li $`35`$\n";
     for color in ["never", "always"] {
         let color = format!("--color={color}");
         assert_eq!(
@@ -2924,14 +2924,16 @@ fn gentufa_mekso_mathml_follows_indent_on_cli_and_mcp() {
             line(2, "<mo>×</mo>"),
             line(2, "<mn>5</mn>"),
             line(1, "</mrow>"),
-            format!("</math> du li {MATH_START}\n"),
+            format!("</math> {MATH_START}\n"),
+            line(1, "<mo>=</mo>"),
+            format!("</math> li {MATH_START}\n"),
             line(1, "<mn>35</mn>"),
             "</math>\n".to_owned(),
         ]
         .concat()
     };
     let compact = format!(
-        "li {MATH_START}<mrow><mrow><mo>(</mo><mrow><mn>3</mn><mo>+</mo><mn>4</mn></mrow><mo>)</mo></mrow><mo>×</mo><mn>5</mn></mrow></math> du li {MATH_START}<mn>35</mn></math>\n"
+        "li {MATH_START}<mrow><mrow><mo>(</mo><mrow><mn>3</mn><mo>+</mo><mn>4</mn></mrow><mo>)</mo></mrow><mo>×</mo><mn>5</mn></mrow></math> {MATH_START}<mo>=</mo></math> li {MATH_START}<mn>35</mn></math>\n"
     );
     for (indent, expected) in [
         (None, product("  ")),
