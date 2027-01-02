@@ -821,3 +821,84 @@ test("Hebrew names read right to left inside a left-to-right formula", { skip: !
     });
   }
 });
+
+for (const width of [1280, 390]) {
+  test(`${width} px: calculus formulas keep source words in their popups`, { skip: !baseUrl }, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    const text = "li ri'o xy. boi ky. vei no bi'o pa ve'o .i li ri'o vei ri'o xy. boi ky. vei no bi'o pa ve'o ve'o zy. vei no bi'o pa ve'o .i li sa'o xy. boi ky. .i li xy. sa'o ky. .i li sa'o xy. boi ky. boi re";
+    const { context, page } = await openOutput(browser, { text, output: "mekso", viewport: { width, height: 900 } });
+    t.after(() => context.close());
+    await page.waitForFunction(() => document.__jbotciMeksoController === true);
+    const formulas = page.locator("#gentufa-text-output .mekso-formula");
+    await formulas.nth(4).waitFor();
+    const find = page.locator(".page-find-input");
+    await find.fill("∫");
+    await page.waitForSelector("#gentufa-text-output mark .mekso-formula");
+    await find.fill("");
+    await page.waitForFunction(() => !document.querySelector("#gentufa-text-output mark .mekso-formula"));
+    for (const [index, sign, word] of [[0, "∫", "ri'o"], [1, "∫", "ri'o"], [2, "D", "sa'o"], [3, "D", "sa'o"], [4, "D", "sa'o"]]) {
+      const formula = formulas.nth(index);
+      assert.ok((await formula.getAttribute("aria-label")).includes(sign));
+      await formula.hover();
+      await formula.click();
+      const popup = page.locator("#gentufa-text-output .mekso-popup").nth(index);
+      await popup.waitFor();
+      const source = await popup.locator('.mekso-pane[data-mekso-tab="lojban"]').innerText();
+      assert.ok(source.includes(word), source);
+      assert.ok(source.includes("ky"), source);
+      const selected = await popup.locator('.mekso-pane[data-mekso-tab="lojban"]').evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const text = selection.toString();
+        selection.removeAllRanges();
+        return text;
+      });
+      assert.ok(selected.includes(word), selected);
+      assert.ok(selected.includes("ky"), selected);
+      const operator = popup.locator('.mekso-pane[data-mekso-tab="lojban"] [data-dictionary-tooltip-target]').filter({ hasText: word }).first();
+      const cardId = await operator.getAttribute("data-dictionary-tooltip-target");
+      await operator.hover();
+      await page.waitForFunction((id) => {
+        const card = document.getElementById(id)?.querySelector(".rich-dictionary-tooltip");
+        return !!card && card.hasAttribute("data-jbotci-position-ready") && getComputedStyle(card).visibility === "visible";
+      }, cardId);
+      if (engine === "chromium") {
+        await popup.locator('.mekso-pane[data-mekso-tab="lojban"] .mekso-copy').click();
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        assert.ok(copied.includes(word), copied);
+        assert.ok(copied.includes("ky"), copied);
+      }
+      await page.keyboard.press("Escape");
+    }
+  });
+}
+
+test("calculus keeps source words in the linear fallback", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      const box = original.call(this);
+      return this.namespaceURI === "http://www.w3.org/1998/Math/MathML" ? { ...box, height: 0 } : box;
+    };
+  });
+  const url = new URL("/gentufa", baseUrl);
+  url.search = new URLSearchParams({ text: "li ri'o xy. boi ky. vei no bi'o pa ve'o .i li sa'o xy. boi ky.", dialect: "()", output: "mekso" });
+  await page.goto(url.href);
+  const formulas = page.locator("#gentufa-text-output .mekso-formula");
+  await formulas.nth(1).waitFor({ timeout: 120000 });
+  await page.waitForFunction(() => [...document.querySelectorAll("#gentufa-text-output .mekso-formula")].every((node) => node.textContent === node.dataset.meksoLinear));
+  assert.equal(await formulas.nth(0).getAttribute("data-mekso-linear"), "∫_(0 bi'o 1)(𝑥) d𝑘");
+  assert.equal(await formulas.nth(1).getAttribute("data-mekso-linear"), "D_(𝑘)(𝑥)");
+  await formulas.first().click();
+  const source = await page.locator('#gentufa-text-output .mekso-popup').first().locator('.mekso-pane[data-mekso-tab="lojban"]').innerText();
+  assert.ok(source.includes("ri'o") && source.includes("ky"), source);
+});

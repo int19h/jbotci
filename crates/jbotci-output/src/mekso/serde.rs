@@ -145,6 +145,24 @@ fn node_record(expression: &MeksoExpr) -> Value {
                 ("words", words_to_json(words)),
             ],
         ),
+        data!(MeksoExpr::Calculus {
+            kind,
+            operator_words,
+            parameter,
+            words,
+            ..
+        }) => json(
+            "calculus",
+            [
+                (
+                    "calculus-kind",
+                    serde_json::to_value(kind).expect("calculus kind"),
+                ),
+                ("has-parameter", parameter.is_some().into()),
+                ("operator-words", words_to_json(operator_words)),
+                ("words", words_to_json(words)),
+            ],
+        ),
         data!(MeksoExpr::Sum { words, .. }) => json("sum", [("words", words_to_json(words))]),
         data!(MeksoExpr::Interval { words, .. }) => {
             json("interval", [("words", words_to_json(words))])
@@ -270,6 +288,18 @@ fn push_children_reversed<'a>(expression: &'a MeksoExpr, pending: &mut Vec<&'a M
             body,
             ..
         }) => pending.extend([&**body, &**introducer]),
+        data!(MeksoExpr::Calculus {
+            body,
+            variable,
+            parameter,
+            ..
+        }) => {
+            if let Some(parameter) = parameter {
+                pending.push(parameter);
+            }
+            pending.push(variable);
+            pending.push(body);
+        }
         data!(MeksoExpr::Sum {
             body,
             variable,
@@ -569,6 +599,32 @@ fn node_from_record(
                 right,
                 operator,
                 words,
+            })
+        }
+        "calculus" => {
+            let kind = serde_json::from_value(
+                object
+                    .remove("calculus-kind")
+                    .ok_or("missing calculus kind")?,
+            )
+            .map_err(|e| format!("{e}"))?;
+            let has_parameter = bool_field(object, "has-parameter")?;
+            let operator_words = words_from_json(object.remove("operator-words"))?;
+            let words = words_field(object)?;
+            let body = Box::new(take_child(built)?);
+            let variable = Box::new(take_child(built)?);
+            let parameter = if has_parameter {
+                Some(Box::new(take_child(built)?))
+            } else {
+                None
+            };
+            try_new!(MeksoExpr::Calculus {
+                kind,
+                operator_words,
+                body,
+                variable,
+                parameter,
+                words
             })
         }
         "sum" => {

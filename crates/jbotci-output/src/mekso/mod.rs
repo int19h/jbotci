@@ -8,7 +8,7 @@ mod render;
 mod serde;
 
 pub use model::{
-    ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MathPlacement,
+    CalculusKind, ChainLink, FractionKind, GroupKind, HorizontalOperator, IndexKind, MathPlacement,
     MeksoDocument, MeksoExpr, MeksoNumberSign, MeksoPrefix, MeksoRun, NotationOrigin, PlainLeaf,
     PlainOccurrence, PlainSpacing, StandardFunction, WordSpan,
 };

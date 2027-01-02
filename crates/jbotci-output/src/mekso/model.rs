@@ -84,6 +84,15 @@ pub enum IndexKind {
     Base,
 }
 
+/// A calculus operation selected by the identity of its parsed operator.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CalculusKind {
+    Integral,
+    Derivative,
+}
+
 /// A conventional function selected from the identity of its parsed operator.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +308,13 @@ pub struct MeksoDocument {
     && body.words().is_some_and(|inner| words.start < inner.start)
     && variable.is_sum_variable() && range.is_sum_range()
     && nest(*words, [&**body, &**variable, &**range]))]
+#[invariant(::Calculus { kind, body, variable, parameter, operator_words, words } =>
+    words.contains(*operator_words) &&
+    matches!(body.as_data(), data!(MeksoExpr::Group { kind: GroupKind::Parentheses, .. }))
+    && variable.is_sum_variable()
+    && (match kind { CalculusKind::Integral => parameter.as_ref().is_some_and(|range| range.is_sum_range()),
+        CalculusKind::Derivative => parameter.as_ref().is_none_or(|order| order.is_derivative_order()) })
+    && nest(*words, std::iter::once(&**body).chain(std::iter::once(&**variable)).chain(parameter.as_deref())))]
 #[invariant(::StandardFunction { kind, arguments, words } =>
     (match kind { StandardFunction::Logarithm => (1..=2).contains(&arguments.len()),
         StandardFunction::Factorial | StandardFunction::AbsoluteValue => arguments.len() == 1 })
@@ -403,6 +419,15 @@ pub enum MeksoExpr {
         range: Box<MeksoExpr>,
         words: WordSpan,
     },
+    /// A calculus operation with operands in spoken order.
+    Calculus {
+        kind: CalculusKind,
+        operator_words: WordSpan,
+        body: Box<MeksoExpr>,
+        variable: Box<MeksoExpr>,
+        parameter: Option<Box<MeksoExpr>>,
+        words: WordSpan,
+    },
     /// Arguments remain in spoken order even if a writer presents them in a different order.
     StandardFunction {
         kind: StandardFunction,
@@ -473,6 +498,7 @@ pub(super) fn infix_operand_needs_fence(node: &MeksoExpr) -> bool {
         | data!(MeksoExpr::Repeat { .. })
         | data!(MeksoExpr::Interval { .. })
         | data!(MeksoExpr::Sum { .. })
+        | data!(MeksoExpr::Calculus { .. })
         | data!(MeksoExpr::Postfix { .. })
         | data!(MeksoExpr::NamedGroup { .. })
         | data!(MeksoExpr::NamedInfix { .. }) => true,
@@ -486,6 +512,17 @@ impl MeksoExpr {
         // The bound Latin i in ∑_(i ∈ R) is the index. The upright
         // imaginary unit cannot bind, and the range has no binding role.
         self.sum_letter().is_some()
+    }
+
+    /// A derivative order is a positive decimal integer or a simple variable.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn is_derivative_order(&self) -> bool {
+        self.is_sum_variable()
+            || matches!(self.as_data(), data!(MeksoExpr::Numeral { text, .. })
+                if !text.is_empty()
+                    && text.chars().all(|character| character.is_ascii_digit() || character == '\u{202f}')
+                    && text.chars().any(|character| matches!(character, '1'..='9')))
     }
 
     #[requires(true)]
@@ -608,6 +645,7 @@ impl MeksoExpr {
                 | data!(MeksoExpr::Repeat { words, .. })
                 | data!(MeksoExpr::Interval { words, .. })
                 | data!(MeksoExpr::Sum { words, .. })
+                | data!(MeksoExpr::Calculus { words, .. })
                 | data!(MeksoExpr::StandardFunction { words, .. })
                 | data!(MeksoExpr::Call { words, .. })
                 | data!(MeksoExpr::Vector { words, .. })
@@ -698,6 +736,7 @@ fn set_words(mut data: MeksoExprData, span: WordSpan) -> MeksoExprData {
         | data!(MeksoExpr::Repeat { words, .. })
         | data!(MeksoExpr::Interval { words, .. })
         | data!(MeksoExpr::Sum { words, .. })
+        | data!(MeksoExpr::Calculus { words, .. })
         | data!(MeksoExpr::StandardFunction { words, .. })
         | data!(MeksoExpr::Call { words, .. })
         | data!(MeksoExpr::Vector { words, .. })

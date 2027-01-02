@@ -545,6 +545,25 @@ pub struct Name {
     pub spelling: Vec<String>,
 }
 
+/// Upright letters used by the calculus notation.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalculusLetter {
+    Differential,
+    Derivative,
+}
+
+impl CalculusLetter {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Differential => "d",
+            Self::Derivative => "D",
+        }
+    }
+}
+
 /// Meanings already claimed by mathematical notation in the display.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -557,6 +576,7 @@ pub(super) enum ReservedNotation {
     Infinity,
     Hexadecimal,
     Logarithm,
+    Differential,
     Derivative,
 }
 
@@ -572,7 +592,8 @@ impl ReservedNotation {
             "ℵ" => Some(Self::Aleph),
             "∞" => Some(Self::Infinity),
             "log" => Some(Self::Logarithm),
-            "D" => Some(Self::Derivative),
+            text if text == CalculusLetter::Differential.text() => Some(Self::Differential),
+            text if text == CalculusLetter::Derivative.text() => Some(Self::Derivative),
             _ if !text.is_empty()
                 && text
                     .chars()
@@ -614,6 +635,7 @@ impl Name {
                         | ReservedNotation::Logarithm
                         | ReservedNotation::Exponential
                         | ReservedNotation::Imaginary
+                        | ReservedNotation::Differential
                         | ReservedNotation::Derivative
                 )
             ))
