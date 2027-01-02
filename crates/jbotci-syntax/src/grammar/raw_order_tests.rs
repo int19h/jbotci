@@ -1414,8 +1414,25 @@ fn representative_recovery_shapes_place_skips_and_replacements_at_exact_owners()
         })]
     );
 
-    // 6. SkipThrough at first required abandoned slot (`le nu ma ku`).
-    let (_, skip_through_owners) = inspect("skip_through", "le nu ma ku", None);
+    // 6. SkipThrough at first required abandoned slot (`le nu ma gi`). If the word after the
+    // error still closes the description, the same slot has a missing item (`le nu ma ku`).
+    let (_, closed_owners) = inspect("closed_after_missing", "le nu ma ku", None);
+    let (_, skip_through_owners) = inspect("skip_through", "le nu ma gi", None);
+    assert_eq!(closed_owners.len(), 1);
+    assert_eq!(
+        (
+            closed_owners[0].node_constructor,
+            closed_owners[0].field_name
+        ),
+        (
+            skip_through_owners[0].node_constructor,
+            skip_through_owners[0].field_name
+        )
+    );
+    assert_eq!(
+        closed_owners[0].summary,
+        "missing:0:bridi_with_leading_terms"
+    );
     assert_eq!(skip_through_owners.len(), 1);
     assert_eq!(
         skip_through_owners[0].node_constructor,
@@ -1430,7 +1447,7 @@ fn representative_recovery_shapes_place_skips_and_replacements_at_exact_owners()
             ..
         })
     ));
-    assert_eq!(skip_through_owners[0].summary, "skip:0:[ku]");
+    assert_eq!(skip_through_owners[0].summary, "skip:0:[gi]");
 
     // 7. Resume inside a repetition (`la djan ku la djon`).
     let (_, rep_owners) = inspect("repetition_interior", "la djan ku la djon", None);
@@ -1479,7 +1496,7 @@ fn representative_recovery_shapes_place_skips_and_replacements_at_exact_owners()
             RuleInstance::new("selbri_simple_bridi_tail", TokenLocation::at_index(1, 5)),
             TokenLocation::at_index(3, 5),
             TokenLocation::eof(5),
-            usize::MAX,
+            ResumeTarget::Return,
             0,
             strict_error,
         )
@@ -1856,7 +1873,7 @@ fn strict_and_recovered_decisions_match_across_entries_and_dialect_trials() {
                     RuleInstance::new("__unused_sentinel_rule", eof),
                     eof,
                     eof,
-                    0,
+                    ResumeTarget::Field { step: 0 },
                     0,
                     sentinel_error.clone(),
                 );
@@ -2065,22 +2082,18 @@ fn issue_1086_output_oracles_preserve_tokens_spans_and_error_links() {
     }
 
     let (k1_prepared, k1_events) = events("issue-1086-k1", "mi klama lo nu mi ku");
-    assert_eq!(k1_events.len(), k1_prepared.len());
+    // `ku` closes the description, so the only item stands for the missing predicate before it.
+    let (k1_ku, k1_before) = k1_prepared.split_last().expect("K(1) has words");
+    assert_eq!(k1_events.len(), k1_prepared.len() + 1);
+    assert_eq!(k1_events[..k1_before.len()], consumed(k1_before));
+    assert!(matches!(
+        k1_events[k1_before.len()].as_data(),
+        data!(RawWalkEvent::Missing { error_index: 0, .. })
+    ));
     assert_eq!(
-        k1_events[..k1_prepared.len() - 1],
-        consumed(&k1_prepared[..k1_prepared.len() - 1])
+        k1_events[k1_before.len() + 1..],
+        consumed(std::slice::from_ref(k1_ku))
     );
-    match k1_events.last().map(RawWalkEvent::as_data) {
-        Some(
-            data!(RawWalkEvent::Skipped {
-                error_index: 0,
-                tokens
-            }),
-        ) => {
-            assert_eq!(tokens.as_slice(), &k1_prepared[k1_prepared.len() - 1..])
-        }
-        other => panic!("K(1) skips only ku: {other:?}"),
-    }
     assert_eq!(
         diagnostics("mi klama lo nu mi ku"),
         [(crate::SyntaxErrorKind::UnexpectedCmavo, 18, 20)]

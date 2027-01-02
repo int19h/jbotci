@@ -941,11 +941,9 @@ mod tests {
                             ),
                         "{source}"
                     );
-                    assert_eq!(
-                        target.following_prefix_on_next_field,
-                        !reverse && !is_bei,
-                        "{source}"
-                    );
+                    // `be'o` closes the links in each form, so a skipped range before it is a
+                    // prefix of the field that follows the term.
+                    assert_eq!(target.following_prefix_on_next_field, !is_bei, "{source}");
                     let value = parsed_value(target.field.payload().as_ref())
                         .expect("actual surviving field");
                     if reverse {

@@ -682,6 +682,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test counter accepts every usize and stops after the first atom.",
     ),
     (
+        "crates/jbotci-syntax/tests/closing_words.rs:Closer",
+        "a position and two names of the syntax model; the test compares each of them with an exact value",
+    ),
+    (
+        "crates/jbotci-syntax/tests/closing_words.rs:Projection",
+        "test-only state of a walk over a validated tree; empty and partial states are valid",
+    ),
+    (
+        "crates/jbotci-syntax/tests/closing_words.rs:Row",
+        "constant test data; the test compares each field with the result for its text",
+    ),
+    (
         "crates/jbotci-syntax/tests/i_boundary.rs:Boundaries",
         "Test collections borrow valid nodes from one immutable tree. Empty and partial collections are valid traversal states.",
     ),
@@ -2850,6 +2862,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "one failure with its index and trial results; the recovery loop starts a new value for each failure, and the method contracts tie each directive to the index",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:CommittedRecoveryError",
+        "the frames and the reported location come from one validated failure, and each list of frames is valid",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/closing_words.rs:Stopped",
+        "the marker has exactly one value",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/closing_words.rs:ClosingWordSearch",
+        "the search borrows validated inputs and fills its cells from them on first use",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/closing_words.rs:RecoveredWords",
+        "empty and filled sets of word positions are valid, and the proof compares two of them",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/closing_words.rs:RecoveredWordsVisitor",
+        "the walk state is private, and its walk keeps the open nodes and the words in step",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:RecoveryFrameRank",
         "any rule frame with any rank and candidate order is a valid recovery frame rank",
     ),
@@ -4256,6 +4288,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedParsedTextRecognitionAttempt",
         "recognition returns either the parsed output or unit failure, plus the optional trace; every combination is valid",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:TextPartRecognizer",
+        "the private parser comes only from the constructor, and each strict text parser is valid",
     ),
     (
         "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedRecoveryParseSession",

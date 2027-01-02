@@ -496,14 +496,14 @@ fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
     let later = RuleInstance::new(DESCRIPTION, ku);
     let checkpoint = RecoveryCheckpoint::new(earlier, ku, 2, RecoveryCheckpointKind::FieldStart);
     let checkpoints = RecoveryCheckpointIndex::from_checkpoints(vec![checkpoint]);
-    assert!(checkpoints.contains_local_exact_site(earlier, ku, 2));
-    assert!(!checkpoints.contains_local_exact_site(later, ku, 2));
+    assert!(checkpoints.contains_local_exact_site(earlier, ku, ResumeTarget::Field { step: 2 }));
+    assert!(!checkpoints.contains_local_exact_site(later, ku, ResumeTarget::Field { step: 2 }));
 
     let directives = [RecoveryDirective::new(
         later,
         ku,
         ku,
-        2,
+        ResumeTarget::Field { step: 2 },
         0,
         SyntaxError::NotImplemented,
     )];
@@ -918,7 +918,7 @@ fn issue_1180_natural_stop_can_follow_a_rule_start_at_the_same_byte() {
         instance,
         declared,
         resume,
-        usize::MAX,
+        ResumeTarget::Return,
         0,
         SyntaxError::NotImplemented,
     )

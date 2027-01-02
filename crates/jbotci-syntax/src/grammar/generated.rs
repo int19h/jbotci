@@ -11,9 +11,9 @@ use super::tokens::{
     syntax_error_with_diagnostic_candidate,
 };
 use super::{
-    BoxedParser, ContinuationTimeLimit, FailureReporting, ParserState, RecoveryCheckpointIndex,
-    RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxMemoGrade, SyntaxParseError,
-    SyntaxRecoveryMemoSession,
+    BoxedParser, CompletedRecoveryBoundary, ContinuationTimeLimit, FailureReporting, ParserState,
+    RecoveryCheckpointIndex, RecoveryDirective, RecoveryFrameRank, SpannedToken, SyntaxMemoGrade,
+    SyntaxParseError, SyntaxRecoveryMemoSession,
 };
 use crate::{
     ParseOptions, SyntaxParseEntry, SyntaxWarning, SyntaxWordCategory, Token, TraceReport,
@@ -1744,6 +1744,7 @@ pub mod generated_model {
         /// The shared subsentence child syntax node.
         field subsentence <- arc(exp_subsentence);
         /// The required `Fihau` terminator, which is what selects the proposal arm.
+        #[required_terminator]
         field fihau <- cmavo(Fihau).wf();
     }
 
@@ -3018,6 +3019,7 @@ pub mod generated_model {
         /// The shared letters child syntax node.
         field letters <- arc(letter_string);
         /// The `Foi` cmavo marker.
+        #[required_terminator]
         field foi <- cmavo(Foi);
     }
 
@@ -6765,7 +6767,7 @@ pub mod generated_model {
         pub unconsumed_directives: usize,
         pub recovery_directives: Vec<RecoveryDirective>,
         pub effective_fail_token_indices: Vec<TokenLocation>,
-        pub completed_recovery_boundary_location: Option<TokenLocation>,
+        pub completed_recovery_boundaries: Vec<CompletedRecoveryBoundary>,
     }
 
     #[bityzba::invariant(true)]
@@ -6782,7 +6784,7 @@ pub mod generated_model {
         pub unconsumed_directives: usize,
         pub recovery_directives: Vec<RecoveryDirective>,
         pub effective_fail_token_indices: Vec<TokenLocation>,
-        pub completed_recovery_boundary_location: Option<TokenLocation>,
+        pub completed_recovery_boundaries: Vec<CompletedRecoveryBoundary>,
         pub continuation_expectations: Vec<crate::SyntaxExpectation>,
     }
 
@@ -6967,12 +6969,23 @@ pub mod generated_model {
         options: &ParseOptions,
     ) -> GeneratedParsedTextRecognitionAttempt {
         let tokens = spanned_tokens(words);
+        let parser = strict_generated_entry_parser_with_eof(entry);
+        run_recognition(&parser, words, &tokens, options)
+    }
+
+    /// Run a strict parser on `words`, whose spanned form is `tokens`.
+    #[bityzba::requires(words.len() == tokens.len())]
+    #[bityzba::ensures(true)]
+    fn run_recognition<'tokens>(
+        parser: &BoxedParser<'tokens, generated_runtime::SharedSyntaxOutput<TextSyntax>>,
+        words: &[Token],
+        tokens: &'tokens [SpannedToken],
+        options: &ParseOptions,
+    ) -> GeneratedParsedTextRecognitionAttempt {
         let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
         let mut state = ParserState::new_disposable(words, options);
-        let result = strict_generated_entry_parser_with_eof(entry).run_with_state(
-            tokens
-                .as_slice()
-                .split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
+        let result = parser.run_with_state(
+            tokens.split_spanned(SimpleSpan::from(eoi_offset..eoi_offset)),
             &mut state,
         );
         #[cfg(test)]
@@ -6985,6 +6998,36 @@ pub mod generated_model {
         GeneratedParsedTextRecognitionAttempt {
             result: result.map_err(|_| ()),
             trace: finish.trace,
+        }
+    }
+
+    /// A strict parser that reads many parts of one text. The parser is made one time.
+    #[bityzba::invariant(true)]
+    pub(in crate::grammar) struct TextPartRecognizer<'tokens> {
+        parser: BoxedParser<'tokens, generated_runtime::SharedSyntaxOutput<TextSyntax>>,
+    }
+
+    impl<'tokens> TextPartRecognizer<'tokens> {
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(true)]
+        pub(in crate::grammar) fn new() -> Self {
+            Self {
+                parser: strict_generated_entry_parser_with_eof(SyntaxParseEntry::Text),
+            }
+        }
+
+        /// True when `words` alone are a correct text. A parse that stops early is not one.
+        #[bityzba::requires(words.len() == tokens.len())]
+        #[bityzba::ensures(true)]
+        pub(in crate::grammar) fn accepts(
+            &self,
+            words: &[Token],
+            tokens: &'tokens [SpannedToken],
+            options: &ParseOptions,
+        ) -> bool {
+            run_recognition(&self.parser, words, tokens, options)
+                .result
+                .is_ok()
         }
     }
 
@@ -7164,7 +7207,7 @@ pub mod generated_model {
             unconsumed_directives: finish.unconsumed_recovery_directives,
             recovery_directives: finish.recovery_directives,
             effective_fail_token_indices: finish.effective_fail_token_indices,
-            completed_recovery_boundary_location: finish.completed_recovery_boundary_location,
+            completed_recovery_boundaries: finish.completed_recovery_boundaries,
         })
     }
 
@@ -7265,7 +7308,7 @@ pub mod generated_model {
             unconsumed_directives: finish.unconsumed_recovery_directives,
             recovery_directives: finish.recovery_directives,
             effective_fail_token_indices: finish.effective_fail_token_indices,
-            completed_recovery_boundary_location: finish.completed_recovery_boundary_location,
+            completed_recovery_boundaries: finish.completed_recovery_boundaries,
             continuation_expectations,
         })
     }

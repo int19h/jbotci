@@ -502,7 +502,9 @@ impl HistoryStream {
             return Err(format!("{role} proposal 13 is not a boundary repair"));
         }
         let seventeenth = &self.schedule.proposals[16].directives[0];
-        if seventeenth.instance.rule != "modal_tense" || seventeenth.resume_field != 3 {
+        if seventeenth.instance.rule != "modal_tense"
+            || seventeenth.resume_target != (ResumeTarget::Field { step: 3 })
+        {
             return Err(format!(
                 "{role} proposal 17 is not modal_tense field 3: {seventeenth:?}"
             ));
@@ -1972,7 +1974,9 @@ fn every_design_rule_has_a_failing_control() {
 
     let mut wrong_field = actual.clone();
     let directive = &mut wrong_field.schedule.proposals[16].directives[0];
-    *directive = directive.clone().with_data(data! { resume_field: 4 });
+    *directive = directive
+        .clone()
+        .with_data(data! { resume_target: ResumeTarget::Field { step: 4 } });
     assert!(
         wrong_field
             .compare(&expected)
@@ -2351,4 +2355,56 @@ fn a_held_success_wins_before_the_final_candidates() {
         last.directives[0].natural_stop_enabled,
         "the exact trials of the final candidates did not start"
     );
+}
+
+/// The directives of the repair that recovery chose for `source`.
+#[requires(!source.is_empty())]
+#[ensures(!ret.is_empty())]
+fn chosen_directives(source: &str) -> Vec<RecoveryDirective> {
+    let schedule = record_recovery(source, false, None).schedule;
+    let chosen = schedule.chosen_success.expect("recovery chose a repair");
+    schedule.proposals[chosen - 1].directives.clone()
+}
+
+// Recovery repairs `le nu ma ku` with a return from the rule that misses its predicate. Here, the
+// return is the repair of the first error, and the second `ku` is a later error. An active
+// directive blocks all later ones, so the return must be complete when its rule ends.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_later_error_can_follow_a_return() {
+    let source = "le nu ma ku ku";
+    let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+    let tokens = crate::syntax_tokens(&words).expect("prepared tokens");
+    let parser_tokens = tokens::spanned_tokens(&tokens);
+
+    let [first] = &chosen_directives("le nu ma ku")[..] else {
+        panic!("the text has one error");
+    };
+    assert_eq!(first.resume_target, ResumeTarget::Return);
+    let first = first.clone().with_data(data! {
+        resume_token_index: TokenLocation::at_index(3, tokens.len()),
+    });
+    let [second] = &chosen_directives("le nu broda ku ku")[..] else {
+        panic!("the text has one error");
+    };
+    assert_eq!(second.fail_token_index, TokenLocation::at_index(4, 5));
+    let second = second.clone().with_data(data! { error_index: 1 });
+
+    let mut session =
+        generated::generated_model::GeneratedRecoveryParseSession::new_with_continuation_time_limit(
+            crate::SyntaxParseEntry::Text,
+            None,
+        );
+    let attempt = generated::generated_model::parse_recovered_text_attempt_with_session(
+        &tokens,
+        &parser_tokens,
+        Some(&jbotci_source::IndexedSource::borrowed(source)),
+        &ParseOptions::default(),
+        &[first, second],
+        &mut session,
+    )
+    .into_data();
+    assert_eq!(attempt.unconsumed_directives, 0);
+    assert!(attempt.result.is_ok());
 }
