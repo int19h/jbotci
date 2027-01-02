@@ -252,7 +252,7 @@ impl ReferenceDisplayModel {
             incoming_by_node: BTreeMap::new(),
             outgoing_by_node: BTreeMap::new(),
         };
-        model.add_place_annotations(analysis, &words, source, options, &source_names);
+        model.add_place_annotations(analysis, source, options, &source_names);
         model.add_discourse_annotations(analysis, &words, &source_names);
         model
     }
@@ -272,6 +272,15 @@ impl ReferenceDisplayModel {
             incoming: sorted_unique_names(&self.incoming_by_node, syntax_ids),
             outgoing: sorted_unique_names(&self.outgoing_by_node, syntax_ids),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn incoming(&self, node: RawSyntaxNodeId) -> &[RichReferenceAnnotation] {
+        self.incoming_by_node
+            .get(&node)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     #[requires(true)]
@@ -298,7 +307,6 @@ impl ReferenceDisplayModel {
     fn add_place_annotations<'tree, A>(
         &mut self,
         analysis: &A,
-        words: &HashMap<RawSyntaxNodeId, Option<&TreeValue>>,
         source: &str,
         options: TreeRenderOptions,
         source_names: &HashMap<RawSyntaxNodeId, ReferenceSourceName>,
@@ -321,14 +329,22 @@ impl ReferenceDisplayModel {
                 continue;
             };
             let base_name = source_name.name.clone();
-            let lookup_word = analysis
+            let discourse = analysis.discourse_references();
+            let mut origins = analysis
                 .place_analysis()
                 .assignments_for_frame(frame.id)
                 .iter()
-                .find_map(|id| analysis.discourse_references().projection(*id))
-                .and_then(|p| analysis.place_analysis().frame(p.origin))
-                .and_then(|origin| tree_word_label(words.get(&origin.node)?.as_ref()?))
-                .map(|word| canonicalize_text(&word.text))
+                .filter_map(|id| discourse.routes(*id))
+                .flatten()
+                .map(|p| p.origin);
+            let first = origins.next();
+            let mixed = origins.any(|id| Some(id) != first);
+            let lookup_word = first
+                .filter(|_| !mixed)
+                .and_then(|id| analysis.place_analysis().frame(id))
+                .and_then(|origin| displayed_place_frame_source_from_names(origin, source_names))
+                .and_then(|id| source_names.get(&id))
+                .map(|n| n.lookup_word.clone())
                 .unwrap_or_else(|| source_name.lookup_word.clone());
             self.outgoing_by_node
                 .entry(source_node)
@@ -346,7 +362,7 @@ impl ReferenceDisplayModel {
                 let Some(assignment) = analysis.place_analysis().assignment(*assignment_id) else {
                     continue;
                 };
-                let discourse = analysis.discourse_references();
+
                 let paths = discourse.routes(*assignment_id);
                 for index in 0..paths.map_or(1, |r| r.len()) {
                     let path = paths.map(|p| p[index]);
@@ -354,7 +370,7 @@ impl ReferenceDisplayModel {
                         .and_then(|p| analysis.place_analysis().frame(p.origin))
                         .and_then(|f| displayed_place_frame_source_from_names(f, source_names))
                         .and_then(|id| source_names.get(&id));
-                    let mut place_name = if paths.is_some_and(|r| r.len() > 1) {
+                    let mut place_name = if mixed {
                         origin.map_or(&base_name, |n| &n.name)
                     } else {
                         &base_name
@@ -362,6 +378,13 @@ impl ReferenceDisplayModel {
                     .clone();
                     let lookup_word = origin.map_or(&lookup_word, |n| &n.lookup_word);
                     place_name.slot = Some(match path {
+                        Some(p) if p.promoted_tag.is_some() => {
+                            ReferenceSlotName::Modal(analysis.syntax_index().modal_slot_words(
+                                p.promoted_tag.unwrap(),
+                                source,
+                                options,
+                            ))
+                        }
                         Some(p) => ReferenceSlotName::Numbered(p.place.get()),
                         None => analysis.syntax_index().reference_slot_name_for_place_slot(
                             assignment.slot,
@@ -583,6 +606,20 @@ where
     A: ReferenceAnalysisView<'tree>,
 {
     let mut nodes = BTreeMap::<RawSyntaxNodeId, bool>::new();
+    // A saved side can supply its first written argument at the use.
+    for assignment in analysis.place_analysis().assignments() {
+        for route in analysis
+            .discourse_references()
+            .routes(assignment.id)
+            .unwrap_or_default()
+        {
+            if let Some(frame) = analysis.place_analysis().frame(route.origin)
+                && let Some(source) = displayed_place_frame_source_in_tree(frame, words)
+            {
+                nodes.entry(source).or_insert(false);
+            }
+        }
+    }
     for frame in analysis.place_analysis().frames().iter().filter(|frame| {
         !analysis
             .place_analysis()

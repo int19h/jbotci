@@ -810,6 +810,8 @@ impl PlaceAnalysis {
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct UseProjection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_tag: Option<RawSyntaxNodeId>,
     pub origin: SelbriPlaceFrameId,
     pub place: NonZeroU8,
 }
@@ -1233,13 +1235,6 @@ impl DiscourseReferences {
     #[ensures(true)]
     pub fn routes(&self, id: SumtiPlaceAssignmentId) -> Option<&[UseProjection]> {
         self.projections.get(&id).map(Vec::as_slice)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn dictionary_slot(&self, assignment: &SumtiPlaceAssignment) -> PlaceSlot {
-        self.projection(assignment.id)
-            .map_or(assignment.slot, |p| numbered_slot(p.place))
     }
 
     #[requires(true)]
@@ -6716,7 +6711,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         self.bindings.insert(*use_frame, *row);
         for id in self.places.assignments_for_frame(*use_frame) {
             let a = &self.places.assignments[id.0];
-            let PlaceSlot::Numbered(_) = a.slot else {
+            if !matches!(a.slot, PlaceSlot::Numbered(_) | PlaceSlot::Fai) {
                 continue;
             };
             let mut routes = Vec::new();
@@ -6727,19 +6722,31 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 },
                 self.paths.joined.contains(id),
                 |place, _| {
-                    if let PlaceSlot::Numbered(rank) = place.slot
-                        && matches!(
-                            self.index.node(self.places.frames[place.frame.0].node),
-                            Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_))
-                        )
+                    let PlaceSlot::Numbered(rank) = place.slot else {
+                        return;
+                    };
+                    let promoted_tag = match self.index.node(self.places.frames[place.frame.0].node)
                     {
-                        let projection = UseProjection {
-                            origin: place.frame,
-                            place: rank,
-                        };
-                        if !routes.contains(&projection) {
-                            routes.push(projection);
+                        Some(GeneratedSyntaxNodeRef::TanruUnitAtomBaseSyntaxWordTanruUnit(_)) => {
+                            None
                         }
+                        Some(GeneratedSyntaxNodeRef::JaiModalTanruUnitSyntax(unit))
+                            if rank.get() == 1 =>
+                        {
+                            let Some(tag) = unit.tense_modal.as_deref() else {
+                                return;
+                            };
+                            Some(self.raw_for_node(tag))
+                        }
+                        _ => return,
+                    };
+                    let projection = UseProjection {
+                        origin: place.frame,
+                        place: rank,
+                        promoted_tag,
+                    };
+                    if !routes.contains(&projection) {
+                        routes.push(projection);
                     }
                 },
             );

@@ -5155,6 +5155,31 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn reused_marks_keep_dictionary_origins_and_promoted_modals() {
+        let text = render_refs("mi klama be ta be'o je prami do .i ti go'i tu ko'a", false);
+        for mark in [
+            r#"k⟨1⟩→ p⟨1⟩→ Cmavo "ti""#,
+            r#"k⟨3⟩→ p⟨2⟩→ Cmavo "tu""#,
+            r#"k⟨4⟩→ Cmavo "ko'a""#,
+        ] {
+            assert!(text.contains(mark), "{text}");
+        }
+        let text = render_refs(
+            "la .lojban. jai bau cusku ti fai mi .i la .gliban. go'i ta fai do",
+            false,
+        );
+        for mark in [
+            "⟨baŭ⟩→ NameSumti",
+            r#"c⟨1⟩→ Cmavo "do""#,
+            r#"c⟨2⟩→ Cmavo "ta""#,
+        ] {
+            assert!(text.contains(mark), "{text}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn shared_marks_are_plain() {
         for (input, marks) in [
             (
