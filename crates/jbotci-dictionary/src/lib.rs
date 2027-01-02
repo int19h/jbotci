@@ -200,7 +200,7 @@ impl<'a> Dictionary<'a> {
 
     /// Return the highest-scored entry for a normalized lookup query.
     ///
-    /// Entries with the same score stay in source order.
+    /// Entries with the same score are ordered by definition ID.
     #[requires(true)]
     #[ensures(true)]
     #[bityzba::expensive_ensures({
@@ -228,19 +228,16 @@ impl<'a> Dictionary<'a> {
             .unwrap_or(&[]);
         // A literal row holds only entries with that exact spelling, so the
         // row is the whole answer.
-        targets.iter().copied().min_by(|left, right| {
-            self.entry_at(*right)
-                .score
-                .get()
-                .total_cmp(&self.entry_at(*left).score.get())
-                .then(left.cmp(right))
-        })
+        targets
+            .iter()
+            .copied()
+            .min_by(|left, right| compare_entry_indices(self, *left, *right))
     }
 
     /// Return every entry for a normalized lookup query.
     ///
     /// Entries that share the key are ordered by score, from high to low.
-    /// Entries with the same score stay in source order.
+    /// Entries with the same score are ordered by definition ID.
     #[requires(true)]
     #[ensures(true)]
     pub fn lookup_words<'lookup>(
@@ -304,7 +301,7 @@ impl<'a> Dictionary<'a> {
     ///
     /// There is no synthetic or decomposition fallback. Entries that share the
     /// key are ordered by score, from high to low. Entries with the same score
-    /// stay in source order.
+    /// are ordered by definition ID.
     #[requires(true)]
     #[ensures(entry_indices_ranked_by_score(self, &ret))]
     #[bityzba::expensive_ensures({
@@ -366,8 +363,8 @@ impl<'a> Dictionary<'a> {
     /// Return the entries for one cmavo sequence.
     ///
     /// The lookup does not join spellings. Entries that share the key are
-    /// ordered by score, from high to low. Entries with the same score stay in
-    /// source order. The stored index keeps source order.
+    /// ordered by score, from high to low. Entries with the same score are
+    /// ordered by definition ID. The stored index keeps source order.
     #[requires(true)]
     #[ensures(entry_indices_ranked_by_score(self, &ret))]
     #[bityzba::expensive_ensures({
@@ -426,7 +423,7 @@ impl<'a> Dictionary<'a> {
     /// runs are joined: an overlap is read once, so no entry repeats. Index
     /// keys stay in lexicographic order. The iterator reads one key at a
     /// time. Entries that share one key are ordered by score, from high to
-    /// low. Entries with the same score stay in source order.
+    /// low. Entries with the same score are ordered by definition ID.
     ///
     /// Only the empty prefix reads the literal keys, because they have no
     /// searchable text. It reads them as one group, ranked together, before
@@ -503,7 +500,7 @@ impl<'a> Dictionary<'a> {
     /// Return all dictionary entries associated with a rafsi query.
     ///
     /// Entries that share the key are ordered by score, from high to low.
-    /// Entries with the same score stay in source order. Two matches for one
+    /// Entries with the same score are ordered by definition ID. Two matches for one
     /// entry stay in input order.
     #[requires(true)]
     #[ensures(true)]
@@ -679,7 +676,7 @@ impl<'a> Dictionary<'a> {
                 })
                 .map(|matched| matched.entry.word)
         ),
-        "the reported words are the claimants of the winning standing, highest score first, and equal scores keep source order"
+        "the reported words are the claimants of the winning standing, highest score first, and equal scores ordered by definition ID"
     )]
     fn rafsi_availability(&self, rafsi: &str) -> RafsiAvailability {
         let mut official = Vec::new();
@@ -1420,17 +1417,26 @@ pub fn build_owned_indexes(
     }))
 }
 
+#[requires(left.0 < dictionary.entries.len() && right.0 < dictionary.entries.len())]
+#[ensures(true)]
+fn compare_entry_indices(
+    dictionary: &Dictionary<'_>,
+    left: EntryIndex,
+    right: EntryIndex,
+) -> std::cmp::Ordering {
+    let a = dictionary.entry_at(left);
+    let b = dictionary.entry_at(right);
+    b.score
+        .get()
+        .total_cmp(&a.score.get())
+        .then(a.definition_id.0.cmp(&b.definition_id.0))
+        .then(left.cmp(&right))
+}
+
 #[requires(indices.iter().all(|index| index.0 < dictionary.entries.len()))]
 #[ensures(entry_indices_ranked_by_score(dictionary, indices))]
 fn rank_entry_indices_by_score(dictionary: &Dictionary<'_>, indices: &mut [EntryIndex]) {
-    indices.sort_by(|left, right| {
-        dictionary
-            .entry_at(*right)
-            .score
-            .get()
-            .total_cmp(&dictionary.entry_at(*left).score.get())
-            .then(left.cmp(right))
-    });
+    indices.sort_by(|left, right| compare_entry_indices(dictionary, *left, *right));
 }
 
 #[requires(true)]
@@ -1439,13 +1445,9 @@ fn entry_indices_ranked_by_score(dictionary: &Dictionary<'_>, indices: &[EntryIn
     indices
         .iter()
         .all(|index| index.0 < dictionary.entries.len())
-        && indices.windows(2).all(|pair| {
-            let order = dictionary.entries[pair[0].0]
-                .score
-                .get()
-                .total_cmp(&dictionary.entries[pair[1].0].score.get());
-            order.is_gt() || (order.is_eq() && pair[0] <= pair[1])
-        })
+        && indices
+            .windows(2)
+            .all(|pair| !compare_entry_indices(dictionary, pair[0], pair[1]).is_gt())
 }
 
 #[requires(targets.iter().all(|target| target.entry_index.0 < dictionary.entries.len()))]
@@ -1457,12 +1459,7 @@ fn rank_rafsi_targets_by_entry_score(
     // Equal score and the same entry compare equal. `sort_by` is stable, so
     // the listed form and the universal form of one entry keep input order.
     targets.sort_by(|left, right| {
-        dictionary
-            .entry_at(right.entry_index)
-            .score
-            .get()
-            .total_cmp(&dictionary.entry_at(left.entry_index).score.get())
-            .then(left.entry_index.cmp(&right.entry_index))
+        compare_entry_indices(dictionary, left.entry_index, right.entry_index)
     });
 }
 
@@ -1476,11 +1473,7 @@ fn rafsi_targets_ranked_by_entry_score(
         .iter()
         .all(|target| target.entry_index.0 < dictionary.entries.len())
         && targets.windows(2).all(|pair| {
-            let order = dictionary.entries[pair[0].entry_index.0]
-                .score
-                .get()
-                .total_cmp(&dictionary.entries[pair[1].entry_index.0].score.get());
-            order.is_gt() || (order.is_eq() && pair[0].entry_index <= pair[1].entry_index)
+            !compare_entry_indices(dictionary, pair[0].entry_index, pair[1].entry_index).is_gt()
         })
 }
 
@@ -3698,10 +3691,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn lookup_preserves_normalized_word_collisions() {
-        let entries = &[
-            test_entry("INternet", WordType::Cmevla, &[], None),
-            test_entry("internet", WordType::Cmevla, &[], None),
-        ];
+        let mut upper = test_entry("INternet", WordType::Cmevla, &[], None);
+        upper.definition_id = DefinitionId(66100);
+        let mut lower = test_entry("internet", WordType::Cmevla, &[], None);
+        lower.definition_id = DefinitionId(17484);
+        let entries = &[upper, lower];
         let indexes = build_owned_indexes(entries).unwrap();
         let word_index = leak_word_index(&indexes.word_index);
         let rafsi_index = leak_rafsi_index(&indexes.rafsi_index);
@@ -3722,7 +3716,7 @@ mod tests {
                 .lookup_words(&LookupKey::from_stored("internet"))
                 .map(|entry| entry.word)
                 .collect::<Vec<_>>(),
-            vec!["INternet", "internet"]
+            vec!["internet", "INternet"]
         );
     }
 

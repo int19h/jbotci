@@ -10,6 +10,22 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "apps/jbotci/src/mcp/stdio.rs:Active",
+        "An active request pairs its ID with its cancellation source.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:Job",
+        "A job carries one validated ID and untrusted tool parameters.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:ToolReply",
+        "The result is serialized with the request ID.",
+    ),
+    (
+        "apps/jbotci/src/mcp/stdio.rs:WorkQueue",
+        "Pending and active jobs are managed by the dispatcher.",
+    ),
+    (
         "apps/jbotci-server/src/lib.rs:CachedEmbeddingError",
         "The wrapper stores any shared search load failure unchanged.",
     ),
@@ -1632,6 +1648,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-gentufa/src/lib.rs:ReferenceMarkerKeyParseError",
         "The error has no data. It says only that a text is not a marker key.",
+    ),
+    (
+        "crates/jbotci-github-markdown/src/lib.rs:GithubTextBuffer",
+        "Any string is valid pending literal text.",
     ),
     (
         "crates/jbotci-github-markdown/src/lib.rs:GithubLinePosition",

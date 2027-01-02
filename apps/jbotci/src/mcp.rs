@@ -343,6 +343,20 @@ pub fn decode_tool(name: &str, arguments: Value) -> Option<Result<ToolCall, serd
         .map(|entry| (entry.decode)(arguments))
 }
 
+/// Formats a decoder failure without allocating an unbounded intermediate string.
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tool_decode_error<R>(
+    name: &str,
+    error: Option<&serde_json::Error>,
+    f: impl FnOnce(std::fmt::Arguments<'_>) -> R,
+) -> R {
+    match error {
+        Some(error) => f(format_args!("Invalid tool arguments: {error}")),
+        None => f(format_args!("Unknown tool: {name}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,3 +485,29 @@ pub fn run_gimfihi(
         cancellation,
     )
 }
+
+#[requires(true)]
+#[ensures(true)]
+fn local_embedding_message(error: &jbotci_embeddings::EmbeddingError) -> &'static str {
+    use jbotci_embeddings::EmbeddingError;
+    match error {
+        EmbeddingError::Backend { .. } => {
+            "Local meaning search failed because the embedding backend failed."
+        }
+        EmbeddingError::Environment { .. }
+        | EmbeddingError::Io { .. }
+        | EmbeddingError::Json { .. }
+        | EmbeddingError::Http { .. }
+        | EmbeddingError::InvalidModel { .. }
+        | EmbeddingError::SearchIndex { .. }
+        | EmbeddingError::InvalidIndex { .. }
+        | EmbeddingError::MissingIndexFile { .. }
+        | EmbeddingError::UnsupportedModel { .. }
+        | EmbeddingError::SkipValidationRequiresPrecomputed
+        | EmbeddingError::SymlinkCopySource { .. }
+        | EmbeddingError::MissingCompatiblePack { .. }
+        | EmbeddingError::DimensionMismatch { .. } => stdio::MISSING_DATA,
+    }
+}
+
+pub(super) mod stdio;
