@@ -27,7 +27,6 @@ use bityzba::{
     contract_trait, data, ensures, expensive_ensures, invariant, new, requires, try_new,
 };
 use jbotci_morphology::{Cmavo, Selmaho, WordLikeData};
-use jbotci_syntax::generated_model::view::{self, AsView};
 use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
@@ -1863,148 +1862,6 @@ fn identity_bridi(node: &model::BridiSyntax) -> Option<&Token> {
     plain_identity_token(&simple.selbri)
 }
 
-/// A shared tail in an operand must be known before either branch is walked.
-#[requires(true)]
-#[ensures(true)]
-fn operand_has_shared_tail(node: view::SubbridiSyntaxRef<'_>) -> bool {
-    match node.get() {
-        view::SubbridiSyntaxView::PrenexSubbridi(prenex) => prenex.valid().is_some_and(|prenex| {
-            let view::PrenexSubbridiSyntaxView { inner_subbridi, .. } = prenex.get();
-            inner_subbridi.valid().is_some_and(operand_has_shared_tail)
-        }),
-        view::SubbridiSyntaxView::BridiSubbridi(bridi) => bridi.valid().is_some_and(|bridi| {
-            let view::BridiSubbridiSyntaxView(bridi, _) = bridi.get();
-            bridi.valid().is_some_and(|bridi| match bridi.get() {
-                view::BridiSyntaxView::BridiWithLeadingTerms(bridi) => {
-                    bridi.valid().is_some_and(|bridi| {
-                        let view::BridiWithLeadingTermsSyntaxView { bridi_tail, .. } = bridi.get();
-                        bridi_tail.valid().is_some_and(sentence_tail_has_shared)
-                    })
-                }
-                view::BridiSyntaxView::BareCuBridi(bridi) => bridi.valid().is_some_and(|bridi| {
-                    let view::BareCuBridiSyntaxView { bridi_tail, .. } = bridi.get();
-                    bridi_tail.valid().is_some_and(sentence_tail_has_shared)
-                }),
-                view::BridiSyntaxView::RelationOnlyBridi(bridi) => {
-                    bridi.valid().is_some_and(|bridi| {
-                        let view::RelationOnlyBridiSyntaxView(bridi_tail, _) = bridi.get();
-                        bridi_tail.valid().is_some_and(sentence_tail_has_shared)
-                    })
-                }
-                _ => false,
-            })
-        }),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn sentence_tail_has_shared(tail: view::SentenceBridiTailSyntaxRef<'_>) -> bool {
-    match tail.get() {
-        view::SentenceBridiTailSyntaxView::BridiTailWithPossibleTailTerms(tail) => {
-            tail.valid().is_some_and(|tail| {
-                let view::BridiTailWithPossibleTailTermsSyntaxView {
-                    first,
-                    ke_continuation,
-                    ..
-                } = tail.get();
-                let ke_shared = ke_continuation.payload.is_some_and(|joint| {
-                    joint.valid().is_some_and(|joint| {
-                        let view::GihekBridiTailKeContinuationSyntaxView { tail_terms, .. } =
-                            joint.get();
-                        !tail_terms.is_clean() || !tail_terms.payload.is_empty()
-                    })
-                });
-                ke_shared
-                    || first.valid().is_some_and(|first| {
-                        let view::AfterthoughtBridiTailSyntaxView(chain, _) = first.get();
-                        chain.payload.first.valid().is_some_and(bo_tail_has_shared)
-                            || chain.payload.links.iter().any(|joint| {
-                                joint.valid().is_some_and(|joint| {
-                                    let view::BridiTailContinuationSyntaxView {
-                                        tail_terms,
-                                        bridi_tail,
-                                        ..
-                                    } = joint.get();
-                                    !tail_terms.is_clean()
-                                        || !tail_terms.payload.is_empty()
-                                        || bridi_tail.valid().is_some_and(bo_tail_has_shared)
-                                })
-                            })
-                    })
-            })
-        }
-        view::SentenceBridiTailSyntaxView::BridiTailWithoutTailTerms(tail) => {
-            tail.valid().is_some_and(|tail| {
-                let view::BridiTailWithoutTailTermsSyntaxView {
-                    ke_continuation, ..
-                } = tail.get();
-                ke_continuation.payload.is_some_and(|joint| {
-                    joint.valid().is_some_and(|joint| {
-                        let view::GihekBridiTailKeContinuationSyntaxView { tail_terms, .. } =
-                            joint.get();
-                        !tail_terms.is_clean() || !tail_terms.payload.is_empty()
-                    })
-                })
-            })
-        }
-        _ => false,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn bo_tail_has_shared(tail: view::BoGroupedBridiTailSyntaxRef<'_>) -> bool {
-    let view::BoGroupedBridiTailSyntaxView {
-        bo_continuation, ..
-    } = tail.get();
-    bo_continuation.payload.is_some_and(|joint| {
-        joint.valid().is_some_and(|joint| {
-            let view::BridiTailBoJointSyntaxView {
-                tail_terms,
-                bridi_tail,
-                ..
-            } = joint.get();
-            !tail_terms.is_clean()
-                || !tail_terms.payload.is_empty()
-                || bridi_tail.valid().is_some_and(bo_tail_has_shared)
-        })
-    })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn connection_has_shared_tail(node: view::ForethoughtBridiConnectionSyntaxRef<'_>) -> bool {
-    match node.get() {
-        view::ForethoughtBridiConnectionSyntaxView::DirectForethoughtBridiConnection(
-            connection,
-        ) => connection.valid().is_some_and(|connection| {
-            let view::DirectForethoughtBridiConnectionSyntaxView {
-                first,
-                first_branch,
-                ..
-            } = connection.get();
-            first.valid().is_some_and(operand_has_shared_tail)
-                || first_branch.valid().is_some_and(|branch| {
-                    let view::ForethoughtBridiBranchSyntaxView { branch, .. } = branch.get();
-                    branch.valid().is_some_and(operand_has_shared_tail)
-                })
-        }),
-        view::ForethoughtBridiConnectionSyntaxView::GroupedForethoughtBridiConnection(
-            connection,
-        ) => connection.valid().is_some_and(|connection| {
-            let view::GroupedForethoughtBridiConnectionSyntaxView { inner, .. } = connection.get();
-            inner.valid().is_some_and(connection_has_shared_tail)
-        }),
-        view::ForethoughtBridiConnectionSyntaxView::NegatedForethoughtBridiConnection(
-            connection,
-        ) => connection.valid().is_some_and(|connection| {
-            let view::NegatedForethoughtBridiConnectionSyntaxView { inner, .. } = connection.get();
-            inner.valid().is_some_and(connection_has_shared_tail)
-        }),
-    }
-}
-
 impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[requires(true)]
     #[ensures(true)]
@@ -2032,10 +1889,6 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         node: &'tree model::ForethoughtBridiConnectionSyntax,
     ) {
         let previous = self.shared_places;
-        self.shared_places |= node
-            .as_view()
-            .valid()
-            .is_some_and(connection_has_shared_tail);
         self.shared_places |= matches!(node, model::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(connection) if !connection.tail_terms.is_empty());
         model::walk::forethought_bridi_connection(self, node);
         self.shared_places = previous;
@@ -4008,10 +3861,6 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
         node: &'tree recovered::ForethoughtBridiConnectionSyntax,
     ) {
         let previous = self.inner.shared_places;
-        self.inner.shared_places |= node
-            .as_view()
-            .valid()
-            .is_some_and(connection_has_shared_tail);
         if let recovered::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(
             connection,
         ) = node
@@ -6410,15 +6259,15 @@ mod tests {
             ("li vo ge li pa du li re gi li pa du li ci", 0),
             (
                 "ge li pa du li re gi li pa du li ci gi'e broda vau li vo",
-                0,
+                1,
             ),
             (
                 "ge li pa du li re gi'e broda vau li vo gi li pa du li ci",
-                0,
+                1,
             ),
             (
                 "ge li pa du li re gi li pa du li ci gi'e bo broda vau li vo",
-                0,
+                1,
             ),
             (
                 "ge li pa du li re gi li pa du li ci gi'e ke broda ke'e vau li vo",
@@ -6433,6 +6282,10 @@ mod tests {
                 0,
             ),
             ("li xy ge du li re gi du li ci", 0),
+            (
+                "li mu broda gi'e ge li pa du li re gi li pa du li ci vau li vo",
+                0,
+            ),
             (
                 "ge mi djuno gi do djuno vau lo du'u li re su'i re du li vo kei",
                 1,
