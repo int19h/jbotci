@@ -45,7 +45,7 @@ The minimum supported Rust version is 1.96, as required by math-core 0.9.0.
 
 Versions after 0.4.0 can run the tools on your computer for AI clients that start a program. Check that `jbotci --help` lists `mcp`. The local server works offline and the text sent to its tools stays on your computer. Your AI client and its model may still send text elsewhere. Alternatively, clients that use a web address can connect to [the public server](https://jbotci.app/mcp).
 
-Disable the hosted connection before adding the local one, to avoid duplicate tools. If your client cannot find `jbotci`, use its absolute path. On Windows use `jbotci.exe` and escape backslashes in JSON. Merge JSON entries into your existing settings file.
+If your client already has an entry named `jbotci` for the public server, remove it first. In a settings file, replace the whole entry. For Claude Code, run `claude mcp remove --scope user jbotci`; if you previously disabled it, enable the new entry in `/mcp`. If your client cannot find `jbotci`, use its absolute path. On Windows use `jbotci.exe` and escape backslashes in JSON. Merge JSON entries into your existing settings file.
 
 For these clients, run the command:
 
@@ -55,7 +55,7 @@ For these clients, run the command:
 | Codex CLI | `codex mcp add jbotci -- jbotci mcp` |
 | Copilot CLI | `copilot mcp add jbotci -- jbotci mcp` |
 | Antigravity | `agy mcp add jbotci -- jbotci mcp` |
-| Gemini CLI | `gemini mcp add jbotci jbotci mcp` |
+| Gemini CLI | `gemini mcp add --scope user jbotci jbotci mcp` |
 | Grok terminal | `grok mcp add jbotci -- jbotci mcp` |
 | Qwen Code | `qwen mcp add --scope user jbotci jbotci mcp` |
 
