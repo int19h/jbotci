@@ -11679,7 +11679,15 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn reflexive_targets_match_in_blocks_and_tree() {
-        for (text, word, target) in [("mi klama be ta ti vo'e", "vo'e1", "ti")] {
+        for (text, word, target) in [
+            ("mi klama be ta ti vo'e", "vo'e1", "ti"),
+            ("mi viska lo mlatu poi terpa vo'a", "vo'a1", "mi"),
+            (
+                "la .alis. cu djica lo nu la .bob. cu prami vo'a",
+                "vo'a1",
+                "la .alis",
+            ),
+        ] {
             let success = parse_success(text);
             let marker = block_marker(&success, target, ReferenceMarkerRole::Referent, word);
             let key = marker.key().unwrap();
@@ -11689,6 +11697,24 @@ mod tests {
                     .iter()
                     .flat_map(|row| &row.ref_markers)
                     .any(|other| other.key().as_ref() == Some(&key)),
+                "{text}"
+            );
+        }
+        for text in ["mi klama vo'e", "mi klama ti gi'e tavla ta vau vo'e"] {
+            let success = parse_success(text);
+            assert!(
+                !success
+                    .tree_rows
+                    .iter()
+                    .flat_map(|r| &r.ref_markers)
+                    .chain(
+                        success
+                            .blocks_layout
+                            .blocks
+                            .iter()
+                            .flat_map(|b| &b.ref_markers)
+                    )
+                    .any(|m| m.label.latin_text().starts_with("vo'e")),
                 "{text}"
             );
         }

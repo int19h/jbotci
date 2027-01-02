@@ -415,6 +415,7 @@ pub enum ReferenceRule {
         rename = "utterance pro-sumti resolves to a neighboring utterance when determined by form"
     )]
     NeighborUtteranceByForm,
+    // Legacy wire name. The current bridi here is the sentence's outer bridi (CLL §7.8).
     #[serde(rename = "vo'a-series refers to a place of the current bridi")]
     VohaCurrentBridiPlace,
     #[serde(rename = "later da/de/di mentions refer to the active variable binding")]
@@ -5198,9 +5199,18 @@ enum PendingReference {
     },
     Reflexive {
         source: RawSyntaxNodeId,
-        frame: Option<SelbriPlaceFrameId>,
+        scope: ReflexiveScope,
         slot: Option<PlaceSlot>,
     },
+}
+
+#[invariant(::Sentence(_) => true)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ReflexiveScope {
+    #[default]
+    Fragment,
+    Parenthetical,
+    Sentence(SelbriPlaceFrameId),
 }
 
 // Boundary inventory for the prenex-binding flat scan.
@@ -5252,7 +5262,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     utterance_history: Vec<RawSyntaxNodeId>,
     current_utterance: Option<RawSyntaxNodeId>,
     pending_next_utterance_sources: Vec<RawSyntaxNodeId>,
-    current_bridi_frames: Vec<SelbriPlaceFrameId>,
+    reflexive_scope: ReflexiveScope,
     relative_heads: Vec<SumtiNodeId>,
     cancellation: CancellationToken,
     stopped: bool,
@@ -5292,7 +5302,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             utterance_history: Vec::new(),
             current_utterance: None,
             pending_next_utterance_sources: Vec::new(),
-            current_bridi_frames: Vec::new(),
+            reflexive_scope: ReflexiveScope::Fragment,
             relative_heads: Vec::new(),
 
             stopped: false,
@@ -5343,31 +5353,36 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 }
                 PendingReference::Reflexive {
                     source,
-                    frame,
+                    scope,
                     slot,
                 } => {
                     // Read the exposed rank before conversion or linking maps it to
                     // the dictionary (CLL §7.8 and int19h/cll#658).
-                    let target = if let Some((frame, slot)) = frame.zip(slot) {
-                        let mut sites = PlaceSites::default();
-                        self.collect_sites(FramePlace { frame, slot }, &mut sites);
-                        // Only the requesting occurrence itself is circular. A
-                        // larger sumti containing it remains a possible referent.
-                        if indexed_koha(self.index, SumtiNodeId(source)).and_then(voha_slot)
-                            == Some(slot)
-                        {
-                            sites.nodes.retain(|&node| node != source);
-                        }
-                        if !sites.nodes.is_empty() {
-                            sites.deleted = false;
-                        }
-                        let Some(target) = sites.target() else {
-                            continue;
+                    let target =
+                        if let (ReflexiveScope::Sentence(frame), Some(slot)) = (scope, slot) {
+                            let mut sites = PlaceSites::default();
+                            self.collect_sites(FramePlace { frame, slot }, &mut sites);
+                            // Only the requesting occurrence itself is circular. A
+                            // larger sumti containing it remains a possible referent.
+                            if indexed_koha(self.index, SumtiNodeId(source)).and_then(voha_slot)
+                                == Some(slot)
+                            {
+                                sites.nodes.retain(|&node| node != source);
+                            }
+                            if !sites.nodes.is_empty() {
+                                sites.deleted = false;
+                            }
+                            let Some(target) = sites.target() else {
+                                continue;
+                            };
+                            target
+                        } else {
+                            target_unresolved(if scope == ReflexiveScope::Parenthetical {
+                                "parenthetical bridi"
+                            } else {
+                                "no outer bridi"
+                            })
                         };
-                        target
-                    } else {
-                        target_unresolved("no outer bridi")
-                    };
                     (
                         ReferenceKind::VohaSeries,
                         source,
@@ -5440,9 +5455,28 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
+    fn enter_sentence(&mut self, bridi: BridiNodeId) -> ReflexiveScope {
+        let previous = self.reflexive_scope;
+        if previous != ReflexiveScope::Parenthetical {
+            self.reflexive_scope = self
+                .placement
+                .places
+                .frames_for_node(bridi.0)
+                .first()
+                .copied()
+                .map_or(ReflexiveScope::Fragment, ReflexiveScope::Sentence);
+        }
+        previous
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn visit_statement_base(&mut self, statement: &'tree generated::StatementBaseSyntax) {
         match statement {
             generated::StatementBaseSyntax::PrenexStatement(statement) => {
+                let outer = self
+                    .statement_main_predicate_id(&statement.inner_statement)
+                    .map(|id| self.enter_sentence(id));
                 let previous_da_bindings = self.da_bindings.clone();
                 let previous_cei_bindings = self.cei_bindings.clone();
                 for term in &statement.prenex_terms {
@@ -5455,6 +5489,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     &statement.inner_statement,
                 );
                 self.visit_statement(&statement.inner_statement);
+                if let Some(previous) = outer {
+                    self.reflexive_scope = previous;
+                }
                 self.cei_bindings = previous_cei_bindings;
                 self.selbri_variable_bindings = previous_selbri_variable_bindings;
                 self.da_bindings = previous_da_bindings;
@@ -5497,12 +5534,6 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn visit_predicate(&mut self, bridi: &'tree generated::BridiSyntax) {
         let predicate_id = BridiNodeId(self.raw_for_node(bridi));
-        let frames = self
-            .placement
-            .places
-            .frames_for_node(predicate_id.0)
-            .to_vec();
-        let previous_frames = std::mem::replace(&mut self.current_bridi_frames, frames);
         let outer_description = std::mem::take(&mut self.in_description);
         let previous_predicate = self.current_bridi.replace(predicate_id);
         let was_top_predicate = self.predicate_stack.is_empty();
@@ -5519,7 +5550,6 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             self.discourse_predicate_stack.pop();
         }
         self.predicate_stack.pop();
-        self.current_bridi_frames = previous_frames;
         self.current_bridi = previous_predicate;
         self.in_description = outer_description;
         self.last_bridi = Some(predicate_id);
@@ -7121,7 +7151,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             Cmavo::Voha | Cmavo::Vohe | Cmavo::Vohi | Cmavo::Voho | Cmavo::Vohu => {
                 self.pending.push(PendingReference::Reflexive {
                     source: source.0,
-                    frame: self.current_bridi_frames.first().copied(),
+                    scope: self.reflexive_scope,
                     slot: voha_slot(cmavo),
                 });
                 None
@@ -7791,7 +7821,9 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_bridi_statement(&mut self, node: &'tree generated::BridiStatementSyntax) {
+        let outer = self.enter_sentence(BridiNodeId(self.raw_for_node(&node.0)));
         self.visit_predicate(&node.0);
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -8013,6 +8045,14 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
+        let outer = self.reflexive_scope;
+        if matches!(
+            node,
+            generated::FreeModifierSyntax::SeiFreeModifier(_)
+                | generated::FreeModifierSyntax::ParentheticalText(_)
+        ) {
+            self.reflexive_scope = ReflexiveScope::Parenthetical;
+        }
         match node {
             generated::FreeModifierSyntax::SeiFreeModifier(free_modifier) => {
                 for term in &free_modifier.terms {
@@ -8052,6 +8092,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
             generated::FreeModifierSyntax::TextReplacementFreeModifier(_)
             | generated::FreeModifierSyntax::MaiFreeModifier(_) => {}
         }
+        self.reflexive_scope = outer;
     }
 
     #[requires(true)]
@@ -9426,6 +9467,53 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_belong_to_the_sentence() {
+        for (input, target) in [
+            (
+                "la .alis. cu djica lo nu la .bob. cu prami vo'a",
+                "la .alis",
+            ),
+            ("la .alis. djuno lo du'u la .bob. prami vo'a", "la .alis"),
+            ("mi viska lo mlatu poi terpa vo'a", "mi"),
+            ("mi viska lo mlatu poi se terpa vo'a", "mi"),
+            ("mi viska lo se klama be vo'a", "mi"),
+            ("le se klama be vo'a", "no outer bridi"),
+            ("lo nu do prami vo'a", "no outer bridi"),
+            ("mi klama ti .i do tavla vo'a", "do"),
+        ] {
+            assert_eq!(reflexives(input, false), [target], "{input}");
+        }
+        assert_eq!(
+            reflexives("mi klama vo'a .ije do tavla vo'a", false),
+            ["mi", "do"]
+        );
+        assert!(reflexives("ge mi klama ti gi do tavla vo'a", false).is_empty());
+        for (v, target) in [
+            ("vo'a", "mi"),
+            ("vo'e", "do"),
+            ("vo'i", "ti"),
+            ("vo'o", "ta"),
+            ("vo'u", "tu"),
+        ] {
+            let input = format!("mi klama do ti ta tu bau lo nu ko'a prami {v}");
+            assert_eq!(reflexives(&input, false), [target], "{input}");
+        }
+        for input in [
+            "mi klama sei vo'a prami se'u ti",
+            "mi klama to do tavla vo'a toi",
+        ] {
+            assert!(
+                reflexives(input, false)
+                    .iter()
+                    .all(|v| v == "parenthetical bridi"),
+                "{input}"
+            );
+        }
     }
 
     #[test]
