@@ -6066,7 +6066,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn recovered_identity_survives_errors_outside_its_bridi() {
-        for source in ["mi klama ku ku .i li pa du li re"] {
+        for source in [
+            "mi klama ku ku .i li pa du li re",
+            "li pa du li re .i mi klama ku ku",
+            "mi klama ku ku .i lo nu li pa du li re kei cu broda",
+            "mi klama ku ku .i lu li pa du li re li'u",
+        ] {
             let output = render_recovered(source, false);
             assert!(output.contains("$`=`$"), "{source}: {output}");
         }
