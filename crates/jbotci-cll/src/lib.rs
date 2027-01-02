@@ -1721,6 +1721,8 @@ mod tests {
         let check = vendor_metadata::check_version_matches_release_tag;
 
         assert!(check("cabjbo-1.5.0", "v1.5.0").is_ok());
+        assert!(check("cabjbo-1.5.0+dev", "v1.5.0").is_ok());
+        assert!(check("cabjbo-1.5.1+dev", "v1.5.0").is_err());
         assert!(check("cabjbo-1.5.1", "v1.5.1").is_ok());
         // The check does not name the edition. Releases before 1.5.0 used the
         // prefix `colojban`, and they still match their own tags.

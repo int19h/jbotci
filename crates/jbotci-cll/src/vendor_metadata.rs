@@ -153,7 +153,8 @@ pub(crate) fn required_field<'a>(
 /// Checks the two vendored records against each other.
 ///
 /// The book names itself `<edition>-<version>` while the repository tags the
-/// same release `v<version>`; anything else means the submodule and the pin
+/// same release `v<version>`. A development snapshot may append `+dev`
+/// to that version; anything else means the submodule and the pin
 /// record disagree about which edition is actually vendored, so the edition we
 /// would report could be wrong.
 #[requires(!version.is_empty())]
@@ -161,7 +162,7 @@ pub(crate) fn required_field<'a>(
 #[ensures(ret.is_ok() == (release_tag
     .strip_prefix('v')
     .is_some_and(|tag| !tag.is_empty()
-        && version
+        && version.strip_suffix("+dev").unwrap_or(version)
             .strip_suffix(tag)
             .and_then(|edition| edition.strip_suffix('-'))
             .is_some_and(|edition| !edition.is_empty()))))]
@@ -176,6 +177,8 @@ pub(crate) fn check_version_matches_release_tag(
         ));
     };
     let edition = version
+        .strip_suffix("+dev")
+        .unwrap_or(version)
         .strip_suffix(tag_version)
         .and_then(|edition| edition.strip_suffix('-'))
         .filter(|edition| !edition.is_empty());

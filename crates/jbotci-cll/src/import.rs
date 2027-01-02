@@ -8403,6 +8403,10 @@ mod tests {
                     .map(|node| node.tag_name().name().to_owned()),
             );
         }
+        // Explanation marks are validated separately as source-only data, not
+        // dispatched through the block or inline element inventory below.
+        assert!(found.remove("explains"));
+        assert!(found.remove("word"));
         let inventoried = VENDORED_ELEMENTS
             .iter()
             .map(|(name, _)| (*name).to_owned())
