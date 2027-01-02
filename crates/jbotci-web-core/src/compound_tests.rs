@@ -401,6 +401,7 @@ fn projection_selects_the_coalesced_layout_only_when_a_compound_was_applied() {
                 .expect("an uncancelled surface");
                 let projection = generated_model_gentufa_blocks_projection(
                     &valid.parse_tree,
+                    valid.features,
                     &surface,
                     &words,
                     &projection_options,

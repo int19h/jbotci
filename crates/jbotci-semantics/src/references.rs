@@ -513,9 +513,10 @@ impl<'tree> GeneratedReferenceAnalysis<'tree> {
     #[ensures(true)]
     pub fn analyze(
         syntax: &'tree GeneratedTextSyntax,
+        features: jbotci_dialect::DialectFeatureSet,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
-        analyze_generated_references(syntax, cancellation)
+        analyze_generated_references(syntax, features, cancellation)
     }
 
     #[requires(true)]
@@ -529,6 +530,17 @@ impl<'tree> GeneratedReferenceAnalysis<'tree> {
     pub fn fixture_projection_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(&self.fixture_projection())
     }
+}
+
+type Mask = [u64; 4];
+
+// A wrapper can change which places are taken. Keep the way back to
+// the incoming row so a shared argument follows only its own branch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[invariant(true)]
+struct Row {
+    taken: Mask,
+    inner: Mask,
 }
 
 type LinkMasks = HashMap<SelbriPlaceFrameId, SmallVec<[[u64; 4]; 1]>>;
@@ -686,6 +698,7 @@ fn declared_arity(definition: &str) -> Option<usize> {
 #[ensures(ret.as_ref().is_ok_and(|analysis| analysis.syntax_index.node_count() > 0) || ret.is_err())]
 pub fn analyze_generated_references<'tree>(
     syntax: &'tree GeneratedTextSyntax,
+    features: jbotci_dialect::DialectFeatureSet,
     cancellation: &CancellationToken,
 ) -> Result<GeneratedReferenceAnalysis<'tree>, ReferenceAnalysisError> {
     // A flag that is already set must not start the index walk.
@@ -696,7 +709,7 @@ pub fn analyze_generated_references<'tree>(
     if cancellation.is_cancelled_entry() {
         return Err(ReferenceAnalysisError::Interrupted);
     }
-    let mut builder = GeneratedPlaceAnalysisBuilder::new(&syntax_index, cancellation);
+    let mut builder = GeneratedPlaceAnalysisBuilder::new(&syntax_index, features, cancellation);
     {
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "semantics.place",
@@ -1254,6 +1267,10 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     places: PlaceAnalysis,
     bindings: HashMap<SelbriPlaceFrameId, SelbriPlaceFrameId>,
+    features: jbotci_dialect::DialectFeatureSet,
+    rows: HashMap<SelbriPlaceFrameId, SmallVec<[Row; 1]>>,
+    assignment_masks: HashMap<SumtiPlaceAssignmentId, SmallVec<[Mask; 1]>>,
+    reserved_links: HashSet<SumtiPlaceAssignmentId>,
     plans: Vec<PlacementPlan>,
     paths: AssignmentPaths,
     link_masks: LinkMasks,
@@ -1265,10 +1282,18 @@ struct GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(ret.places.frames.is_empty())]
-    fn new(index: &'index GeneratedSyntaxIndex<'tree>, cancellation: &CancellationToken) -> Self {
+    fn new(
+        index: &'index GeneratedSyntaxIndex<'tree>,
+        features: jbotci_dialect::DialectFeatureSet,
+        cancellation: &CancellationToken,
+    ) -> Self {
         Self {
             index,
             bindings: HashMap::new(),
+            features,
+            rows: HashMap::new(),
+            assignment_masks: HashMap::new(),
+            reserved_links: HashSet::new(),
             plans: Vec::new(),
             places: PlaceAnalysis::default(),
             paths: AssignmentPaths::default(),
@@ -1276,6 +1301,119 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             error: None,
             cancellation: cancellation.clone(),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn rows(&self, frame: SelbriPlaceFrameId) -> &[Row] {
+        self.rows.get(&frame).map_or(
+            &[Row {
+                taken: [0; 4],
+                inner: [0; 4],
+            }],
+            |rows| rows.as_slice(),
+        )
+    }
+
+    #[requires(frame.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn prepare_rows(&mut self, frame: SelbriPlaceFrameId) {
+        if self.rows.is_empty() || self.rows.contains_key(&frame) {
+            return;
+        }
+        let mut stack = vec![frame];
+        while let Some(id) = stack.pop() {
+            if self.rows.contains_key(&id) {
+                continue;
+            }
+            let propagation = &self.places.frames[id.0].propagation;
+            let children: &[SelbriPlaceFrameId] = match propagation {
+                PlaceFramePropagation::None => {
+                    self.bindings.get(&id).map_or(&[], std::slice::from_ref)
+                }
+                PlaceFramePropagation::ConnectiveBranches { branches } => branches,
+                PlaceFramePropagation::Forward { inner }
+                | PlaceFramePropagation::Conversion { inner, .. }
+                | PlaceFramePropagation::Jai { inner } => std::slice::from_ref(inner),
+                PlaceFramePropagation::Compound { head, .. } => std::slice::from_ref(head),
+                PlaceFramePropagation::Co { leading, .. } => std::slice::from_ref(leading),
+            };
+            if children.iter().any(|c| !self.rows.contains_key(c)) {
+                stack.push(id);
+                stack.extend(
+                    children
+                        .iter()
+                        .copied()
+                        .filter(|c| !self.rows.contains_key(c)),
+                );
+                continue;
+            }
+            let mut rows = SmallVec::new();
+            for child in children {
+                for &Row { taken: inner, .. } in self.rows(*child) {
+                    let mut taken = inner;
+                    match propagation {
+                        PlaceFramePropagation::Conversion {
+                            converted_place, ..
+                        } => {
+                            let other = 1u64 << converted_place.get();
+                            if (taken[0] & 2 != 0) != (taken[0] & other != 0) {
+                                taken[0] ^= 2 | other;
+                            }
+                        }
+                        PlaceFramePropagation::Jai { .. } => taken[0] &= !2,
+                        _ => {}
+                    }
+                    let row = Row { taken, inner };
+                    if !rows.contains(&row) {
+                        rows.push(row);
+                    }
+                }
+            }
+            if rows.is_empty() {
+                rows.push(Row::default());
+            }
+            self.rows.insert(id, rows);
+        }
+    }
+
+    #[requires(frame.0 < self.places.frames.len())]
+    #[ensures(!ret.is_empty())]
+    fn cursors(&mut self, frame: SelbriPlaceFrameId, start: NextPlace) -> Vec<PlaceCursor> {
+        self.prepare_rows(frame);
+        let mut result = Vec::new();
+        for row in self.rows(frame) {
+            let mut cursor = PlaceCursor::new_at(frame, start);
+            cursor.taken = row.taken;
+            cursor.position = cursor.position.with_data(data! {filled:row.taken});
+            if !result.contains(&cursor) {
+                result.push(cursor);
+            }
+        }
+        result
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn inner_masks(
+        &self,
+        frame: SelbriPlaceFrameId,
+        taken: Mask,
+        child: SelbriPlaceFrameId,
+    ) -> SmallVec<[Mask; 1]> {
+        self.rows(frame)
+            .iter()
+            .filter(|r| r.taken == taken && self.rows(child).iter().any(|c| c.taken == r.inner))
+            .map(|r| r.inner)
+            .collect()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn follows(&self, id: SumtiPlaceAssignmentId, taken: Mask) -> bool {
+        self.assignment_masks
+            .get(&id)
+            .map_or(taken == [0; 4], |m| m.contains(&taken))
     }
 
     #[requires(true)]
@@ -1290,7 +1428,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 PlacementTarget::Predicate(frame) => (frame, NextPlace::FIRST),
                 PlacementTarget::Links { inner, .. } => (inner, NextPlace::SECOND),
             };
-            let mut exits = vec![PlaceCursor::new_at(frame, start)];
+            let mut exits = self.cursors(frame, start);
+            let first = self.places.assignments.len();
             self.run_steps(
                 &plan.steps,
                 &mut exits,
@@ -1300,6 +1439,29 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 return Err(error);
             }
             if let PlacementTarget::Links { wrapper, .. } = plan.target {
+                // Only a closed list changes the row (CLL §5.7, int19h/cll#658).
+                if self
+                    .features
+                    .contains(jbotci_dialect::DialectFeature::BeKeepsPlaceNumbers)
+                {
+                    let mut rows = SmallVec::new();
+                    for exit in exits {
+                        let row = Row {
+                            taken: exit.position.filled,
+                            inner: exit.taken,
+                        };
+                        if !rows.contains(&row) {
+                            rows.push(row);
+                        }
+                    }
+                    if rows.iter().any(|r| r.taken != [0; 4]) {
+                        self.rows.insert(wrapper, rows);
+                        self.reserved_links.extend(
+                            (first..self.places.assignments.len()).map(SumtiPlaceAssignmentId),
+                        );
+                    }
+                    continue;
+                }
                 let mut masks = SmallVec::new();
                 for exit in exits {
                     if !masks.contains(&exit.position.filled) {
@@ -2802,18 +2964,50 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         term: Option<TermNodeId>,
         source: AssignmentSource,
         joined: bool,
-        visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
+        taken: Mask,
+        visited: &mut HashMap<(SelbriPlaceFrameId, PlaceSlot), SumtiPlaceAssignmentId>,
     ) {
-        if !visited.insert((frame, slot)) {
+        if !self.record_route(frame, slot, sumti, term, source, joined, taken, visited) {
             return;
         }
-        if joined {
-            self.paths
-                .joined
-                .insert(SumtiPlaceAssignmentId(self.places.assignments.len()));
+        self.propagate_assignment(frame, slot, sumti, term, source, joined, taken, visited);
+    }
+
+    // Two arms can agree on this argument and diverge on the next one.
+    // Record the written place once, but follow each distinct row.
+    #[requires(frame.0 < self.places.frames.len())]
+    #[ensures(true)]
+    fn record_route(
+        &mut self,
+        frame: SelbriPlaceFrameId,
+        slot: PlaceSlot,
+        sumti: SumtiNodeId,
+        term: Option<TermNodeId>,
+        source: AssignmentSource,
+        joined: bool,
+        taken: Mask,
+        visited: &mut HashMap<(SelbriPlaceFrameId, PlaceSlot), SumtiPlaceAssignmentId>,
+    ) -> bool {
+        if let Some(&id) = visited.get(&(frame, slot)) {
+            if self.follows(id, taken) {
+                return false;
+            }
+            self.assignment_masks
+                .entry(id)
+                .or_insert_with(|| smallvec![[0; 4]])
+                .push(taken);
+        } else {
+            let id = SumtiPlaceAssignmentId(self.places.assignments.len());
+            visited.insert((frame, slot), id);
+            if taken != [0; 4] {
+                self.assignment_masks.insert(id, smallvec![taken]);
+            }
+            if joined {
+                self.paths.joined.insert(id);
+            }
+            self.record_assignment(frame, slot, sumti, term, source);
         }
-        self.record_assignment(frame, slot, sumti, term, source);
-        self.propagate_assignment(frame, slot, sumti, term, source, joined, visited);
+        true
     }
 
     #[requires(frame.0 < self.places.frames.len())]
@@ -2884,7 +3078,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         term: Option<TermNodeId>,
         source: AssignmentSource,
         joined: bool,
-        visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
+        taken: Mask,
+        visited: &mut HashMap<(SelbriPlaceFrameId, PlaceSlot), SumtiPlaceAssignmentId>,
     ) {
         let source = propagated_assignment_source(source);
         if let PlaceFramePropagation::ConnectiveBranches { branches } =
@@ -2907,15 +3102,18 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                         }
                     }
                 }
-                self.add_assignment_recursive(
-                    branch,
-                    slot,
-                    sumti,
-                    term,
-                    source,
-                    joined || selbri_join,
-                    visited,
-                );
+                for mask in self.inner_masks(frame, taken, branch) {
+                    self.add_assignment_recursive(
+                        branch,
+                        slot,
+                        sumti,
+                        term,
+                        source,
+                        joined || selbri_join,
+                        mask,
+                        visited,
+                    );
+                }
             }
             return;
         }
@@ -2941,15 +3139,18 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     }
                 }
             }
-            self.add_assignment_recursive(
-                inner.frame,
-                inner.slot,
-                sumti,
-                term,
-                source,
-                joined,
-                visited,
-            );
+            for mask in self.inner_masks(frame, taken, inner.frame) {
+                self.add_assignment_recursive(
+                    inner.frame,
+                    inner.slot,
+                    sumti,
+                    term,
+                    source,
+                    joined,
+                    mask,
+                    visited,
+                );
+            }
         }
     }
 
@@ -3006,7 +3207,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     }
                     // Distinct arms never share a written site, even when
                     // they leave identical cursors (CLL 14.74–75).
-                    if !linked && matches!(step, PlacementOp::Termset(_)) {
+                    if matches!(step, PlacementOp::Termset(_)) {
                         self.paths
                             .conditional
                             .extend(self.places.assignments[start..].iter().map(|a| a.sumti));
@@ -3024,13 +3225,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     }
                 }
                 PlacementOp::Destination(frame) => {
+                    self.prepare_rows(*frame);
+                    cursors.retain(|c| self.rows(*frame).iter().any(|r| r.taken == c.taken));
                     for c in &mut *cursors {
                         c.frame = *frame;
                     }
                 }
-                PlacementOp::Modifier(frame) => {
-                    *cursors = vec![PlaceCursor::new_at(*frame, NextPlace::SECOND)]
-                }
+                PlacementOp::Modifier(frame) => *cursors = self.cursors(*frame, NextPlace::SECOND),
                 PlacementOp::Tail => {
                     for c in &mut *cursors {
                         c.ensure_next_place_at_least(NextPlace::SECOND);
@@ -3047,21 +3248,32 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     } else {
                         (*term, *source)
                     };
-                    let mut emitted = HashSet::new();
+                    let mut emitted = HashMap::new();
                     let mut first = None;
                     for c in &mut *cursors {
                         let Some(slot) = self.slot_for_argument(c, *explicit) else {
                             return;
                         };
-                        if !linked && *first.get_or_insert(slot) != slot {
+                        // An explicit tag can add a second written argument to a
+                        // taken place. A description cannot select just one of them.
+                        if *first.get_or_insert(slot) != slot
+                            || matches!(slot,PlaceSlot::Numbered(n) if c.taken[usize::from(n.get()/64)] & (1u64<<(n.get()%64)) != 0)
+                        {
                             self.paths.conditional.insert(*sumti);
                         }
                         // A wrapper records the union, but each branch receives
                         // only the slot reached by its own cursor (CLL 14.54).
                         for &wrapper in &c.wrappers {
-                            if emitted.insert((wrapper, slot)) {
-                                self.record_assignment(wrapper, slot, *sumti, term, source);
-                            }
+                            self.record_route(
+                                wrapper,
+                                slot,
+                                *sumti,
+                                term,
+                                source,
+                                false,
+                                c.taken,
+                                &mut emitted,
+                            );
                         }
                         self.add_assignment_recursive(
                             c.frame,
@@ -3070,6 +3282,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                             term,
                             source,
                             false,
+                            c.taken,
                             &mut emitted,
                         );
                     }
@@ -4155,7 +4368,7 @@ struct FramePlace {
 struct SavedRoutes {
     crossed_join: bool,
     // Dictionary destination and nearest written row, if any.
-    paths: SmallVec<[(FramePlace, Option<FramePlace>); 1]>,
+    paths: SmallVec<[(FramePlace, Option<(FramePlace, Mask)>); 1]>,
 }
 
 #[invariant(filled[0] & 1 == 0)]
@@ -4286,6 +4499,7 @@ fn advance_place(position: PlacePosition, explicit: Option<PlaceSlot>) -> Option
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlaceCursor {
+    taken: Mask,
     wrappers: Vec<SelbriPlaceFrameId>,
     frame: SelbriPlaceFrameId,
     position: PlacePosition,
@@ -4312,6 +4526,7 @@ impl PlaceCursor {
     fn new_at(frame: SelbriPlaceFrameId, start: NextPlace) -> Self {
         Self {
             frame,
+            taken: [0; 4],
             wrappers: Vec::new(),
             position: PlacePosition::empty(start),
         }
@@ -4918,7 +5133,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     index: &'index GeneratedSyntaxIndex<'tree>,
     placement: GeneratedPlaceAnalysisBuilder<'index, 'tree>,
     pending: Vec<PendingReference>,
-    saved_routes: HashMap<(FramePlace, bool), SavedRoutes>,
+    saved_routes: HashMap<(FramePlace, bool, Mask), SavedRoutes>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     koha_bindings: HashMap<Cmavo, SumtiNodeId>,
     in_description: bool,
@@ -6253,11 +6468,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     slot: place.slot,
                 },
                 false,
+                None,
                 |pass, _, ids| {
                     empty |= ids.is_empty();
                     for id in ids {
                         let assignment = &pass.placement.places.assignments[id.0];
-                        if assignment.term.is_none() {
+                        if assignment.term.is_none() && !pass.placement.reserved_links.contains(id)
+                        {
                             continue;
                         }
                         let site = assignment.sumti;
@@ -6874,6 +7091,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     slot: a.slot,
                 },
                 self.placement.paths.joined.contains(&id),
+                Some(id),
                 |pass, place, _| {
                     let PlaceSlot::Numbered(rank) = place.slot else {
                         return;
@@ -6923,12 +7141,20 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         &mut self,
         start: FramePlace,
         joined: bool,
+        assignment: Option<SumtiPlaceAssignmentId>,
         mut visit: impl FnMut(&Self, FramePlace, &[SumtiPlaceAssignmentId]),
     ) -> bool {
         // A completed definition cannot change. Fill the cache from the
         // leaves up so two GIhA tails can share the entire earlier dialogue.
-        let mut pending = vec![(start, joined)];
-        while let Some(key @ (place, joined)) = pending.pop() {
+        let roots: SmallVec<[_; 1]> = self
+            .placement
+            .rows(start.frame)
+            .iter()
+            .filter(|r| assignment.is_none_or(|id| self.placement.follows(id, r.taken)))
+            .map(|r| (start, joined, r.taken))
+            .collect();
+        let mut pending = roots.to_vec();
+        while let Some(key @ (place, joined, taken)) = pending.pop() {
             if self.saved_routes.contains_key(&key) {
                 continue;
             }
@@ -6962,15 +7188,21 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     self.saved_routes.insert(key, result);
                     continue;
                 };
-            if children
-                .iter()
-                .any(|p| !self.saved_routes.contains_key(&(*p, child_join)))
-            {
+            let children: SmallVec<[_; 1]> = children
+                .into_iter()
+                .flat_map(|child| {
+                    self.placement
+                        .inner_masks(place.frame, taken, child.frame)
+                        .into_iter()
+                        .map(move |m| (child, child_join, m))
+                })
+                .collect();
+            if children.iter().any(|p| !self.saved_routes.contains_key(p)) {
                 pending.push(key);
-                pending.extend(children.iter().rev().map(|p| (*p, child_join)));
+                pending.extend(children.iter().rev().copied());
                 continue;
             }
-            // Structural wrappers union their arms. Links have no exposed term.
+            // Structural wrappers union their arms. Only a reserved link remains visible.
             let sites = (selbri_join
                 || !matches!(
                     frame.propagation,
@@ -6982,8 +7214,13 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     .places
                     .assignments_for_frame_slot(p.frame, p.slot)
                     .iter()
-                    .any(|id| self.placement.places.assignments[id.0].term.is_some())
-            });
+                    .any(|id| {
+                        self.placement.follows(*id, taken)
+                            && (self.placement.places.assignments[id.0].term.is_some()
+                                || self.placement.reserved_links.contains(id))
+                    })
+            })
+            .map(|p| (p, taken));
             if children.is_empty()
                 && (!joined
                     || !matches!(place.slot,PlaceSlot::Numbered(n) if !base_place_available(self.index,frame,n)))
@@ -6991,7 +7228,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 result.paths.push((place, sites));
             }
             for child in children {
-                let inner = &self.saved_routes[&(child, child_join)];
+                let inner = &self.saved_routes[&child];
                 result.crossed_join |= inner.crossed_join;
                 for &(end, inherited) in &inner.paths {
                     let route = (end, sites.or(inherited));
@@ -7002,19 +7239,26 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             }
             self.saved_routes.insert(key, result);
         }
-        let result = &self.saved_routes[&(start, joined)];
-        for &(end, site) in &result.paths {
-            visit(
-                self,
-                end,
-                site.map_or(&[][..], |s| {
-                    self.placement
-                        .places
-                        .assignments_for_frame_slot(s.frame, s.slot)
-                }),
-            );
+        let mut crossed = false;
+        for key in roots {
+            let result = &self.saved_routes[&key];
+            crossed |= result.crossed_join;
+            for &(end, site) in &result.paths {
+                let mut ids: SmallVec<[_; 2]> = SmallVec::new();
+                if let Some((s, m)) = site {
+                    ids.extend(
+                        self.placement
+                            .places
+                            .assignments_for_frame_slot(s.frame, s.slot)
+                            .iter()
+                            .copied()
+                            .filter(|id| self.placement.follows(*id, m)),
+                    );
+                }
+                visit(self, end, &ids);
+            }
         }
-        result.crossed_join
+        crossed
     }
 
     #[requires(true)]
@@ -8850,6 +9094,7 @@ mod tests {
             let syntax = parse_generated_syntax(&source);
             let analysis = GeneratedReferenceAnalysis::analyze(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .unwrap();
@@ -8877,8 +9122,12 @@ mod tests {
         // Explicit FA can repeat an occupied place after the cursor is exhausted.
         let source = format!("{} cu klama fa do", "mi ".repeat(usize::from(u8::MAX)));
         let syntax = parse_generated_syntax(&source);
-        GeneratedReferenceAnalysis::analyze(&syntax, &jbotci_interrupt::CancellationToken::never())
-            .unwrap();
+        GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            Default::default(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap();
 
         // BE starts at x2. Its 254 arguments fill x2 through x255.
         let linked = format!(
@@ -8886,8 +9135,12 @@ mod tests {
             " bei mi".repeat(usize::from(u8::MAX) - 2)
         );
         let syntax = parse_generated_syntax(&linked);
-        GeneratedReferenceAnalysis::analyze(&syntax, &jbotci_interrupt::CancellationToken::never())
-            .unwrap();
+        GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            Default::default(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap();
         assert_public_place_exhaustion(&format!("{linked} do"));
     }
 
@@ -8895,9 +9148,12 @@ mod tests {
     #[ensures(true)]
     fn assert_public_place_exhaustion(source: &str) {
         let syntax = parse_generated_syntax(source);
-        let error =
-            analyze_generated_references(&syntax, &jbotci_interrupt::CancellationToken::never())
-                .unwrap_err();
+        let error = analyze_generated_references(
+            &syntax,
+            Default::default(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap_err();
         let ReferenceAnalysisError::NumberedPlaceExhausted { frame } = &error else {
             panic!("expected a numbered-place capacity error, got {error}");
         };
@@ -9020,6 +9276,7 @@ mod tests {
             let syntax = parse_generated_syntax("mi klama do");
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -9041,9 +9298,13 @@ mod tests {
     #[ensures(true)]
     fn places_for(input: &str) -> ReferenceFixtureProjection {
         let syntax = parse_generated_syntax(input);
-        analyze_generated_references(&syntax, &jbotci_interrupt::CancellationToken::never())
-            .unwrap()
-            .fixture_projection()
+        analyze_generated_references(
+            &syntax,
+            Default::default(),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .unwrap()
+        .fixture_projection()
     }
 
     #[requires(!node.is_empty())]
@@ -9149,6 +9410,179 @@ mod tests {
     }
 
     // CLL §5.7 and https://github.com/int19h/cll/issues/658.
+    // CLL §§5.7, 7.6, 9.3 and the two readings in int19h/cll#658.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn closed_lists_use_the_dialect_of_the_parse() {
+        use jbotci_dialect::{DialectFeatureSet, parse_dialect_definition};
+        let named = parse_dialect_definition("(be-keeps-place-numbers)").unwrap();
+        assert_eq!(
+            named,
+            parse_dialect_definition("(+BE-KEEPS-PLACE-NUMBERS)").unwrap()
+        );
+        for (column, features) in [
+            DialectFeatureSet::default(),
+            DialectFeatureSet::from_features(&named.features),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (input, word, expected) in [
+                ("mi klama be ta be'o fe ti", "ti", ["klama3", "klama2"]),
+                ("mi klama be ta be'o fi ti", "ti", ["klama4", "klama3"]),
+                ("mi se ke klama be ta ke'e ti", "mi", ["klama3", "klama1"]),
+                ("mi se ke klama be ta ke'e ti", "ti", ["klama1", "klama3"]),
+                ("mi klama be ta ti", "ti", ["klama3", "klama3"]),
+                ("mi klama be ta ti vo'e", "ti", ["klama3", "klama3"]),
+                (
+                    "mi ke klama be ta ke'e be fi ti",
+                    "ti",
+                    ["klama4", "klama3"],
+                ),
+                (
+                    "mi klama be ta bei ti be'o fi tu",
+                    "tu",
+                    ["klama5", "klama3"],
+                ),
+                ("lo zdani be mi", "mi", ["zdani2", "zdani2"]),
+                ("ti xamgu be do be'o zdani", "do", ["xamgu2", "xamgu2"]),
+                ("lo se citka be mi", "mi", ["citka1", "citka1"]),
+                ("lo citka be fa mi", "mi", ["citka1", "citka1"]),
+                (
+                    "mi klama be ta be'o je tavla fe ti",
+                    "ti",
+                    ["klama3 tavla2", "klama2 tavla2"],
+                ),
+                (
+                    "mi klama be ta be'o je tavla .i do go'i ti",
+                    "ti",
+                    ["klama3 tavla2", "klama3 tavla2"],
+                ),
+                ("mi klama be ta .i do go'i ti", "ti", ["klama3", "klama3"]),
+                (
+                    "mi klama be ta .i do go'i fe ti",
+                    "ti",
+                    ["klama3", "klama2"],
+                ),
+                (
+                    "mi klama be ta be'o cei broda .i do broda fe ti",
+                    "ti",
+                    ["klama3", "klama2"],
+                ),
+                (
+                    "mi klama be ta be'o cei bu'a .i do bu'a fe ti",
+                    "ti",
+                    ["klama3", "klama2"],
+                ),
+                (
+                    "mi jai ke klama be ta ke'e fe ti",
+                    "ti",
+                    ["klama3", "klama2"],
+                ),
+                (
+                    "mi klama be ta .i do go'i be ti .i mi go'i tu",
+                    "tu",
+                    ["klama4", "klama4"],
+                ),
+            ] {
+                let syntax = parse_generated_syntax(input);
+                let p = GeneratedReferenceAnalysis::analyze(
+                    &syntax,
+                    features,
+                    &CancellationToken::never(),
+                )
+                .unwrap()
+                .fixture_projection();
+                let mut marks = Vec::new();
+                for a in p
+                    .assignments
+                    .iter()
+                    .filter(|a| a.sumti == nth_span_key(input, word, 0))
+                {
+                    let mut add = |id: usize, n: u8| {
+                        let f = p.frames.iter().find(|f| f.index == id).unwrap();
+                        let span = &f.node;
+                        marks.push(format!(
+                            "{}{n}",
+                            &input[span.offset..span.offset + span.length]
+                        ));
+                    };
+                    if let Some(route) = a.projection {
+                        add(route.origin.0, route.place.get());
+                    } else if let Some(routes) = &a.routes {
+                        for route in routes {
+                            add(route.origin.0, route.place.get());
+                        }
+                    } else if p
+                        .frames
+                        .iter()
+                        .any(|f| f.index == a.frame && f.kind == PlaceFrameKind::TanruUnit)
+                        && let FixturePlaceSlot::Numbered { place } = a.slot
+                    {
+                        add(a.frame, place);
+                    }
+                }
+                marks.sort();
+                assert_eq!(marks.join(" "), expected[column], "{input} {word} {column}");
+            }
+            let input = "mi klama be ta ti .i lo se go'i ku melbi";
+            let syntax = parse_generated_syntax(input);
+            let p =
+                GeneratedReferenceAnalysis::analyze(&syntax, features, &CancellationToken::never())
+                    .unwrap()
+                    .fixture_projection();
+            let edge = p
+                .references
+                .iter()
+                .find(|e| e.kind == ReferenceKind::PlaceSelection)
+                .unwrap();
+            assert_eq!(
+                edge.target,
+                FixtureReferenceTarget::ResolvedNode {
+                    node: nth_span_key(input, ["ti", "ta"][column], 0)
+                }
+            );
+            let syntax = parse_generated_syntax("mi klama be ta be'o fe ti .i lo se go'i ku melbi");
+            let p =
+                GeneratedReferenceAnalysis::analyze(&syntax, features, &CancellationToken::never())
+                    .unwrap()
+                    .fixture_projection();
+            assert_eq!(
+                p.references
+                    .iter()
+                    .any(|e| e.kind == ReferenceKind::PlaceSelection),
+                column == 0
+            );
+            for (input, expected) in [
+                ("lo citka be fa mi", [2, 1]),
+                ("lo se citka be mi", [2, 2]),
+                ("lo zdani be mi", [1, 1]),
+            ] {
+                let syntax = parse_generated_syntax(input);
+                let analysis = GeneratedReferenceAnalysis::analyze(
+                    &syntax,
+                    features,
+                    &CancellationToken::never(),
+                )
+                .unwrap();
+                let frame = analysis
+                    .place_analysis
+                    .frames()
+                    .iter()
+                    .rev()
+                    .find(|f| f.selbri.is_some())
+                    .unwrap()
+                    .id;
+                assert_eq!(
+                    analysis.implicit_head_number(frame).unwrap(),
+                    NonZeroU8::new(expected[column]),
+                    "{input}"
+                );
+            }
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -9247,8 +9681,12 @@ mod tests {
     fn linked_json_keeps_exposed_and_dictionary_places() {
         let input = "mi klama be ta be'o fe ti";
         let syntax = parse_generated_syntax(input);
-        let analysis =
-            GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+        let analysis = GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            Default::default(),
+            &CancellationToken::never(),
+        )
+        .unwrap();
         let p: ReferenceFixtureProjection =
             serde_json::from_str(&analysis.fixture_projection_json().unwrap()).unwrap();
         let ti = nth_span_key(input, "ti", 0);
@@ -9280,8 +9718,12 @@ mod tests {
     #[ensures(true)]
     fn assert_implicit_head(input: &str, word: &str, expected: Option<u8>) {
         let syntax = parse_generated_syntax(input);
-        let analysis =
-            GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+        let analysis = GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            Default::default(),
+            &CancellationToken::never(),
+        )
+        .unwrap();
         let frames = analysis.place_analysis.frames();
         let frame = frames.iter().rev().find(|f| f.selbri.is_some()).unwrap().id;
         assert!(frames.iter().any(|f| f.kind == PlaceFrameKind::TanruUnit
@@ -9792,8 +10234,12 @@ mod tests {
             ),
         ] {
             let syntax = parse_generated_syntax(input);
-            let analysis =
-                GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+            let analysis = GeneratedReferenceAnalysis::analyze(
+                &syntax,
+                Default::default(),
+                &CancellationToken::never(),
+            )
+            .unwrap();
             let places = &analysis.place_analysis;
             for word in ["klama", "tavla"].into_iter().filter(|w| input.contains(w)) {
                 let frame = places
@@ -10637,8 +11083,12 @@ mod tests {
     #[ensures(true)]
     fn assert_joined(input: &str, expected: &str) {
         let syntax = parse_generated_syntax(input);
-        let analysis =
-            GeneratedReferenceAnalysis::analyze(&syntax, &CancellationToken::never()).unwrap();
+        let analysis = GeneratedReferenceAnalysis::analyze(
+            &syntax,
+            Default::default(),
+            &CancellationToken::never(),
+        )
+        .unwrap();
         let json = analysis.fixture_projection_json().unwrap();
         let p: ReferenceFixtureProjection = serde_json::from_str(&json).unwrap();
         assert_eq!(p, analysis.fixture_projection());
@@ -10684,6 +11134,7 @@ mod tests {
             let syntax = parse_generated_syntax(&input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .unwrap();
@@ -10765,6 +11216,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .unwrap();
@@ -10845,6 +11297,7 @@ mod tests {
             let syntax = parse_generated_syntax("su'oda zo'u mi prami da .i naku do prami da");
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -10873,6 +11326,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -10903,6 +11357,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -10928,6 +11383,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -10958,6 +11414,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -10982,6 +11439,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -11012,6 +11470,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -11040,6 +11499,7 @@ mod tests {
             let syntax = parse_generated_syntax(input);
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");
@@ -11063,6 +11523,7 @@ mod tests {
             let syntax = parse_generated_syntax("mi se klama do .i ri cadzu");
             let analysis = analyze_generated_references(
                 &syntax,
+                Default::default(),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("reference analysis succeeds");

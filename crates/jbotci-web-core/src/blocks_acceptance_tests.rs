@@ -268,6 +268,7 @@ fn analyze_and_verify_projection(
             .expect("an uncancelled surface");
             let projection = generated_model_gentufa_blocks_projection(
                 valid_tree,
+                valid.features,
                 &surface,
                 &words,
                 &proj_opts,
@@ -2026,6 +2027,7 @@ fn web_core_work_counts_grow_linearly_on_wide_fragments_compounds_and_deep_spans
             .expect("an uncancelled surface");
             let projection = generated_model_gentufa_blocks_projection(
                 &syntax,
+                Default::default(),
                 &surface,
                 &words,
                 &projection_options,

@@ -9586,6 +9586,7 @@ fn v1_reference_projection_for_v0_case(case: &V0RefsCase) -> Result<ReferenceFix
         .with_context(|| format!("{}: syntax failed", case.id))?;
     let analysis = analyze_generated_references(
         &parsed.parse_tree,
+        parsed.features,
         &jbotci_interrupt::CancellationToken::never(),
     )
     .with_context(|| format!("{}: reference analysis failed", case.id))?;
@@ -12196,6 +12197,7 @@ fn refresh_fixture_expectations(
                 if refresh_semantics_refs {
                     let result = analyze_generated_references(
                         &parsed.parse_tree,
+                        parsed.features,
                         &jbotci_interrupt::CancellationToken::never(),
                     )
                     .map_err(|error| format!("semantic refs error: {error}"))
@@ -14799,6 +14801,7 @@ fn semantics_refs_fixture_result(fixture: &LoadedTestCase) -> std::result::Resul
     .map_err(|error| format!("syntax error: {error}"))?;
     analyze_generated_references(
         &parsed.parse_tree,
+        parsed.features,
         &jbotci_interrupt::CancellationToken::never(),
     )
     .map_err(|error| format!("semantic refs error: {error}"))

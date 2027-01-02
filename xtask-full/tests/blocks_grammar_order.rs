@@ -355,6 +355,7 @@ fn audit_single_fixture(path: &Path) -> Result<FixtureAuditOutcome, String> {
                 .map_err(|err| format!("source surface: {err}"))?;
                 let projection = generated_model_gentufa_blocks_projection(
                     strict_tree,
+                    valid.features,
                     &surface,
                     &words,
                     &proj_opts,
