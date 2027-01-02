@@ -6071,6 +6071,8 @@ mod tests {
             "li pa du li re .i mi klama ku ku",
             "mi klama ku ku .i lo nu li pa du li re kei cu broda",
             "mi klama ku ku .i lu li pa du li re li'u",
+            "lo nu li pa du li re kei cu broda do'u",
+            "lu li pa du li re li'u do'u",
         ] {
             let output = render_recovered(source, false);
             assert!(output.contains("$`=`$"), "{source}: {output}");
@@ -9741,6 +9743,55 @@ mod tests {
                 "{name}: {ratios:?}"
             );
             assert!(ratios[2] <= ratios[0] * 1.25, "{name}: {ratios:?}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_nested_bridi_cost_linear_work() {
+        for damaged in [false, true] {
+            for depth in [8usize, 16, 32] {
+                let mut source = "li pa du li re".to_owned();
+                for _ in 0..depth {
+                    source = format!("lo nu {source} kei cu broda");
+                }
+                if damaged {
+                    source.push_str(" do'u");
+                }
+                let words = segment_words_with_modifiers(&source).expect("morphology");
+                let tree = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    &source,
+                    &ParseOptions::default(),
+                )
+                .expect("recovered syntax");
+                let never = jbotci_interrupt::CancellationToken::never();
+                let request = RequestOutput::for_text(ByteLimit::new(usize::MAX).unwrap());
+                let occurrences = crate::recovered::recovered_plain_occurrences(
+                    tree.parse_tree.as_ref(),
+                    &tree.errors,
+                    &source,
+                    acceptance_options(),
+                    &request.projection(),
+                    &never,
+                )
+                .expect("plain");
+                let mut roles = RecoveredRoles::default();
+                recovered::TreeWalkable::walk_with(tree.parse_tree.as_ref(), &mut roles);
+                let mut projection = RecoveredProjection {
+                    inner: Projection::new(&occurrences, acceptance_options(), &never),
+                    roles: roles.records,
+                    next_role: 0,
+                };
+                recovered::TreeWalkable::walk_with(tree.parse_tree.as_ref(), &mut projection);
+                assert!(
+                    projection.inner.work.tokens
+                        <= occurrences.len() * WORK_PER_OCCURRENCE as usize,
+                    "depth={depth} damaged={damaged}"
+                );
+                projection.inner.finish().expect("projection");
+            }
         }
     }
 
