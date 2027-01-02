@@ -2450,6 +2450,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "place cursor is private traversal state initialized by constructors that choose the first numbered slot",
     ),
     (
+        "crates/jbotci-semantics/src/references.rs:PlaceSites",
+        "Different paths can supply written sites, leave the place empty or delete it. These outcomes can occur together.",
+    ),
+    (
         "crates/jbotci-semantics/src/references.rs:PlacementPlan",
         "plan_predicate starts the steps at the plan’s frame. A linked list keeps its steps separately in pending_links.",
     ),
