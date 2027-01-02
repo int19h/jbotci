@@ -2256,39 +2256,97 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     ) {
         // A tag can govern the next NUhI in this list (CLL §10.25,
         // 10.193–194). Written KU ends the tag (ch. 21, rules 83 and 85).
-        let mut terms = terms.iter().map(Arc::as_ref).peekable();
-        while let Some(term) = terms.next() {
-            if let Some(&next) = terms.peek()
-                && matches!(
-                    GeneratedSimpleTermRef::from_term(next),
-                    Some(
-                        GeneratedSimpleTermRef::NuhiTermset(_)
-                            | GeneratedSimpleTermRef::ForethoughtTermset(_)
-                    )
-                )
-                && let Some(tag) = self.governing_tag(term)
+        // Rule 83 pairs the leaves before CEhE and PEhE form arms
+        // (rules 82 and 81). Keep the last arm open across a paired boundary.
+        let mut arms: Vec<Vec<PlacementOp>> = Vec::new();
+        let mut group_start = steps.len();
+        let mut pending = None;
+        for term in terms.iter().map(Arc::as_ref) {
+            let mut group = None;
+            let mut connection = None;
+            let first = match term {
+                generated::TermSyntax::PeheTermsetConnection(c) => {
+                    connection = Some(c);
+                    match c.leading_term.as_ref() {
+                        generated::CeheTermSyntax::TermsetGroup(g) => {
+                            group = Some(g);
+                            GeneratedSimpleTermRef::from_loose(&g.leading_term)
+                        }
+                        t => GeneratedSimpleTermRef::from_cehe(t),
+                    }
+                }
+                generated::TermSyntax::TermsetGroup(g) => {
+                    group = Some(g);
+                    GeneratedSimpleTermRef::from_loose(&g.leading_term)
+                }
+                _ => GeneratedSimpleTermRef::from_term(term),
+            };
+            if let (
+                Some(tag),
+                Some(
+                    nuhi @ (GeneratedSimpleTermRef::NuhiTermset(_)
+                    | GeneratedSimpleTermRef::ForethoughtTermset(_)),
+                ),
+            ) = (pending, first)
             {
-                terms.next();
-                let start = steps.len();
-                self.assign_term(steps, next, source);
-                govern_unmarked(&mut steps[start..], tag);
+                if connection.is_some() && arms.is_empty() {
+                    arms.push(steps.split_off(group_start));
+                }
+                let arm = arms.last_mut().unwrap_or(steps);
+                arm.pop(); // The elided tag was the last operation on this arm.
+                let start = arm.len();
+                self.assign_simple_term(arm, Some(term), nuhi, source);
+                govern_unmarked(&mut arm[start..], tag);
+                if let Some(g) = group {
+                    for continuation in &g.continuations {
+                        self.assign_nonabs_term(arm, term, &continuation.trailing_term);
+                    }
+                }
             } else {
-                self.assign_term(steps, term, source);
+                if !arms.is_empty() {
+                    steps.push(PlacementOp::Termset(std::mem::take(&mut arms)));
+                }
+                group_start = steps.len();
+                if let Some(c) = connection {
+                    arms.push(Vec::new());
+                    self.assign_cehe_term(arms.last_mut().unwrap(), term, &c.leading_term);
+                } else {
+                    self.assign_term(steps, term, source);
+                }
             }
+            let last = if let Some(c) = connection {
+                for continuation in &c.continuations {
+                    let mut arm = Vec::new();
+                    self.assign_cehe_term(&mut arm, term, &continuation.trailing_term);
+                    arms.push(arm);
+                }
+                match c.continuations.last().trailing_term.as_ref() {
+                    generated::CeheTermSyntax::TermsetGroup(g) => {
+                        GeneratedSimpleTermRef::from_nonabs(&g.continuations.last().trailing_term)
+                    }
+                    t => GeneratedSimpleTermRef::from_cehe(t),
+                }
+            } else if let Some(g) = group {
+                GeneratedSimpleTermRef::from_nonabs(&g.continuations.last().trailing_term)
+            } else {
+                first
+            };
+            pending = last.and_then(|t| self.governing_tag(t));
+        }
+        if !arms.is_empty() {
+            steps.push(PlacementOp::Termset(arms));
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn governing_tag(&mut self, term: &'tree generated::TermSyntax) -> Option<RawSyntaxNodeId> {
+    fn governing_tag(&self, term: GeneratedSimpleTermRef<'tree>) -> Option<RawSyntaxNodeId> {
         let elided = |s: &generated::TaggedOrElidedSumtiSyntax| matches!(s,generated::TaggedOrElidedSumtiSyntax::TaggedElidedSumti(e) if e.0.is_none());
-        match GeneratedSimpleTermRef::from_term(term)? {
+        match term {
             GeneratedSimpleTermRef::TaggedSumtiTerm(t) if elided(t.sumti) => {
-                self.walk_node(t.tense_modal);
                 Some(self.raw_for_node(t.tense_modal.as_ref()))
             }
             GeneratedSimpleTermRef::ElidedNaheFihoTagTerm(t) if elided(&t.sumti) => {
-                self.walk_node(&t.tense_modal);
                 Some(self.raw_for_node(t.tense_modal.as_ref()))
             }
             _ => None,
@@ -2321,18 +2379,6 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             return;
         }
         match term {
-            generated::TermSyntax::PeheTermsetConnection(connection) => {
-                // PEhE starts each CEhE sequence at the same position (CLL 14.74).
-                let arms = std::iter::once(&connection.leading_term)
-                    .chain(connection.continuations.iter().map(|c| &c.trailing_term))
-                    .map(|operand| {
-                        let mut arm = Vec::new();
-                        self.assign_cehe_term(&mut arm, term, operand);
-                        arm
-                    })
-                    .collect();
-                steps.push(PlacementOp::Termset(arms));
-            }
             generated::TermSyntax::TermsetGroup(group) => {
                 self.assign_termset_group(steps, term, group);
             }
@@ -9569,6 +9615,21 @@ mod tests {
     fn tags_govern_only_the_next_termset_in_the_same_list() {
         for (input, expected) in [
             ("mi klama zu'a nu'i do la'u li mu nu'u ti", "1 zu'a la'u 2"),
+            ("mi klama zu'a nu'i do nu'u ce'e ti ta", "1 zu'a 2 3"),
+            ("mi klama zu'a ku nu'i do nu'u ce'e ti ta", "1 zu'a 2 3 4"),
+            (
+                "mi klama zu'a nu'i ge do gi ti nu'u ce'e ta tu",
+                "1 zu'a zu'a 2 3",
+            ),
+            ("mi klama zu'a nu'i do nu'u pe'e je ti ta", "1 zu'a 2 2 3"),
+            (
+                "mi klama zu'a nu'i do nu'u ce'e lo zarci ku pe'e je ri'u nu'i ti nu'u ce'e lo briju ku",
+                "1 zu'a 2 ri'u 2",
+            ),
+            ("mi klama zu'a ce'e nu'i do nu'u ti", "1 zu'a 2 3"),
+            ("mi klama be zu'a bei nu'i do nu'u be'o ti", "1 zu'a 2 3"),
+            ("mi klama nu'i zu'a nu'u nu'i do nu'u ti", "1 zu'a 2 3"),
+            ("mi zu'a nu'i do nu'u ce'e ti cu klama ta", "1 zu'a 2 3"),
             ("mi klama zu'a nu'i la'u li mu nu'u ti", "1 la'u 2"),
             ("mi klama zu'a nu'i do nu'u ti vo'e", "1 zu'a 2 3"),
             ("mi zu'a nu'i do nu'u cu klama ti gi'e tavla ta", "1 zu'a 2"),
@@ -9607,7 +9668,17 @@ mod tests {
                         let a = &places.assignments[id.0];
                         let offset =
                             fixture_span_key_for_generated_node(&analysis.syntax_index, a.sumti.0)
-                                .map_or(0, |s| s.offset);
+                                .or_else(|| match a.slot {
+                                    PlaceSlot::Modal(Some(tag)) => {
+                                        fixture_span_key_for_generated_node(
+                                            &analysis.syntax_index,
+                                            tag,
+                                        )
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap()
+                                .offset;
                         let label =
                             match generated_fixture_place_slot(&analysis.syntax_index, a.slot) {
                                 FixturePlaceSlot::Numbered { place } => place.to_string(),
