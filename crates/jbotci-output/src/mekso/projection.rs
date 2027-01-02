@@ -27,6 +27,7 @@ use bityzba::{
     contract_trait, data, ensures, expensive_ensures, invariant, new, requires, try_new,
 };
 use jbotci_morphology::{Cmavo, Selmaho, WordLikeData};
+use jbotci_syntax::generated_model::view::{self, AsView};
 use jbotci_syntax::generated_model::{self as model, TreeWalkable as _, recovered};
 use jbotci_syntax::{Token, WithIndicatorsData};
 
@@ -497,8 +498,8 @@ struct Projection<'o> {
     occurrences: &'o [PlainOccurrence],
     /// Token selected by the enclosing simple identity bridi.
     identity_token: Option<*const Token>,
-    /// Direct bridi operands of a forethought connection keep their words.
-    forethought_operand: bool,
+    /// Whether the enclosing sentence or connection supplies places.
+    shared_places: bool,
     /// `next_words[index]` is the first occurrence at or after `index` that
     /// is not a supplied terminator, or the occurrence count.
     next_words: Vec<usize>,
@@ -599,7 +600,7 @@ impl<'o> Projection<'o> {
         Self {
             occurrences,
             identity_token: None,
-            forethought_operand: false,
+            shared_places: false,
             next_words,
             unsafe_before,
             cursor: 0,
@@ -954,7 +955,9 @@ impl<'o> Projection<'o> {
             self.operator_words,
             self.source_order,
             self.scanned,
+            self.shared_places,
         );
+        self.shared_places = false;
         self.math_depth = 0;
         self.operator_words = 0;
         self.source_order = 0;
@@ -965,6 +968,7 @@ impl<'o> Projection<'o> {
             self.operator_words,
             self.source_order,
             self.scanned,
+            self.shared_places,
         ) = saved;
     }
 
@@ -1726,6 +1730,18 @@ impl<'tree> model::TreeWalker<'tree> for SimpleLetterName {
     }
 }
 
+/// A boundary or predicate word with no indicators, emphasis or free modifiers.
+#[requires(true)]
+#[ensures(true)]
+fn plain_token<F>(token: &jbotci_syntax::tree::WithFreeModifiers<Token, F>, word: Cmavo) -> bool {
+    token.free_modifiers.is_empty()
+        && matches!(
+            token.value.as_indicators().as_data(),
+            WithIndicatorsData::Plain(_)
+        )
+        && token.value.cmavo() == Some(word)
+}
+
 /// A term that is exactly one unmodified `li` phrase.
 #[requires(true)]
 #[ensures(true)]
@@ -1756,12 +1772,11 @@ fn plain_number_term(term: &model::TermSyntax) -> bool {
     let model::SumtiBaseSyntax::NumberSumti(number) = &**base else {
         return false;
     };
-    number.li.value.cmavo() == Some(Cmavo::Li)
-        && number.li.free_modifiers.is_empty()
+    plain_token(&number.li, Cmavo::Li)
         && number
             .loho
             .as_ref()
-            .is_none_or(|loho| loho.free_modifiers.is_empty())
+            .is_none_or(|loho| plain_token(loho, Cmavo::Loho))
 }
 
 /// The only selbri eligible for an identity sign: one unmodified `du`.
@@ -1774,35 +1789,48 @@ fn plain_identity_token(selbri: &model::SelbriSyntax) -> Option<&Token> {
     let model::UntaggedSelbriSyntax::CoSelbri(selbri) = &**selbri else {
         return None;
     };
-    if selbri.co_tail.is_some() || !selbri.leading_selbri.additional_selbri.is_empty() {
+    let model::CoSelbriSyntax {
+        leading_selbri,
+        co_tail,
+    } = &**selbri;
+    let model::TanruSelbriSyntax {
+        first_selbri,
+        additional_selbri,
+    } = &**leading_selbri;
+    if co_tail.is_some() || !additional_selbri.is_empty() {
         return None;
     }
-    let connected = &selbri.leading_selbri.first_selbri;
-    if !connected.continuations.is_empty() || connected.leading_selbri.bo_tail.is_some() {
+    let model::ConnectedSelbriSyntax {
+        leading_selbri,
+        continuations,
+    } = &**first_selbri;
+    let model::BoundSelbriSyntax {
+        leading_selbri,
+        bo_tail,
+    } = &**leading_selbri;
+    if !continuations.is_empty() || bo_tail.is_some() {
         return None;
     }
-    let model::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) =
-        &*connected.leading_selbri.leading_selbri
-    else {
+    let model::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) = &**leading_selbri else {
         return None;
     };
-    let unit = &unit.leading_unit;
-    if !unit.assignments.is_empty()
-        || unit.base.linkargs.is_some()
-        || !unit.base.base.conversions.is_empty()
-    {
+    let model::PlainBoTanruUnitSyntax {
+        leading_unit,
+        bo_tail,
+    } = &**unit;
+    if bo_tail.is_some() {
         return None;
     }
-    let model::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(word) = &*unit.base.base.base else {
+    let model::TanruUnitSyntax { base, assignments } = &**leading_unit;
+    let model::LinkedTanruUnitSyntax { base, linkargs } = &**base;
+    let model::TanruUnitAtomSyntax { conversions, base } = &**base;
+    if !assignments.is_empty() || linkargs.is_some() || !conversions.is_empty() {
+        return None;
+    }
+    let model::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(word) = &**base else {
         return None;
     };
-    (word.0.free_modifiers.is_empty()
-        && matches!(
-            word.0.value.as_indicators().as_data(),
-            WithIndicatorsData::Plain(_)
-        )
-        && word.0.value.cmavo() == Some(Cmavo::Du))
-    .then_some(&word.0.value)
+    plain_token(&word.0, Cmavo::Du).then_some(&word.0.value)
 }
 
 /// Match an ordinary bridi with one `li` term on each side.
@@ -1835,6 +1863,148 @@ fn identity_bridi(node: &model::BridiSyntax) -> Option<&Token> {
     plain_identity_token(&simple.selbri)
 }
 
+/// A shared tail in an operand must be known before either branch is walked.
+#[requires(true)]
+#[ensures(true)]
+fn operand_has_shared_tail(node: view::SubbridiSyntaxRef<'_>) -> bool {
+    match node.get() {
+        view::SubbridiSyntaxView::PrenexSubbridi(prenex) => prenex.valid().is_some_and(|prenex| {
+            let view::PrenexSubbridiSyntaxView { inner_subbridi, .. } = prenex.get();
+            inner_subbridi.valid().is_some_and(operand_has_shared_tail)
+        }),
+        view::SubbridiSyntaxView::BridiSubbridi(bridi) => bridi.valid().is_some_and(|bridi| {
+            let view::BridiSubbridiSyntaxView(bridi, _) = bridi.get();
+            bridi.valid().is_some_and(|bridi| match bridi.get() {
+                view::BridiSyntaxView::BridiWithLeadingTerms(bridi) => {
+                    bridi.valid().is_some_and(|bridi| {
+                        let view::BridiWithLeadingTermsSyntaxView { bridi_tail, .. } = bridi.get();
+                        bridi_tail.valid().is_some_and(sentence_tail_has_shared)
+                    })
+                }
+                view::BridiSyntaxView::BareCuBridi(bridi) => bridi.valid().is_some_and(|bridi| {
+                    let view::BareCuBridiSyntaxView { bridi_tail, .. } = bridi.get();
+                    bridi_tail.valid().is_some_and(sentence_tail_has_shared)
+                }),
+                view::BridiSyntaxView::RelationOnlyBridi(bridi) => {
+                    bridi.valid().is_some_and(|bridi| {
+                        let view::RelationOnlyBridiSyntaxView(bridi_tail, _) = bridi.get();
+                        bridi_tail.valid().is_some_and(sentence_tail_has_shared)
+                    })
+                }
+                _ => false,
+            })
+        }),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn sentence_tail_has_shared(tail: view::SentenceBridiTailSyntaxRef<'_>) -> bool {
+    match tail.get() {
+        view::SentenceBridiTailSyntaxView::BridiTailWithPossibleTailTerms(tail) => {
+            tail.valid().is_some_and(|tail| {
+                let view::BridiTailWithPossibleTailTermsSyntaxView {
+                    first,
+                    ke_continuation,
+                    ..
+                } = tail.get();
+                let ke_shared = ke_continuation.payload.is_some_and(|joint| {
+                    joint.valid().is_some_and(|joint| {
+                        let view::GihekBridiTailKeContinuationSyntaxView { tail_terms, .. } =
+                            joint.get();
+                        !tail_terms.is_clean() || !tail_terms.payload.is_empty()
+                    })
+                });
+                ke_shared
+                    || first.valid().is_some_and(|first| {
+                        let view::AfterthoughtBridiTailSyntaxView(chain, _) = first.get();
+                        chain.payload.first.valid().is_some_and(bo_tail_has_shared)
+                            || chain.payload.links.iter().any(|joint| {
+                                joint.valid().is_some_and(|joint| {
+                                    let view::BridiTailContinuationSyntaxView {
+                                        tail_terms,
+                                        bridi_tail,
+                                        ..
+                                    } = joint.get();
+                                    !tail_terms.is_clean()
+                                        || !tail_terms.payload.is_empty()
+                                        || bridi_tail.valid().is_some_and(bo_tail_has_shared)
+                                })
+                            })
+                    })
+            })
+        }
+        view::SentenceBridiTailSyntaxView::BridiTailWithoutTailTerms(tail) => {
+            tail.valid().is_some_and(|tail| {
+                let view::BridiTailWithoutTailTermsSyntaxView {
+                    ke_continuation, ..
+                } = tail.get();
+                ke_continuation.payload.is_some_and(|joint| {
+                    joint.valid().is_some_and(|joint| {
+                        let view::GihekBridiTailKeContinuationSyntaxView { tail_terms, .. } =
+                            joint.get();
+                        !tail_terms.is_clean() || !tail_terms.payload.is_empty()
+                    })
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn bo_tail_has_shared(tail: view::BoGroupedBridiTailSyntaxRef<'_>) -> bool {
+    let view::BoGroupedBridiTailSyntaxView {
+        bo_continuation, ..
+    } = tail.get();
+    bo_continuation.payload.is_some_and(|joint| {
+        joint.valid().is_some_and(|joint| {
+            let view::BridiTailBoJointSyntaxView {
+                tail_terms,
+                bridi_tail,
+                ..
+            } = joint.get();
+            !tail_terms.is_clean()
+                || !tail_terms.payload.is_empty()
+                || bridi_tail.valid().is_some_and(bo_tail_has_shared)
+        })
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn connection_has_shared_tail(node: view::ForethoughtBridiConnectionSyntaxRef<'_>) -> bool {
+    match node.get() {
+        view::ForethoughtBridiConnectionSyntaxView::DirectForethoughtBridiConnection(
+            connection,
+        ) => connection.valid().is_some_and(|connection| {
+            let view::DirectForethoughtBridiConnectionSyntaxView {
+                first,
+                first_branch,
+                ..
+            } = connection.get();
+            first.valid().is_some_and(operand_has_shared_tail)
+                || first_branch.valid().is_some_and(|branch| {
+                    let view::ForethoughtBridiBranchSyntaxView { branch, .. } = branch.get();
+                    branch.valid().is_some_and(operand_has_shared_tail)
+                })
+        }),
+        view::ForethoughtBridiConnectionSyntaxView::GroupedForethoughtBridiConnection(
+            connection,
+        ) => connection.valid().is_some_and(|connection| {
+            let view::GroupedForethoughtBridiConnectionSyntaxView { inner, .. } = connection.get();
+            inner.valid().is_some_and(connection_has_shared_tail)
+        }),
+        view::ForethoughtBridiConnectionSyntaxView::NegatedForethoughtBridiConnection(
+            connection,
+        ) => connection.valid().is_some_and(|connection| {
+            let view::NegatedForethoughtBridiConnectionSyntaxView { inner, .. } = connection.get();
+            inner.valid().is_some_and(connection_has_shared_tail)
+        }),
+    }
+}
+
 impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
     #[requires(true)]
     #[ensures(true)]
@@ -1843,15 +2013,16 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
             return model::walk::bridi(self, node);
         }
         let previous = self.identity_token;
-        let forethought = self.forethought_operand;
-        self.forethought_operand = false;
-        self.identity_token = (!forethought)
+        let inherited = self.shared_places;
+        self.identity_token = (!inherited)
             .then(|| identity_bridi(node))
             .flatten()
             .map(std::ptr::from_ref);
+        self.shared_places =
+            inherited || matches!(node, model::BridiSyntax::BridiWithLeadingTerms(_));
         model::walk::bridi(self, node);
+        self.shared_places = inherited;
         self.identity_token = previous;
-        self.forethought_operand = forethought;
     }
 
     #[requires(true)]
@@ -1860,10 +2031,69 @@ impl<'tree> model::TreeWalker<'tree> for Projection<'_> {
         &mut self,
         node: &'tree model::ForethoughtBridiConnectionSyntax,
     ) {
-        let previous = self.forethought_operand;
-        self.forethought_operand = true;
+        let previous = self.shared_places;
+        self.shared_places |= node
+            .as_view()
+            .valid()
+            .is_some_and(connection_has_shared_tail);
+        self.shared_places |= matches!(node, model::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(connection) if !connection.tail_terms.is_empty());
         model::walk::forethought_bridi_connection(self, node);
-        self.forethought_operand = previous;
+        self.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_with_possible_tail_terms(
+        &mut self,
+        node: &'tree model::BridiTailWithPossibleTailTermsSyntax,
+    ) {
+        let previous = self.shared_places;
+        self.shared_places |= node
+            .ke_continuation
+            .as_ref()
+            .is_some_and(|joint| !joint.tail_terms.is_empty());
+        model::walk::bridi_tail_with_possible_tail_terms(self, node);
+        self.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree model::BridiTailWithoutTailTermsSyntax,
+    ) {
+        let previous = self.shared_places;
+        self.shared_places |= node
+            .ke_continuation
+            .as_ref()
+            .is_some_and(|joint| !joint.tail_terms.is_empty());
+        model::walk::bridi_tail_without_tail_terms(self, node);
+        self.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_afterthought_bridi_tail(&mut self, node: &'tree model::AfterthoughtBridiTailSyntax) {
+        let previous = self.shared_places;
+        self.shared_places |= node
+            .0
+            .links
+            .iter()
+            .any(|joint| !joint.tail_terms.is_empty());
+        model::walk::afterthought_bridi_tail(self, node);
+        self.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bo_grouped_bridi_tail(&mut self, node: &'tree model::BoGroupedBridiTailSyntax) {
+        let previous = self.shared_places;
+        self.shared_places |= node
+            .bo_continuation
+            .as_ref()
+            .is_some_and(|joint| !joint.tail_terms.is_empty());
+        model::walk::bo_grouped_bridi_tail(self, node);
+        self.shared_places = previous;
     }
 
     #[requires(true)]
@@ -3481,6 +3711,7 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredRoles {
     fn walk_bridi(&mut self, node: &'tree recovered::BridiSyntax) {
         self.record(EntryRole::Bridi, |this| recovered::walk::bridi(this, node));
     }
+
     #[requires(true)]
     #[ensures(self.items == old(self.items) + 1)]
     fn walk_recovered_error(&mut self, _item: &'tree jbotci_syntax::SyntaxRecoveryItem) {
@@ -3665,7 +3896,9 @@ impl RecoveredProjection<'_> {
             self.inner.math_depth,
             self.inner.operator_words,
             self.inner.source_order,
+            self.inner.shared_places,
         );
+        self.inner.shared_places = false;
         self.inner.math_depth = 0;
         self.inner.operator_words = 0;
         self.inner.source_order = 0;
@@ -3674,6 +3907,7 @@ impl RecoveredProjection<'_> {
             self.inner.math_depth,
             self.inner.operator_words,
             self.inner.source_order,
+            self.inner.shared_places,
         ) = saved;
     }
 }
@@ -3758,12 +3992,13 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
     #[requires(true)]
     #[ensures(true)]
     fn walk_bridi(&mut self, node: &'tree recovered::BridiSyntax) {
+        let previous = self.inner.shared_places;
         self.visit(EntryRole::Bridi, node, |this| {
-            let previous = this.inner.forethought_operand;
-            this.inner.forethought_operand = false;
+            this.inner.shared_places |=
+                matches!(node, recovered::BridiSyntax::BridiWithLeadingTerms(_));
             recovered::walk::bridi(this, node);
-            this.inner.forethought_operand = previous;
         });
+        self.inner.shared_places = previous;
     }
 
     #[requires(true)]
@@ -3772,10 +4007,110 @@ impl<'tree> recovered::TreeWalker<'tree> for RecoveredProjection<'_> {
         &mut self,
         node: &'tree recovered::ForethoughtBridiConnectionSyntax,
     ) {
-        let previous = self.inner.forethought_operand;
-        self.inner.forethought_operand = true;
+        let previous = self.inner.shared_places;
+        self.inner.shared_places |= node
+            .as_view()
+            .valid()
+            .is_some_and(connection_has_shared_tail);
+        if let recovered::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(
+            connection,
+        ) = node
+        {
+            self.inner.shared_places |= match connection.as_ref() {
+                jbotci_tree::Recovered::Valid(connection) => {
+                    !connection.tail_terms.is_clean() || !connection.tail_terms.payload().is_empty()
+                }
+                jbotci_tree::Recovered::Error(_) => false,
+            };
+        }
         recovered::walk::forethought_bridi_connection(self, node);
-        self.inner.forethought_operand = previous;
+        self.inner.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_with_possible_tail_terms(
+        &mut self,
+        node: &'tree recovered::BridiTailWithPossibleTailTermsSyntax,
+    ) {
+        let previous = self.inner.shared_places;
+        let joint = &node.ke_continuation;
+        self.inner.shared_places |=
+            joint
+                .payload()
+                .as_ref()
+                .is_some_and(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        recovered::walk::bridi_tail_with_possible_tail_terms(self, node);
+        self.inner.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bridi_tail_without_tail_terms(
+        &mut self,
+        node: &'tree recovered::BridiTailWithoutTailTermsSyntax,
+    ) {
+        let previous = self.inner.shared_places;
+        let joint = &node.ke_continuation;
+        self.inner.shared_places |=
+            joint
+                .payload()
+                .as_ref()
+                .is_some_and(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        recovered::walk::bridi_tail_without_tail_terms(self, node);
+        self.inner.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_afterthought_bridi_tail(
+        &mut self,
+        node: &'tree recovered::AfterthoughtBridiTailSyntax,
+    ) {
+        let previous = self.inner.shared_places;
+        let links = &node.0;
+        self.inner.shared_places |= !links.is_clean()
+            || links
+                .payload()
+                .links
+                .iter()
+                .any(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        recovered::walk::afterthought_bridi_tail(self, node);
+        self.inner.shared_places = previous;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn walk_bo_grouped_bridi_tail(&mut self, node: &'tree recovered::BoGroupedBridiTailSyntax) {
+        let previous = self.inner.shared_places;
+        let joint = &node.bo_continuation;
+        self.inner.shared_places |=
+            joint
+                .payload()
+                .as_ref()
+                .is_some_and(|joint| match joint.as_ref() {
+                    jbotci_tree::Recovered::Valid(joint) => {
+                        !joint.tail_terms.is_clean() || !joint.tail_terms.payload().is_empty()
+                    }
+                    jbotci_tree::Recovered::Error(_) => false,
+                });
+        recovered::walk::bo_grouped_bridi_tail(self, node);
+        self.inner.shared_places = previous;
     }
     #[requires(true)]
     #[ensures(self.inner.math_depth == old(self.inner.math_depth))]
@@ -6034,7 +6369,6 @@ mod tests {
             "li pa du be li re bei li ci",
             "li pa du je broda li re",
             "li pa du li re gi'e broda",
-            "ge li pa du li re gi mi klama",
             "li pa du sei broda se'u li re",
             "li pa du ui li re",
             "li pa dunli li re",
@@ -6043,6 +6377,136 @@ mod tests {
             "li pa du'o li re",
         ] {
             assert!(!render_linear(source).contains('='), "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn modified_identity_boundaries_and_bo_keep_words() {
+        for source in [
+            "li pa du bo dunli li re",
+            "li pa du bo broda li re",
+            "li pa du je bo broda li re",
+            "li re su'i re lo'o .ui du li vo",
+            "li pa du ba'e li re",
+        ] {
+            assert!(!render_linear(source).contains('='), "{source}");
+            let broken = format!("mi klama ku ku .i {source}");
+            assert!(
+                !render_recovered(&broken, false).contains("$`=`$"),
+                "{broken}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn identity_in_forethought_obeys_shared_places() {
+        for (source, count) in [
+            ("ganai li xy du li re gi li xy su'i re du li vo", 2),
+            ("ge li pa du li re gi li pa du li ci vau li vo", 0),
+            ("li vo ge li pa du li re gi li pa du li ci", 0),
+            (
+                "ge li pa du li re gi li pa du li ci gi'e broda vau li vo",
+                0,
+            ),
+            (
+                "ge li pa du li re gi'e broda vau li vo gi li pa du li ci",
+                0,
+            ),
+            (
+                "ge li pa du li re gi li pa du li ci gi'e bo broda vau li vo",
+                0,
+            ),
+            (
+                "ge li pa du li re gi li pa du li ci gi'e ke broda ke'e vau li vo",
+                0,
+            ),
+            (
+                "ge ge li pa du li re gi li pa du li ci gi li pa du li vo vau li mu",
+                0,
+            ),
+            (
+                "li vo ge ge li pa du li re gi li pa du li ci gi li pa du li vo",
+                0,
+            ),
+            ("li xy ge du li re gi du li ci", 0),
+            (
+                "ge mi djuno gi do djuno vau lo du'u li re su'i re du li vo kei",
+                1,
+            ),
+            ("ge to li pa du li re toi mi klama gi do cadzu", 1),
+            (
+                "li vo ge to li pa du li re toi li pa du li re gi li pa du li ci",
+                1,
+            ),
+            ("ge mi djuno gi do djuno vau lu li pa du li re li'u", 1),
+            (
+                "ge lo nu li pa du li re kei zo'u li pa du li re gi li pa du li ci vau li vo",
+                1,
+            ),
+        ] {
+            assert_eq!(
+                render_linear(source).matches('=').count(),
+                count,
+                "{source}"
+            );
+            let broken = format!("mi klama ku ku .i {source}");
+            assert_eq!(
+                render_recovered(&broken, false).matches("$`=`$").count(),
+                count,
+                "{broken}"
+            );
+        }
+        let damaged = "li vo ge li pa du li re gi li pa du li ci vau do'u";
+        assert_eq!(
+            render_recovered(damaged, false).matches("$`=`$").count(),
+            0,
+            "{damaged}"
+        );
+        for (damaged, expected) in [
+            ("ge li pa du li re gi li pa du li ci do'u vau li vo", 0),
+            ("ge li pa du li re gi li pa du li ci do'u", 1),
+        ] {
+            assert_eq!(
+                render_recovered(damaged, false).matches("$`=`$").count(),
+                expected,
+                "{damaged}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn forethought_identity_readings_remain_distinct() {
+        let mut seen = [
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        ];
+        for source in [
+            "ge li pa du li re gi li pa du li ci",
+            "ge li pa na du li re gi li pa du li ci",
+            "ge li pa du li re gi li pa du li ci vau li vo",
+        ] {
+            let document = project(source, acceptance_options());
+            let mut mathml = Vec::new();
+            crate::mekso::append_mekso_mathml(
+                &document,
+                crate::Indentation::compact(),
+                &mut mathml,
+            )
+            .unwrap();
+            for (set, reading) in seen.iter_mut().zip([
+                render(source),
+                render_linear(source),
+                String::from_utf8(mathml).unwrap(),
+            ]) {
+                assert!(set.insert(reading), "{source}");
+            }
         }
     }
 
@@ -8163,7 +8627,7 @@ mod tests {
     #[ensures(true)]
     fn renders_the_quadratic_formula_acceptance_case() {
         let source = "go li .abu bi'e pi'i vei xy. te'a re ve'o su'i by. bi'e pi'i xy. su'i cy. du li no gi li xy. du li vei va'a by. ku'e su'i ja vu'u fe'a vei by. bi'e te'a re vu'u vo bi'e pi'i .abu bi'e pi'i cy. ve'o ku'e ve'o fe'i re bi'e pi'i .abu";
-        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ du li $`0`$ gi li $`x`$ du li $`\\frac{\\left((-b)\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
+        let expected = "go li $`a \\times (x^{2})+b \\times x+c`$ $`=`$ li $`0`$ gi li $`x`$ $`=`$ li $`\\frac{\\left((-b)\\;(+\\;\\text{ja}\\;-)\\;\\sqrt{(b^{2}-4 \\times (a \\times c))}\\right)}{2 \\times a}`$";
         assert_eq!(render(source), expected);
     }
 
@@ -9451,7 +9915,7 @@ mod tests {
         assert_eq!(cases, 151);
         assert_eq!(recovered, CLL_18_RECOVERED);
         assert_eq!(without_formula, CLL_18_WITHOUT_FORMULA);
-        assert_eq!(formulas, 250);
+        assert_eq!(formulas, 254);
     }
 
     /// One row per number, letter and call form that spec §2 names. Each
