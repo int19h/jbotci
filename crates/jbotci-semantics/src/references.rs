@@ -4653,6 +4653,7 @@ impl PlaceCursor {
 #[invariant(true)]
 pub struct GeneratedSyntaxIndex<'tree> {
     nodes: Vec<GeneratedIndexedSyntaxNode<'tree>>,
+    soi: Vec<RawSyntaxNodeId>,
     by_ref: HashMap<GeneratedSyntaxNodeRef<'tree>, RawSyntaxNodeId>,
     root: TextNodeId,
 }
@@ -4699,6 +4700,7 @@ impl<'tree> GeneratedSyntaxIndex<'tree> {
             .ok_or(ReferenceAnalysisError::MissingRootNode)?;
         Ok(Self {
             nodes: builder.nodes,
+            soi: builder.soi,
             by_ref: builder.by_ref,
             root: TextNodeId(root_raw),
         })
@@ -4748,6 +4750,7 @@ impl<'tree> GeneratedSyntaxIndex<'tree> {
 #[invariant(true)]
 struct GeneratedSyntaxIndexBuilder<'tree> {
     nodes: Vec<GeneratedIndexedSyntaxNode<'tree>>,
+    soi: Vec<RawSyntaxNodeId>,
     by_ref: HashMap<GeneratedSyntaxNodeRef<'tree>, RawSyntaxNodeId>,
     stack: Vec<RawSyntaxNodeId>,
     leaf_index: usize,
@@ -4763,6 +4766,7 @@ impl<'tree> GeneratedSyntaxIndexBuilder<'tree> {
     fn new(cancellation: &CancellationToken) -> Self {
         Self {
             nodes: Vec::new(),
+            soi: Vec::new(),
             by_ref: HashMap::new(),
             stack: Vec::new(),
             leaf_index: 0,
@@ -4802,6 +4806,14 @@ impl<'tree> TreeVisitor<'tree> for GeneratedSyntaxIndexBuilder<'tree> {
             return;
         }
         let id = RawSyntaxNodeId(self.nodes.len());
+        // The generated traversal sees every free modifier, including
+        // those on tokens that the discourse walk otherwise skips.
+        if matches!(
+            node,
+            GeneratedSyntaxNodeRef::FreeModifierSyntaxSoiFreeModifier(_)
+        ) {
+            self.soi.push(id);
+        }
         let parent = self.stack.last().copied();
         let metadata = new!(SyntaxNodeMetadata {
             id: id,
@@ -5265,6 +5277,7 @@ struct GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     saved_routes: HashMap<(FramePlace, bool, Mask), SavedRoutes>,
     projections: HashMap<SumtiPlaceAssignmentId, Vec<UseProjection>>,
     scope: DiscourseScope,
+    soi: &'index [RawSyntaxNodeId],
     cancellation: CancellationToken,
     stopped: bool,
 }
@@ -5275,6 +5288,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     fn new(placement: GeneratedPlaceAnalysisBuilder<'index, 'tree>) -> Self {
         Self {
             index: placement.index,
+            soi: &placement.index.soi,
             cancellation: placement.cancellation.clone(),
             placement,
             pending: Vec::new(),
@@ -5542,6 +5556,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             self.walk_node(term);
         }
         self.visit_sentence_bridi_tail(generated_bridi_tail(bridi));
+        self.soi_through(bridi);
         if !is_in_abstraction {
             self.scope.discourse_predicate_stack.pop();
         }
@@ -5917,8 +5932,122 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
+    fn visit_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
+        match node {
+            generated::FreeModifierSyntax::SeiFreeModifier(free_modifier) => {
+                for term in &free_modifier.terms {
+                    self.walk_node(term);
+                }
+                self.visit_relation(&free_modifier.selbri);
+            }
+            generated::FreeModifierSyntax::ParentheticalText(free_modifier) => {
+                self.walk_node(&free_modifier.text);
+            }
+            generated::FreeModifierSyntax::XiFreeModifier(free_modifier) => {
+                match free_modifier.as_ref() {
+                    generated::XiFreeModifierSyntax::XiParenthesizedFreeModifier(free_modifier) => {
+                        self.walk_node(&free_modifier.expression.inner_expression);
+                    }
+                    generated::XiFreeModifierSyntax::ExpMex2XiFreeModifier(free_modifier) => {
+                        self.walk_node(free_modifier.expression.as_ref());
+                    }
+                    generated::XiFreeModifierSyntax::XiNumberFreeModifier(_)
+                    | generated::XiFreeModifierSyntax::XiLerfuStringFreeModifier(_) => {}
+                }
+            }
+            generated::FreeModifierSyntax::SoiFreeModifier(free_modifier) => {
+                self.visit_argument(&free_modifier.leading_sumti);
+                if let Some(sumti) = free_modifier.trailing_sumti.as_deref() {
+                    self.visit_argument(sumti);
+                }
+            }
+            generated::FreeModifierSyntax::VocativeFreeModifier(free_modifier) => {
+                if let Some(sumti) = free_modifier.sumti.as_deref() {
+                    self.walk_node(sumti);
+                }
+            }
+            generated::FreeModifierSyntax::ExpMex2MaiFreeModifier(free_modifier) => {
+                self.walk_node(free_modifier.expression.as_ref());
+            }
+            generated::FreeModifierSyntax::TextReplacementFreeModifier(_)
+            | generated::FreeModifierSyntax::MaiFreeModifier(_) => {}
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(self.scope.reflexive_scope == ReflexiveScope::Parenthetical)]
+    fn enter_remark(&mut self) -> DiscourseScope {
+        let outer = self.scope.clone();
+        self.scope.pending_next_utterance_sources.clear();
+        self.scope.reflexive_scope = ReflexiveScope::Parenthetical;
+        outer
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn leave_remark(&mut self, outer: DiscourseScope) {
+        self.flush_unresolved_pending_next_utterance_sources();
+        self.scope = outer;
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn soi_through<N: GeneratedSyntaxTreeNode>(&mut self, node: &'tree N) {
+        if !self.soi.is_empty() {
+            let id = self.raw_for_node(node);
+            self.soi_before(self.index.nodes[id.0].metadata.leaf_end);
+        }
+    }
+
+    // Merge the index's SOI occurrences into the discourse walk (CLL
+    // 7.60–63). Consume each occurrence before entering its sumti, which
+    // may themselves carry a modifier.
+    #[requires(true)]
+    #[ensures(true)]
+    fn soi_before(&mut self, end: usize) {
+        while let Some((&id, rest)) = self.soi.split_first() {
+            let entry = &self.index.nodes[id.0];
+            if entry.metadata.leaf_start >= end || self.stopped {
+                return;
+            }
+            self.soi = rest;
+            let GeneratedSyntaxNodeRef::FreeModifierSyntaxSoiFreeModifier(modifier) = entry.node
+            else {
+                unreachable!()
+            };
+            // A skipped host can itself contain a remark. Its SOI must
+            // not acquire the enclosing sentence's places or leave mentions.
+            let mut parent = entry.metadata.parent;
+            let mut outside = None;
+            while let Some(id) = parent {
+                let ancestor = &self.index.nodes[id.0];
+                match ancestor.node {
+                    GeneratedSyntaxNodeRef::TextQuoteSyntax(_) => break,
+                    GeneratedSyntaxNodeRef::FreeModifierSyntaxParentheticalText(_)
+                    | GeneratedSyntaxNodeRef::FreeModifierSyntaxSeiFreeModifier(_) => {
+                        if self.scope.reflexive_scope != ReflexiveScope::Parenthetical {
+                            outside = Some(self.enter_remark());
+                        }
+                        break;
+                    }
+                    _ => parent = ancestor.metadata.parent,
+                }
+            }
+            self.visit_free_modifier(modifier);
+            if let Some(outer) = outside {
+                self.leave_remark(outer);
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn visit_argument(&mut self, sumti: &'tree generated::SumtiSyntax) {
-        let argument_id = SumtiNodeId(self.raw_for_node(sumti));
+        let id = self.raw_for_node(sumti);
+        let argument_id = SumtiNodeId(id);
+        if !self.soi.is_empty() {
+            self.soi_before(self.index.nodes[id.0].metadata.leaf_start);
+        }
         let handled_mention = self.visit_sumti_grouped(argument_id, &sumti.base_sumti);
         if let Some(attachment) = &sumti.vuho_attachment {
             self.visit_vuho_attachment(argument_id, attachment);
@@ -5930,6 +6059,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             );
         }
         self.note_letter_sumti_antecedent(argument_id, sumti);
+        self.soi_through(sumti);
     }
 
     #[requires(true)]
@@ -6656,6 +6786,10 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_relation_unit(&mut self, unit: &'tree generated::TanruUnitSyntax) {
+        if !self.soi.is_empty() {
+            let id = self.raw_for_node(unit);
+            self.soi_before(self.index.nodes[id.0].metadata.leaf_start);
+        }
         self.visit_linked_tanru_unit(&unit.base);
         for assignment in &unit.assignments {
             self.visit_linked_tanru_unit(&assignment.tanru_unit);
@@ -7628,6 +7762,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
+        self.soi_through(node);
         self.scope.reflexive_scope = outer;
     }
 
@@ -7644,6 +7779,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         if let Some(paragraphs) = node.paragraphs.as_deref() {
             self.walk_node(paragraphs);
         }
+        self.soi_through(node);
         self.scope.reflexive_scope = outer;
     }
 
@@ -7724,6 +7860,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
                 self.walk_node(fragment);
             }
         }
+        self.soi_through(node);
     }
 
     #[requires(true)]
@@ -7735,6 +7872,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_statement_join(&mut self, node: &'tree generated::StatementJoinSyntax) {
+        self.begin_sentence();
         if let Some(statement) = node.trailing_statement.as_deref() {
             self.walk_node(statement);
         }
@@ -7747,6 +7885,7 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
         node: &'tree generated::BoStatementConnectionSyntax,
     ) {
         self.walk_node(&node.leading_statement);
+        self.begin_sentence();
         if let Some(statement) = node.trailing_statement.as_deref() {
             self.walk_node(statement);
         }
@@ -8008,6 +8147,16 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
     #[requires(true)]
     #[ensures(true)]
     fn walk_free_modifier(&mut self, node: &'tree generated::FreeModifierSyntax) {
+        // The index also contains SOI on hosts reached by this walk.
+        // Only the index consumes them so their sumti are visited once.
+        if matches!(node, generated::FreeModifierSyntax::SoiFreeModifier(_)) {
+            self.soi_through(node);
+            return;
+        }
+        if !self.soi.is_empty() {
+            let id = self.raw_for_node(node);
+            self.soi_before(self.index.nodes[id.0].metadata.leaf_start);
+        }
         // A remark can refer out, but cannot publish names or advance
         // the surrounding conversation (CLL §19.12).
         let outside = matches!(
@@ -8015,54 +8164,11 @@ impl<'index, 'tree> GeneratedSyntaxTreeWalker<'tree>
             generated::FreeModifierSyntax::SeiFreeModifier(_)
                 | generated::FreeModifierSyntax::ParentheticalText(_)
         )
-        .then(|| {
-            let outer = self.scope.clone();
-            self.scope.pending_next_utterance_sources.clear();
-            self.scope.reflexive_scope = ReflexiveScope::Parenthetical;
-            outer
-        });
-        match node {
-            generated::FreeModifierSyntax::SeiFreeModifier(free_modifier) => {
-                for term in &free_modifier.terms {
-                    self.walk_node(term);
-                }
-                self.visit_relation(&free_modifier.selbri);
-            }
-            generated::FreeModifierSyntax::ParentheticalText(free_modifier) => {
-                self.walk_node(&free_modifier.text);
-            }
-            generated::FreeModifierSyntax::XiFreeModifier(free_modifier) => {
-                match free_modifier.as_ref() {
-                    generated::XiFreeModifierSyntax::XiParenthesizedFreeModifier(free_modifier) => {
-                        self.walk_node(&free_modifier.expression.inner_expression);
-                    }
-                    generated::XiFreeModifierSyntax::ExpMex2XiFreeModifier(free_modifier) => {
-                        self.walk_node(free_modifier.expression.as_ref());
-                    }
-                    generated::XiFreeModifierSyntax::XiNumberFreeModifier(_)
-                    | generated::XiFreeModifierSyntax::XiLerfuStringFreeModifier(_) => {}
-                }
-            }
-            generated::FreeModifierSyntax::SoiFreeModifier(free_modifier) => {
-                self.visit_argument(&free_modifier.leading_sumti);
-                if let Some(sumti) = free_modifier.trailing_sumti.as_deref() {
-                    self.visit_argument(sumti);
-                }
-            }
-            generated::FreeModifierSyntax::VocativeFreeModifier(free_modifier) => {
-                if let Some(sumti) = free_modifier.sumti.as_deref() {
-                    self.walk_node(sumti);
-                }
-            }
-            generated::FreeModifierSyntax::ExpMex2MaiFreeModifier(free_modifier) => {
-                self.walk_node(free_modifier.expression.as_ref());
-            }
-            generated::FreeModifierSyntax::TextReplacementFreeModifier(_)
-            | generated::FreeModifierSyntax::MaiFreeModifier(_) => {}
-        }
+        .then(|| self.enter_remark());
+        self.visit_free_modifier(node);
+        self.soi_through(node);
         if let Some(outer) = outside {
-            self.flush_unresolved_pending_next_utterance_sources();
-            self.scope = outer;
+            self.leave_remark(outer);
         }
     }
 
@@ -9438,6 +9544,22 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn soi_visits_follow_the_source_once() {
+        for input in [
+            "soi vo'a vo'e mi tavla do vau soi vo'e vo'a",
+            "mi cu soi vo'a vo'e se'u tavla soi vo'e vo'a se'u do",
+        ] {
+            assert_eq!(
+                reflexives(input, false),
+                ["mi", "do", "do", "mi"],
+                "{input}"
+            );
+        }
     }
 
     #[test]

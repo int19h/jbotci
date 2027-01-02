@@ -11840,6 +11840,82 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn soi_hosts_in_both_readers() {
+        for (text, targets) in [
+            ("mi tavla do vau soi vo'a vo'e", ["mi", "do"]),
+            ("mi tavla soi vo'a vo'e se'u do", ["mi", "do"]),
+            ("mi cu soi vo'a vo'e se'u tavla do", ["mi", "do"]),
+            ("mi prami do .ije soi vo'a vo'e do prami ti", ["do", "ti"]),
+            ("mi prami do .ibo soi vo'a vo'e do prami ti", ["do", "ti"]),
+            ("mi prami do .ijebo soi vo'a vo'e do prami ti", ["do", "ti"]),
+            ("mi cusku lu soi vo'a vo'e do prami ti li'u", ["do", "ti"]),
+            ("lu soi vo'a vo'e do prami ti li'u", ["do", "ti"]),
+            (
+                "mi klama ti .i tu'e soi vo'e vo'i do bajykla ta tu tu'u",
+                ["ta", "tu"],
+            ),
+            ("mi tavla do gi'e soi vo'a vo'e prami do", ["mi", ""]),
+            ("mi tavla to do prami ti soi vo'a vo'e toi ta", ["", ""]),
+            ("mi tavla sei do prami soi vo'a vo'e se'u ta", ["", ""]),
+        ] {
+            for dialect in [None, Some("(be-keeps-place-numbers)".to_owned())] {
+                let success = parse_success_with_options(
+                    text,
+                    GentufaWebOptions {
+                        dialect,
+                        ..Default::default()
+                    },
+                );
+                let mut pairs = Vec::new();
+                for block in &success.blocks_layout.blocks {
+                    for marker in &block.ref_markers {
+                        if marker.role != ReferenceMarkerRole::Referent {
+                            continue;
+                        }
+                        for source in &marker.sources {
+                            if let data!(ReferenceMarkerSource::DiscourseEdge { edge, .. }) =
+                                source.as_data()
+                            {
+                                let span = block.span.as_ref().unwrap();
+                                pairs.push((
+                                    *edge,
+                                    &text[span.byte_start..span.byte_end],
+                                    span.byte_start,
+                                ));
+                                assert!(
+                                    success
+                                        .tree_rows
+                                        .iter()
+                                        .flat_map(|row| &row.ref_markers)
+                                        .any(|m| m.key() == marker.key()),
+                                    "{text}"
+                                );
+                            }
+                        }
+                    }
+                }
+                pairs.sort();
+                assert_eq!(
+                    pairs.iter().map(|p| p.1).collect::<Vec<_>>(),
+                    targets
+                        .iter()
+                        .copied()
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>(),
+                    "{text}"
+                );
+                for (_, target, start) in pairs {
+                    if text.contains(".i") && target == "do" {
+                        assert_eq!(start, text.rfind("do prami").unwrap(), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn reference_labels_match_cli_tree_model_for_anaphora() {
         let success = parse_success("mi klama le zarci i do klama ri");
         let referents = tree_reference_keys(&success, ReferenceMarkerRole::Referent);
