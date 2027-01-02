@@ -915,7 +915,17 @@ const HOST_CASES = [
   {
     case: "vlacku-stale",
     run: async (host) => {
-      checkFound(await host.find("broda"), "broda", { count: 2 });
+      checkFound(await host.find("broda"), "broda", { count: 3 });
+      // One of the three occurrences is in the linked CLL section title.
+      const linkIndex = await host.page.evaluate(() => {
+        const mark = document.querySelector(".dictionary-cll-link mark[data-page-find-match-index]");
+        return mark ? Number(mark.dataset.pageFindMatchIndex) : -1;
+      });
+      assert.ok(linkIndex >= 0 && linkIndex < 3, "the CLL link is marked");
+      for (let step = 0; step < 3 && (await host.state()).counter !== `${linkIndex + 1}/3`; step++) {
+        await host.key("Enter");
+      }
+      assert.equal((await host.state()).counter, `${linkIndex + 1}/3`, "Enter reaches the CLL link");
       checkFound(await host.find("fa'onai"), "fa'onai", { count: 1 });
       for (const query of ["Load more", "Loading dictionary results.", "semantic message", "visible error"]) {
         checkFound(await host.find(query), query, { count: 0 });

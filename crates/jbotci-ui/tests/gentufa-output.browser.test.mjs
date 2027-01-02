@@ -425,17 +425,18 @@ test("the keyboard scrolls an open card that overflows and has no links", { skip
   for (const mode of ["groups", "plain"]) {
     await t.test(mode, async () => {
       const { context, page } = await openOutput(browser, {
-        text: "mi nelci lo mlatu",
+        // ju'e has no CLL marks or linked notes, so its card has no links.
+        text: "mi ju'e do cu klama",
         output: mode,
-        viewport: { width: 1200, height: 250 },
+        // This short no-link card needs a smaller viewport to overflow.
+        viewport: { width: 1200, height: 110 },
       });
       try {
-        const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(2)
+        const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(1)
           .getAttribute("data-dictionary-tooltip-target");
         const words = page.locator("#gentufa-text-output .bracket-word-link");
-        await words.nth(2).focus();
-        const opened = await wordCard(page, 2);
-        assert.equal(opened.scrolls, true, "the card must overflow for this test");
+        await words.nth(1).focus();
+        const opened = await wordCard(page, 1);
         const cardState = () => page.evaluate((id) => {
           const card = document.getElementById(id).querySelector(".rich-dictionary-tooltip");
           const last = card.lastElementChild.getBoundingClientRect();
@@ -449,6 +450,7 @@ test("the keyboard scrolls an open card that overflows and has no links", { skip
         }, cardId);
         const before = await cardState();
         assert.equal(before.links, 0);
+        assert.equal(opened.scrolls, true, "the card must overflow for this test");
         assert.equal(before.lastVisible, false);
         await page.keyboard.press("Tab");
         assert.equal((await cardState()).focused, true);
@@ -461,12 +463,12 @@ test("the keyboard scrolls an open card that overflows and has no links", { skip
         const after = await cardState();
         assert.deepEqual(after, { links: 0, focused: true, atEnd: true, lastVisible: true });
         await page.keyboard.press("Shift+Tab");
-        assert.deepEqual(await focusOwner(page), { word: 2 });
-        await wordCard(page, 2);
+        assert.deepEqual(await focusOwner(page), { word: 1 });
+        await wordCard(page, 1);
         await page.keyboard.press("Tab");
         assert.equal((await cardState()).focused, true);
         await page.keyboard.press("Tab");
-        assert.deepEqual(await focusOwner(page), { word: 3 });
+        assert.deepEqual(await focusOwner(page), { word: 2 });
       } finally {
         await context.close();
       }
@@ -477,13 +479,31 @@ test("the keyboard scrolls an open card that overflows and has no links", { skip
 test("Tab skips an open card that fits and has no links", { skip: !baseUrl }, async (t) => {
   const browser = await launch();
   t.after(() => browser.close());
-  const { context, page } = await openOutput(browser, { text: "mi nelci lo mlatu", output: "plain" });
+  // ju'e has no CLL marks or linked notes, so its card has no links.
+  const { context, page } = await openOutput(browser, { text: "mi ju'e do cu klama", output: "plain" });
   t.after(() => context.close());
   const words = page.locator("#gentufa-text-output .bracket-word-link");
-  await words.nth(2).focus();
-  assert.equal((await wordCard(page, 2)).scrolls, false);
+  await words.nth(1).focus();
+  const opened = await wordCard(page, 1);
+  const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(1).getAttribute("data-dictionary-tooltip-target");
+  assert.equal(await page.locator(`[id="${cardId}"] .rich-dictionary-tooltip a[href], [id="${cardId}"] .rich-dictionary-tooltip button`).count(), 0);
+  assert.equal(opened.scrolls, false);
   await page.keyboard.press("Tab");
-  assert.deepEqual(await focusOwner(page), { word: 3 });
+  assert.deepEqual(await focusOwner(page), { word: 2 });
+});
+
+test("Tab enters an open card with links", { skip: !baseUrl }, async (t) => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const { context, page } = await openOutput(browser, { text: "mi farvi lo mlatu", output: "plain" });
+  t.after(() => context.close());
+  const words = page.locator("#gentufa-text-output .bracket-word-link");
+  const cardId = await page.locator("#gentufa-text-output [data-dictionary-tooltip-target]").nth(2).getAttribute("data-dictionary-tooltip-target");
+  await words.nth(2).focus();
+  await wordCard(page, 2);
+  assert.ok(await page.locator(`[id="${cardId}"] .rich-dictionary-tooltip a[href]`).count() > 0);
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await focusOwner(page), { card: cardId });
 });
 
 // The hover card of a word in the popup of a formula counts as inside the
@@ -649,9 +669,7 @@ test("Escape in Find or in a word card keeps the popup open", { skip: !baseUrl }
   assert.equal(await find.evaluate((node) => document.activeElement === node), true);
   assert.equal((await meksoPairState(page, 0)).open, true);
 
-  // A card in the popup keeps the focus too. The card of a cmavo fits and
-  // has no links, so it takes no focus by Tab. The test focuses it as Tab
-  // does for a card that overflows.
+  // Focus a card in the popup directly to check that Escape keeps the popup open.
   const popup = page.locator("#gentufa-text-output .mekso-popup");
   const host = popup.locator('.mekso-pane[data-mekso-tab="lojban"] [data-dictionary-tooltip-target]').first();
   const cardId = await host.getAttribute("data-dictionary-tooltip-target");
