@@ -5323,12 +5323,19 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     let target = if let Some((frame, slot)) = frame.zip(slot) {
                         let mut sites = PlaceSites::default();
                         self.collect_sites(FramePlace { frame, slot }, &mut sites);
+                        // Only the requesting occurrence itself is circular. A
+                        // larger sumti containing it remains a possible referent.
+                        if indexed_koha(self.index, SumtiNodeId(source)).and_then(voha_slot)
+                            == Some(slot)
+                        {
+                            sites.nodes.retain(|&node| node != source);
+                        }
                         let Some(target) = sites.target() else {
                             continue;
                         };
                         target
                     } else {
-                        target_unresolved("vo'a-series place is not filled in the current bridi")
+                        target_unresolved("no outer bridi")
                     };
                     (
                         ReferenceKind::VohaSeries,
@@ -6562,10 +6569,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                     sites.empty = true;
                 } else if indexed_koha(pass.index, site) == Some(Cmavo::Ziho) {
                     sites.deleted = true;
-                } else {
-                    if !sites.nodes.contains(&site.0) {
-                        sites.nodes.push(site.0);
-                    }
+                } else if !sites.nodes.contains(&site.0) {
+                    sites.nodes.push(site.0);
                 }
             }
         });
@@ -9390,6 +9395,37 @@ mod tests {
                 other => panic!("{input}: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn reflexives_exclude_only_the_request_itself() {
+        for input in [
+            "mi klama vo'e",
+            "mi klama fi vo'e",
+            "mi klama be ti bei ta be'o vo'i",
+            "mi troci co klama ti vo'e",
+            "mi klama be ti bei vo'e be'o troci",
+            "mi troci be ta be'o co klama ti vo'e",
+            "mi klama be ti be'o vo'e",
+            "mi klama be ti be'o troci vo'e",
+            "mi klama be nu'i ge ti nu'u gi ta nu'u be'o vo'e",
+        ] {
+            assert_eq!(
+                reflexives(input, false),
+                ["place value unspecified"],
+                "{input}"
+            );
+        }
+        assert_eq!(
+            reflexives("mi klama be vo'e ti", true),
+            ["place value unspecified"]
+        );
+        assert_eq!(reflexives("mi klama zi'o vo'e", false), ["place deleted"]);
+        assert_eq!(reflexives("mi klama zo'e vo'e", false), ["zo'e"]);
+        assert_eq!(reflexives("mi klama fe ti fe vo'e", false), ["ti"]);
+        assert_eq!(reflexives("vo'a", false), ["no outer bridi"]);
     }
 
     #[test]
